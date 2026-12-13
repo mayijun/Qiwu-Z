@@ -60,4 +60,72 @@ theorem softplus_pos (x : ℝ) : 0 < Real.log (1 + Real.exp x) := by
   have hx : 0 < Real.exp x := Real.exp_pos x
   linarith
 
+/-- 对称双向损失按半权重分解：`(a+b)/2 = a/2 + b/2`。 -/
+theorem both_eq_halves (a b : ℝ) : (a + b) / 2 = a / 2 + b / 2 := by ring
+
+/-- 两个非负分支的对称损失为零，当且仅当两分支同时为零。 -/
+theorem both_zero_iff (a b : ℝ) (ha : 0 ≤ a) (hb : 0 ≤ b) :
+    (a + b) / 2 = 0 ↔ a = 0 ∧ b = 0 := by
+  constructor
+  · intro h
+    have h2 : a + b = 0 := by linarith
+    constructor <;> linarith
+  · rintro ⟨rfl, rfl⟩
+    ring
+
+/-- 丢掉 t2i 分支后保留的是 i2t 的半权重项，而不是把 i2t 权重翻倍。
+这是 C237 单变量实现选择的代数依据：`L_both = 0.5*L_i2t + 0.5*L_t2i`，
+`direction=i2t` 返回 `0.5*L_i2t`。 -/
+theorem drop_t2i_leaves_i2t_half (a b : ℝ) :
+    (a + b) / 2 - b / 2 = a / 2 := by ring
+
+/-- 非对称目标不是对称目标的等价改写：i2t 为零时，剩余的 t2i 分支仍可严格正，
+故 `L_i2t=0` 不能推出 `L_both=0`。 -/
+theorem i2t_zero_not_both_zero (b : ℝ) (hb : 0 < b) :
+    (0 + b) / 2 ≠ 0 := by
+  have h : (0 + b) / 2 = b / 2 := by ring
+  rw [h]
+  exact ne_of_gt (by linarith)
+
+/-- 半权重和仍非负：去掉一个非负分支不会引入负损失。 -/
+theorem both_nonneg (a b : ℝ) (ha : 0 ≤ a) (hb : 0 ≤ b) :
+    0 ≤ (a + b) / 2 := by linarith
+
+/-- 子集负例损失不超过全集：对同一正键，负键集合 `H` 的负质量和 `h` 不超过
+全集 `S` 的 `s` 时，去掉负键只会增大正键概率、降低损失。因此硬负例子集
+优化的是全 softmax 损失的**下界**，不是上界。 -/
+theorem subset_negative_loss_le_full (a h s : ℝ) (ha : 0 < a)
+    (hh : 0 ≤ h) (h_le : h ≤ s) :
+    -Real.log (a / (a + h)) ≤ -Real.log (a / (a + s)) := by
+  have hah : 0 < a + h := by linarith
+  have has : 0 < a + s := by linarith
+  have hone : 1 / (a + s) ≤ 1 / (a + h) := by
+    exact one_div_le_one_div_of_le hah (by linarith)
+  have hfrac : a / (a + s) ≤ a / (a + h) := by
+    calc
+      a / (a + s) = a * (1 / (a + s)) := by ring
+      _ ≤ a * (1 / (a + h)) := by
+        exact mul_le_mul_of_nonneg_left hone ha.le
+      _ = a / (a + h) := by ring
+  have hlog := Real.log_le_log (div_pos ha has) hfrac
+  linarith
+
+/-- 同一大小的负例子集里，硬负例（负分数更大）给出更大的损失；
+两键情形直接由 `subset_negative_loss_le_full` 得到。 -/
+theorem harder_negative_loss_ge (a b_easy b_hard : ℝ) (ha : 0 < a)
+    (hb_easy : 0 ≤ b_easy) (h_le : b_easy ≤ b_hard) :
+    -Real.log (a / (a + b_easy)) ≤ -Real.log (a / (a + b_hard)) := by
+  exact subset_negative_loss_le_full a b_easy b_hard ha hb_easy h_le
+
+/-- 硬负例与易负例的损失可以显著不同：`a=1, b_hard=10, b_easy=0.01` 时，
+硬负例损失 `-log(1/11)` 严格大于易负例损失 `-log(100/101)`。这只是目标函数
+差异的 witness，不证明硬负例训练一定带来语义对齐。 -/
+theorem hard_vs_easy_negative_witness :
+    -Real.log (1 / 11) > -Real.log (100 / 101) := by
+  have hpos1 : (0 : ℝ) < 1 / 11 := by norm_num
+  have hpos2 : (0 : ℝ) < 100 / 101 := by norm_num
+  have hlt : (1 / 11 : ℝ) < 100 / 101 := by norm_num
+  have hlog := Real.log_lt_log hpos1 hlt
+  linarith
+
 end TeacherKeyContrast

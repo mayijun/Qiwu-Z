@@ -1,6 +1,6 @@
 import unittest; import torch
 from dev.probe_source_gradient_identity import _paired_stats, accumulate_vectors, averaged_vectors, difference_retention, direction_metrics, flatten_group_gradients, pair_metrics, parameter_groups
-from dev.probe_crossmodal_source import apply_query_mask, donor_target_cells, fixed_eval_row
+from dev.probe_crossmodal_source import apply_query_mask, donor_target_cells, fixed_eval_row, position_dose_summary, position_reader_logit_records, sparse_target_positions
 class SourceGradientVectorTests(unittest.TestCase):
     def test_crossmodal_query_masks_keep_special_and_pad_layout(self):
         ids = torch.tensor([[10, 20, 30, 0]])
@@ -29,6 +29,55 @@ class SourceGradientVectorTests(unittest.TestCase):
         self.assertEqual(pos.tolist(), [[0, 1, 2, 3]])
         self.assertEqual(valid.tolist(), [[False, True, False, False]])
         self.assertEqual(tokens.tolist(), [[-1, 21, -1, -1]])
+
+    def test_position_reader_logit_records_map_sparse_rows_to_absolute_positions(self):
+        ids = torch.tensor([[10, 20, 30, 0]])
+        target = torch.tensor([[False, True, True, False]])
+        positions = sparse_target_positions(target, target)
+        q = torch.tensor([[-1, 0, 1, 1]])
+        content = target.clone()
+        ce_own = torch.zeros(1, 4); ce_other = torch.zeros(1, 4); ce_zero = torch.zeros(1, 4)
+        reader_own = torch.zeros(1, 4, 2)
+        reader_other = torch.zeros(1, 4, 2); reader_other[0, 1] = 2.0
+        reader_zero = torch.zeros(1, 4, 2)
+        logits_own = torch.zeros(2, 40)
+        logits_other = torch.zeros(2, 40); logits_other[0, 20] = 3.0; logits_other[1, 30] = -1.0
+        logits_zero = torch.zeros(2, 40)
+        rows = position_reader_logit_records(
+            index=7, positions=positions, content_positions=q, token_ids=ids,
+            content_mask=content, valid_length=3,
+            ce_own=ce_own, ce_other=ce_other, ce_zero=ce_zero,
+            reader_own=reader_own, reader_other=reader_other, reader_zero=reader_zero,
+            logits_own=logits_own, logits_other=logits_other,
+            logits_zero=logits_zero, sparse_mask=target, ids=ids)
+        self.assertEqual([r['position'] for r in rows], [1, 2])
+        self.assertEqual(rows[0]['reader_z_absdiff_other_vs_own'], 2.0)
+        self.assertEqual(rows[1]['reader_z_absdiff_other_vs_own'], 0.0)
+        self.assertEqual(rows[0]['target_logit_other_minus_own'], 3.0)
+        self.assertEqual(rows[1]['target_logit_other_minus_own'], -1.0)
+        with self.assertRaises(ValueError):
+            sparse_target_positions(target, torch.tensor([[False, True, False, True]]))
+
+    def test_position_dose_clusters_bootstrap_by_sequence_and_handles_missing(self):
+        rows = []
+        for idx in range(4):
+            for pos in range(2):
+                rows.append({
+                    'index': idx, 'position': pos, 'own_ce': 1.0,
+                    'other_ce': 1.0 + (idx + 1) * 0.1 * (pos + 1),
+                    'zero_attention_ce': 1.0,
+                    'reader_z_absdiff_other_vs_own': float(idx + 1),
+                    'reader_z_absdiff_zeroattn_vs_own': None,
+                    'target_logit_other_minus_own': float('nan'),
+                    'target_logit_zero_minus_own': 0.0,
+                })
+        summary = position_dose_summary(rows, bootstrap=20)
+        self.assertEqual(summary['n_sequences'], 4)
+        self.assertEqual(summary['n_tokens'], 8)
+        pair = summary['pairs']['other_reader_vs_abs_ce']
+        self.assertEqual(pair['n_sequences'], 4)
+        self.assertGreater(pair['sequence_mean_spearman'], 0.99)
+        self.assertFalse(summary['pairs']['other_reader_vs_abs_target_logit']['valid'])
 
     def test_none_gradients_become_aligned_zero_coordinates(self):
         first = torch.nn.Parameter(torch.tensor([1.0, 2.0])); second = torch.nn.Parameter(torch.tensor([3.0])); rows = [('first', first), ('second', second)]

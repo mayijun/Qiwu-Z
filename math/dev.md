@@ -6303,6 +6303,846 @@ $$
 
 **9. 验证计划与停止条件。** 任何后续验证器方案先过三项检查：验证器与 student 的参数/输入/坐标独立；正例目标必须配独立反塌缩或非空负例；必须同时报告伪标签 precision、coverage 与 held-out 真实配对 top1，不能只报训练损失。若验证器在目标精度下 coverage 低于 5%，或负例/锚无法提供可迁移的 held-out 提升，即停止该线，不再扫阈值或权重。时序与硬反馈形态另立条目，不借用本节结论。
 
+<a id="sec-2.2.45"></a>
+#### 2.2.45 累积特征 Bank 替代 InfoNCE 负样本：读出恒等式、矩截断与可证伪边界（DEV；纯矩替代已否定，原型/RFF 未实施）
+
+> **状态（2026-12-12）：数学推导完成；C232 通用只读探针与 7 项测试完成，未新增生产损失/配置/checkpoint。** 同队列真实学生头/FIFO 检验否定了“纯二阶矩 Bank 可替代 InfoNCE 负键”的候选；原型/GMM 与 RFF 仍未实施、未训练。回答的问题来自一个直觉：$\bar M$ 能用 $(n,\mu,C)$ 在 $B=1$ 下做反塌缩，能否用同类的“累积特征 Bank”替代 $B$ 个样本在 InfoNCE 中的作用。结论分三层：
+>
+> 1. **query 侧梯度确实只需要一个负键分布的读出**：$\nabla_q L=s(1-p_+)(\mathbb E_{p^-}[k]-k_+)$。所以“不存样本、只存累积特征”在这一侧有严格定义，不是空想。
+> 2. **纯 $(n,\mu,\Sigma)$ 矩 Bank 只是该读出的二阶截断**：每 query 的梯度至多落在 3 维子空间，完全塌缩是“正损失但零梯度”的驻点，且存在同一 $(n,\mu,\Sigma)$、不同真实 softmax 的多模态反例。它不能替代 InfoNCE 的 hard negative，只能作为廉价的均匀性/反塌缩代理。
+> 3. **要保留 hard negative，需要原型/GMM 或高分辨率核均值（RFF）**；但 Bank 只替代负侧。$B>1$ 还提供“别的样本的正键作为本样本的负键”以及“别的 query 的正拉力”，严格 $B=1,g=1$ 时这两项 Bank 恢复不了。现有精确队列（信息严格多于任何矩/素描 Bank）在 100–300 步内都没有把 held-out 跨模态身份写进 $Z$，因此不能把 Bank 当作对齐的主方案。
+>
+> 本节不证明任何训练收益、收敛或语义对齐；纯矩 Bank 作为“InfoNCE 替代”的路线先在第 3 节标记为**理论死路**，并在第 11 节被 C232 真实队列检验否定（限于该 checkpoint/头/FIFO/温度与数据规模，不声称所有分布普适）。原型/RFF 作为“负侧反塌缩”候选保留，但必须先过第 9 节的实验门禁。
+
+**1. 记号与当前事实。** 取单位 query $q\in\mathbb R^d$、正键 $k_+\in\mathbb R^d$、负键多重集 $\mathcal K^-=\{k_j\}_{j=1}^{n}$，温度倒数 $s=1/\tau>0$。记
+
+$$
+Z^-=\sum_{j=1}^{n}e^{s q^\top k_j},\qquad
+Z=e^{s q^\top k_+}+Z^-,\qquad
+L=-\log\frac{e^{s q^\top k_+}}{Z}. \tag{BK-1}
+$$
+
+当前仓库的 InfoNCE（[sample_contrast.py](file:///home/simon-ma/JEPA/model/sample_contrast.py)）已经在 $B=1$ 下用“当前 $g$ 个 microbatch 的 pooled Z + FIFO/target 队列”定义，$g=4$ 时每步有 4 个 query/正键，严格 $g=1$ 时队列仍提供负键。因此本节的“$B=1$ 不能用 InfoNCE”应精确理解为“$B=1$ 时缺少足够的具体负键和交叉正拉力”，而不是损失无定义。
+
+**2. 精确读出恒等式（BK-2）。** 令 $p_+=e^{s q^\top k_+}/Z$、$p_j=e^{s q^\top k_j}/Z$、$p^-_j=p_j/(1-p_+)$，则
+
+$$
+\nabla_q L
+=s\Bigl(p_+k_+ + \sum_{j=1}^{n}p_jk_j\Bigr)-s k_+
+=s(1-p_+)\bigl(\mathbb E_{p^-}[k]-k_+\bigr), \tag{BK-2}
+$$
+
+其中 $\mathbb E_{p^-}[k]=\sum_jp^-_jk_j$ 是负键在 softmax 倾斜分布下的均值。等价地，
+
+$$
+\nabla_q\log Z^-=s\,\mathbb E_{p^-}[k],\qquad
+1-p_+=\sigma\bigl(\log Z^- - s q^\top k_+\bigr). \tag{BK-3}
+$$
+
+**边界。** 式 (BK-2) 说明 Bank 只需要回答“给定 $q$，负键的倾斜均值是什么”，不需要逐个负键的 logit；这正好解释了为什么 key 侧可以全部 detach。但它**不提供**逐负键的 logit、也不提供 key 侧梯度，因此不能通过 Bank 训练一个 key 编码器；它只对当前 query 的反传路径成立。若当前正键也被放进 Bank，则中心化后的正残差可能为零，Bank 必须只累积历史负键，并在 optimizer step 末提交（与 [§2.2.18](active.md#sec-2.2.18) 的队列语义一致）。
+
+**3. 二阶矩 Bank：$(n,\mu,\Sigma)$ 的闭式读出。** 设 Bank 保存
+
+$$
+\mu=\frac1n\sum_{j=1}^{n}k_j,\qquad
+\Sigma=\frac1n\sum_{j=1}^{n}(k_j-\mu)(k_j-\mu)^\top, \tag{BK-4}
+$$
+
+其中 $\Sigma$ 是总体协方差（与 `CumulativeMemoryBank` 的 $C/n$ 同口径）。把负键看作高斯 $k\sim\mathcal N(\mu,\Sigma)$，得到的是**定义在矩上的代理**，不是真实 softmax 的上下界；若键受单位球面约束，这个高斯模型只是二阶 cumulant 近似，不是真实球面分布。此时
+
+$$
+Z^-_{\rm mom}=n\exp\!\left(s q^\top\mu+\frac{s^2}{2}q^\top\Sigma q\right),\qquad
+\mathbb E_{p^-}[k]=\mu+s\Sigma q, \tag{BK-5}
+$$
+
+$$
+\boxed{
+L_{\rm mom}=\operatorname{softplus}\!\left(\log n+s q^\top\mu+\frac{s^2}{2}q^\top\Sigma q-s q^\top k_+\right)
+} \tag{BK-6}
+$$
+
+$$
+\nabla_q L_{\rm mom}=\sigma(m)\,s\,(\mu+s\Sigma q-k_+),\qquad
+m=\log n+s q^\top\mu+\frac{s^2}{2}q^\top\Sigma q-s q^\top k_+. \tag{BK-7}
+$$
+
+作为 cumulant 展开，$\log\mathbb E e^{s q^\top k}=s q^\top\mu+\frac{s^2}{2}q^\top\Sigma q+O(s^3)$，故 $\mathbb E_{p^-}[k]=\mu+s\Sigma q+O(s^2)$。这是对 $s$ 的截断，不是对 $n$ 的截断；实际 $\tau=0.07$ 时 $s\approx14$，$O(s^3)$ 项不能视为小量，矩 Bank 只在键分布近似高斯时才是好近似。若用 EMA 矩，$n_\alpha$ 是分数计数（[§2.2.14.26](#sec-2.2.14.26) 的 R26.5 已给出秩反例），式 (BK-6) 的 $\log n$ 只能当尺度参数或改用固定容量，不能解释为有限样本的真实配分。
+
+由此直接得到三条边界。
+
+**命题 BK-1（梯度张成至多 3 维）。** 对任意 $q$，
+
+$$
+\nabla_q L_{\rm mom}\in\operatorname{span}\{k_+,\mu,\Sigma q\}. \tag{BK-8}
+$$
+
+因此单个 query 的负侧排斥方向至多 3 个；$B=1$ 每步一个 query 时，矩 Bank 不可能提供 $B$ 个具体负键的方向分辨率。它只能做“按 $\mu$ 去共模 + 沿 $\Sigma q$ 的协方差排斥”，与 [§2.2.26](active.md#sec-2.2.26) 的队列均值中心化、以及现有 variance/cov 项高度重叠。
+
+**命题 BK-2（完全塌缩是正损失驻点）。** 若所有负键都等于某个 $k$，且 $k_+=k$，则 $\mu=k$、$\Sigma=0$、$m=\log n$，于是
+
+$$
+L_{\rm mom}=\operatorname{softplus}(\log n)>0,\qquad
+\nabla_q L_{\rm mom}=0. \tag{BK-9}
+$$
+
+也就是说，**损失为正不等于能逃逸**。这与“常数批的协方差梯度为零”同源；矩 Bank 自身没有离开完全塌缩的机制，必须依赖其他反塌缩项或初始化多样性。
+
+**命题 BK-3（矩碰撞）。** $L_{\rm mom}$ 与 $\nabla_q L_{\rm mom}$ 只依赖 $(n,\mu,\Sigma)$。因此任意两个负键多重集只要有相同的 $(n,\mu,\Sigma)$，对**所有** $q$ 给出相同的 Bank 损失与梯度。一个具体的 $d=2$ 反例：取
+
+$$
+A=\{\pm e_1,\pm e_2\},\qquad
+B=\left\{\pm\frac{e_1+e_2}{\sqrt2},\ \pm\frac{e_1-e_2}{\sqrt2}\right\}. \tag{BK-10}
+$$
+
+两者都有 $n=4$、$\mu=0$、$\Sigma=2I$；在 $q=e_1$、$s=1$ 时，真实配分分别为
+
+$$
+Z^-_A=2\cosh 1+2\approx5.09,\qquad
+Z^-_B=4\cosh(1/\sqrt2)\approx4.51, \tag{BK-11}
+$$
+
+而 Bank 对两者给出同一个 $Z^-_{\rm mom}=4e$。这说明矩 Bank 无法区分“四方向均匀”与“旋转 45° 的四方向”，而后者正是 hard-negative 结构所在。式 (BK-11) 是数值见证（Python 测试），不作 Lean 的超越不等式证明；Lean 只证“Bank 输出只依赖矩”这一不变性。
+
+**高阶矩为什么救不了。** 现有 $\bar M$ 还保存边际 $M_3,M_4$，但 softmax 配分的三阶 cumulant 是 $q^{\otimes3}\!\cdot\kappa_3$，需要**联合**三阶张量，而不是逐坐标的边际向量；联合三阶张量是 $O(d^3)$（$d=256$ 约 $1.7\times10^7$ 项，$d=768$ 约 $4.5\times10^8$ 项），联合四阶是 $O(d^4)$，与 [§2.2.13.5](#sec-2.2.13.5) 的记录一致。因此“继续加阶”不是当前格式下的可行路线。矩 Bank 的实际定位只能是**廉价的负侧均匀性代理**，不是 InfoNCE 的替代。
+
+**4. 原型/GMM Bank：保留 hard negative 的累积结构。** 设 Bank 保存 $K$ 个原型 $(n_c,m_c,\Sigma_c)_{c=1}^{K}$，$n_c>0$，并把它解释为负键分布的混合高斯：
+
+$$
+Z^-_{\rm mix}=\sum_{c=1}^{K}n_c\exp\!\left(s q^\top m_c+\frac{s^2}{2}q^\top\Sigma_cq\right),\qquad
+\pi_c=\frac{n_c\exp(\cdot)}{Z^-_{\rm mix}}, \tag{BK-12}
+$$
+
+$$
+\mathbb E_{p^-}[k]=\sum_{c=1}^{K}\pi_c\,(m_c+s\Sigma_cq),\qquad
+L_{\rm mix}=\operatorname{softplus}\!\left(\log Z^-_{\rm mix}-s q^\top k_+\right). \tag{BK-13}
+$$
+
+**命题 BK-4（混合梯度张成）。** 若各原型共享同一个 $\Sigma$，则
+
+$$
+\nabla_q L_{\rm mix}\in\operatorname{span}\{k_+,\,m_1,\dots,m_K,\,\Sigma q\}, \tag{BK-14}
+$$
+
+至多 $K+2$ 维；若每个原型各有 $\Sigma_c$，则至多 $2K+1$ 维。与矩 Bank 的 3 维相比，原型 Bank 用 $K$ 个离散方向换回了 hard-negative 分辨率。低温 $\tau=0.07$ 时 softmax 由最近的 $m_c$ 主导，$\pi_c$ 近似 one-hot，这正是“最硬负例”的累积近似。
+
+**更新规则。** $B=1$ 时每步只有一条 target key $k$（detach）。硬分配 $c^*=\arg\min_c\|k-m_c\|^2$，然后对第 $c^*$ 个原型做 Chan 合并：
+
+$$
+n_{c^*}\leftarrow n_{c^*}+1,\qquad
+m_{c^*}\leftarrow m_{c^*}+\frac{k-m_{c^*}}{n_{c^*}},\qquad
+\Sigma_{c^*}\leftarrow\text{Chan 协方差更新}. \tag{BK-15}
+$$
+
+也可以用 soft responsibility $\pi_c$ 做加权 Chan 更新。分配不可微，但 key 本来就 detach，不影响 query 侧反传。$K$ 必须固定上限，不能随数据增长；可以用“合并最近原型/剪枝低计数原型”控制容量。原型的计数是历史 replay 的计数，不是当前分布的独立样本数；原型会随编码器漂移而陈旧，分配噪声还会制造假硬负例。这些边界与 [§2.2.14.26](#sec-2.2.14.26) 的方向原型命题包一致，`DirectionPrototypeMemory.lean` 只覆盖固定历史键直接进入表示梯度的代数，不覆盖原型分配、版本或语义正确性。
+
+**完全塌缩边界。** 若所有 $m_c$ 都等于 $k$、所有 $\Sigma_c=0$、且 $k_+=k$，则 $L_{\rm mix}=\operatorname{softplus}(\log\sum_cn_c)>0$ 但 $\nabla_qL_{\rm mix}=0$，与 BK-2 同构。原型 Bank 只有在原型彼此不同、且 query 不等于所有原型时才有非零排斥；初始化多样性和 anti-collapse 仍然必要。
+
+**5. RFF/核均值 Bank：最符合“只存累积特征”的形式。** 对单位 $q,k$，
+
+$$
+q^\top k=1-\frac12\|q-k\|^2
+\quad\Longrightarrow\quad
+e^{s q^\top k}=e^s e^{-\frac{s}{2}\|q-k\|^2}. \tag{BK-16}
+$$
+
+因此 InfoNCE 的分母就是键分布在带宽 $1/s$ 的高斯核下的核均值嵌入乘以 $n e^s$。这里的 $Z^-_{\rm rff}$ 估计的是**键分布的期望配分**，不是有限 $n$ 个键的经验配分；后者在低温下由最近键主导，前者是平滑均值。取随机 Fourier 特征
+
+$$
+\phi_j(x)=\sqrt{\frac{2}{m}}\cos(w_j^\top x+b_j),\qquad
+w_j\sim\mathcal N(0,sI),\quad b_j\sim U[0,2\pi], \tag{BK-17}
+$$
+
+则 $\mathbb E[\phi(q)^\top\phi(k)]=e^{-\frac{s}{2}\|q-k\|^2}$（Bochner 定理；prose，不在 Lean 内）。Bank 只存
+
+$$
+\bar\phi=\frac1n\sum_{j=1}^{n}\phi(k_j)\in\mathbb R^m, \tag{BK-18}
+$$
+
+读出为
+
+$$
+Z^-_{\rm rff}\approx n e^s\,\phi(q)^\top\bar\phi,\qquad
+L_{\rm rff}=\operatorname{softplus}\!\left(\log n+s+\log(\phi(q)^\top\bar\phi)-s q^\top k_+\right). \tag{BK-19}
+$$
+
+矩 Bank 是同一核均值读出在高斯闭合/二阶 cumulant 下的特例；RFF 用 $m$ 个特征提高分辨率，原型用 $K$ 个局部均值提高分辨率，三者是同一“负分布读出”家族的不同截断。
+
+**命题 BK-5（RFF 读出梯度张成）。** 若 $\phi(q)^\top\bar\phi>0$，则
+
+$$
+\nabla_q L_{\rm rff}=\sigma(m)\,s\left(
+\frac{J_\phi(q)^\top\bar\phi}{\phi(q)^\top\bar\phi}-k_+
+\right),\qquad
+J_\phi(q)^\top\bar\phi=-\sqrt{\frac{2}{m}}\sum_{j=1}^{m}\bar\phi_j\sin(w_j^\top q+b_j)\,w_j, \tag{BK-20}
+$$
+
+故梯度落在 $\operatorname{span}\{k_+,w_1,\dots,w_m\}$ 内，至多 $m+1$ 维。状态 $O(m)$，合并是加权均值，精确且 $B=1$ 友好；[§2.2.14.26](#sec-2.2.14.26) 的 R26.6–R26.9 与 `RFFMeanMemory.lean` 已覆盖均值合并与单样本方向导数。
+
+**边界。** (i) 式 (BK-19) 的 $\log(\phi(q)^\top\bar\phi)$ 可能因有限 $m$ 的非正估计而无定义，必须加正性保护并记录；保护会改变损失零集，不能声称精确 softmax 语义。(ii) $\tau=0.07$ 时 $w$ 的标准差约 $\sqrt{s}\approx3.78$，核带宽约 $0.26$；核均值是**平滑平均**，而经验 softmax 由最近键主导，$m$ 不够大时恰好在最硬负例处低估峰值。RFF 的一阶误差是 $O(1/\sqrt m)$，但 softmax 是比值，峰值误差不能只按一阶界解释；这是开放问题，不是“$m$ 足够大就等价”。(iii) 特征频率/相位/版本必须固定并随 checkpoint 保存，否则历史 $\bar\phi$ 不能与当前特征合并；这与 R26.10 的 $\phi_*$ 版本约束相同。
+
+**6. Bank 只替代负侧：$B>1$ 还有什么。** 式 (BK-2) 的正键项 $-s k_+$ 是唯一携带“哪个样本配哪个样本”的项；$\mathbb E_{p^-}[k]$ 对负键的置换不变，也不知道键来自哪个样本。因此任何 Bank（矩、原型、RFF、甚至精确队列）都只能提供**排斥/均匀性**，不能教配对。更具体地，$B>1$ 的一个 step 提供三件事：
+
+1. 其他样本的键作为本样本的负键；
+2. 其他 query 各自的正拉力；
+3. 交叉项：样本 $i$ 的正键同时是样本 $j$ 的负键。
+
+严格 $B=1,g=1$ 时，Bank 只能恢复第 1 项；第 2、3 项需要“同一 step 内同时存在多个 query”，Bank 无法恢复（$B=1,g=4$ 的当前窗口有 4 个 query，能部分提供第 2、3 项，但仍是逐 microbatch 的部分窗口，且相邻样本可能相关）。所以即使 Bank 精确复现了负分布，严格 $g=1$ 的 InfoNCE 几何仍比 $B>1$ 少了两类耦合。这是信息结构差异，不是存储容量差异。
+
+**与现有证据的关系（经验边界，不是定理）。** P1 300 步、C208 100 步、P1-EMA、TMRD、CPD、TGA 都是“对比损失/蒸馏损失正常下降，但 held-out 跨模态检索或 $Z$ 探针不迁移”（[§2.2.18](active.md#sec-2.2.18)、[§2.2.19](active.md#sec-2.2.19)、[§2.2.20](active.md#sec-2.2.20)、[§2.2.21](active.md#sec-2.2.21)、[§2.2.22](active.md#sec-2.2.22)）。这些都是**真实键**的队列/记忆，信息严格多于任何矩或有限素描 Bank；它们没有解决的正是正侧身份信号。把真实键压成 Bank 不会创造缺失的正侧信息，因此不能把“换一种更省存储的 Bank”当作对齐主方案。该证据只覆盖单 seed、100–300 步、特定 init/数据/配方，不否定更长训练、其他正侧目标或更大的候选集。
+
+**7. Lean 命题包（计划）。** 复用 `Encoder/PairedContrastive.lean`（InfoNCE 有限行代数）、`AntiCollapse/SecondOrder/RFFMeanMemory.lean`（R26.6–R26.9）、`DirectionPrototypeMemory.lean`（固定历史键的二次型方向导数）与 `SampleQueueReg.lean`（队列反塌缩零集）。新增最小命题：
+
+| 名称（计划） | 内容 | 不覆盖 |
+|---|---|---|
+| `tiltedMeanGrad_eq` | 式 (BK-2)/(BK-3)：有限键 logsumexp 对 $q$ 的梯度等于 $s(1-p_+)(\mathbb E_{p^-}[k]-k_+)$ | 编码器 Jacobian、key 侧梯度、DDP |
+| `momentSurrogate_grad_span` | 式 (BK-8)：梯度落在 $\operatorname{span}\{k_+,\mu,\Sigma q\}$ | 参数梯度非零、优化动力学 |
+| `momentSurrogate_collapse_stationary` | 式 (BK-9)：完全塌缩时损失正、梯度零 | 其他塌缩形态、随机梯度 |
+| `momentSurrogate_eq_of_moments` | Bank 输出只依赖 $(n,\mu,\Sigma)$；同矩不同多重集给出相同输出 | 真实 softmax 的差异（数值见证） |
+| `mixtureSurrogate_grad_span` | 式 (BK-14)：混合读出的梯度张成 | 原型分配、陈旧性 |
+| `mixtureSurrogate_collapse_stationary` | 所有原型相同且 $k_+=m_c$ 时损失正、梯度零 | 原型初始化、合并策略 |
+| `kernelPartition_eq_exp_neg_dist` | 式 (BK-16)：单位向量上 $e^{s q^\top k}=e^s e^{-\frac{s}{2}\|q-k\|^2}$ | RFF 期望、有限 $m$ 误差 |
+| `rffReadout_grad` | 式 (BK-20)：余弦特征读出的显式梯度 | 正性保护、低温柔软分辨率 |
+| `rffMean_merge` | 式 (BK-18)：同一固定 $\phi$ 下加权均值精确合并（复用 R26.7） | EMA 分数计数、版本迁移 |
+
+**明确未形式化**：Bochner 定理与 RFF 无偏性、有限 $m$ 的 softmax 峰值误差、低温柔软分辨率、原型分配的稳定性/陈旧性、跨 rank 归并、autograd 经过编码器、优化器更新、收敛、语义与检索收益。式 (BK-11) 的超越不等式用 Python 数值测试；Lean 只证不变性与有限代数。
+
+**8. 成本与三档。** 所有 Bank 都只作用于**样本级 pooled Z**，不是 token 行；token 级矩的 $n$ 是位置数，不能直接当样本级负键计数。当前 `CumulativeMemoryBank` 的 `token/h/psi` 空间没有样本级 pooled 空间，若接入需要新增空间键与 checkpoint 格式版本，不能把 token 矩直接复用。
+
+| Bank | 状态 | 每 query 计算 | $d=256$ 量级 | $d=768$ 量级 | GPU 友善 |
+|---|---:|---|---:|---:|---|
+| 二阶矩 | $O(d^2)$ | $O(d^2)$ matmul | 65k 浮点，~0.26 MB | 590k，~2.4 MB | 是（fp32，关 autocast） |
+| 原型 $K$（仅均值） | $O(Kd)$ | $O(Kd)$ 分配 + softmax | $K=256$：65k，~0.26 MB | 196k，~0.8 MB | 是（matmul+argmin） |
+| 原型 $K$（满协方差） | $O(Kd^2)$ | $O(Kd^2)$ | $K=64$：4.2M，~17 MB | 37.7M，~151 MB | 需谨慎；建议共享/对角协方差 |
+| RFF | $O(m)$ | $O(md)$ 特征 + $O(m)$ 读出 | $m=1024$：262k MAC/行 | 786k MAC/行 | 是（逐元素 cos） |
+
+三档共用同一实现，只由配置切换 $K/m$；不新增架构模块、不引入 batch 统计、不做 $d^3$ 张量。小档 CPU tiny 可跑；中/大档只需把 Bank 放在 pooled 样本级，成本与 token 数无关。
+
+**9. 实验门禁与停止条件。** **执行状态（2026-12-12）：第 1 步已由 C232 完成，结果见第 11 节；主门禁失败，未进入第 2 步，也未启动训练 A/B。** 原计划顺序保留如下：
+
+1. **同队列双读出（0 新状态）**：在现有 `sample_contrast` 队列上，同时计算完整 softmax InfoNCE 与矩 Bank 读出 $L_{\rm mom}$，比较两者的 query 梯度余弦、损失轨迹和 100 步训练效果。若矩读出的梯度与现有 variance/cov 项近似共线、或训练后 held-out 无增量，则**纯矩 Bank 线停止**，不扫权重。
+2. **矩 Bank 作为辅助反塌缩**：若第 1 步有增量，再把 $L_{\rm mom}$ 作为辅助项，与现有 variance/cov 做同 init、同数据的 100 步 A/B；报告的是**相对 variance/cov 的增量**，不是总 loss 下降。
+3. **原型 Bank**：只在前两步显示负侧仍有空间时启动。$K=64$–$256$，target Z 空间，流式 Chan，固定 $K$，不接可学习头；$B=1/g=4$ 与严格 $g=1$ 各 100 步；对照为 control、完整队列 InfoNCE、矩 Bank。预注册 held-out cross $R^2$/top1、direct own−other、CE32/source16、token PR/dead；若 held-out cross top1 未达预注册增量，停止，不延长、不扫 $K$。
+4. **RFF Bank**：只在没有可学习投影头、且 $m$ 足够大时考虑；$m=256$–$1024$，必须记录 $\phi(q)^\top\bar\phi\le0$ 的比例和正性保护次数；若保护频繁或低温柔软分辨率导致 top1 不改善，停止。
+5. **共同门禁**：任何 Bank 都不得只报训练损失；必须同时报告 held-out 跨模态检索、direct own−other、CE/source、token PR/dead、梯度范数、墙钟与状态大小。若 Bank 只在训练窗口有效、held-out 不迁移，按 [§2.2.18](active.md#sec-2.2.18) 的同类阴性处理，记录为负结果，不保留“再调一调”的默认开关。
+
+**10. 明确不声称。** 不声称 Bank 能创建跨模态对齐、能替代 $B>1$ 的完整几何、或与 InfoNCE 等价；不声称有限 $m$ 的 RFF 足够、原型分配稳定、陈旧原型安全、或矩 Bank 在所有数据上无效。矩 Bank 可能是一个廉价的负侧均匀性代理，但这是**反塌缩目标**，不是对齐目标；其收益必须由第 9 节的 A/B 证明，不能由式 (BK-2) 的恒等式推出。
+
+**11. C232 同队列双读出：真实学生头/FIFO 否定（2026-12-12，无新训练损失）。** 完整协议、逐 query JSON 与复现命令见 [C232 报告](../experiments/2026-12-12_c232-moment-bank-readout/README.md)。由于 C208 原 ckpt 已清理，先用同代码、同 C66-LIF init、同参数复跑 C208 等价 100 步（exit 0、step100、FIFO=400），只恢复训练后的独立 MLP128 头与队列；这不是独立 seed 或新训练臂。通用只读实现为 [`probe_moment_bank_readout.py`](../dev/probe_moment_bank_readout.py)，BK-2/BK-7 与 autograd 对拍及 7 项测试通过。
+
+主协议：256 条 eval pooled 行，当前训练头投影为 query/正键，负键为同一 400 行 FIFO 的当前头投影，未中心化，$s=1/0.07$；梯度在 L2 归一化切空间比较。mean-only 使用自己的一阶配分 $m_\mu=\log n+sq^\top\mu-sq^\top k_+$，不借用含 $\Sigma q$ 的 $p_{\rm mom}$。
+
+| 协议 | 方向 | cos 中位 / p10 | $\|g_{\rm mom}\|/\|g_{\rm exact}\|$ | 相对误差：矩 / mean | 损失差：矩 / mean | ESS |
+|---|---|---:|---:|---:|---:|---:|
+| eval query + FIFO | i2t | 0.095 / −0.025 | 2.63 | 2.71 / 0.90 | +0.39 / −2.64 | 17.3 |
+| eval query + FIFO | t2i | 0.461 / 0.396 | 2.06 | 1.86 / 0.88 | +0.70 / −2.36 | 25.3 |
+| FIFO 自身行、排除自己的正键 | i2t | 0.368 / 0.039 | 4.02 | 3.68 / 0.88 | +5.45 / −3.93 | 54.0 |
+| FIFO 自身行、排除自己的正键 | t2i | 0.362 / 0.053 | 3.60 | 3.42 / 0.89 | +4.79 / −3.58 | 44.7 |
+
+训练分布 query + 同一 FIFO 也给出 i2t/t2i cos≈0.079/0.455，排除“只是 eval 分布外推”。固定精确 $p_+$ 后，方向余弦仍只有约 0.095/0.461（FIFO-eval）与 0.368/0.362（FIFO-self）；因此失败不只是标量配分校准，$\mu+s\Sigma q$ 也没有捕获精确倾斜均值的方向。$q^\top\Sigma q$ 在 FIFO-self 中位约 0.11，经 $s^2/2\approx102$ 放大后严重高估高斯配分；协方差项在这些真实头上**比 mean-only 更差**。
+
+必须同时记录相反的简单情形：同一 eval 流的严格因果历史窗口只有 $M=32$ 个负键时，学生头空间 ESS≈31/32（近乎均匀），矩/精确梯度 cos≈1.000、相对误差约 0.006/0.0001。这不是矩恢复了 hard negative，而是 $p^-$ 近似均匀、$\mathbb E_{p^-}[k]\approx\mu$ 且 $s\Sigma q$ 很小。中心化使 ESS 降至约 8，矩相对误差升至 0.221/0.195，但仍未同时通过预设的全部余弦/范数/损失阈值；真实 FIFO 中心化后仍失败。
+
+**结论边界。** C232 否定的是“在该训练头/FIFO、$\tau=0.07$、400 行规模与数据域上，用单一全局高斯二阶矩替代精确负键读出”的工程候选，并给出“均匀区近似准确、尖峰区失效”的机制证据。它不是所有温度/分布/原型/RFF 的不可能性定理，也不证明 mean-only 作为独立反塌缩目标无效。按预注册不启动矩损失 100 步 A/B、不扫权重/温度/队列。原型/GMM 必须保存局部方向或局部协方差，RFF 必须另证低温峰值分辨率；两者仍只替代负侧，不提供正侧配对身份。
+
+<a id="sec-2.2.46"></a>
+#### 2.2.46 非对称教师键控对比：半权重方向选择、零集松弛与信息不对称边界（DEV，默认关闭）
+
+**动机。** §2.2.36 的教师键控对比默认对称：$L_{\rm both}=\tfrac12(L_{i2t}+L_{t2i})$，其中 $L_{i2t}$ 用图像 query 检索文本教师 key，$L_{t2i}$ 用文本 query 检索图像教师 key。§2.3 已明确图文信息不对称：文本不必确定图像的全部视觉细节，图像也不必包含文本的所有陈述；§2.4 进一步给出文本率失真地板 $D^\star_T>0$ 与图像可近无损的差异。C228/C235 的实测也显示图像 Z 对强 no-mask 文本教师有稳定 ridge 可读性，而文本 Z→图像教师明显更弱。因此把两个方向等权相加，可能让信息上更不可辨识的 $t2i$ 方向主导文本侧梯度，或在固定 400 次配对预算下稀释 $i2t$ 的学习。
+
+**定义（§2.2.46 非对称方向）。** 记 $a=L_{i2t}\ge0$、$b=L_{t2i}\ge0$。默认与旧行为保持
+
+$$
+L_{\rm both}=\tfrac12 a+\tfrac12 b. \tag{AK-1}
+$$
+
+新增方向开关只删除其中一个**半权重**分支：
+
+$$
+L_{i2t\text{-only}}=\tfrac12 a,\qquad
+L_{t2i\text{-only}}=\tfrac12 b. \tag{AK-2}
+$$
+
+这里刻意不让单方向返回 $a$ 或 $b$ 本身：单方向实验相对 `both` 只应删除另一方向，不应把保留方向的权重翻倍。默认 `both` 与旧代码逐位等价。
+
+**命题 AK-1（零集松弛，Lean `both_zero_iff` / `i2t_zero_not_both_zero`）。** 对 $a,b\ge0$，
+
+$$
+L_{\rm both}=0\iff a=0\land b=0, \tag{AK-3}
+$$
+
+而 $L_{i2t\text{-only}}=0$ 只等价于 $a=0$；当 $b>0$ 时 $L_{\rm both}>0$。因此非对称目标不是对称目标的等价改写，而是**严格松弛**：它允许在 $t2i$ 仍为正时把 $i2t$ 压到零。该松弛不保证语义对齐，只说明优化问题不同。
+
+**命题 AK-2（半权重尺度，Lean `both_eq_halves` / `drop_t2i_leaves_i2t_half`）。**
+
+$$
+L_{\rm both}=\tfrac12 a+\tfrac12 b,\qquad
+L_{\rm both}-\tfrac12 b=\tfrac12 a. \tag{AK-4}
+$$
+
+这给出 C237 单变量实现选择的代数依据：`direction=i2t` 返回 `0.5*a`，与 `both` 中 $i2t$ 的贡献同尺度。
+
+**假设 A（信息不对称，未证明）。** 文本→图像的条件分布在当前数据上不可点值辨识：给定 caption，图像仍有大量未陈述的视觉细节，$H(Z_I\mid Z_T)$ 不可忽略。因此把 $t2i$ 作为点值对比目标，可能迫使文本编码器去猜 caption 未包含的视觉细节，或退化为与语义无关的共模解。该假设是 §2.3/§2.4 的设计前提，不是定理；本节不证明 $t2i$ 无用，也不证明 $i2t$ 一定可学。
+
+**边界。**
+
+1. $i2t$-only 只放松目标，不创造内容 Z 中不存在的跨模态共享方向；C236 已显示强 bank key + 内容读出在 100 步内仍在地板，非对称方向不能替代表示/优化问题的解决。
+2. 若 $i2t$ 改善而 $t2i$ 退化，共享 Z 仍是**非对称**的；必须同时报告两方向，不得只报 $i2t$。
+3. 单方向仍使用同一冻结教师 key 空间与同一 softmax 负键；不改变 key 质量、队列语义、温度或反塌缩契约，也不新增 Z 量化瓶颈。
+4. Lean 只验证半权重的零集/尺度代数；不验证 InfoNCE 的 softmax 泛化界、优化可达性、语义对齐或训练收益。
+
+**Lean 证据。** [`Encoder/TeacherKeyContrast.lean`](../lean-math/LeanMath/Encoder/TeacherKeyContrast.lean) 新增 `both_eq_halves`、`both_zero_iff`、`drop_t2i_leaves_i2t_half`、`i2t_zero_not_both_zero`、`both_nonneg`；`lake build LeanMath.Encoder.TeacherKeyContrast` 通过（18251 jobs），无 sorry / 无新增公理。原有 `centered_inner` / `margin_preserved` / `softplus_pos` 不变。
+
+**实验状态。** C236（对称、强 bank key、mean/crossattn 内容读出、100 步）为阴性，见 [C236 报告](../experiments/2026-12-12_c236-bank-key-content-readout/README.md)。C237 将只改 `direction=i2t`，其余保持 C236 `bank_mean` 配方，预注册门槛为固定 eval 103 holdout 的 `teacher_key_head` i2t ≥5/103 且 content direct i2t ≥3/103；未过则停止，不扫权重/队列/温度/读出。
+
+<a id="sec-2.2.47"></a>
+#### 2.2.47 教师相似度硬负例：子集下界、同规模最硬性与假负例门控（DEV，默认关闭）
+
+**动机。** C236–C239 的教师键控对比使用普通队列负例，头空间略有改善而内容 Z 的独立几何不动；C241 的 p0h 起点、8 例单 microbatch 诊断显示 teacher-key/JEPA raw core 梯度比中位 161.65（129.5–258.8），与基础组近正交、跨样本方向也不一致，但这不是 g=4/Adam/C239 s100 的更新证据，不能单独解释训练失败。C240 显示 pooled predictor 输出以共模为主。一个相容假设是**捷径**：随机负例可能只需区分样本的粗粒度/ nuisance 特征，不要求教师语义的细粒度方向；线性头甚至能吸收这种可分性。硬负例把负例换成教师空间中最相似的样本，检验是否能迫使 query 使用更细的共享语义。本节只给出该目标的有限代数边界，不证明它一定改善对齐；C241 不构成硬负例有效的证据。
+
+**定义。** 固定 query、正键 $k_+$ 与负键集合 $S$，令
+$$
+a=e^{s q^\top k_+}>0,\qquad b_j=e^{s q^\top k_j}>0,\qquad
+L_S=-\log\frac{a}{a+\sum_{j\in S}b_j}. \tag{HN-1}
+$$
+硬负例子集 $H\subseteq S$ 的损失为
+$$
+L_H=-\log\frac{a}{a+\sum_{j\in H}b_j}. \tag{HN-2}
+$$
+
+**命题 HN-1（子集下界，Lean `subset_negative_loss_le_full`）。** 若 $H\subseteq S$，则
+$$
+L_H\le L_S. \tag{HN-3}
+$$
+因此硬负例挖掘优化的是全 softmax 损失的**下界**，不是上界；它不能保证全损失下降。标准动机是“最硬负例主导全 softmax 的梯度”，但这是启发式，不是本节定理。
+
+**命题 HN-2（同规模最硬性，Lean `harder_negative_loss_ge`）。** 对两个非负负分数 $b_{\rm easy}\le b_{\rm hard}$，
+$$
+L(\{b_{\rm easy}\})\le L(\{b_{\rm hard}\}). \tag{HN-4}
+$$
+因此固定子集大小时，按教师键相似度选 top-$k$ 的负例使子集损失最大（有限集合的逐项交换论证，正文只证两键情形）。这解释了“硬负例更难”的代数来源，不证明它更接近教师语义。
+
+**Witness（Lean `hard_vs_easy_negative_witness`）。** 取 $a=1,b_{\rm hard}=10,b_{\rm easy}=0.01$，则
+$$
+-\log\tfrac1{11}>-\log\tfrac{100}{101}, \tag{HN-5}
+$$
+说明硬/易负例目标可以显著不同；它不证明训练收益。
+
+**假负例门控与实现边界。** 若某负键与正键的教师余弦 $\ge\tau$，它可能是同图其他 caption 或语义等价样本，应从 $H$ 中排除。若可用硬负例少于 $k_{\min}$，回退到均匀队列负例或旁路该 query；这是数据依赖的启发式，不是假负例概率保证。当前实现的 `hard_neg_k>0` 只支持上述 InfoNCE 子集 softmax，并与 `loss_mode=siglip` fail-closed，避免静默把 SigLIP 配置换成另一目标；`hard_neg_k=0` 才保留原 InfoNCE/SigLIP 路径。若某 query 经门控后没有负键，该 query 返回 `valid=False`；`both` 可只保留另一有效方向，单方向则该方向为连接零，不能记成已执行硬负例。队列是有限历史 replay，不是当前分布的独立同分布样本；$B=1$ 有定义，且不引入跨样本 batch 统计。正键始终保留在分母中，常数 query 在选定集合上仍给出 $\log |H|+1$ 的均匀地板，不会因硬负例引入新的零损失退化解。
+
+**不可声称。** 硬负例不保证语义对齐、收敛或优于随机负例；它可能放大标注噪声/假负例；它改变优化目标而非仅改变采样方差；它不替代内容 Z 的表示/信息瓶颈。C242 只在 identity i2t、100 步、400 配对预算上做单变量检验，门禁仍是独立 content direct/ridge ≥3/103；失败则停止该线，不扫 $k/\tau$。
+
+**Lean 证据。** [`Encoder/TeacherKeyContrast.lean`](../lean-math/LeanMath/Encoder/TeacherKeyContrast.lean) 新增 `subset_negative_loss_le_full`、`harder_negative_loss_ge`、`hard_vs_easy_negative_witness`；`lake build LeanMath.Encoder.TeacherKeyContrast` 通过（18251 jobs），无 sorry / 无新增公理。
+
+<a id="sec-2.2.48"></a>
+#### 2.2.48 配对教师键余弦对齐：直接余弦迁移界、中心化键与 no-mask 文本 key 协议（DEV，默认关闭）
+
+**动机与实测缺口。** C230 已显示 image/text 内容 Z 各自都能用独立线性映射预测强教师，但两侧预测放到同一教师空间后配对 top1 只有约 3–6/103。C243 的只读复算进一步把缺口拆开（p0h_s400，固定 eval 512 行，seed123 307/102/103）：
+
+- 从内容 Z 到 no-mask 教师 bank key 的**单侧**共享线性读出，holdout self top1 约 21–24/103（独立映射约 22–36/103）；
+- 同一读出下 image 预测 × text 预测的**双侧** holdout top1 只有 5/2（共享映射）或 3/5（独立映射）；
+- 直接 `image final ↔ text final` 居中 top1 只有 4/3。
+
+因此当前最大问题不是“Z 完全没有教师信息”，而是**两个模态被拉向的样本方向不一致**。§2.2.36 的 InfoNCE 在 100–200 步内始终停在 \(\ln K\) 地板（C236/C239/C242），说明该 softmax 目标在此预算下没有把配对方向学出来；继续加 key 强度/负例/剂量不能替代对**学习信号**的修正。
+
+**定义（配对余弦目标）。** 记图像 query 对齐文本教师 key 的余弦为 \(c_i=q_i^\top k_t\)，文本 query 对齐图像教师 key 的余弦为 \(c_t=q_t^\top k_i\)，两者均为单位向量。定义
+
+$$
+a=1-c_i,\qquad b=1-c_t,\qquad
+L_{\rm pair}=\tfrac12 a+\tfrac12 b+\lambda_{\rm dual}\,(1-q_i^\top q_t), \tag{PK-1}
+$$
+
+其中 \(\lambda_{\rm dual}\ge0\) 默认 0。`direction=both` 且两侧均有效时，代码正是 \(\tfrac12(a+b)\)，没有额外再乘 0.5；`direction=i2t/t2i` 保留对应项的 \(0.5a/0.5b\)。dual 项只在 `both` 追加 \(\lambda_{\rm dual}(1-q_i^\top q_t)\)，**不再乘 0.5**；若 both 只有一侧有效，当前总损失只含该侧半权重，不能解释为完整双向平均。\(L_{\rm pair}\) 不含队列负例 softmax：每个配对样本直接给两个 query 一个梯度；\(\lambda_{\rm dual}\) 项直接惩罚两侧 query 的不一致。默认 `teacher_key_contrast_loss=infonce` 不变；`pair` 只在实验显式开启时生效。
+
+**命题 PK-1（非负与零集，Lean `pairLoss_nonneg` / `pairLoss_eq_zero_iff`）。** 对 \(c_i,c_t\le1\)，
+
+$$
+L_{\rm pair}\ \text{的非 dual 部分}\ge0,\qquad
+\tfrac12 a+\tfrac12 b=0\iff c_i=c_t=1. \tag{PK-2}
+$$
+
+因此零损失要求两个方向同时精确对齐，不能用一个方向换取另一个方向。
+
+**命题 PK-2（对齐误差到距离，Lean `dist_le_sqrt_of_align`）。** 对单位向量 \(q,k\)，若 \(1-q^\top k\le\varepsilon\)，则
+
+$$
+\|q-k\|^2=2(1-q^\top k)\le2\varepsilon,\qquad
+\|q-k\|\le\sqrt{2\varepsilon}. \tag{PK-3}
+$$
+
+**命题 PK-3（投影/中心化查询空间的余弦迁移界，Lean `direct_cos_ge_key_cos_sub`）。** 若
+\(1-q_i^\top k_t\le\varepsilon_i\)、\(1-q_t^\top k_i\le\varepsilon_t\)，则
+
+$$
+q_i^\top q_t\ \ge\ k_t^\top k_i-\bigl(\sqrt{2\varepsilon_i}+\sqrt{2\varepsilon_t}\bigr). \tag{PK-4}
+$$
+
+证明只用三角不等式与单位范数：把 \(q_i^\top q_t-k_t^\top k_i\) 写成
+\((q_i-k_t)^\top q_t+k_t^\top(q_t-k_i)\)，再用 PK-3。
+
+**输入空间边界（C243 复核补充）。** 代码中的 \(q_i,q_t,k_i,k_t\) 是内容/教师特征分别减去队列中心后再 \(L_2\) 归一化的向量；identity 只表示 \(P=I\)，不表示没有中心化或归一化。因此 PK-4 的 \(q_i^\top q_t\) 是**该中心化单位查询空间的双侧一致性**，不是原始 masked-mean \(Z\)、未中心化 direct retrieval、ridge 预测或 decoder 使用的余弦。若要把界迁移到 raw \(Z\)，必须另给反变换/扰动与评分协议；当前没有这样的定量结论。`pair_dual` 也只惩罚同一 \(q_i,q_t\) 空间中的 \(1-q_i^\top q_t\)。
+
+**边界（重要）。** PK-4 是**条件性**下界：
+
+1. 它不保证右侧为正。若教师键本身的配对余弦 \(k_t^\top k_i\) 很低，或两侧对齐误差 \(\varepsilon\) 不够小，直接内容一致性仍可以接近零。
+2. 若 \(L_{\rm pair}\le\varepsilon\)，由于两项各带 \(1/2\)，只能推出每个方向 \(a,b\le2\varepsilon\)，于是 PK-4 的误差项为 \(4\sqrt{\varepsilon}\)（而不是 \(2\sqrt{\varepsilon}\)）。报告必须按方向分别记录 \(c_i,c_t\)，不能只报总损失。
+3. 它不证明优化可达性、held-out 泛化、教师语义正确性或 decoder/grounding 收益；C243 只是 100 步 B=1/g=4 的单变量检验。
+4. `pair` 无负例并不自动保证反塌缩；它依赖中心化键与基础 JEPA/重建/反塌缩项。若键集均值估计错误或键分布退化，常数 query 可能重新获得非零平均对齐，故队列中心化与键质量是前提。
+
+**命题 PK-4（中心化键上的常数塌缩非最优，Lean `sum_inner_centered` / `constant_query_mean_alignment_zero`）。** 对有限键集 \(\{k_j\}\)，若 \(\sum_j k_j=0\)，则对任意常数 query \(q\)，
+
+$$
+\sum_j q^\top k_j=\Bigl(q^\top\sum_j k_j\Bigr)=0,\qquad
+\frac1N\sum_j q^\top k_j=0. \tag{PK-5}
+$$
+
+于是常数 query 在每方向上的平均余弦损失为 1，而精确配对 \(q_i=k_t,q_t=k_i\) 的损失为 0；常数解不是配对目标的低损失解。该命题只说明**总体精确中心化**下的代数事实；有限 FIFO 的样本均值有陈旧性与抽样误差，不能把 PK-5 当作训练中必然成立。
+
+**no-mask 文本教师 key（经验协议，不是定理）。** C228 已证明原生 SigLIP 文本塔在固定长度、`attention_mask=None` 时的跨模态检索远强于传入 valid mask 的 pooler：固定 512 行 i2t/t2i 为 86.9%/85.4%，holdout103 为 90.3%/94.2%；valid-mask 仅 3.7%/3.3%（holdout 14.6%/10.7%）。C243 的只读复算用 p0h 的冻结 bank 线性头 \(W\)（256×768）把这组 no-mask 特征投到 bank 空间，并用 train 行重估中心：
+
+| 教师文本协议（同一 \(W\)，train 重估中心） | holdout i2t | holdout t2i |
+|---|---:|---:|
+| valid-mask | 20/103 | 17/103 |
+| no-mask | **84/103** | **85/103** |
+
+因此本实验新增的 `teacher_key_text_nomask` 只把**教师 key 的文本侧**改为固定长度无 mask 的末位 pooler，不覆盖 JEPA/NP 使用的 valid 教师特征，也不改学生文本塔协议。它改变的是目标质量，不是损失函数；上表是教师 bank 的只读测量，不证明学生内容 Z 能学会该 key，也不证明 no-mask 在所有数据/模型上更优。
+
+**与 InfoNCE 的差别。** C236/C239/C242 的 InfoNCE 在 \(\tau=0.07\)、\(K=256\) 下损失始终约 \(\ln K=5.545\)（半权重后约 2.7），训练 100–200 步没有下降趋势；C241 又显示 raw core 梯度约为 JEPA 的 162 倍且跨样本方向不一致。故本实验不再扫 InfoNCE 的 \(k/\tau\)/剂量，而检验**每样本直接余弦**是否能在此预算内降低损失并改善独立读出。`pair` 的失败也不能被解释为“教师 key 完全无效”；必须同时报告教师 key self、双侧一致性、内容 direct 与 no-mask ridge。
+
+**B=1 与队列语义。** \(L_{\rm pair}\) 逐样本定义，不需要当前 batch 的方差/协方差；FIFO 只用于 query/key 中心化与可选的 queue VICReg（若启用），其历史行是 replay、不是当前分布的独立同分布样本。\(B=1\) 有定义；任何跨样本统计量的估计边界仍按 §2.2.18/§2.2.26 处理。不得把 PK-3/PK-5 当作 B=1 训练稳定性或收敛证明。
+
+**Lean 证据。** [`Encoder/PairedKeyAlignment.lean`](../lean-math/LeanMath/Encoder/PairedKeyAlignment.lean) 新增 `pairLoss_nonneg`、`pairLoss_eq_zero_iff`、`one_sub_inner_eq_half_dist_sq`、`dist_le_sqrt_of_align`、`direct_cos_ge_key_cos_sub`、`sum_inner_centered`、`constant_query_mean_alignment_zero`；`lake build LeanMath.Encoder.PairedKeyAlignment` 与全量 `lake build LeanMath` 通过（18560 jobs），无 sorry / 无新增公理。
+
+**实验状态。** C243 预注册：p0h_s400 初始化，B=1/g=4，100 步，Flickr-only；教师 key 固定为 p0h `frozen_bank_head` W，`direction=both`、`kind=identity`、queue256/min32、center1、energy0；三臂：`pair` + valid 文本 key、`pair` + no-mask 文本 key、`pair+dual` + no-mask 文本 key。主门禁为固定 eval 103 holdout 的 content direct i2t 或独立 no-mask ridge i2t \(\ge3/103\)，且教师 key self/双侧一致性有同向改善；若 100 步内 pair 损失不下降或门禁失败，停止该线，不扫 \(\lambda_{\rm dual}\)、不加步数。
+
+**C243 结果（2026-12-13，阴性）。** 三臂均 exit 0、无 NaN；pair 损失 step100 为 0.920（valid）/0.894（no-mask），50 步后缓慢下降但未达预注册 0.85；dual=1 的总损失含额外项，key 读出反而降至 2/103。固定 eval 103 holdout：内容 direct 1/2、居中 4/2、independent ridge 1/4；no-mask 臂的 no-mask teacher-key own cosine 仅 0.147，对应锥界 \(2c^2-1\approx-0.96\)，而 positive direct 需要 \(c>0.707\)。因此 key 读出从约 1/103 升到 7/103 与内容 direct 不动并不矛盾；停止同一损失的温度/权重/步数延长。完整报告见 [C243](../experiments/2026-12-13_c243-pair-teacher-key/README.md)。
+
+<a id="sec-2.2.49"></a>
+#### 2.2.49 冻结教师键读出的边界：核不变性、读出一致≠raw Z 一致（DEV，默认关闭）
+
+**动机与实测缺口。** C243 的三臂配对余弦在 100 步内只把 key 对齐做到 \(c\approx0.08\)–0.11，远低于直接几何所需的量级。为区分“读出太慢”与“内容 Z 没有共享信息”，C243 追加了一个只读复算：在**训练清单 4096 对**上拟合共享线性读出 \(A:Z\to\) 教师 key 空间（目标为 \(z_i\mapsto k_t\)、\(z_t\mapsto k_i\)），eval holdout 只用不参与拟合；结果：
+
+- 单侧 teacher-key 检索：image→text key **56/103**、text→image key **50/103**（居中后 own cosine≈0.43）；
+- 两侧读出预测的 **dual 只有 1/103**（own cosine≈0.01）；
+- 居中教师 key 本身的配对检索为 **84/87**。
+
+因此“key 质量/读出容量不足”不是当前主因：同一个冻结读出能分别把两个模态投到教师 key 附近，但两个预测几乎不重合。当前最大缺口是**两模态内容 Z 的教师可预测分量缺少共享信息**，而不是再增加一个更强的 key 或更大的头。
+
+**定义（冻结读出目标）。** 令 \(A\in\mathbb R^{d\times d}\) 为在训练清单上拟合、随后冻结的共享线性读出（无训练期更新；bias 被队列中心化吸收，可省略）。对内容池化 \(z_i,z_t\) 与教师 key \(k_t,k_i\)，C244 复用 §2.2.48 的配对目标，但把 query 换成
+
+$$
+u_i=A z_i,\qquad u_t=A z_t, \tag{FR-1}
+$$
+
+$$
+L=\tfrac12(1-u_i^\top \hat k_t)+\tfrac12(1-u_t^\top \hat k_i)
++\lambda_{\rm dual}(1-\hat u_i^\top\hat u_t), \tag{FR-2}
+$$
+
+其中 \(\hat\cdot\) 表示中心化后单位化。\(A\) 的梯度被显式关闭，因此任何损失下降只能来自 \(z_i,z_t\) 的变化，而不是头吸收。默认不启用；只有显式加载读出制品并设置 `teacher_key_contrast_loss=pair` 时生效。
+
+**命题 FR-1（核不变性，Lean `readout_invariant_under_kernel`）。** 对线性 \(A\)，若 \(A v=0\)，则
+
+$$
+A(z+v)=Az. \tag{FR-3}
+$$
+
+所以只约束 \(Az\) 的目标无法约束 \(z\) 在 \(\ker A\) 方向上的分量；冻结读出是**接口约束**，不是 raw Z 对齐证明。
+
+**命题 FR-2（读出一致不推出 raw 一致，Lean `readout_equal_but_raw_inner_zero`）。** 在二维取 \(A(x,y)=x\)、\(z_i=(1,1)\)、\(z_t=(1,-1)\)，则
+
+$$
+Az_i=Az_t=1,\qquad \langle z_i,z_t\rangle=0. \tag{FR-4}
+$$
+
+因此即使读出空间完全一致，raw content Z 仍可正交。C244 必须同时报告 raw/居中 direct 与读出空间指标，不能把读出 dual 的改善当作 raw Z 对齐。
+
+**命题 FR-3（中心化键上的常数读出非最优）。** 若教师 key 集满足 \(\sum_j k_j=0\)，常数读出 \(u\) 的平均对齐为零，配对损失为 1；精确解 \(u_i=k_t,u_t=k_i\) 的损失为 0。该事实与 §2.2.48 的 PK-4 相同（Lean `sum_inner_centered` / `constant_query_mean_alignment_zero`），不重复证明。有限 FIFO 的样本均值有陈旧性；若中心估计错误，常数解可能重新获得非零平均对齐。
+
+**A 的拟合与评测边界。** \(A\) 只在训练清单行上拟合，eval 行不参与拟合或 \(\lambda\) 选择；目标键为冻结教师 no-mask 文本 key 与图像 key。C244–C247 使用的旧拟合脚本曾把 image 拟合的 \(A_i\) 保存并加载到两模态，却在离线 `shared` 报告中分别评估 \(A_i/A_t\)，二者不是同一协议；该脚本现已修正为在图文合并行上拟合**同一个 joint \(A\)**并将同一 raw affine 用于两侧。4096 训练行、同一随机 103 holdout 的 CPU 审计中：旧 \(A_i\) 两侧 eval-fit 为 i2t/t2i 56/50、t2i 0/0、dual 1/1；真 joint \(A\) 为 42/55、12/16、11/7；旧 \(A_i/A_t\) 报告则为 56/50、17/19、17/15。故旧文本/dual 起点被高估，但图像→文本较强这一事实仍成立。评测还必须区分随机 60/20/20 eval split 与固定 seed123 307/102/103，以及 eval-mean、train-mean、ckpt 队列三种中心；不同映射/中心/holdout 的命中数不能直接相减成训练退化。C247 已运行的是旧 \(A_i\) 协议，不能事后改称为 joint \(A\)。A 的单侧检索即使跨样本成立，也不说明覆盖所有数据域、长尾或未来增量数据；分布漂移后需重新拟合或在线更新，且不能把新旧 A 的结果混报。
+
+**B=1、队列与检查点。** \(L\) 逐样本定义；队列只用于中心化（以及可选的反塌缩项），历史行是 replay，不是当前分布的独立同分布样本。\(B=1\) 有定义；\(A\) 是冻结 buffer/无梯度参数，需随 checkpoint 保存并在 resume 时原样恢复；优化器参数组必须排除它。任何跨样本统计量的估计边界仍按 §2.2.18/§2.2.26 处理。
+
+**不可声称。** 冻结读出 dual 改善不证明 raw Z 对齐、语义等价、decoder/grounding 或跨域泛化；它只证明“在固定线性接口下，两模态的读出一致性可以提高”。若 raw direct 仍随机，必须如实记录内容 encoder 对齐未解决，不能把接口指标当作最终目标。
+
+**Lean 证据。** [`Encoder/FrozenReadout.lean`](../lean-math/LeanMath/Encoder/FrozenReadout.lean) 新增 `readout_invariant_under_kernel`、`readout_equal_but_raw_inner_zero`；`lake build LeanMath.Encoder.FrozenReadout` 通过（18253 jobs），无 sorry / 无新增公理。
+
+**实验状态。** C244 p0h init、B=1/g=4、100 步两臂均未达机制/读出/raw 门禁；pair 损失末步 .754、dual 臂 1.040，raw direct 均 1/1。C245 仅把 g 提到 16（B=1 microbatch、有效 batch16、1600 配对、lr 不缩放）：eval-mean image→text 读出由 C244 的 20 回升到 38/103，no-mask 队列中心读出 33/103，居中 direct 4/4，但 raw direct 仍 2/1、dual 0/1，且读出低于 50、pair 末步 .851 高于 step25 .807。故更多唯一配对只部分缓解接口退化，不能宣称已证明“400 对过拟合”为唯一原因或恢复 raw 对齐；停止 g/dual/队列/步数扫描。所有跨 run 比较必须使用同一 A、中心与 split；g=16 不是严格 B=1 optimizer 更新证据。C247 把同一 g=16 配方延长到 200 步（3200 配对，`schedule-steps=200` 与 C245 的 100 步 schedule 不同，只能比较总预算）：eval-mean 读出 45/103（比 C245 +7，仍低于起点 56），text→image 4、dual 3，raw direct 3/2（i2t 仅比 C245 的 2 多 1 个样本，own−other +0.0142）、居中 5/2；no-mask 读出 39、valid key 9/4、ridge t2i 9、frozen-bank 21/24，文本侧多接口首次一致小幅改善。pair 损失末步 .768 低于 step25 .815，但同一 A 的 holdout 读出仍低起点 11，说明损失下降不等于可泛化 raw 对齐；读出增益 +18→+7 减速，按预注册停止数据预算/冻结读出线，不跑 400、不扫 g/dual/队列/lr。64 样本 token 健康探针无 NaN：图像 FINAL PR 17.52→14.05、top1 13.3%→16.9%，文本 PR 17.76→19.62、top1 14.6%→12.8%，反塌缩未破坏但图像略更集中。
+
+**C244 结果（2026-12-13，阴性）。** 两臂均 exit 0、无 NaN；`frozen_pair` 训练队列损失 0.971→**.754**，dual 臂末步 1.040，raw content direct 均 **1/1**、ridge 2/5 与 1/5，机制/读出/raw 门禁均失败。离线 eval-mean 起点 image→text 56/103 与训练后 eval-mean 20/103 可作参考，但两者及 ckpt 队列中心 6/103 不严格同口径；离线 `shared` 用 \(A_i/A_t\)，训练只加载 \(A_i\)，split 也不同。因此只能说 pair 训练未改善独立 raw 几何、并出现读出退化迹象，不能把全部变化严格归因于“400 对记住队列”。按预注册停止该线，不扫 dual/队列/步数。完整报告见 [C244](../experiments/2026-12-13_c244-frozen-readout/README.md)。
+
+**C245 结果（2026-12-13，部分支持数据预算、门禁失败）。** 同配方把 B=1 microbatch 的 `grad_accum` 提到 16（100 步 = 1600 配对），exit 0、无 NaN。pair 损失 .807/.826/.746/.851（25/50/75/100），末步高于 step25；eval-mean 读出 image→text 从 C244 的 20 回升到 **38/103**（起点 56），居中 content direct 从 1/2 升到 **4/4**；但 raw direct 仍 **2/1**（<3），text→image 0/1、dual 0，探针 no-mask key 读出 33/103。结论：400→1600 配对部分缓解接口退化，但 1600 配对仍不足以保留 56 或建立 raw 对齐；按预注册停止 g 扫描，不扩 g=32/64。后续若研究 cross-pred pooled residual 或数据/文本信息源，须另过数学、Lean 与预注册门禁。完整报告见 [C245](../experiments/2026-12-13_c245-frozen-g16/README.md)。
+
+<a id="sec-2.2.50"></a>
+#### 2.2.50 跨模态 pooled 残差：共模去偏、常数非零损失与 FIFO 边界（DEV，默认关闭）
+
+**动机。** C244/C245 表明冻结教师键读出可以在零训练时达到 image→text 56/103，但 100 步 encoder 训练后 holdout 读出退化到 20–38/103，raw content direct 仍 1/1–2/1；这说明“把内容 Z 拉向教师 key”不是当前最直接杠杆。C240 已显示 cross-pred pooled 输出原始余弦约 0.97–1.00，主要是跨样本共模；中心化后样本特异信号很弱。C245 之后的只读复算（p0h pred_w1 与 p0h content target）显示：
+
+- `pred_i` vs text target 的 raw cosine≈0.36，但居中后 own−other 仅约 +0.027、top1 2/103；
+- `pred_t` vs image target 居中 own−other 约 +0.013；
+- target text vs image 居中 own−other 约 +0.008。
+
+即 cross-pred 输出确实有**很弱但正**的样本特异信号，但现有 token 级损失被共模主导。C246 因此检验一个最小改动：对 pooled 预测和目标先减去 FIFO 历史均值，再最小化残差余弦。它直接作用于“预测器是否使用源样本”，不新增架构分支，只新增一个样本级 FIFO 记忆。
+
+**定义（pooled 残差目标）。** 设 \(p_m\) 为模态 \(m\) 的 cross-pred pooled 预测，\(t_m\) 为对应 EMA target pooled Z（stop-gradient），\(\mu_m\) 为历史 target pooled Z 的 FIFO 均值（detached）。定义
+
+$$
+r^p_m=p_m-\mu_m,\qquad r^t_m=t_m-\mu_m, \tag{PR-1}
+$$
+
+$$
+L_{\rm pr}=\tfrac12\bigl(1-\cos(r^p_i,r^t_i)\bigr)
++\tfrac12\bigl(1-\cos(r^p_t,r^t_t)\bigr). \tag{PR-2}
+$$
+
+只对 \(\|r^t_m\|>\epsilon\) 的行计损失；FIFO 行数不足 `min_rows` 时精确旁路。默认权重 0，旧行为不变。
+
+**命题 PR-1（共模偏移不变，Lean `residual_offset_invariant` / `residual_inner_offset_invariant`）。** 对同一 \(c\),
+
+$$
+(p_m+c)-(t_m+c)=p_m-t_m. \tag{PR-3}
+$$
+
+因此在 pred/target 使用同一 \(c\)、且有效行集合固定时，FIFO 均值只改变共模，不改变残差；若均值估计正确，目标对全局偏移不敏感。实现还用 \(\|t_m\|>\epsilon\) 筛选行，若共同偏移使某些行跨越该阈值，参与平均的集合会改变；故 PR-1 不覆盖筛选集合、FIFO 更新或跨 batch 汇总的整体平移不变性。
+
+**命题 PR-2（常数预测非零损失，Lean `constant_pred_mean_alignment_zero`）。** 若中心化 target 残差集满足 \(\sum_j r^t_j=0\)，常数预测 \(r^p\) 的平均余弦为 0，损失为 1；精确解 \(r^p=r^t\) 的损失为 0。故常数预测不是该目标的零损失解。该命题只对总体精确中心化成立；FIFO 均值有陈旧性和抽样误差。
+
+**边界。**
+
+1. FIFO 行是历史 replay，不是当前分布的独立同分布样本；均值陈旧时残差目标会偏向旧分布。`min_rows` 与容量需预注册，不扫。
+2. \(t_m\) 来自 EMA target，stop-gradient；\(p_m\) 的梯度只经 predictor/reader/source encoder。目标不保证 source 被使用，也不保证 raw Z 对齐。
+3. 残差余弦是 pooled 样本级目标，不提供 token/区域对应、语义等价、decoder grounding 或跨域泛化证明；C240 的“共模主导”只说明原始 pooled 余弦不能当对齐证据。
+4. B=1 有定义；FIFO 只跨 step 累积，不引入当前 batch 跨样本统计。改变 FIFO 容量/权重会改变有效历史分布，必须单独实验。
+5. 训练损失下降不等于样本特异几何改善；C246 必须同时报告 raw/居中 direct、teacher ridge、frozen-bank 和残差 own−other。
+
+**Lean 证据。** [`Encoder/CrossPredResidual.lean`](../lean-math/LeanMath/Encoder/CrossPredResidual.lean) 新增 `residual_offset_invariant`、`residual_inner_offset_invariant`、`constant_pred_mean_alignment_zero`；`lake build LeanMath.Encoder.CrossPredResidual` 通过，无 sorry / 无新增公理。
+
+**实验状态。** C246 预注册：p0h_s400 初始化，B=1/g=4，100 步，Flickr-only；`cross_pred_pool_residual_weight=0.5`、FIFO 256、min_rows 2、eps 1e-6；其余 p0h 基础损失不变。主门禁：raw content direct i2t 或 t2i \(\ge3/103\)，或居中 direct \(\ge6/103\)；同时报告残差 own−other 是否从约 +0.027/+0.013 上升。若残差 own−other 不升或 raw/居中 direct 均失败，停止该线，不扫权重/容量/步数。
+
+**C246 结果（2026-12-13，阴性）。** 3 步 preflight 与正式 100 步均 exit 0、无 NaN；残差项 step3 激活（FIFO 12 行），正式 FIFO 满 256 行。残差损失 0.819/0.798/0.826/**0.903**（25/50/75/100），step50 后反弹；平均残差余弦约 0.18→0.10。固定 eval 103 holdout：raw content direct **1/1**、居中 **2/2**、image final ridge **1/5**、frozen-bank 19/18；p0h 基线为 2/1、3/3、1/5、21/17。门禁全部失败：残差信号未改善、raw/居中 direct 未过。解释：去掉共模后剩余样本特异信号太弱/噪声太大，当前 predictor/reader 在 400 配对预算内无法把它提高到可检索水平。停止 cross-pred 残差的权重/FIFO/步数扫描；当前最强样本级信号仍是零训练冻结读出（p0h image→text 56/103，text→image 0/103），但它是接口结果、不是 raw Z 对齐。完整报告见 [C246](../experiments/2026-12-13_c246-cross-pred-residual/README.md)。
+
+<a id="sec-2.2.51"></a>
+#### 2.2.51 教师键 margin 与学习读出精度：原生 g 蒸馏的精度必要条件（DEV，只读边界）
+
+**动机与实测缺口。** C244–C247 反复显示：冻结/学习读出可以把训练队列损失压低，却无法把跨模态共享身份写回 raw content Z；C249 的只读上限进一步显示，RBF 非线性读出能把同模态教师 key 几乎完美恢复（self 98–103/103，\(R^2\) 0.30–0.43），但跨模态教师 key 只有 3–13/103（null 0–2，\(R^2\) 0.007–0.015）。这说明缺失的是**信息本身**，而不是线性/池化/子空间/非线性读出容量。本节补一个**只针对原生教师 g 蒸馏路线**的精度必要条件：原生教师 pooler 的跨模态 margin 很小，任何学习读出/蒸馏映射的逐样本误差必须低于该 margin 的一半，否则即使读出空间可分也保不住原生 g 的配对 margin。**它不是所有读出失败的普遍解释**；bank-key 读出空间的 margin 大得多，其失败由 §2.2.49 的核不变性与 C249 的信息缺失解释。
+
+**定义（两种 margin，不能混用）。**
+
+- **原生教师 margin** \(\delta_{\rm nat}\)：在未投影的 768 维教师 pooler 空间，own−other 余弦差。C245/C247 固定 103 holdout 上 \(\delta_{\rm nat}\approx0.020\)（`teacher_native_cross.own_minus_other`）。这是 C42/C43/§2.2.29(b) 的 g 蒸馏/适配器目标空间的 margin。
+- **bank-key 读出 margin** \(\delta_{\rm bank}\)：在冻结线性读出 A 的输出空间（256 维 bank key），eval-mean 中心化后的 own−other 余弦差。p0h/C245/C247 实测约 **0.423 / 0.395 / 0.426**（own cos 0.428/0.400/0.432；`readout_anchor_*`）。这是**读出空间**的 margin，不是 raw Z margin。
+
+**命题 TM-1（余弦扰动界，Lean `abs_inner_sub_le_norm_sub`）。** 对任意 \(x,v,u\),
+
+$$
+\bigl|\langle x,u\rangle-\langle v,u\rangle\bigr|
+\le \|x-v\|\,\|u\|.
+\tag{TM-2}
+$$
+
+它只是内积差与 Cauchy–Schwarz 的直接推论；对单位 key \(\|u\|=1\)，读出误差 \(\varepsilon=\|x-v\|\) 直接控制余弦误差。
+
+**命题 TM-2（margin 扰动界，Lean `margin_perturbation_le`）。** 若 \(\|u_{\rm own}\|\le1\)、\(\|u_{\rm neg}\|\le1\)，则
+
+$$
+\bigl|\bigl(\langle x,u_{\rm own}\rangle-\langle x,u_{\rm neg}\rangle\bigr)
+-\bigl(\langle v,u_{\rm own}\rangle-\langle v,u_{\rm neg}\rangle\bigr)\bigr|
+\le 2\|x-v\|.
+\tag{TM-3}
+$$
+
+即逐样本读出误差 \(\varepsilon\) 最多把 own−other margin 改变 \(2\varepsilon\)。
+
+**推论（分空间的精度必要条件）。** 对目标空间 margin \(\delta\)，任何读出要保住正的原始 margin，至少需要
+
+$$
+\varepsilon < \delta/2.
+\tag{TM-4}
+$$
+
+- **原生 g 蒸馏**：\(\delta_{\rm nat}\approx0.020\)，需要 \(\varepsilon<0.010\)。已有共享教师适配器的 best-case 教师 cos 约 0.86（§2.2.29(b)），对应 \(\|x-v\|=\sqrt{2-2\cdot0.86}\approx0.53\)，比 0.010 高一个数量级以上；线性/MLP/pooler 的误差也在同一量级。**故原生 g 蒸馏路线在精度上不成立**：它必须先把逐样本误差降到约 0.01，而 400–3200 配对预算下没有可达证据。
+- **bank-key 读出**：\(\delta_{\rm bank}\approx0.40\)，需要 \(\varepsilon<0.20\)。冻结 A 在同一空间的 own margin 已达 0.42（image→text 56/103），精度不是这里的绑定约束；它仍只有 raw direct 2/1，原因是 §2.2.49 的核不变性（读出一致不推出 raw 一致）与 C249 的 raw cross 信息缺失。**不能把 TM-4 的 \(\delta_{\rm nat}\) 数字套到 bank-key 读出上，也不能用它宣称“所有读出/更好的头都不可能”。**
+- **C249 是主证据，本节是原生 g 路线的补充精度论证**；两者不能互相替代。
+
+**边界。**
+
+1. TM-2 是**最坏情形上界**，不是不可能性证明；实际 margin 改变可能更小，\(\delta\) 是有限 eval/单 bank 的估计，随数据/教师/尺度变化。
+2. 两个 margin 属于不同空间，不能相减、比较或互相外推；\(\delta_{\rm bank}\) 是 eval-mean 读出空间的 margin，不是 raw Z margin，也不是全分布保证。
+3. 对比训练可以在其自身空间放大 margin；但若只是头/读出，raw Z 的 margin 不变（§2.2.49 FR-1），头空间可分不能推出 raw 对齐。C249 显示 raw Z 的 cross 信息缺失，故不能靠头空间 margin 绕过。
+4. 该必要条件不证明“更大数据/不同架构永远不可能”；它只说明在当前原生教师 margin 与当前数据规模下，g 蒸馏/适配器必须达到远高于现有拟合精度的逐样本误差。
+5. 不证明语义对齐、decoder grounding、跨域泛化或收敛；\(\delta_{\rm nat}\) 与 C245/C247 的 103 holdout 绑定，\(\delta_{\rm bank}\) 与 C244/C245/C247 的同一 A/中心/split 绑定，不能外推到全分布。
+
+**Lean 证据。** [`Encoder/TeacherMarginPrecision.lean`](../lean-math/LeanMath/Encoder/TeacherMarginPrecision.lean) 新增 `abs_inner_sub_le_norm_sub`、`margin_perturbation_le`；`lake build LeanMath.Encoder.TeacherMarginPrecision` 通过（18251 jobs），无 sorry / 无新增公理。
+
+**实验状态（C249，只读诊断）。** 两个独立上限：token 云子空间 overlap 在所有 rank/视图/split 上与样本置换 null 持平或更低（最大正差 +0.0010，test 未复现）；RBF 非线性 pooled 读出 self 98–103/103、cross 3–13/103（null 0–2），且 text frontend cross 13/103 在 core 后降到 head 6、final 4。结论：共享身份不是被线性/池化/子空间隐藏，而是基本不存在；不再新增读出/蒸馏/非线性 pooler/token 子空间损失。下一机制必须“创造”共享信息（教师 g 一等 Z、数据/文本信息源或结构化共享记忆槽），并先过数学+Lean。完整报告见 [C249](../experiments/2026-12-13_c249-representation-ceiling/README.md)。
+
+<a id="sec-2.2.52"></a>
+#### 2.2.52 共享槽读出：低秩共享码、常数槽损失与容量边界（DEV，默认关闭）
+
+**动机。** C249 表明当前 pooled/token 表示几乎没有跨模态共享身份；C244–C247 的读出/蒸馏路线也无法把它写回 raw Z。按用户约束，不大幅改架构，但允许修改记忆空间模块的记录方式与对齐/反塌缩能力。共享槽读出是这一约束下的最小结构尝试：让图像/文本使用**同一组 K 个可训练 query** 对各自 token 做 masked attention，得到 \(K\) 个槽；槽级对齐损失只要求这 \(K\) 个共享码对齐，而不是整个 256 维 pooled Z 对齐。它降低的是对齐目标的秩/假设空间，不创造信息；能否在 400–3200 配对预算下学到共享码是实验问题。
+
+**定义（共享槽读出）。** 令 \(Q\in\mathbb R^{K\times d}\) 为**两模态共享**的可训练 query（现有 `SampleCrossAttentionPool` 的 `num_queries=K`）。对模态 \(m\in\{i,t\}\) 的 token 序列 \(T_m\in\mathbb R^{N_m\times d}\) 与有效掩码 \(V_m\)，
+
+$$
+S_m=\operatorname{MaskedAttn}(Q,T_m,V_m)\in\mathbb R^{K\times d},
+\tag{SL-1}
+$$
+
+即每个 query \(q_k\) 对 \(T_m\) 做 masked softmax 加权和（与 `SampleCrossAttentionPool` 的实现一致；可带 mean-conditioned query 偏置，但偏置也由共享模块产生）。槽级对齐目标为对称 InfoNCE：
+
+$$
+L_{\rm slot}=\tfrac12\Bigl[-\frac1K\sum_k \log
+\frac{\exp(\langle \hat s^i_k,\hat s^t_k\rangle/\tau)}
+{\sum_{j\in\{0,\dots,Q\}}\exp(\langle \hat s^i_k,\hat k^t_{k,j}\rangle/\tau)}
++ (i\leftrightarrow t)\Bigr],
+\tag{SL-2}
+$$
+
+其中 \(\hat\cdot\) 表示按槽内 \(d\) 维中心化后 L2 归一化；正例是当前配对的另一模态槽 \(s^t_k\)，负例是 FIFO 队列中历史样本的同槽行 \(k^t_{k,j}\)。FIFO 行数不足 `min_queue` 时精确旁路；可选方差下限
+
+$$
+L_{\rm var}=\frac1K\sum_k \frac1d\sum_\ell
+\bigl[1-\operatorname{std}_{j}(s_{k,j,\ell})\bigr]_+^2
+\tag{SL-3}
+$$
+
+只对队列+当前行的槽统计计算，队列行 detach。默认权重 0；不改变旧 ckpt 行为。
+
+**命题 SL-1（常数槽非零损失，Lean `constant_infonce_eq_log` / `constant_infonce_pos`）。** 若某槽的正例与所有负例 logit 相等（常数槽/完全不可分），softmax 每项为 \(1/(Q+1)\)，该槽 InfoNCE 为 \(\log(Q+1)\)，\(Q+1\ge2\) 时为正。因此常数槽不是零损失解；这与 §2.2.48 的常数查询非最优一致。
+
+**命题 SL-2（方差下限在常数槽为正，Lean `variance_hinge_constant`）。** 常数槽的逐维标准差为 0，\(L_{\rm var}\) 的每个 \([1-0]_+^2=1\)，故方差下限把常数槽与“已对齐”区分开。该命题只覆盖统计量本身；FIFO 均值/标准差的抽样误差与陈旧性仍按 §2.2.50 的边界处理。
+
+**结构约束与不可声称。**
+
+1. **共享 query、无模态专用 query 基**：图像/文本使用同一 \(Q\) 和同一槽下标对齐，模型不能靠模态专用 query 投影吸收对齐；梯度经 attention 回传到两侧 token。但槽输出仍是各自 token 值的线性组合，两个 value 空间不同，因此这不是“共享子空间”的证明，只是对齐假设空间的缩小。
+2. **K 是容量上限，不是信息创造**：\(K\) 个槽最多提供 \(Kd\) 维共享码；若 token 本身缺少共享信号（C249），损失不能把噪声变成信息。K 越大容量越大但越接近 pooled 读出；K 越小越强制低秩共享但可能欠拟合。K 与权重必须预注册，不扫。
+3. **共模/塌缩**：中心化、InfoNCE 负例与方差下限只降低常数/共模解的吸引力，不保证排除；FIFO 负例是历史 replay，不是当前分布的独立同分布样本；B=1 时当前 batch 没有负例，负例全部来自队列。
+4. **不证明 raw Z 对齐**：槽是 attention 读出；即使槽空间对齐，raw content Z 仍可能不对齐（§2.2.49 FR-1）。实验必须同时报告槽空间 holdout 检索与 raw/居中 direct；若槽空间对齐而 raw 不动，只能报接口结果并停止。
+5. **不证明语义对齐、decoder/grounding 或跨域泛化**；attention 实现、softmax 的数值行为、优化可达性与收敛均未形式化。
+
+**Lean 证据。** [`Encoder/SharedSlotAlignment.lean`](../lean-math/LeanMath/Encoder/SharedSlotAlignment.lean) 新增 `constant_infonce_eq_log`、`constant_infonce_pos`、`variance_hinge_constant`、`center_constant_zero`；`lake build LeanMath.Encoder.SharedSlotAlignment` 通过（18251 jobs），无 sorry / 无新增公理。只覆盖常数槽的损失代数，不覆盖 softmax attention、优化或对齐收益。
+
+**实验状态（C250，2026-12-13，阴性）。** p0h_s400 初始化，B=1/g=4，100 步，Flickr-only；`sample_pool_kind=crossattn`、K=4、`sample_pool_slot_weight=1.0`、FIFO 256/min32、τ=0.07、center=1、var_weight=0.1；`sample_contrast_weight=0`、`teacher_key_contrast_weight=0` 避免与旧对比项混杂。exit 0、无 NaN/OOM；槽损失 1.935/2.603/2.858/**2.489**（25/50/75/100），未下降；槽空间 eval holdout 103 dual **0/2**（门禁 \(\ge20/103\)），四个槽读出任一相同，槽 PR image/text **2.13/1.43**（PR/d 0.008/0.006，门禁 \(\ge0.5\)）；raw direct **1/1**、居中 **4/1**、ridge 1/6、frozen-bank 19/18，均未过门禁。图像 token PR 17.52→12.82、top1 13.3%→20.8%，文本 17.76→16.97、top1 14.6%→15.1%，无反塌缩但图像更集中。解释：共享槽没有学出共同码，槽塌缩到共模；这与 C249 的信息缺失主解释一致——重排/压缩同一批 token 不能创造共享信息。按预注册停止共享槽线，不扫 K/权重/队列/步数。完整报告见 [C250](../experiments/2026-12-13_c250-shared-slot/README.md)。
+
+**实现更正（不影响 C250 B=1 数值）。** 收尾审计发现 `sample_slot_contrast_loss` 的正例索引曾固定为当前 batch 第 0 行；B=1 时正确，B>1 会把第 n 个 query 错配到第 0 个 key。已改为按 query 行号取同排正例，并加入两行配对 CE 回归；负例统计同步排除全部当前正例。C250 是 B=1 microbatch，故已记录损失与结论不受该修复影响；后续任何 B>1 云端对照必须使用修正版。
+
+<a id="sec-2.2.53"></a>
+#### 2.2.53 source/pred 教师可读性审计：same-target 与 opposite-target 不可混称（DEV，只读边界）
+
+**问题。** C240 的 pooled predictor 共模强、中心化秩低，但这是否意味着预测路径额外丢失了样本可读的教师信息？C248 用同一 p0h、固定 512 eval 行、seed123 307/102/103 和 ridge 比较 clean source 与单次 mask 的 cross-pred pooled 输出。必须先区分两类目标：
+
+- **opposite-target**：image-context 输出预测文本教师，text-context 输出预测图像教师，再把两个不同目标空间的预测直接比较；
+- **same-target**：两个 source 分别回归**同一个**原始教师 \(y^T\)，再比较 \(\hat y_i=A_i x_i\) 与 \(\hat y_t=A_t x_t\)。这是 C230/C237 的双预测几何口径。
+
+令 \(k_b=tR^\top\) 为 256 维 bank-key 目标，\(g=t\) 为原始 768 维教师 pooler。两者的 ridge \(R^2\) 维数、标准化和中心不同，不能直接比较；raw \(R^2\) 包含均值/共模，centered \(R^2\) 才描述去除目标均值后的方差。
+
+**结果（C248，有限样本）。**
+
+1. Opposite-target 回归到 \(k_b\)：双中心 i2t 为 source **31/103**、pred **10/103**，holdout \(R^2\) **.108/.052**；t2i 为 **12/3**、\(R^2\) **.007/−.029**。分方向或 joint shared A 后，opposite-target dual 均只有 **1–5/103**。
+2. Same-target 回归到 \(g\) 的 train-only 版本，centered-cosine dual：text target source/pred = **5/7 vs 5/5**，image target = **7/8 vs 6/10**；fit+val 重拟合后分别为 **3/3 vs 6/8** 与 **7/6 vs 5/7**。pred 没有显示相对 source 的额外崩溃，但绝对水平仍弱。
+3. 原始教师空间 raw \(R^2\) 较高（source/pred 约 .44–.73），centered \(R^2\) 多为 .01–.32 且 text→image 一侧可略负；因此不能把 raw \(R^2\) 或教师均值拟合称为样本身份对齐。
+
+**边界。**
+
+1. source 是干净编码器 pooled mean；pred 还经过 query、cross-reader、predictor 和一次随机 mask。上述差值**不是 predictor-only 信息丢失率**，不能固定为“丢失一半”，也不是 MI 或非线性/token 信息上界。
+2. Same-target dual 与 opposite-target dual 回答不同问题。前者弱不代表跨模态直接回归同样弱，反之亦然；不得用一个协议的数字否定另一个协议。
+3. Eval-internal 307/102/103 只对本次 ridge/λ 隔离，不是 train4096→eval 泛化；holdout 可能已被历史模型开发使用。单 ckpt、单数据域、单 mask、103 候选，不证明跨域、语义等价、decoder 使用或训练收益。
+4. 与 §2.2.49 的核不变性和 §2.2.51 的 margin 精度边界一致：线性读出空间可分不保证 raw Z 一致；C249 的 RBF/token 子空间是独立诊断，不能被本节的线性结果替代。
+5. 本节没有新损失、结构或 Lean 定理；不授权 pooled InfoNCE、残差权重或步数扫描。C247 ckpt 已删除，故本结论不覆盖 C247 训练后的 pred。
+
+完整数据与两种协议的原始 JSON 见 [C248](../experiments/2026-12-13_c248-predictor-readout-audit/README.md)。
+
+<a id="sec-2.2.54"></a>
+#### 2.2.54 区域–短语同图 margin：新对应信息、零集与常数解边界（DEV，默认关闭）
+
+**动机。** C249 的 RBF/token 子空间诊断表明，当前内容表示的跨模态共享身份基本不存在，不是被线性读出、池化或子空间隐藏；C250 的共享槽又说明，重排/压缩同一批 token 不能创造共享信息。因此下一类机制必须引入当前“整图–整句”pair 中不存在的对应信息。Flickr30k Entities 为同一张图的多个短语给出框；C192 已构建区域级最小对立对，但此前只做只读评价，C92 的 phrase→masked-region JEPA 则是“由短语预测被遮区域均值”的重建型目标，可由重建区域内容实现，不必区分同图其他短语。C253 改为直接在同图内做判别：**短语表示应更接近自己的区域，而不是同图其他短语的区域**。它复用主前向已经算出的 clean token Z，不新增编码器调用。
+
+**数据单位与有效对。** 对图 \(b\)，令 \(G_b\) 为通过 occurrence/offset/框校验的 phrase group 集合；每个 \(g\in G_b\) 有区域 patch 集合 \(R_g\subseteq\{1,\dots,N_I\}\) 和短语 token 位置集合 \(T_g\subseteq\{1,\dots,L_T\}\)。只保留同时满足以下条件的 group：\(R_g\neq\varnothing\)、\(T_g\neq\varnothing\)、所有位置在有效范围内。定义有效有序对集合
+
+$$
+\mathcal P_b=\Bigl\{(k,l):k,l\in G_b,\ k\neq l,\ R_k\cap R_l=\varnothing,\ T_k\cap T_l=\varnothing,\ \operatorname{phrase}_k\neq\operatorname{phrase}_l\Bigr\}.
+\tag{C253.1}
+$$
+
+\(|\mathcal P_b|=0\) 的图（包括单 group 图、框重叠、短语文本相同）不参与损失，并记录为无效；不能把“跳过”当作对齐成功。
+
+**表示与损失。** 设主前向的 clean 图像 token 为 \(Z^I_{b,i}\in\mathbb R^d\)，clean 文本 token 为 \(Z^T_{b,j}\in\mathbb R^d\)。区域/短语均值为
+
+$$
+r_g=\frac1{|R_g|}\sum_{i\in R_g}Z^I_{b,i},\qquad
+s_g=\frac1{|T_g|}\sum_{j\in T_g}Z^T_{b,j},
+\qquad \hat r_g=\frac{r_g}{\max(\|r_g\|_2,\epsilon)},\quad
+\hat s_g=\frac{s_g}{\max(\|s_g\|_2,\epsilon)}.
+\tag{C253.2}
+$$
+
+同图 margin 损失为
+
+$$
+L_b=\frac1{|\mathcal P_b|}\sum_{(k,l)\in\mathcal P_b}
+\bigl[\langle \hat s_k,\hat r_l\rangle-\langle \hat s_k,\hat r_k\rangle+m\bigr]_+,
+\qquad
+L_{\rm rpm}=\frac1{|\mathcal B_{\rm valid}|}\sum_{b\in\mathcal B_{\rm valid}}L_b,
+\tag{C253.3}
+$$
+
+其中 \(m>0\) 是预注册间隔，\(\mathcal B_{\rm valid}\) 是 \(|\mathcal P_b|>0\) 的图。每张有效图等权，不按 group 数、phrase token 数或区域 patch 数加权；空集返回图连接的精确零并置 `valid=False`，不计入 \(\mathcal B_{\rm valid}\)。
+
+**命题 M-1（非负，Lean `marginLoss_nonneg`）。** 每个 hinge 项非负，正权重非负，故 \(L_{\rm rpm}\ge0\)。非负本身不说明任何配对信息。
+
+**命题 M-2（零集即绑定条件，Lean `marginLoss_eq_zero_iff`）。** 对非空 \(\mathcal P_b\)，
+
+$$
+L_b=0
+\iff
+\forall (k,l)\in\mathcal P_b:\quad
+\langle \hat s_k,\hat r_l\rangle+m\le\langle \hat s_k,\hat r_k\rangle.
+\tag{C253.4}
+$$
+
+即每个同图负例至少比正例低 \(m\)。因此零损失不是“所有表示相同”，而是有向间隔成立；反过来，训练损失下降只表示间隔在训练图上改善，不自动泛化到 held-out 区域或 pooled 检索。
+
+**命题 M-3（常数/共模解非最优，Lean `marginLoss_const` / `marginLoss_const_pos`）。** 若所有区域与短语均值相同（\(\hat s_k=\hat r_l=u\)，即 pooled 对齐/常数解），则所有分数为 1，每个 hinge 项为 \(m\)，故 \(L_b=m>0\)。**因此 pooled 两模态均值对齐不蕴含区域–短语零损失；本目标严格强于“把 pooled Z 对齐”**。这也给出常数塌缩点的非零逃逸信号，但不证明梯度可达、优化收敛或不会塌缩到其他共模解。
+
+**命题 M-4（置换与空集）。** 对 group 重标号，\(\mathcal P_b\) 与 \(L_b\) 不变（测试覆盖）；\(|\mathcal P_b|=0\) 时实现返回 0 且无效，单 group 图没有负例，必须跳过。该 0 不是“已对齐”证据，也不能把无效图计入成功率。
+
+**命题 M-5（B=1 仍有负例与代价）。** 负例来自同图其他 group，不依赖 batch 或其他 rank；B=1 时仍有 \(K-1\) 个负例，不需要跨样本统计或 FIFO。\(K\le8\) 时分数矩阵 \(K\times K\)、有效对 \(O(K^2)\)，每步额外代价 \(O(BK^2d)\)，只做均值和内积，复用 `img_tokens`/`txt_tokens`，不新增编码器前向；显存 \(O(BKd)\)。三档共用同一实现，GPU 走现有 SDPA/bf16 路径，不引入量化或离散瓶颈。
+
+**与 C92 的区别。** C92 对每个 group 重新编码 phrase-only 文本与 masked image，目标是 \(\bar p_g\) 与 EMA 区域均值 \(\bar z^t_{b,g}\) 的余弦；它是“短语→被遮区域”的预测型目标，可由重建区域内容实现。C253 用同一主前向的 clean token Z，直接比较同图 phrase–region 正负对，负例是其他短语的区域；它不预测像素/掩码，不改变 decoder 或 reader。两者共享 Entities 数据与区域 probe，但不是同一目标的权重扫描；C92 的阴性结果不自动否定 C253，C253 的阳性也不回收 C92。
+
+**边界。**
+
+1. 标注/框/patch 映射与 phrase span 仍有噪声；区域均值丢失空间细节；同一 chain 的多框、共指、嵌套 span、遮挡和错误标注会污染正负对。
+2. 同图不同短语可能共享背景、人物和场景，负例不是语义硬负例；C192 的最小对立对只是评测子集，不是训练分布的无偏代表。过滤重叠区域/相同短语只降低明显假负例，不排除全部共指。
+3. 零损失只证明式 (C253.4) 的间隔条件，不证明语义对应、localization、grounding、decoder 使用、跨域泛化或反塌缩；必须另报 pooled/CE/source/rank99/PR/dead。
+4. 不证明优化可达性、收敛或 B>1/DDP 的 per-image 归约；B=1/g=4 的损失权重与 100 步预算都是预注册选择，不扫权重、margin、K 或步数。
+5. 训练损失下降而 held-out 区域 margin/池化/CE/source 不一致改善时，按预注册停止；不得用训练 hinge 下降冒充对齐。
+
+**预注册实验 C253。** p0h_s400 初始化，B=1/g=4，100 步，Flickr Entities train 流（首句、max 8 groups），seed42；`region_phrase_margin_weight=0.1`、`region_phrase_margin=0.1`、`region_phrase_margin_max_groups=8`。control 使用同一数据流、同一初始化与步数，仅 weight=0；两臂均不改其它损失/默认。主评价为官方 val 区域窗口与 C192 `test34` 的 phrase→region top1/margin（同图候选，identity−cross-image donor 分层），辅评价为固定 eval pooled i2t/t2i、CE32、source16、rank99/PR/dead。成功门禁：至少两个 held-out 窗口的 region margin 相对 control 同向且 95% CI 不跨 0（或 top1 +5 pp），同时 pooled/CE/source/反塌缩无持续退化；工程门禁为 exit 0、无 NaN/OOM、step time 增量 <20%、ckpt 保存/恢复通过。任一失败即停止，不扩大 B、不延长、不扫参。C192 test34 可能已被历史决策间接使用，不称全新独立测试；官方 val 窗口是第二参考，不以单窗口事后选层。
+
+**Lean 证据。** [`Encoder/RegionPhraseMargin.lean`](../lean-math/LeanMath/Encoder/RegionPhraseMargin.lean) 新增 `marginLoss_nonneg`、`marginLoss_eq_zero_iff`、`marginLoss_const`、`marginLoss_const_pos`、`max_zero_eq_zero_iff`；`lake build LeanMath.Encoder.RegionPhraseMargin` 通过（18251 jobs），无 sorry / 无新增公理。它只覆盖非空有效对集上的损失代数，不覆盖 Flickr 标注/框映射、phrase span、编码器可达性、优化、DDP/resume、反塌缩或训练收益。
+
+<a id="sec-2.2.55"></a>
+#### 2.2.55 ASV-D：共享状态、私有残差、任务内建反塌缩与在线记忆边界（DEV，未实现）
+
+**状态。** 候选架构与数学审查，未接入训练默认，也没有 ASV-D 实验收益。本文只定义对象、可检验的有限代数命题和边界；不改变 §2.1 的现行 JEPA 损失，不授权直接修改生产模型。本地设计文档 `.trae/documents/asv-d-architecture.md` 保存组件映射与工程方案；数学结论以本节和 Lean 文件为准。
+
+**问题与非目标。** C240–C250 的合并证据是： pooled 预测高余弦主要来自共模；非线性/ token 子空间探针未找到稳定共享身份；只重排、压缩或加共享槽不能创造配对信息。与此同时，机器人在线训练要求 B=1 可定义、历史可恢复、新模态可增量接入。ASV-D 要研究的是：能否用“共享主干表示 + 私有前端残差 + 条件生成/概念/真假验证”使常数或共模共享表示在任务上严格次优，并把 `\bar M` 回归为记忆库的一种统计层，而不是让单一矩估计承担全部反塌缩。
+
+它**不**声称：任意数据都可对齐；实例检索等于语义对齐；槽位是必要瓶颈；现有 JEPA/PSCO/Flow 应被删除；有限代数命题证明优化收敛、grounding、泛化或机器人闭环成功。
+
+##### 2.2.55.1 对象：`Z^priv`、`Z^shared`、可选读出 `S/P_m` 与记忆库
+
+对模态 \(m\)，设私有厚前端输出为 \(h_m=F_m(x_m)\)，投影到共同维度后、进入共享核心前的 token 为
+
+\[
+Z_m^{\rm priv}=H_m(h_m)\in\mathbb R^{L_m\times d},\qquad
+Z_m^{\rm shared}=G_\theta(Z_m^{\rm priv})\in\mathbb R^{L'_m\times d}.
+\tag{ASVD.1}
+\]
+
+`Z_m^priv` 对应现有 `head(frontend(...))`，`Z_m^shared` 对应 `core/ shared_online` 的输出。二者都是连续 Z，不是两套模态坐标。可选读出
+
+\[
+S_m=\operatorname{Pool}_s(Z_m^{\rm shared}),\qquad
+P_m=\operatorname{Pool}_p(Z_m^{\rm priv})
+\tag{ASVD.2}
+\]
+
+可以是单 query、多 query 或 §2.15.9 的自适应有效槽位。**完整 token `Z_m^shared` 仍是 JEPA、reader、decoder 和覆盖回退的主路径；`S/P_m` 只是样本级语义、验证和记忆接口，不是唯一信息瓶颈。**
+
+跨模态 reader/decoder 只能读取 `Z_m^shared` 或 `S_m`，不得读取 `Z_m^priv/P_m`；后者只允许进入本模态自重建。该约束是信息流隔离，不是“共享信息一定可辨识”的证明。
+
+在线记忆库分为：
+
+1. `\bar M` 矩统计：\(n,\mu,C,M_3,M_4\)、window/EMA、可选 W/G；
+2. 有限样本/槽位 replay：历史行、困难对、age、版本；
+3. 教师与版本锚：冻结初始化、教师 pooler/key、bank、Z/概念库版本；
+4. 优化与课程状态：optimizer、EMA、scheduler、RNG、step、课程门控；
+5. 更新响应记忆：梯度/实际更新/loss 响应（候选，当前主要是只读探针）；
+6. 动作—结果/事件轨迹记忆：未来机器人模态，不能由静态图像矩替代。
+
+历史矩默认 detach；进入目标或课程门控的记忆必须可随 checkpoint 恢复。token 行数、序列数 \(G\)、独立样本数和轨迹数不得混用。推理默认不写不读训练历史；外部只读检索记忆是独立接口。
+
+##### 2.2.55.2 条件生成的常数码次优：两点平方误差 witness
+
+设两个样本的目标分别为 \(y_A=1,y_B=-1\)。任何常数码 \(S\equiv c\) 经同一 decoder 只能给出同一预测 \(c\)，其等权平均平方误差为
+
+\[
+R_{\rm const}(c)=\frac{(1-c)^2+(-1-c)^2}{2}=1+c^2\ge 1.
+\tag{ASVD.3}
+\]
+
+若码能区分两个样本，理想预测 \(1,-1\) 的误差为 0。因此对任意固定 \(c\)，分离码严格优于常数码。Lean `constantCodeMse_eq`、`constantCodeMse_ge_one`、`separatedCodeMse_zero`、`exists_separated_code_beats_constant` 覆盖该有限 witness。
+
+**边界。** 这不是一般条件熵、贝叶斯风险或任意 decoder 的严格定理；它只反驳“常数表示在非退化目标上总能最优”的过强说法。对真实文本 CE、图像 MSE 或多模态一对多分布，常数/均值预测可能是数据不确定性下的最优**无条件**预测；只有当共享状态确实携带样本特异信息且 decoder 能利用时，条件生成才优于边际基线。必须与同预处理的 train-only 均值/频率先验比较，不能把“低于零预测”当作优于均值。
+
+##### 2.2.55.3 内容保持腐蚀验证器：同分不可分辨与死平衡
+
+对配对 \(p\)，令 \(v_t(p)=V(S_t(p))\) 为真实配对分数，\(v_c(p)=V(S_c(p))\) 为腐蚀配对分数，定义
+
+\[
+\ell_{\rm ver}(p)=\max\{0,\;m-v_t(p)+v_c(p)\},\qquad m\ge0,
+\tag{ASVD.4}
+\]
+
+并在有限有效对集上取等权均值。非负性、零集和同分情形由 Lean `verifierHinge_nonneg`、`verifierHinge_eq_zero_iff`、`verifierLoss_diagonal`、`verifierLoss_diagonal_pos`、`verifierLoss_nonneg` 覆盖：
+
+\[
+v_t=v_c=v\ \Longrightarrow\ \ell_{\rm ver}=m;\qquad m>0\ \Longrightarrow\ \ell_{\rm ver}>0.
+\tag{ASVD.5}
+\]
+
+零损失当且仅当每个有效对满足 \(v_t\ge v_c+m\)。若真实与腐蚀输入被编码为同一 \(S\)，且验证器只读 \(S\)，则 \(v_t=v_c\)，沿真实/腐蚀两条路径的分数梯度在对角线上相互抵消，常数码不能靠“把两者输出成同一个向量”达到零损失。
+
+**关键前提。** 验证器必须只读共享表示，不能读原始 token、腐蚀标记或损坏伪影；腐蚀必须尽量保持词频、句长、图像低层统计，否则验证器可走“识别腐蚀过程”的 shortcut。零损失只表示训练对上的分数间隔，不证明语义正确、负例是语义硬负例、encoder 梯度非零、优化可达或 held-out grounding。若 \(S\) 已在初始化时精确常数，验证器可能处于零梯度死平衡，因此不能单独作为第一步；应先由自重建/概念/条件生成打破对称，再启用验证器。
+
+##### 2.2.55.4 可选槽多样性：零集是阈值条件，不是语义证明
+
+对有序槽对 \(p=(i,j),i\ne j\)，令 \(c_p=\cos(s_i,s_j)\)，定义归一化 hinge 平方
+
+\[
+D_\tau(S)=\frac1{|\mathcal P|}\sum_{p\in\mathcal P}
+\bigl[\max(0,c_p-\tau)\bigr]^2,\qquad 0\le\tau\le1.
+\tag{ASVD.6}
+\]
+
+Lean `diversityLoss_nonneg`、`diversityLoss_eq_zero_iff`、`diversityLoss_const_one`、`diversityLoss_const_one_pos` 证明：
+
+\[
+D_\tau=0\iff \forall p,\ c_p\le\tau;
+\qquad c_p\equiv1\Rightarrow D_\tau=(1-\tau)^2.
+\tag{ASVD.7}
+\]
+
+故 \(\tau<1\) 时所有槽完全相同会产生正损失；但零集只表示两两余弦不超过阈值，**不表示槽语义不同、槽被使用或跨模态对齐**。它也不要求跨样本协方差满秩。空槽/无效槽必须排除并标记 INVALID；\(K\) 是容量超参数，不是越大越好。
+
+##### 2.2.55.5 算子、动态与记忆：复用已有命题，不另造收敛口号
+
+`T_predict`、`PsiLayer`、Flow 与 reader 分别承担预测、状态收缩、生成轨迹和跨模态读取。闭合/retraction、仿射复合、并行扫描、不动点和谱夹层沿用 §3 与 `SharedZAlgebra`、`Affine`、`Semigroup`、`Retraction`、`PSCO` 的既有证明。ASV-D 新增的要求只是：跨模态路径不得读取私有残差；非平凡动作/时间条件不能退化为恒等；算子语义一致性需由动作—结果或任务数据验证，不能由谱健康推出。
+
+`\bar M` 的 \(n,\mu,C,M_3,M_4\) 是充分统计摘要，不保存原始样本、跨模态配对互信息或时间联合律。历史 EMA/window 可能掩盖当前单侧塌缩；因此当前 batch 健康必须分模态、分观察点报告，历史只作辅助。记忆库的 replay/锚/优化状态也不能替代当前任务梯度。上述边界与 §2.2.14、§2.2.45、`SharedMemoryMasking`、`RankDeficiencyMemory` 一致，本节不新增“记忆不掩盖塌缩”的定理。
+
+##### 2.2.55.6 B=1、小 batch、成本与替代方案
+
+- **B=1/g=1**：两点生成 witness、验证器、槽多样性和概念损失都可在单样本内定义；但真实数据的概念是否可预测、验证器是否有非零输入梯度仍需实测。
+- **B=1/g=4**：各 microbatch 等权累积；若使用窗口 `\bar M`，只按既有 moment 合并与 detach 规则，不把 token 行当独立样本。
+- **B>1/DDP**：不依赖跨样本负例；若额外使用队列或跨 rank 统计，必须单独说明 gather、正例索引、假负例和 rank 等权。
+- **恢复**：任何进入损失/课程的队列、概念中心、EMA 或门控状态都要入 checkpoint；纯诊断窗口可丢失。
+- **推理**：不依赖 batch/历史；可选槽位 top-k/阈值索引不可微，训练—推理需模拟同一有效槽数。
+- **成本**：验证器为每对 \(O(d)\) 或小 MLP；槽读出为 \(O(KLd)\)，\(K\ll L\)；概念头若复用全词表 BOW，主要成本在词表投影；记忆统计维持现有 \(O(d^2)\) 级，不新增每步 SVD 为必要条件。三档共用实现，GPU 走 SDPA/bf16，避免逐样本 Python 循环和强制同步。
+
+**替代构造比较。** 普通 pooled InfoNCE 依赖负例数量/FIFO 新鲜度；纯重建可由私有通道和 decoder 先验完成而不形成共享身份；单纯概念 BOW 可退回频率先验；条件 Flow 表达力强但成本高且不自动保证检索几何。ASV-D 选择“完整 token 主路径 + 可选轻量读出 + 内容保持验证 + 条件生成/概念”的组合，是为了分别覆盖样本判别、语义内容和生成可达性，而不是再叠加一个同族对比损失。若只读信息门已证明目标信息不在 `Z^shared`，应先修信息保留/数据，而不是新增验证头。
+
+##### 2.2.55.7 验证计划与否决条件
+
+1. **Lean 门**：先编译 `Encoder/ASVDCore.lean`，核对无 sorry/axiom；只覆盖上述有限代数。
+2. **只读信息门**：固定 checkpoint，比较完整 `Z^shared`、`S`、`Z^priv`、均值/先验对概念与配对目标的可读性；若共享表示无可读信息，停止加验证器。
+3. **CPU B=1**：验证空槽、空有效对、同分、零目标、`g=1/g=4`、保存恢复、私有路径隔离与默认关闭等价。
+4. **短程 GPU**：预注册单变量 100 步，先验证机制激活、死槽、验证器 AUC（含 held-out 腐蚀）、概念 above-marginal、相对均值基线的生成改善；不先扫权重/K/腐蚀类型。
+5. **对齐门**：实例 direct/centered、概念 MAP、source counterfactual、token PR/dead 分报；任何一项由接口教师/readout 取得都不得写成 raw 内容对齐。
+6. **否决**：若常数码在真实任务上本来就是最优（无可学的样本特异信息）、验证器只识别腐蚀伪影、槽全部死亡、概念只等于先验、或 held-out 不优于均值/置换基线，停止该假设；不通过扩大 B、延长训练或扫权重绕过。
+
+**首批 Lean 证据。** 新增 [`Encoder/ASVDCore.lean`](../lean-math/LeanMath/Encoder/ASVDCore.lean)：`verifierHinge_nonneg`、`verifierHinge_eq_zero_iff`、`verifierLoss_nonneg`、`verifierLoss_diagonal`、`verifierLoss_diagonal_pos`、`diversityLoss_nonneg`、`diversityLoss_eq_zero_iff`、`diversityLoss_const_one`、`diversityLoss_const_one_pos`、`constantCodeMse_eq`、`constantCodeMse_ge_one`、`separatedCodeMse_zero`、`exists_separated_code_beats_constant`。`lake build LeanMath.Encoder.ASVDCore` 已通过（18251 jobs，仅有 Mathlib module 风格 warning），无 sorry / 新增 axiom。证明范围仅限非空有限有效对集、给定分数/余弦和两点平方误差 witness；不覆盖真实网络、数据分布、优化、DDP、记忆恢复、语义或训练收益。
+
 <a id="math-L2703"></a>
 <a id="sec-2.3"></a>
 ### 2.3 纤维几何与数据处理不等式（验证有损性）
@@ -8325,6 +9165,74 @@ z^+-y=(1-\kappa)(z-y).
 | `decoder_error_bound`、`binary_decision_stable` | Lipschitz 连续解码误差和二元阈值 margin |
 
 未形式化：一般矩阵/状态依赖/非线性 PSCO、Banach 定理的完整适用验证、动作策略优化、多步观测估计、真实机器人动力学、安全约束、多分类 logit margin、采样随机性、DDP/AdamW/checkpoint、训练收敛和 GPU 性能。既有 `StreamingFeedback` 的切换有界性与 dwell-time 结论只覆盖其明确的仿射标量骨架；本节没有把它们扩大成任意神经网络闭环的稳定证明。
+
+<a id="sec-3.18"></a>
+## 3.18 多 caption + 图像 crop 的 good-view 目标（DEV，默认关闭）
+
+> **状态**：候选实现，默认关闭，未进入 [current-contract.md](current-contract.md)。核心有限命题已由 `lean-math/LeanMath/Encoder/GoodView.lean` 验证；真实 caption/crop 分布、EMA 目标、学习到的 predictor、token 级 Z 与训练收益不在证明范围内。
+
+<a id="sec-3.18.1"></a>
+### 3.18.1 动机：正样本核而不是反塌缩权重
+
+当前图文 JEPA 的正样本主要是同一 `(image, caption[0])` 的 EMA 视图与随机 mask 视图。mask 是**同一观测的损坏**（论文的 bad view）：它要求模型保留该观测自身的 nuisance（措辞、构图），而不是世界状态。论文把对齐归因于正样本核：只有当正样本对是同一世界状态的**两次不同观测**（good view）时，核才连接 nuisance 不同的观测，编码器才被迫丢弃 nuisance。多 caption 与 crop 是可构造的 good view：同一 scene \(z\) 的两条 caption 是不同措辞的观测；同一图像的两个 crop 是不同构图/可见区域的观测。
+
+<a id="sec-3.18.2"></a>
+### 3.18.2 形式化与命题
+
+令世界状态 \(z\in\mathcal Z\)，模态 \(m\) 的渲染 \(x_m=g_m(z,\nu_m)\)，其中 \(\nu_m\sim\kappa_m(\cdot\mid z)\) 是该次观测的 nuisance（caption 措辞、crop 框、可见区域）。good-view 对 \((x_{\mathrm{src}},x_{\mathrm{tgt}})\) 共享 \(z\)，nuisance 独立。嵌入 \(f(z,\nu)\in\mathbb R^D\)。定义
+
+\[
+D(f)=\frac{1}{|\mathcal Z|\,|\mathcal N|^2}
+\sum_{z}\sum_{\nu,\nu'}\big\|f(z,\nu)-f(z,\nu')\big\|^2 .
+\]
+
+下面的 Lean 定理使用未归一化的有限和；它与上式只差正数倍，零集相同。
+
+**命题 1（nuisance 不变性）**：\(D(f)=0\) 当且仅当
+\(\forall z,\nu,\nu',d,\ f(z,\nu)_d=f(z,\nu')_d\)。同视图 \(\nu'=\nu\) 的损失对任意 \(f\) 恒为 0。因此同 caption / 同 crop 的 mask 对不能约束 nuisance；只有 good view 能。Lean：`GoodView.goodSum_eq_zero_iff`、`GoodView.sameViewSum_eq_zero`。
+
+**命题 2（共享内容）**：若 \(\text{view}_1=(a,b)\)、\(\text{view}_2=(a,c)\)，\(a\) 是共享内容、\(b/c\) 是各自私有内容，则 \(D=0\) 当且仅当 \(f\) 忽略 \(b,c\)（把 \(b/c\) 当作 nuisance 套用命题 1）。crop 裁掉的区域、caption 未描述的细节属于私有内容；目标只约束交集，不可见部分是不可约噪声，不是要记忆的目标。Lean：`GoodView.goodSum_of_shared`。
+
+**命题 3（采样不变零集）**：对正权重 \(w(\nu,\nu')>0\)，加权采样损失
+\(\sum_{z,\nu,\nu'} w(\nu,\nu')\|f(z,\nu)-f(z,\nu')\|^2\)
+的零集与全枚举 \(D\) 相同。因此每步只抽一对 caption/crop 不改变零集；存在 nuisance 依赖时 \(D>0\)。Lean：`GoodView.weightedSum_eq_zero_iff_goodSum`、`GoodView.goodSum_pos_of_coord_ne`。
+
+**命题 4（与反塌缩的组合）**：现有 token 谱势 \(L_\rho\ge0\) 且
+\(L_\rho=0\iff\) token 协方差 \(=I\)（`SpectralAntiCollapse.lean`）。总损失
+\(L=D_{\mathrm{gv}}+\lambda L_\rho\) 非负；\(L=0\) 当且仅当 good-view 不变且 token 协方差 \(=I\)。good-view 项不改变反塌缩零集，也不引入新的塌缩模式；它改变的是正样本核，而不是反塌缩目标。
+
+<a id="sec-3.18.3"></a>
+### 3.18.3 本实现的映射与边界
+
+- **数据**：`text_selection="good_view"` 返回同一图像的两条不同 caption \(A/B\)；`img_src` 为随机 resized crop，`img_tgt` 为完整图像。单 caption 数据回退 \(A=B\)，并记录可用比例。
+- **目标**：图像→文本 cross-pred 的 target 用 caption \(B\)；文本→图像 cross-pred 的 target 用完整图像；self-JEPA、text self-JEPA、反塌缩与 native/frozen-bank 仍用源视图（crop/\(A\)），目标侧 `no_grad`。
+- **EMA 目标不是 online 编码器**，predictor 是学习得到的而非 identity；论文 Theorem 1 / Prop 1 不直接适用。
+- **token 级 Z 是集合**，cross-pred 通过 target-query/reader 处理不等长，不假设逐 token 对应；本节不声称 token-level good-view 会自动产生共享子空间。
+- **crop 可能丢失 caption 描述的内容，caption 也可能描述 crop 外内容**；\(D=0\) 只对交集成立，损失是不可约噪声上的上界。
+- **多 caption 可能共享标注者/领域 nuisance**，“不同 caption” 不保证独立；命题 1 的 full-support 前提在真实数据上只是近似。
+- **B=1 可行**：两视图是同样本内的，不依赖跨样本统计；现有 token 谱势仍在小 batch 契约内。样本级反塌缩不是前置条件，也不由本节推出。
+- **明确不做**：不把 crop 后的完整图像逐位置 target 当作可见内容（图像 self-JEPA 仍用同一 crop）；不宣称 good-view 自动带来谱隙或“一个旋转”对齐。
+
+**实验状态（2026-12-12，100 步 A/B，p0h 初始化 + 反塌缩同配方）**：good-view 臂的 token centered 子空间 overlap 仍等于或低于样本置换 null（r1 .0041→.0062 vs null p95 .0063→.0074；r4 .0308→.0314 vs .0319→.0326；r8 .0546→.0555 vs .0554→.0564）。pooled 指标混合：text centered PR 26.9→21.9、i2t ridge R² −0.010→−0.015 变差；t2i ridge top1 3.4%→4.85%、全维 Procrustes top1 2.9%→5.8% 略好，但全维旋转 R² 仍约 −0.90。训练侧 text JEPA cos .954→.974、image token spectral window 1.153→1.027 改善，frozen-bank .483→.548、higher-order 8.19→8.49 变差。
+
+**C234 单变量归因（100 步）**：target-only（首 caption/full 源 + B/full target）text PR 26.61、i2t R² −.0110，基本恢复 control（26.90 / −.0096）；data-only（crop + 随机 A、同视图 target）为 21.78 / −.0141，复现完整臂（21.87 / −.0154）。crop-only 为 27.94 / −.0101，random-caption-only 为 24.11 / −.0128；首 caption 训练均值 20.59 token，随机 A/B 约 14.7，全 100 步 source 长度均值分别 20.68 与 14.48。结论：本轮 text 侧变化主要来自随机 caption 的源分布，crop 不是主因，但 crop+随机 caption 有非加法效应；长度、内容与 specificity 尚未分离。good-view 不转默认，后续若继续应使用长度/内容匹配的 caption 视图。
+
+**C252 首 caption trim 长度干预（100 步）**：固定首 caption 与完整图像，只按同图 donor A 的有效长度做 ids 级前缀裁剪；训练长度均值约 14.4，75.49% 样本被截，评测仍用未裁剪首 caption。raw trim 的 text PR 25.11、i2t ridge R² −.0083；keep-EOS 等长对照在截断时以 EOS 替换第 \(L\) 位，text PR 24.99、i2t R² −.0126。两臂逐样本等长且仅截断样本末位不同，PR 仅差 .12，相对 control 下降约 1.8–1.9，小于 random-caption 的 −2.78 和 data-only 的 −5.12；ridge 方向对 EOS/末位敏感且不一致，full Procrustes R² 仍约 −0.90。因此“仅缩短 token 数足以复现随机 caption 退化”未获支持，EOS 缺失也不是 PR 下降主因；但 trim 同时删除尾部内容、破坏句法并减少信息，仍不是纯长度因果隔离。该数据选项不转默认，不据此调整损失或架构。
+
+### 3.18.4 Lean 证据
+
+`lean-math/LeanMath/Encoder/GoodView.lean` 已通过 `lake build`：
+
+| 命题 | Lean |
+|---|---|
+| good-view 损失非负 | `GoodView.goodSum_nonneg` |
+| 零集等价于 nuisance 完全不变 | `GoodView.goodSum_eq_zero_iff` |
+| 同视图损失恒为 0 | `GoodView.sameViewSum_eq_zero` |
+| 只依赖共享状态则损失为 0 | `GoodView.goodSum_of_shared` |
+| 正权重采样与全枚举同零集 | `GoodView.weightedSum_eq_zero_iff_goodSum` |
+| 存在 nuisance 依赖时损失严格为正 | `GoodView.goodSum_pos_of_coord_ne` |
+
+未形式化：真实 caption/crop 分布与独立性、EMA、学习 predictor、token 级 Z、reader/target-query、反塌缩组合的完整训练动力学、B=1 梯度与训练收益。
 
 <a id="math-L5061"></a>
 <a id="sec-4"></a>

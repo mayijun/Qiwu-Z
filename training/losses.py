@@ -24,6 +24,7 @@ from model.sample_contrast import (
     frozen_bank_contrast_loss,
     target_key_contrast_loss,
     teacher_key_contrast_loss,
+    sample_slot_contrast_loss,
 )
 from model.teacher_cross_gram import teacher_cross_gram_loss
 from model.teacher_memory_distill import teacher_memory_distill_loss
@@ -309,6 +310,40 @@ def centered_prediction_loss(pred, target, valid=None, eps=1e-6):
             "target_residual_norm_mean": float(target_norm[valid].mean().detach().cpu())
             if bool(valid.any()) else 0.0}
     return loss, info
+
+
+def pooled_residual_cosine_loss(pred_pool, tgt_pool, center, valid_rows,
+                                eps=1e-6):
+    """§2.2.50 pooled 残差余弦：先减历史 target 均值，再比较样本特异方向。
+
+    ``pred_pool``/``tgt_pool`` 为 [B,d]；``center`` 为 FIFO target 均值 [d] 或
+    [1,d]（detached）。目标残差范数 <=eps 或 ``valid_rows=False`` 的行精确旁路。
+    常数预测在精确中心化目标上的平均余弦为 0，因此该损失没有常数零解；但
+    FIFO 均值有陈旧性，不能把该性质当作总体无偏保证。
+    """
+    if pred_pool.ndim != 2 or tgt_pool.ndim != 2:
+        raise ValueError("pooled_residual_cosine_loss 需要 [B,d]")
+    if pred_pool.shape != tgt_pool.shape:
+        raise ValueError("pred/tgt pooled 形状不一致")
+    center = center.reshape(1, -1).to(device=pred_pool.device,
+                                     dtype=pred_pool.dtype)
+    p = pred_pool - center
+    t = tgt_pool.detach() - center
+    t_norm = t.float().norm(dim=-1)
+    use = valid_rows.to(device=pred_pool.device, dtype=torch.bool) & (
+        t_norm > float(eps))
+    zero = pred_pool.sum() * 0.0
+    if not bool(use.any()):
+        return zero, {"valid": False, "count": 0,
+                      "target_residual_norm_mean": 0.0, "cos_mean": 0.0}
+    cos = F.cosine_similarity(p.float(), t.float(), dim=-1)
+    loss = ((1.0 - cos) * use.to(cos.dtype)).sum() / use.to(cos.dtype).sum().clamp_min(1.0)
+    return loss, {
+        "valid": True,
+        "count": int(use.sum().detach().cpu()),
+        "target_residual_norm_mean": float(t_norm[use].mean().detach().cpu()),
+        "cos_mean": float(cos[use].mean().detach().cpu()),
+    }
 
 
 def cross_pred_query_drop(mode, global_micro_step=None):
@@ -2566,10 +2601,109 @@ def region_target_jepa_loss(model, img, txt, img_tgt, region_meta, pad_id, devic
     return loss, info
 
 
+def region_phrase_margin_loss(image_z, text_z, image_valid, text_valid,
+                              region_meta, cfg):
+    """C253: 同图 phrase–region margin（math/dev.md §2.2.54）。
+
+    复用主前向的 clean token Z：对每张图的有效有序组对 `(k,l)`，正例为
+    `(phrase k, region k)`，负例为同图其他短语的区域；只保留区域 patch 集合、
+    短语 token 集合和短语文本都不重叠的组对。空对集返回图连接零并置
+    `valid=False`，不把它当作对齐证据。默认权重 0，不改变旧 ckpt 行为。
+    """
+    weight = float(getattr(cfg, "region_phrase_margin_weight", 0.0) or 0.0)
+    zero = image_z.sum() * 0.0
+    info = {"valid": False, "images": 0, "groups": 0, "pairs": 0,
+            "loss": zero, "pos_cos": zero, "neg_cos": zero, "gap": zero}
+    if weight <= 0.0 or region_meta is None:
+        return zero, info
+    margin = float(getattr(cfg, "region_phrase_margin", 0.1))
+    if not torch.isfinite(torch.tensor(margin)) or margin < 0.0:
+        raise ValueError("region_phrase_margin 必须是有限非负数")
+
+    n = min(int(image_z.size(0)), len(region_meta))
+    per_image, pos_vals, neg_vals = [], [], []
+    groups_total = pairs_total = 0
+    for b, meta in enumerate(region_meta[:n]):
+        groups = meta.get("groups") if isinstance(meta, dict) else None
+        if not groups:
+            continue
+        prepared = []
+        for group in groups:
+            if not isinstance(group, dict):
+                continue
+            try:
+                indices = sorted({int(i) for i in group.get("patch_indices", [])})
+                positions = sorted({int(j) for j in group.get("token_positions", [])})
+            except (TypeError, ValueError):
+                continue
+            indices = [i for i in indices if 0 <= i < int(image_z.size(1))]
+            positions = [j for j in positions if 0 <= j < int(text_z.size(1))]
+            if not indices or not positions:
+                continue
+            idx = torch.tensor(indices, dtype=torch.long, device=image_z.device)
+            pos = torch.tensor(positions, dtype=torch.long, device=text_z.device)
+            if not bool(image_valid[b, idx].all()):
+                continue
+            if not bool(text_valid[b, pos].all()):
+                continue
+            prepared.append((indices, positions,
+                             str(group.get("phrase", "")).strip()))
+        if len(prepared) < 2:
+            continue
+
+        region_means, phrase_means = [], []
+        for indices, positions, _phrase in prepared:
+            idx = torch.tensor(indices, dtype=torch.long, device=image_z.device)
+            pos = torch.tensor(positions, dtype=torch.long, device=text_z.device)
+            region_means.append(F.normalize(
+                image_z[b].index_select(0, idx).float().mean(0),
+                dim=0, eps=1e-6))
+            phrase_means.append(F.normalize(
+                text_z[b].index_select(0, pos).float().mean(0),
+                dim=0, eps=1e-6))
+        scores = torch.stack(phrase_means) @ torch.stack(region_means).t()
+        terms = []
+        for k in range(len(prepared)):
+            for l in range(len(prepared)):
+                if k == l:
+                    continue
+                if set(prepared[k][0]) & set(prepared[l][0]):
+                    continue
+                if set(prepared[k][1]) & set(prepared[l][1]):
+                    continue
+                if prepared[k][2] == prepared[l][2]:
+                    continue
+                terms.append(F.relu(scores[k, l] - scores[k, k] + margin))
+                pos_vals.append(float(scores[k, k].detach()))
+                neg_vals.append(float(scores[k, l].detach()))
+        if terms:
+            per_image.append(torch.stack(terms).mean())
+            groups_total += len(prepared)
+            pairs_total += len(terms)
+
+    if not per_image:
+        return zero, info
+    loss = torch.stack(per_image).mean()
+    pos_mean = sum(pos_vals) / max(len(pos_vals), 1)
+    neg_mean = sum(neg_vals) / max(len(neg_vals), 1)
+    info.update({
+        "valid": True,
+        "images": len(per_image),
+        "groups": groups_total,
+        "pairs": pairs_total,
+        "loss": loss.detach(),
+        "pos_cos": pos_mean,
+        "neg_cos": neg_mean,
+        "gap": pos_mean - neg_mean,
+    })
+    return loss, info
+
+
 def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None, drift=None,
                    mbar_delta=None, diagnostics=True, return_contrib=False,
                    return_weighted=False, global_micro_step=None, region_meta=None,
-                   joint_window_recorder=None):
+                   joint_window_recorder=None, good_view_img=None, good_view_txt=None,
+                   _predictor_capture=None):
     """跑通「编码 → 对齐/推理 → 解码」；默认返回 (总损失, 原始分项, 诊断统计)。
 
     ``return_contrib=True`` 时第四项返回与总损失逐项对应的**实际加权贡献**，包括
@@ -2708,6 +2842,16 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                     global_t = F.layer_norm(
                         native_teachers["text"].detach().float() @ _R.float().t(),
                         (int(cfg.dim),))
+                    if (_tk_w > 0.0
+                            and bool(getattr(cfg, "teacher_key_text_nomask", False))):
+                        # §2.2.48：只替换 teacher-key 的文本侧 key 为固定长度
+                        # no-mask 末位 pooler；不覆盖 native_teachers["text"]，
+                        # 因而不改 JEPA/NP 的 valid 教师目标。
+                        _last_text = model.text_target.patch_embed.text(
+                            input_ids=txt, attention_mask=None)
+                        global_t = F.layer_norm(
+                            _last_text.pooler_output.detach().float()
+                            @ _R.float().t(), (int(cfg.dim),))
         # 课程漂移使用明确的逐样本有效 token 均值，再对 batch 求均值；
         # 该质心只用于调度，不是训练主路径的 pooled 表征瓶颈。全 pad 行由
         # masked_token_mean 返回零向量。
@@ -2745,6 +2889,20 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
             else:
                 img_anchor, _ = model.anchor_image(img)
                 txt_anchor, _ = model.anchor_text(txt, pad_id=pad_id)
+
+    # —— good-view 目标（§3.18）：源视图为 crop/caption A，目标视图为
+    # 完整图像/caption B；只服务 cross-pred，self-JEPA 与反塌缩仍用源视图。
+    # 目标侧 no_grad；target encoder 与 self-JEPA 使用同一 EMA 参数。
+    cross_img_tgt, cross_img_tgt_valid = img_tgt, img_tgt_valid
+    cross_txt_tgt, cross_txt_tgt_valid = txt_tgt, txt_tgt_valid
+    if good_view_img is not None or good_view_txt is not None:
+        with torch.no_grad():
+            if good_view_img is not None:
+                cross_img_tgt, cross_img_tgt_valid = model.image_target(
+                    good_view_img.to(device))
+            if good_view_txt is not None:
+                cross_txt_tgt, cross_txt_tgt_valid = model.text_target(
+                    good_view_txt.to(device), pad_id=pad_id)
 
     # —— §2.2.32 跨模态全局预测（无泄漏：内容来自掩码输入，目标为干净教师 g）——
     teacher_global_pred = torch.zeros((), device=device)
@@ -2828,6 +2986,12 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
             min_queue=int(getattr(cfg, "teacher_key_contrast_min_queue", 32)),
             loss_mode=str(getattr(cfg, "teacher_key_contrast_loss", "siglip")),
             center=bool(getattr(cfg, "teacher_key_contrast_center", True)),
+            direction=str(getattr(cfg, "teacher_key_contrast_direction", "both")),
+            hard_neg_k=int(getattr(cfg, "teacher_key_contrast_hard_neg_k", 0) or 0),
+            hard_neg_tau=float(getattr(
+                cfg, "teacher_key_contrast_hard_neg_tau", 0.9)),
+            pair_dual_weight=float(getattr(
+                cfg, "teacher_key_contrast_pair_dual_weight", 0.0) or 0.0),
             energy_weight=float(getattr(
                 cfg, "teacher_key_contrast_energy_weight", 0.0) or 0.0),
             energy_gamma=float(getattr(
@@ -2884,6 +3048,8 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     # —— 推理：图文共享唯一逐位置 JEPA 预测器 ——
     region_jepa, region_info = region_target_jepa_loss(
         model, img, txt, img_tgt, region_meta, pad_id, device)
+    region_phrase, region_phrase_info = region_phrase_margin_loss(
+        img_tokens, txt_tokens, valid_i, valid_t, region_meta, cfg)
     img_pred = model.predictor(img_ctx)
     txt_pred = model.predictor(txt_ctx)
     _jepa_kind = str(getattr(cfg, "jepa_loss_kind", "cosine"))
@@ -3675,23 +3841,26 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                     stats["paired_contrast_other_cos"] = pc_info["other_cos"]
     # —— P1：样本级对比头 + B=1 FIFO 队列 / 当前窗口反塌缩（math/active.md §2.2.18）——
     sample_contrast = torch.zeros((), device=device)
+    sample_slot = torch.zeros((), device=device)
     sample_contrast_anti = torch.zeros((), device=device)
     sample_anti = torch.zeros((), device=device)
     sample_window_anti = torch.zeros((), device=device)
     source_margin = torch.zeros((), device=device)
     sample_info = {}
+    slot_info = {}
     source_margin_info = {}
     window_info = {"valid": False, "image": {}, "text": {}}
     _sc_w = float(getattr(cfg, "sample_contrast_weight", 0.0) or 0.0)
     _sa_w = float(getattr(cfg, "sample_anticollapse_weight", 0.0) or 0.0)
     _sw_w = float(getattr(cfg, "sample_window_weight", 0.0) or 0.0)
+    _ss_w = float(getattr(cfg, "sample_pool_slot_weight", 0.0) or 0.0)
     _sca_w = float(getattr(cfg, "sample_contrast_anti_weight", 0.0) or 0.0)
     _sm_w = float(getattr(cfg, "source_margin_weight", 0.0) or 0.0)
     _ta_enable = bool(getattr(cfg, "teacher_audit_enable", False))
     _hp_w = float(getattr(cfg, "hard_pair_token_weight", 0.0) or 0.0)
     _hpt_w = float(getattr(cfg, "hard_pair_text_token_weight", 0.0) or 0.0)
     if (_sc_w > 0.0 or _sa_w > 0.0 or _sw_w > 0.0 or _sm_w > 0.0
-            or _hp_w > 0.0 or _hpt_w > 0.0) and model.training:
+            or _hp_w > 0.0 or _hpt_w > 0.0 or _ss_w > 0.0) and model.training:
         if _sc_w > 0.0 and getattr(model, "sample_contrast", None) is None:
             raise ValueError("sample_contrast_weight>0 需要 sample_contrast 头")
         _use_teacher_global = bool(getattr(
@@ -3704,6 +3873,33 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
             pool_i = sample_pooled(model, img_tokens, valid_i)
             pool_t = sample_pooled(model, txt_tokens, valid_t)
         paired = valid_i.any(dim=1) & valid_t.any(dim=1)
+        if _ss_w > 0.0:
+            _slot_pool = getattr(model, "sample_pool", None)
+            if _slot_pool is None or not hasattr(_slot_pool, "num_queries"):
+                raise ValueError(
+                    "sample_pool_slot_weight>0 需要 crossattn 样本池化")
+            _slot_dtype = _slot_pool.query.dtype
+            _si = _slot_pool(
+                img_tokens.to(dtype=_slot_dtype), valid_i, return_slots=True)
+            _st = _slot_pool(
+                txt_tokens.to(dtype=_slot_dtype), valid_t, return_slots=True)
+            _slot_loss, _slot_var, slot_info, _slot_pi, _slot_pt = \
+                sample_slot_contrast_loss(
+                    _si, _st, paired,
+                    getattr(model, "sample_slot_queue_image", None),
+                    getattr(model, "sample_slot_queue_text", None),
+                    temperature=float(getattr(
+                        cfg, "sample_pool_slot_temperature", 0.07)),
+                    min_queue=int(getattr(
+                        cfg, "sample_pool_slot_min_queue", 32)),
+                    center=bool(getattr(cfg, "sample_pool_slot_center", 1)),
+                    var_weight=float(getattr(
+                        cfg, "sample_pool_slot_var_weight", 0.0)))
+            sample_slot = _ss_w * _slot_loss + _ss_w * float(getattr(
+                cfg, "sample_pool_slot_var_weight", 0.0)) * _slot_var
+            if bool(_slot_pi.numel()):
+                model._sample_slot_pending["image"].append(_slot_pi)
+                model._sample_slot_pending["text"].append(_slot_pt)
         if _ta_enable:
             if global_i is None or global_t is None:
                 raise RuntimeError(
@@ -3905,6 +4101,14 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                         stats[f"sample_anti_corr_{_mod}"] = _ai["cov_term"]
                         stats[f"sample_anti_corr_eff_{_mod}"] = _ai["cov_weight_effective"]
                         stats[f"sample_anti_scale_{_mod}"] = _ai["scale"]
+            if slot_info:
+                stats["sample_slot_valid"] = int(slot_info["valid"])
+                stats["sample_slot_n"] = int(slot_info["n"])
+                stats["sample_slot_queue_image"] = int(slot_info["queue_image"])
+                stats["sample_slot_queue_text"] = int(slot_info["queue_text"])
+                if slot_info["valid"]:
+                    stats["sample_slot_pos_logit"] = slot_info["pos_logit"]
+                    stats["sample_slot_neg_logit"] = slot_info["neg_logit"]
             if _sw_w > 0.0:
                 stats["sample_window_valid"] = int(window_info["valid"])
                 for _mod in ("image", "text"):
@@ -4405,6 +4609,9 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     img_drop_query = txt_drop_query = False
     cm_target_valid_i = torch.zeros_like(valid_i, dtype=torch.bool)
     cm_target_valid_t = torch.zeros_like(valid_t, dtype=torch.bool)
+    # good-view 目标的实际 valid；未开启时与 cm_target_valid 同步。
+    cp_tgt_i_valid = cm_target_valid_i
+    cp_tgt_t_valid = cm_target_valid_t
     _center_w = float(getattr(cfg, "cross_pred_center_weight", 0.0) or 0.0)
     center_info_i = {"count": 0, "valid": False, "target_residual_norm_mean": 0.0}
     center_info_t = dict(center_info_i)
@@ -4456,6 +4663,22 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
             cm_q_t, cm_src_i, q_valid=cm_valid_t, source_valid=cm_valid_i)
         pred_i = model.predictor(cm_read_i)
         pred_t = model.predictor(cm_read_t)
+        if _predictor_capture is not None:
+            # Private eval-only observation hook; called before target selection
+            # with the query-valid mask.  The exporter supports legacy mode only,
+            # where this equals the cross-prediction target-valid mask.
+            _predictor_capture("image", pred_i, cm_valid_i)
+            _predictor_capture("text", pred_t, cm_valid_t)
+        # good-view 开启时使用目标视图与目标自身 valid；关闭时逐字保持
+        # 原有 img_tgt/txt_tgt + cm_target_valid 契约。
+        if good_view_img is not None:
+            cp_tgt_i, cp_tgt_i_valid = cross_img_tgt, cross_img_tgt_valid
+        else:
+            cp_tgt_i, cp_tgt_i_valid = img_tgt, cm_target_valid_i
+        if good_view_txt is not None:
+            cp_tgt_t, cp_tgt_t_valid = cross_txt_tgt, cross_txt_tgt_valid
+        else:
+            cp_tgt_t, cp_tgt_t_valid = txt_tgt, cm_target_valid_t
         # C75-J1a：距离与目标集合正交；legacy 下仍为全部 valid 位置。
         _cp_loss_kind = str(getattr(cfg, "cross_pred_loss", "cosine"))
         if _cp_loss_kind == "l1":
@@ -4464,18 +4687,67 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
             cp_loss = cosine_loss
         else:
             raise ValueError("cross_pred_loss 只支持 cosine|l1")
-        cross_pred_i = cp_loss(pred_i, img_tgt, valid=cm_target_valid_i)
-        cross_pred_t = cp_loss(pred_t, txt_tgt, valid=cm_target_valid_t)
+        cross_pred_i = cp_loss(pred_i, cp_tgt_i, valid=cp_tgt_i_valid)
+        cross_pred_t = cp_loss(pred_t, cp_tgt_t, valid=cp_tgt_t_valid)
         if _center_w > 0.0:
             cross_center_i, center_info_i = centered_prediction_loss(
-                pred_i, img_tgt, valid=cm_target_valid_i,
+                pred_i, cp_tgt_i, valid=cp_tgt_i_valid,
                 eps=float(getattr(cfg, "cross_pred_center_eps", 1e-6)))
             cross_center_t, center_info_t = centered_prediction_loss(
-                pred_t, txt_tgt, valid=cm_target_valid_t,
+                pred_t, cp_tgt_t, valid=cp_tgt_t_valid,
                 eps=float(getattr(cfg, "cross_pred_center_eps", 1e-6)))
         else:
             center_info_i = {"count": 0, "valid": False, "target_residual_norm_mean": 0.0}
             center_info_t = dict(center_info_i)
+    # —— §2.2.50 cross-pred pooled 残差：减 FIFO target 均值后比较样本特异方向 ——
+    _cpr_w = float(getattr(cfg, "cross_pred_pool_residual_weight", 0.0) or 0.0)
+    cross_pred_pool_residual = cross_pred_i.sum() * 0.0
+    cpr_info = {"valid": False, "count": 0, "cos_i": 0.0, "cos_t": 0.0,
+                "target_norm_i": 0.0, "target_norm_t": 0.0}
+    if _cpr_w > 0.0 and cfg.cross_mask:
+        _cpr_min = int(getattr(cfg, "cross_pred_pool_min_rows", 2))
+        _cpr_eps = float(getattr(cfg, "cross_pred_pool_eps", 1e-6))
+        q_i = getattr(model, "cross_pred_pool_queue_image", None)
+        q_t = getattr(model, "cross_pred_pool_queue_text", None)
+        if q_i is not None and q_t is not None:
+            target_pool_i = masked_token_mean(cp_tgt_i.float(), cp_tgt_i_valid)
+            target_pool_t = masked_token_mean(cp_tgt_t.float(), cp_tgt_t_valid)
+            row_i = cp_tgt_i_valid.any(dim=1)
+            row_t = cp_tgt_t_valid.any(dim=1)
+            loss_i = loss_t = cross_pred_pool_residual
+            info_i = info_t = {}
+            if int(q_i.size.item()) >= _cpr_min:
+                pred_pool_i = masked_token_mean(pred_i.float(), cp_tgt_i_valid)
+                loss_i, info_i = pooled_residual_cosine_loss(
+                    pred_pool_i, target_pool_i,
+                    q_i.snapshot().to(device).float().mean(dim=0), row_i, _cpr_eps)
+            if int(q_t.size.item()) >= _cpr_min:
+                pred_pool_t = masked_token_mean(pred_t.float(), cp_tgt_t_valid)
+                loss_t, info_t = pooled_residual_cosine_loss(
+                    pred_pool_t, target_pool_t,
+                    q_t.snapshot().to(device).float().mean(dim=0), row_t, _cpr_eps)
+            cpr_valid_i = bool(info_i.get("valid", False))
+            cpr_valid_t = bool(info_t.get("valid", False))
+            if cpr_valid_i and cpr_valid_t:
+                cross_pred_pool_residual = 0.5 * (loss_i + loss_t)
+            elif cpr_valid_i:
+                cross_pred_pool_residual = 0.5 * loss_i
+            elif cpr_valid_t:
+                cross_pred_pool_residual = 0.5 * loss_t
+            cpr_info = {
+                "valid": cpr_valid_i or cpr_valid_t,
+                "count": int(info_i.get("count", 0)) + int(info_t.get("count", 0)),
+                "cos_i": float(info_i.get("cos_mean", 0.0)),
+                "cos_t": float(info_t.get("cos_mean", 0.0)),
+                "target_norm_i": float(info_i.get("target_residual_norm_mean", 0.0)),
+                "target_norm_t": float(info_t.get("target_residual_norm_mean", 0.0)),
+            }
+            if bool(row_i.any()):
+                model._cross_pred_pool_pending["image"].append(
+                    target_pool_i[row_i].detach())
+            if bool(row_t.any()):
+                model._cross_pred_pool_pending["text"].append(
+                    target_pool_t[row_t].detach())
     if full_diagnostics:
         stats["cross_pred_center_n_img"] = center_info_i["count"]
         stats["cross_pred_center_n_txt"] = center_info_t["count"]
@@ -4483,6 +4755,12 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         stats["cross_pred_center_valid_txt"] = int(center_info_t["valid"])
         stats["cross_pred_center_target_norm_img"] = center_info_i["target_residual_norm_mean"]
         stats["cross_pred_center_target_norm_txt"] = center_info_t["target_residual_norm_mean"]
+        stats["cross_pred_pool_residual_valid"] = int(cpr_info["valid"])
+        stats["cross_pred_pool_residual_count"] = int(cpr_info["count"])
+        stats["cross_pred_pool_residual_cos_img"] = cpr_info["cos_i"]
+        stats["cross_pred_pool_residual_cos_txt"] = cpr_info["cos_t"]
+        stats["cross_pred_pool_residual_target_norm_img"] = cpr_info["target_norm_i"]
+        stats["cross_pred_pool_residual_target_norm_txt"] = cpr_info["target_norm_t"]
 
     # —— PSCO 算子（§3.7.3 + §3.7）：防塌缩五道 + 推理两目标（L_stop / L_consist）——
     psi_readout_i = psi_readout_t = torch.zeros((), device=device)
@@ -4633,6 +4911,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         "paired_contrast": _pc_w * _pc_ramp * paired_contrast,
         "caption_bow": _bow_w * caption_bow,
         "sample_contrast": _sc_w * sample_contrast,
+        "sample_slot": sample_slot,
         "source_margin": _sm_w * source_margin,
         "sample_contrast_anti": _sca_w * sample_contrast_anti,
         "sample_anti": _sa_w * sample_anti,
@@ -4659,7 +4938,11 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         "token_c17": _c17_w * c17_t,
         "token_c17_img": _c17_img_w * c17_i,
         "cross_pred": cfg.cross_mask_weight * mscale(cross_pred_i, cross_pred_t),
+        "cross_pred_pool_residual": _cpr_w * cross_pred_pool_residual,
         "region_jepa": float(getattr(cfg, "region_jepa_weight", 0.0) or 0.0) * region_jepa,
+        "region_phrase_margin": (
+            float(getattr(cfg, "region_phrase_margin_weight", 0.0) or 0.0)
+            * region_phrase),
         "stat_pred_img": stat_pred_i,
         "stat_pred_txt": stat_pred_t,
         "cross_center": _center_w * mscale(cross_center_i, cross_center_t),
@@ -4733,7 +5016,9 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         + base["token_c17"]                      # C17：文本 anchor 白化残差，rank-local
         + base["token_c17_img"]                  # C17：图像独立开关
         + base["cross_pred"]
+        + base["cross_pred_pool_residual"]
         + base["region_jepa"]
+        + base["region_phrase_margin"]
         + base["stat_pred_img"]
         + base["stat_pred_txt"]
         + base["cross_center"]
@@ -4758,6 +5043,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         + base["paired_contrast"]  # 同为 rank-local 窗口配对，不跨 rank 归并
         + base["caption_bow"]      # C209：B=1 有定义的多标签 BCE，不跨 rank 归并
         + base["sample_contrast"]  # 样本级对比；DDP 只平均 local query 梯度
+        + base["sample_slot"]      # §2.2.52 共享槽级 InfoNCE；rank-local
         + base["source_margin"]    # 反事实源 margin；错误源 detach，rank-local
         + base["sample_contrast_anti"]  # P2：target 队列投影后的 VICReg，rank-local
         + base["sample_anti"]      # 样本级队列 VICReg；同样不乘 world size
@@ -4821,6 +5107,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         "caption_bow_img": caption_bow_i.detach(),
         "caption_bow_txt": caption_bow_t.detach(),
         "sample_contrast": sample_contrast,
+        "sample_slot": sample_slot,
         "source_margin": source_margin,
         "sample_contrast_anti": sample_contrast_anti,
         "sample_anti": sample_anti,
@@ -4878,6 +5165,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         "token_c17": c17_t.detach(),
         "token_c17_img_raw": c17_i.detach(),
         "cross_pred": cross_pred_i + cross_pred_t,
+        "cross_pred_pool_residual": cross_pred_pool_residual.detach(),
         "region_jepa": region_info["loss"],
         "region_jepa_groups": float(region_info["groups"]),
         "region_jepa_images": float(region_info["images"]),
@@ -4885,6 +5173,14 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         "region_jepa_valid": float(region_info["valid"]),
         "region_jepa_pred_rms": region_info["pred_rms"],
         "region_jepa_target_rms": region_info["target_rms"],
+        "region_phrase_margin": region_phrase_info["loss"],
+        "region_phrase_margin_valid": float(region_phrase_info["valid"]),
+        "region_phrase_margin_images": float(region_phrase_info["images"]),
+        "region_phrase_margin_groups": float(region_phrase_info["groups"]),
+        "region_phrase_margin_pairs": float(region_phrase_info["pairs"]),
+        "region_phrase_margin_pos_cos": region_phrase_info["pos_cos"],
+        "region_phrase_margin_neg_cos": region_phrase_info["neg_cos"],
+        "region_phrase_margin_gap": region_phrase_info["gap"],
         "stat_pred": stat_pred_raw_i + stat_pred_raw_t,
         "stat_pred_img": stat_pred_raw_i.detach(),
         "stat_pred_txt": stat_pred_raw_t.detach(),
@@ -4892,11 +5188,11 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         "cross_pred_txt": cross_pred_t.detach(),
         "cross_pred_query_img_drop": float(img_drop_query),
         "cross_pred_query_txt_drop": float(txt_drop_query),
-        "cross_pred_target_tokens_img": cm_target_valid_i.sum().detach(),
-        "cross_pred_target_tokens_txt": cm_target_valid_t.sum().detach(),
+        "cross_pred_target_tokens_img": cp_tgt_i_valid.sum().detach(),
+        "cross_pred_target_tokens_txt": cp_tgt_t_valid.sum().detach(),
         # 单 microbatch 内表示是否存在目标位；经梯度累积日志平均后是非空块比例。
-        "cross_pred_target_valid_img": cm_target_valid_i.any().to(torch.float32).detach(),
-        "cross_pred_target_valid_txt": cm_target_valid_t.any().to(torch.float32).detach(),
+        "cross_pred_target_valid_img": cp_tgt_i_valid.any().to(torch.float32).detach(),
+        "cross_pred_target_valid_txt": cp_tgt_t_valid.any().to(torch.float32).detach(),
         "cross_center": cross_center_i + cross_center_t,
         "psi_readout": psi_readout_i + psi_readout_t,
         "psi_var": psi_var_i + psi_var_t,
@@ -5047,15 +5343,15 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         ]
         if pred_i is not None:
             prediction_sets.extend([
-                ("cross_pred", "img", pred_i, img_tgt, cm_target_valid_i),
-                ("cross_pred", "txt", pred_t, txt_tgt, cm_target_valid_t),
+                ("cross_pred", "img", pred_i, cp_tgt_i, cp_tgt_i_valid),
+                ("cross_pred", "txt", pred_t, cp_tgt_t, cp_tgt_t_valid),
             ])
             # 只读 pooled 几何：img 方向的 source 是文本，txt 方向的 source 是图像。
             parts.update(cross_prediction_observations(
-                pred_i, img_tgt, cm_src_t, cm_valid_i, img_tgt_valid, cm_valid_t,
+                pred_i, cp_tgt_i, cm_src_t, cm_valid_i, cp_tgt_i_valid, cm_valid_t,
                 "cross_pred_i_to_img"))
             parts.update(cross_prediction_observations(
-                pred_t, txt_tgt, cm_src_i, cm_valid_t, txt_tgt_valid, cm_valid_i,
+                pred_t, cp_tgt_t, cm_src_i, cm_valid_t, cp_tgt_t_valid, cm_valid_i,
                 "cross_pred_t_to_txt"))
         for objective, mod, pred, target, valid in prediction_sets:
             pred_rows = valid_token_rows(pred.detach(), valid)
@@ -5370,7 +5666,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
             "token_within_energy": 1.0, "token_pos_energy": 1.0,
             "paired_hsic": 1.0, "paired_contrast": 1.0,
             "caption_bow": 1.0,
-            "sample_contrast": 1.0, "source_margin": 1.0,
+            "sample_contrast": 1.0, "sample_slot": 1.0, "source_margin": 1.0,
             "sample_contrast_anti": 1.0, "sample_anti": 1.0,
             "sample_window_anti": 1.0,
             "escape_loss": world, "align_higher": world,
@@ -5390,7 +5686,9 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
             "token_frontend_center_anchor_img": 1.0,
             "token_c17": 1.0, "token_c17_img": 1.0,
             "cross_pred": 1.0,
+            "cross_pred_pool_residual": 1.0,
             "region_jepa": 1.0,
+            "region_phrase_margin": 1.0,
             "stat_pred_img": 1.0, "stat_pred_txt": 1.0,
             "cross_center": 1.0,
             "psi_readout": gates["psi_read"], "psi_stop": gates["psi_read"],

@@ -172,7 +172,9 @@ def main(argv=None):
 	pools=[p.strip() for p in str(args.token_pools).split(',') if p.strip()]
 	if any(p not in POOLS for p in pools):
 		raise SystemExit(f'--token-pools 只支持 {POOLS}')
-	rows={f"{m}:{d}:{p}":[]for m in MODALITIES for d in DEPTHS for p in pools};c={f"{m}:{d}":[]for m in MODALITIES for d in DEPTHS};J={'image':[],'text':[]};TR={'image':[],'text':[]};U=None;w=0;text_lengths=[]
+	rows={f"{m}:{d}:{p}":[]for m in MODALITIES for d in DEPTHS for p in pools};c={f"{m}:{d}":[]for m in MODALITIES for d in DEPTHS};J={'image':[],'text':[],'text_nomask':[]};TR={'image':[],'text':[]};U=None;w=0;text_lengths=[]
+	slot_rows={'image':[],'text':[]};pool=getattr(model,'sample_pool',None)
+	slot_ready=bool(args.feature_dump and pool is not None and hasattr(pool,'num_queries'))
 	with torch.no_grad(),torch.autocast('cuda',dtype=torch.bfloat16):
 		for T in range(min(int(args.samples),n_total)):
 			if v is not None:
@@ -182,6 +184,13 @@ def main(argv=None):
 			d=d.unsqueeze(0).to(device=device,dtype=torch.float32);ids=torch.as_tensor(ids,dtype=torch.long).unsqueeze(0).to(device);K=ids!=pad_id
 			if int(K.sum())==0:w+=1;continue
 			C.clear();AE,y=O(d);AF,K=S(ids,pad_id=pad_id);text_lengths.append(int(K.sum()))
+			if slot_ready:
+				_dt=pool.query.dtype
+				slot_rows['image'].append(pool(AE.to(dtype=_dt),y,return_slots=True)[0].float().cpu())
+				slot_rows['text'].append(pool(AF.to(dtype=_dt),K,return_slots=True)[0].float().cpu())
+			_valid_teacher_text=C.get('teacher_text')
+			with torch.no_grad():NM=S.patch_embed.text(input_ids=ids,attention_mask=None).pooler_output.detach()
+			C['teacher_text']=_valid_teacher_text
 			if'teacher_image'not in C or'teacher_text'not in C:raise RuntimeError('未捕获到 SigLIP teacher pooler 输出；请检查前端类型')
 			z=e=None
 			if args.sample_pooling=='teacher':z=C.get('teacher_attn_image');idx=(K.sum(dim=1)-1).clamp_min(0);e=torch.zeros_like(K,dtype=torch.float32);e.scatter_(1,idx.unsqueeze(1),1.)
@@ -208,18 +217,21 @@ def main(argv=None):
 				AJ,A2=_pool(f,y,pool_module,weights=z);AK,A3=_pool(g,K,pool_module,weights=e);rows[f'image:{depth}:mean'].append(AJ);rows[f'text:{depth}:mean'].append(AK)
 				if A2 is not None:c[f"image:{depth}"].append(A2)
 				if A3 is not None:c[f"text:{depth}"].append(A3)
-			J['image'].append(C['teacher_image'].float()[0].cpu());J['text'].append(C['teacher_text'].float()[0].cpu())
+			J['image'].append(C['teacher_image'].float()[0].cpu());J['text'].append(C['teacher_text'].float()[0].cpu());J['text_nomask'].append(NM.float()[0].cpu())
 			if getattr(model,'token_readout_image',None) is not None and 'teacher_image_tokens'in C and 'teacher_text_tokens'in C:
 				with torch.no_grad():
 					TR['image'].append(model.token_readout_image(C['teacher_image_tokens'][0:1].float(),y).detach().cpu()[0])
 					TR['text'].append(model.token_readout_text(C['teacher_text_tokens'][0:1].float(),K).detach().cpu()[0])
 	for h in I:h.remove()
 	if args.feature_dump:
-		dump={'teacher_image':_stack(J['image']),'teacher_text':_stack(J['text']),'text_length':torch.tensor(text_lengths,dtype=torch.long)}
+		dump={'teacher_image':_stack(J['image']),'teacher_text':_stack(J['text']),'teacher_text_nomask':_stack(J['text_nomask']),'text_length':torch.tensor(text_lengths,dtype=torch.long)}
 		for m in MODALITIES:
 			for d in DEPTHS:
 				key=f'{m}:{d}:mean'
 				if key in rows:dump[f'{m}_{d}_mean']=_stack(rows[key])
+		if slot_rows['image']:
+			dump['image_slots']=torch.stack(slot_rows['image'],dim=0)
+			dump['text_slots']=torch.stack(slot_rows['text'],dim=0)
 		Path(args.feature_dump).parent.mkdir(parents=True,exist_ok=True)
 		torch.save(dump,args.feature_dump)
 	n=len(J['image'])
@@ -267,8 +279,11 @@ def main(argv=None):
 			D=D.cpu();E=E.cpu()
 		H=torch.sort(B).values;A6={'kind':head.kind,'shared':bool(head.shared),'proj_dim':int(D.size(1)),'center':A7,'queue_rows':int(i),'all':_retrieval(D,E),'train':_retrieval(D[G],E[G]),'holdout':_retrieval(D[B],E[B]),'holdout_windows':[_window_retrieval(D[H],E[H],size)for size in(2,4,8,16)],'boundary':'检索直接在 ckpt 内的 sample_contrast 投影头输出上计算，不经过任何探针拟合。它检验学到的对齐是否泛化到未见配对；头空间命中不等于冻结 teacher 空间对齐或语义 grounding。'}
 	head2=getattr(model,'teacher_key_head',None);A10=None
+	A10b=None
 	if head2 is not None and getattr(model,'teacher_global_proj',None) is not None:
-		Z2=next(head2.parameters()).dtype;Rg=getattr(model,'teacher_global_proj').float();dim=int(cfg.dim)
+		head_params=list(head2.parameters())
+		Z2=head_params[0].dtype if head_params else getattr(model,'teacher_global_proj').dtype
+		Rg=getattr(model,'teacher_global_proj').float();dim=int(cfg.dim)
 		with torch.no_grad():
 			D2=head2.project(_stack(rows['image:final:mean']).to(device).to(Z2),'image').float();E2=head2.project(_stack(rows['text:final:mean']).to(device).to(Z2),'text').float()
 			GI=F.layer_norm(_stack(J['image']).to(device)@Rg.t(),(dim,));GT=F.layer_norm(_stack(J['text']).to(device)@Rg.t(),(dim,))
@@ -279,7 +294,15 @@ def main(argv=None):
 				if ki is not None and int(ki.size.item())>=2:GI=GI-ki.snapshot().to(device).float().mean(0,keepdim=True)
 				if kt is not None and int(kt.size.item())>=2:GT=GT-kt.snapshot().to(device).float().mean(0,keepdim=True)
 			D2=F.normalize(D2,dim=-1);E2=F.normalize(E2,dim=-1);GI=F.normalize(GI,dim=-1);GT=F.normalize(GT,dim=-1);D2=D2.cpu();E2=E2.cpu();GI=GI.cpu();GT=GT.cpu()
-		A10={'kind':head2.kind,'shared':bool(head2.shared),'center':bool(getattr(cfg,'teacher_key_contrast_center',True)),'all':{'i2t':_retrieval(D2,GT),'t2i':_retrieval(E2,GI)},'holdout':{'i2t':_retrieval(D2[B],GT[B]),'t2i':_retrieval(E2[B],GI[B])},'boundary':'教师 key 空间检索：query 由内容池化经 ckpt 内 teacher_key_head 投影，key 是冻结教师 g=LN(R t_pooler)；不经过探针拟合。头空间命中不等于内容 Z 线性可解码或语义 grounding。'}
+		A10={'kind':head2.kind,'shared':bool(head2.shared),'center':bool(getattr(cfg,'teacher_key_contrast_center',True)),'all':{'i2t':_retrieval(D2,GT),'t2i':_retrieval(E2,GI),'dual':_retrieval(D2,E2)},'holdout':{'i2t':_retrieval(D2[B],GT[B]),'t2i':_retrieval(E2[B],GI[B]),'dual':_retrieval(D2[B],E2[B])},'boundary':'教师 key 空间检索：query 由内容池化经 ckpt 内 teacher_key_head 投影，key 是冻结教师 g=LN(R t_pooler)；dual 是 image query 与 text query 的相互检索。不经过探针拟合。头空间命中不等于内容 Z 线性可解码或语义 grounding。'}
+		A10b=None
+		if len(J['text_nomask'])==n:
+			with torch.no_grad():
+				TN=_stack(J['text_nomask']).to(device).float();GN=F.layer_norm(TN@Rg.t(),(dim,))
+				kt=getattr(model,'teacher_key_queue_text',None)
+				if bool(getattr(cfg,'teacher_key_contrast_center',True)) and kt is not None and int(kt.size.item())>=2:GN=GN-kt.snapshot().to(device).float().mean(0,keepdim=True)
+				GN=F.normalize(GN,dim=-1).cpu()
+			A10b={'kind':'no_mask_teacher_key','center':bool(getattr(cfg,'teacher_key_contrast_center',True)),'all':{'i2t':_retrieval(D2,GN)},'holdout':{'i2t':_retrieval(D2[B],GN[B])},'boundary':'文本 key 替换为固定长度 no-mask 原生末位 pooler；query 与中心化协议同 A10。只测该 key 相对于 ckpt 内 query 的可检索性，不证明训练实际使用了 no-mask key。'}
 	A13=None
 	if TR['image'] and getattr(model,'teacher_global_proj',None) is not None:
 		with torch.no_grad():
@@ -299,7 +322,7 @@ def main(argv=None):
 		AA=next(a.parameters()).dtype
 		with torch.no_grad():b=a(_stack(rows['image:final:mean']).to(device).to(AA)).float().cpu();l=k(_stack(rows['text:final:mean']).to(device).to(AA)).float().cpu()
 		AB=torch.sort(B).values;A9={'shared':a is k,'out_dim':int(b.size(1)),'all':_retrieval(b,l),'holdout':_retrieval(b[B],l[B]),'holdout_windows':[_window_retrieval(b[AB],l[AB],size)for size in(2,4,8,16)],'boundary':'适配器空间检索：不经过任何探针拟合，但适配器本身由同模态教师余弦训练。共享适配器时跨模态余弦继承教师；分开适配器不能。'}
-	report={'kind':'teacher_ridge_probe','ckpt':str(args.ckpt),'manifest':str(args.manifest),'split':args.split,'seed':int(args.seed),'skip':int(args.skip),'requested_samples':int(args.samples),'valid_samples':int(n),'skipped_empty_text':int(w),'split_sizes':{'train':int(G.numel()),'val':int(Q.numel()),'holdout':int(B.numel())},'depths':list(DEPTHS),'token_pools':pools,'split_seeds':[int(v)for v in str(args.split_seeds).split(',')if v.strip()],'kernel_selection':args.kernel_selection,'sample_pooling':args.sample_pooling,'nonlinear_enabled':bool(args.nonlinear),'pool_entropy':A5,'sample_contrast_head':A6,'teacher_key_head':A10,'token_readout':A13,'sample_adapter':A9,'hybrid':A11,'frozen_bank':A12,'teacher':{'source':'frozen SigLIP towers inside the checkpoint frontends','image_model':getattr(cfg,'siglip2_model',None),'text_model':getattr(cfg,'siglip2_text_model',None),'image_dim':int(X.size(1)),'text_dim':int(Y.size(1))},'modalities':{},'jepa_direct_cross':{},'teacher_native_cross':{},'teacher_cross_windows':[],'jepa_direct_cross_windows':{},'boundary':'Linearly decodable teacher identity on a finite held-out split. Ridge is fit on pooled clean JEPA Z and evaluated on frozen SigLIP pooler features. Same-modality R2 can reflect low-level appearance; cross-target and direct-cross retrieval are the alignment-relevant numbers. Not a semantic label, causal attribution, or token-grounding proof; no weights are modified.'}
+	report={'kind':'teacher_ridge_probe','ckpt':str(args.ckpt),'manifest':str(args.manifest),'split':args.split,'seed':int(args.seed),'skip':int(args.skip),'requested_samples':int(args.samples),'valid_samples':int(n),'skipped_empty_text':int(w),'split_sizes':{'train':int(G.numel()),'val':int(Q.numel()),'holdout':int(B.numel())},'depths':list(DEPTHS),'token_pools':pools,'split_seeds':[int(v)for v in str(args.split_seeds).split(',')if v.strip()],'kernel_selection':args.kernel_selection,'sample_pooling':args.sample_pooling,'nonlinear_enabled':bool(args.nonlinear),'pool_entropy':A5,'sample_contrast_head':A6,'teacher_key_head':A10,'teacher_key_nomask':A10b,'token_readout':A13,'sample_adapter':A9,'hybrid':A11,'frozen_bank':A12,'teacher':{'source':'frozen SigLIP towers inside the checkpoint frontends','image_model':getattr(cfg,'siglip2_model',None),'text_model':getattr(cfg,'siglip2_text_model',None),'image_dim':int(X.size(1)),'text_dim':int(Y.size(1))},'modalities':{},'jepa_direct_cross':{},'jepa_direct_cross_centered':{},'teacher_native_cross':{},'teacher_cross_windows':[],'jepa_direct_cross_windows':{},'boundary':'Linearly decodable teacher identity on a finite held-out split. Ridge is fit on pooled clean JEPA Z and evaluated on frozen SigLIP pooler features. Same-modality R2 can reflect low-level appearance; cross-target and direct-cross retrieval are the alignment-relevant numbers. Not a semantic label, causal attribution, or token-grounding proof; no weights are modified.'}
 	def A(x,idx):return x[idx]
 	kl=[float(v)for v in str(args.kernel_lambdas).split(',')if v.strip()]
 	gf=[float(v)for v in str(args.kernel_gamma_factors).split(',')if v.strip()]
@@ -338,6 +361,8 @@ def main(argv=None):
 		M=A(R[f"image:{depth}:mean"],B);N=A(R[f"text:{depth}:mean"],B)
 		if M.size(1)!=N.size(1):report['jepa_direct_cross'][depth]={'skipped':f"dim mismatch {M.size(1)} vs {N.size(1)}"};continue
 		report['jepa_direct_cross'][depth]=_retrieval(M,N)
+		Mi=R[f"image:{depth}:mean"];Nt=R[f"text:{depth}:mean"];cmi=Mi[G].mean(0,keepdim=True);cmt=Nt[G].mean(0,keepdim=True)
+		report['jepa_direct_cross_centered'][depth]={'all':_retrieval(Mi-cmi,Nt-cmt),'holdout':_retrieval(Mi[B]-cmi,Nt[B]-cmt),'boundary':'train split 固定均值中心化后检索；只去掉全局共模，不是 per-pair 中心化，也不证明下游 decoder 使用该中心。'}
 	report['teacher_native_cross']=_retrieval(A(X,B),A(Y,B))
 	if ext_idx is not None:report['teacher_native_external']=_retrieval(A(X,ext_idx),A(Y,ext_idx))
 	H=torch.sort(B).values;AN=A(X,H);AO=A(Y,H)

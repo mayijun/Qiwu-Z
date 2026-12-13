@@ -1,5 +1,5 @@
 import contextlib; import io; import os; import tempfile; import unittest; from pathlib import Path; from unittest.mock import patch
-from data_prepare.ledger import Ledger; from data_prepare import medium; from data_prepare.hf_datasets import _make_stream, prefetch_iterator, real_batch_fn
+from data_prepare.ledger import Ledger; from data_prepare import medium; from data_prepare.hf_datasets import _make_stream, mixture_iterator, prefetch_iterator, real_batch_fn, trim_ids_prefix
 from scripts.train_on_AutoDL import run_train, select_coco_train_files
 class LedgerTests(unittest.TestCase):
     def test_duplicate_shard_consumption_not_double_counted(self):
@@ -35,6 +35,115 @@ class RealBatchTests(unittest.TestCase):
         import torch; gen = iter([(torch.zeros(3, 4, 4), [1, 2, 0, 0], 'coco'), (torch.ones(3, 4, 4), [3, 4, 5, 0], 'imagenet')])
         fn = real_batch_fn(gen, 2, torch.device('cpu')); images, text = fn(); self.assertEqual(tuple(images.shape), (2, 3, 4, 4))
         self.assertEqual(text.shape, (2, 4)); self.assertEqual(fn.last_sources, ('coco', 'imagenet'))
+class GoodViewDataTests(unittest.TestCase):
+    class Tokenizer:
+        pad_id = 0
+        def encode(self, text, add_special_tokens=False):
+            return [len(text), sum(ord(c) for c in text) % 97, 1, 2]
+    def _stream(self, captions):
+        from PIL import Image; import numpy as np
+        img = Image.fromarray(np.zeros((16, 16, 3), dtype=np.uint8))
+        ds = [{'image': img, 'caption': captions}]
+        return _make_stream(ds, image_key='image', text_key='caption', tokenizer=self.Tokenizer(),
+                            pad_id=0, text_len=8, image_size=8, good_view=True,
+                            good_view_data=True, good_view_target=True, seed=7)
+    def test_stream_returns_crop_and_target_views(self):
+        item = next(self._stream(['a cat', 'a dog', 'a pet', 'an animal', 'a furry thing']))
+        self.assertEqual(len(item), 3)
+        image_src, ids_a, extra = item
+        self.assertEqual(tuple(image_src.shape), (3, 8, 8))
+        self.assertIn('good_view', extra)
+        good = extra['good_view']
+        self.assertEqual(tuple(good['image'].shape), (3, 8, 8))
+        self.assertEqual(len(good['text']), 8)
+        self.assertTrue(good['distinct'])
+        self.assertNotEqual(ids_a, good['text'])
+    def test_single_caption_falls_back_to_same_target(self):
+        item = next(self._stream(['only caption']))
+        good = item[2]['good_view']
+        self.assertFalse(good['distinct'])
+        self.assertEqual(item[1], good['text'])
+    def test_mixture_iterator_keeps_source_and_good_view(self):
+        from PIL import Image; import numpy as np
+        from unittest.mock import patch
+        img = Image.fromarray(np.zeros((16, 16, 3), dtype=np.uint8))
+        ds = [{'image': img, 'caption': ['a cat', 'a dog']}]
+        specs = [{'name': 'x', 'data_files': ['dummy'], 'image_key': 'image',
+                  'text_key': 'caption', 'weight': 1.0}]
+        with patch('data_prepare.hf_datasets._load_spec_dataset', return_value=ds):
+            item = next(mixture_iterator(specs, self.Tokenizer(), 0, 8, 8, seed=1,
+                                         include_source=True, good_view=True))
+        self.assertEqual(len(item), 4)
+        self.assertEqual(item[2], 'x')
+        self.assertIn('good_view', item[3])
+    def test_real_batch_fn_sets_good_view_side_effect(self):
+        import torch
+        fn = real_batch_fn(self._stream(['a cat', 'a dog']), 2, torch.device('cpu'))
+        images, text = fn()
+        self.assertEqual(tuple(images.shape), (2, 3, 8, 8))
+        self.assertEqual(tuple(text.shape), (2, 8))
+        self.assertIsNotNone(fn.last_good_view)
+        good = fn.last_good_view
+        self.assertEqual(tuple(good['image'].shape), (2, 3, 8, 8))
+        self.assertEqual(tuple(good['text'].shape), (2, 8))
+        self.assertEqual(good['distinct'].tolist(), [True, True])
+        self.assertEqual(good['use_image'].tolist(), [True, True])
+        self.assertEqual(good['use_text'].tolist(), [True, True])
+    def test_target_only_keeps_first_source_and_disables_crop(self):
+        stream = _make_stream(
+            [{'image': __import__('PIL.Image', fromlist=['Image']).fromarray(
+                __import__('numpy').zeros((16, 16, 3), dtype='uint8')),
+              'caption': ['a cat', 'a dog']}],
+            image_key='image', text_key='caption', tokenizer=self.Tokenizer(),
+            pad_id=0, text_len=8, image_size=8, good_view=True,
+            good_view_data=False, good_view_target=True, seed=7)
+        item = next(stream)
+        self.assertEqual(item[1][:4], self.Tokenizer().encode('a cat', 8))
+        self.assertTrue(item[2]['good_view']['use_image'])
+    def test_data_only_marks_target_disabled(self):
+        stream = _make_stream(
+            [{'image': __import__('PIL.Image', fromlist=['Image']).fromarray(
+                __import__('numpy').zeros((16, 16, 3), dtype='uint8')),
+              'caption': ['a cat', 'a dog']}],
+            image_key='image', text_key='caption', tokenizer=self.Tokenizer(),
+            pad_id=0, text_len=8, image_size=8, good_view=True,
+            good_view_data=True, good_view_target=False, seed=7)
+        good = next(stream)[2]['good_view']
+        self.assertFalse(good['use_image'])
+        self.assertFalse(good['use_text'])
+class PrefixTrimTests(unittest.TestCase):
+    def test_trim_ids_prefix_keeps_exact_prefix_and_pads(self):
+        ids = [7, 8, 9, 10, 1, 0]
+        self.assertEqual(trim_ids_prefix(ids, 3, 0), [7, 8, 9, 0, 0, 0])
+        self.assertEqual(
+            trim_ids_prefix(ids, 3, 0, eos_id=1, keep_eos=True),
+            [7, 8, 1, 0, 0, 0])
+        self.assertEqual(trim_ids_prefix(ids, 99, 0), ids)
+        self.assertEqual(trim_ids_prefix(ids, 0, 0), ids)
+    def test_trim_first_stream_is_two_tuple_and_uses_donor_length(self):
+        from PIL import Image; import numpy as np
+        class T:
+            pad_id = 0; mask_id = 4; eos_id = 9
+            def encode(self, text, length):
+                ids = [i + 1 for i in range(min(len(text), length))]
+                return ids + [0] * (length - len(ids))
+        img = Image.fromarray(np.zeros((16, 16, 3), dtype='uint8'))
+        ds = [{'image': img, 'caption': ['x' * 20, 'yy']}]
+        for selection, expected in (
+                ('trim_first', [1, 2]),
+                ('trim_first_keep_eos', [1, 9])):
+            gen = _make_stream(ds, image_key='image', text_key='caption', tokenizer=T(),
+                               pad_id=0, text_len=32, image_size=8,
+                               text_selection=selection, seed=7)
+            saw_trim = False
+            for _ in range(8):
+                item = next(gen)
+                self.assertEqual(len(item), 2)
+                valid = [i for i in item[1] if i != 0]
+                if len(valid) == 2:
+                    saw_trim = True
+                    self.assertEqual(valid, expected)
+            self.assertTrue(saw_trim)
 class DeterministicProbeStreamTests(unittest.TestCase):
     def test_augment_false_uses_same_image_transform_across_reads(self):
         from PIL import Image; import numpy as np; import torch; import data_prepare.hf_datasets as hf_datasets

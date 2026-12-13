@@ -35,8 +35,17 @@
 | 严格 B=1 输入锚 / 时间差分与 noisy score 否定边界 | [§2.2.14.24](math/dev.md#sec-2.2.14.24)、[§2.2.14.24-N](math/archive.md#sec-2.2.14.24-n) |
 | 共享 / 私有分解、“厚模态接口 + 统一 Z 上的共享核心”与默认去池化候选（DEV） | [§2.12.5–§2.12.7](math/dev.md#sec-2.12.7) |
 | 任意模态 set reader、版本记忆、O(K) 接入与冻结/路由隔离（DEV；Lean 已证，未实现） | [§2.15](math/dev.md#sec-2.15)：§2.15.7 说明接口不等于语义对齐；§2.15.8 给旧路由白名单、模态内归一化和零门控 Adapter；§2.15.9 给保留完整 token 的自适应槽位与覆盖回退。均不保证检索收益 |
+| ASV-D 共享状态、语义验证、统一 Z 轨迹与在线训练记忆库（DEV；首批有限代数 Lean 通过，未实现） | [§2.2.55](math/dev.md#sec-2.2.55)：`Z_priv`/`Z_shared` 对应私有厚前端/共享主干，槽位仅为可选读出；`\bar M` 是六层记忆库的矩统计层。只证验证器/槽多样性零集与两点常数码 MSE witness，不证明真实梯度、语义、收敛或增量遗忘 |
 | 动作条件 Z-Core、有限轨迹、内外反馈与解码决策边界（DEV；Lean 已证，未实现） | [§3.17](math/dev.md#sec-3.17)：固定动作仿射骨架、误差/敏感性、切换有界与外部校正；不证明现实动力学、闭环安全或任务成功 |
+| Good-view 多 caption / crop 的 nuisance 不变性与采样零集（DEV；Lean 已证，默认关闭实现） | [§3.18](math/dev.md#sec-3.18)：同视图 mask 不约束 nuisance，good view 才约束；不证明真实数据独立性、EMA、token 级共享或训练收益 |
 | 非对称共享 Z：无泄漏跨模态读取、Flow 条件与解码边界 | [§2.2.16](math/dev.md#sec-2.2.16)、[§2.2.17](math/active.md#sec-2.2.17) |
+| 配对教师键余弦对齐与 no-mask 文本 key（C243 DEV，默认关闭；100 步阴性） | [§2.2.48](math/dev.md#sec-2.2.48)：InfoNCE 在 100–200 步停于 \(\ln K\) 地板；改为逐样本配对余弦 `0.5(1-q_i·k_t)+0.5(1-q_t·k_i)`（可选 dual 项），并允许教师文本 key 用固定长度 no-mask 末位 pooler。Lean `PairedKeyAlignment` 证非负/零集、对齐误差到 L2 距离、中心化单位查询空间的余弦下界 \(q_i·q_t\ge k_t·k_i-(\sqrt{2ε_i}+\sqrt{2ε_t})\)、中心化键常数对齐为零；不覆盖 raw Z/direct retrieval。C243：pair 损失 0.894–0.920 > 0.85，内容 direct 1/2、居中 4/2、ridge 1/4，no-mask key 读出 7/103；锥界要求 c>0.707，当前 c≈0.15，停止该线；[报告](experiments/2026-12-13_c243-pair-teacher-key/README.md) |
+| 冻结教师键读出（C244/C245/C247 DEV，默认关闭；100/200 步阴性/部分支持） | [§2.2.49](math/dev.md#sec-2.2.49)：训练清单 4096 对拟合共享线性读出 A，冻结后只让 encoder 通过 A 学习；Lean `FrozenReadout` 证核不变性与“读出一致≠raw 一致”二维反例。C244 g=4：读出起点 image→text 56/103，训练损失 0.971→0.754，但 holdout 降到 20/103，dual=1 塌缩、raw 1/1。C245 g=16（1600 配对）：读出 38/103、居中 direct 4/4、raw 2/1。C247 g=16/200 步（3200 配对）：读出 45/103、raw 3/2、居中 5/2，文本侧 t2i/dual/no-mask/ridge/frozen-bank 一致小幅改善，但读出仍低于起点 56 且增益减速（+18→+7）；按预注册停止数据预算线，不跑 400/不扫 g/dual/队列/lr；[C244](experiments/2026-12-13_c244-frozen-readout/README.md)、[C245](experiments/2026-12-13_c245-frozen-g16/README.md)、[C247](experiments/2026-12-13_c247-frozen-g16-200/README.md) |
+| 跨模态 pooled 残差（C246 DEV，默认关闭；100 步阴性） | [§2.2.50](math/dev.md#sec-2.2.50)：对 cross-pred pooled 预测/目标减 FIFO target 均值后最小化残差余弦；Lean `CrossPredResidual` 证偏移不变性与中心化常数预测非零损失。C240 弱样本特异信号 +0.027/+0.013；C246 100 步 B=1/g=4：残差 loss 0.798→0.903 反弹，raw direct 1/1、居中 2/2、ridge 1/5，门禁失败。400 配对下残差目标不足以建立 raw 对齐；停止权重/FIFO/步数扫描。当前最强样本级信号仍是零训练冻结读出 image→text 56/103（接口结果，非 raw 对齐）；[报告](experiments/2026-12-13_c246-cross-pred-residual/README.md) |
+| 教师键 margin 与学习读出精度（C249 DEV，只读边界） | [§2.2.51](math/dev.md#sec-2.2.51)：区分两个空间的 margin——原生教师 pooler \(\delta_{\rm nat}\approx0.020\)（g 蒸馏需 ε<0.010；已有适配器误差约 0.53，故原生 g 蒸馏路线不成立）与 bank-key 读出 \(\delta_{\rm bank}\approx0.40\)（精度非绑定，冻结 A 达 56/103 但 raw 2/1，失败由 §2.2.49 核不变性与 C249 信息缺失解释）。余弦扰动界 `abs_inner_sub_le_norm_sub`、margin 扰动界 `margin_perturbation_le`（Lean 2 定理，无 sorry）只给分空间必要条件，不能跨空间套用。C249 RBF self 98–103/103、cross 3–13/103（null 0–2）是主证据；停止读出/蒸馏/非线性 pooler/token 子空间线；下一机制须创造共享信息并先过数学+Lean；[C249](experiments/2026-12-13_c249-representation-ceiling/README.md) |
+| 共享槽读出（C250 DEV，默认关闭；100 步阴性） | [§2.2.52](math/dev.md#sec-2.2.52)：图像/文本共用 K 个可训练 query 做 masked attention 得到 K 个槽，槽级对称 InfoNCE + FIFO 负例 + 中心化/方差下限；Lean `SharedSlotAlignment` 证常数槽损失 log(Q+1)>0、方差下限常数=1、中心化常数=0。C250（p0h、B=1/g=4、100 步、K=4、w=1.0、FIFO256/min32）：槽损失 1.935→2.489 未降，槽空间 dual 0/2、槽 PR 2.13/1.43、四槽读出任一相同；raw 1/1、居中 4/1，全部失败。共享槽未创造共享信息、塌缩到共模；按预注册停止，不扫 K/权重/队列/步数；[C250](experiments/2026-12-13_c250-shared-slot/README.md) |
+| source/pred 教师可读性与 dual 协议（C248 DEV，只读） | [§2.2.53](math/dev.md#sec-2.2.53)：opposite-target 跨模态 bank-key 回归 i2t source/pred 31/103、t2i 12/3，opposite-target dual 1–5；C230 同目标 dual 则与 source 同量级（train-only centered cosine text 5/7 vs 5/5、image 7/8 vs 6/10），不能宣称 predictor 额外丢失一半共享信息。768d 原始教师与 256d bank-key、raw/centered \(R^2\)、same/opposite-target 均不可混；不是 MI、泛化、decoder 或 C247 训练后证据；[报告](experiments/2026-12-13_c248-predictor-readout-audit/README.md) |
+| 区域–短语同图 margin（C253 DEV，默认关闭；预注册待跑） | [§2.2.54](math/dev.md#sec-2.2.54)：把 Flickr30k Entities 的同图 phrase–region 对应作为新局部监督；区域/短语均值 L2 归一化后，正例为自身区域、负例为同图其他短语区域，最小化 \([\cos(s_k,r_l)-\cos(s_k,r_k)+m]_+\) 的有效对均值。Lean `RegionPhraseMargin` 证非负、零集⇔每个负例低 \(m\)、常数/共模解损失 \(m>0\)、空对集无效；B=1 仍有 \(K-1\) 个同图负例，复用 clean token Z、无额外编码器前向。C253 预注册 p0h init、B=1/g=4、100 步、weight/margin=0.1、max 8 groups，主评价官方 val+C192 `test34` region top1/margin，辅以 pooled/CE/source/反塌缩；未跑，不扫参、不延长 |
 | 教师 Gram 锚定跨模态对齐（TGA，默认关闭；100 步未通过） | [§2.2.19](math/active.md#sec-2.2.19)：把当前 optimizer window 的学生 pooled Z 跨模态 Gram 回归到冻结 SigLIP2 teacher Gram；教师 stop-gradient，G=1 旁路，G=4 仅 12 个非对角项、rank-local，不入 M̄/ckpt；常数塌缩不是零损失解，教师 margin 可迁移，但教师自身 G=4 top-1 仅 64%/49%；100 步 w=0.1/10 把训练窗口 loss 拟合到 0 而 held-out cross 不改善，默认仍 0、不扫权重；Lean `TeacherGramAlign.lean` |
 | 逐样本跨模态教师蒸馏（CPD/CPD-C，默认关闭；100 步未通过） | [§2.2.20](math/active.md#sec-2.2.20)：两个无 bias 线性适配器把 image/text pooled Z 映射到配对 teacher pooler，逐样本余弦；B=1 有定义；未中心化主要学教师均值，中心化复用 `native_pool_residual` EMA 后 100 步 loss 约 0.97–0.99 且探针不动；适配器吸收/优化不足，不证 Z 对齐；Lean `CrossPoolDistill.lean` |
 | 冻结教师记忆检索蒸馏（TMRD，默认关闭；100 步未通过） | [§2.2.21](math/active.md#sec-2.2.21)：FIFO M=64 保存历史配对学生 pooled Z + 冻结 SigLIP2 teacher；当前 query profile 匹配 teacher profile；无适配器、B=1 有定义；100 步 profile loss 6.05→1.37 但 held-out cross 探针不动；Lean `TeacherMemoryDistill.lean` |
@@ -152,6 +161,7 @@
 | 持续训练“指南针”与更新响应记忆（DEV） | [§2.2.14.20](math/dev.md#sec-2.2.14.20) |
 | \(W/B\) 分组合并、归一化相容性、当前块梯度与响应控制推导（DEV；window/EMA 只读诊断已接入） | [§2.2.14.25](math/dev.md#sec-2.2.14.25) |
 | 秩自适应零集、跨序列 W/B 秩界、V 摘要、RFF 均值与方向原型记忆（DEV，未实施） | [§2.2.14.26](math/dev.md#sec-2.2.14.26) |
+| 累积特征 Bank 替代 InfoNCE 负样本（DEV；C232 否定纯矩替代，原型/RFF 未实施） | [§2.2.45](math/dev.md#sec-2.2.45)：query 梯度只依赖负键倾斜均值；矩 Bank 梯度张成≤3维、塌缩驻点与碰撞反例。C232 真实学生头/FIFO 上 FIFO-self cos≈0.37/0.36、范数比≈4、协方差比 mean-only 更差；均匀区近似准确只因 softmax 退化为均值。未启动矩损失训练臂；Bank 只替代负侧，不声称对齐/收敛/普遍无效 |
 | 交叉掩码与 PAC / 课程门控；C50 损失归因与文本目标门控 | [§3.2](math/active.md#sec-3.2)、[§3.4.2](math/active.md#sec-3.4.2)、[C50](math/active.md#sec-3.4.2-c50) |
 | Ψ / PSCO、并行扫描与谱夹层 | [§3.7.3](math/active.md#sec-3.7.3) |
 | 选择性扫描 ZOH 契约（后端可选） | [§3.7.4](math/active.md#sec-3.7.4) |
@@ -162,6 +172,7 @@
 | 核谱势 / GSP / MMD 等开放反塌缩方向 | [§2.2.11](math/dev.md#sec-2.2.11)–[§2.2.13](math/dev.md#sec-2.2.13) |
 | CARO / Looped / 时间分层 / 液态等候选结构 | [§2.9](math/dev.md#sec-2.9)、[§2.10](math/dev.md#sec-2.10)、[§3.11](math/dev.md#sec-3.11)、[§3.16](math/dev.md#sec-3.16) |
 | 动态关系场 / 乘性门控关系神经元：置换与 mask、条件收缩、复杂度及 Lean 边界（DEV，未接入） | [§2.14](math/dev.md#sec-2.14) |
+| Good-view（多 caption + 图像 crop）的 nuisance 不变性、同视图零约束与采样零集（DEV，实现默认关闭） | [§3.18](math/dev.md#sec-3.18) |
 
 ## 细粒度定位
 

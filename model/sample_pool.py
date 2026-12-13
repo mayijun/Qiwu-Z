@@ -80,9 +80,12 @@ class SampleCrossAttentionPool(nn.Module):
         nn.init.zeros_(self.q_up.weight)
         nn.init.zeros_(self.q_up.bias)
 
-    def forward(self, tokens, valid=None, return_weights=False):
+    def forward(self, tokens, valid=None, return_weights=False,
+                return_slots=False):
         if tokens.ndim != 3 or tokens.size(-1) != self.dim:
             raise ValueError("SampleCrossAttentionPool 需要 [B,N,d] 且 d=dim")
+        if return_weights and return_slots:
+            raise ValueError("return_weights 与 return_slots 不能同时为 True")
         if valid is None:
             valid = torch.ones(tokens.shape[:2], dtype=torch.bool, device=tokens.device)
         valid = valid.to(device=tokens.device, dtype=torch.bool)
@@ -107,8 +110,12 @@ class SampleCrossAttentionPool(nn.Module):
         scores = scores.masked_fill(~safe[:, None, None, :], float("-inf"))
         attn = torch.softmax(scores, dim=-1)
         context = torch.einsum("bhkn,bhnd->bhkd", attn, v)
-        pooled = context.permute(0, 2, 1, 3).reshape(
-            b, self.num_queries, d).mean(dim=1)
+        slots = context.permute(0, 2, 1, 3).reshape(
+            b, self.num_queries, d)
+        slots = slots * has[:, None, None].to(slots.dtype)
+        if return_slots:
+            return slots.to(tokens.dtype)
+        pooled = slots.mean(dim=1)
         pooled = pooled * has[:, None].to(pooled.dtype)
         if not return_weights:
             return pooled.to(tokens.dtype)

@@ -18,6 +18,7 @@ and deliberately does not pretend ordinary ``exp_avg_sq`` exists.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 from collections import defaultdict
@@ -40,6 +41,8 @@ GROUP_BY_LOSS = {
     "cross": "cross",
     "cross_pred": "cross_pred",
     "frozen_bank": "frozen_bank",
+    "teacher_key_contrast": "teacher_key_contrast",
+    "teacher_key_energy": "teacher_key_energy",
     "native_pool": "native_pool",
     "native_pool_residual": "native_pool_residual",
     "token_center_anchor": "center_anchor",
@@ -119,8 +122,12 @@ def core_parameters(model):
     return rows
 
 
-def flatten_named(rows, grads):
-    """Return global/block vectors and per-tensor norms for a loss gradient."""
+def flatten_named(rows, grads, modality_sq=None):
+    """Return global/block vectors and per-tensor norms for a loss gradient.
+
+    If ``modality_sq`` is supplied, accumulate squared norm by row modality;
+    the caller can take square roots after all rows of the loss group.
+    """
     chunks = []
     block_chunks = defaultdict(list)
     tensor_norms = {}
@@ -133,6 +140,10 @@ def flatten_named(rows, grads):
         chunks.append(flat)
         block_chunks[str(row["block"])].append(flat)
         tensor_norms[row["name"]] = float(value.norm())
+        if modality_sq is not None:
+            modality = str(row.get("modality", "unknown"))
+            modality_sq[modality] = modality_sq.get(modality, 0.0) + float(
+                value.square().sum())
     vectors = {"all": torch.cat(chunks) if chunks else torch.zeros(0)}
     for block, parts in block_chunks.items():
         vectors[block] = torch.cat(parts)
@@ -207,6 +218,96 @@ def parameter_drift(p0h_blob, init_blob, rows):
             "init_ckpt_available": bool(init_blob)}
 
 
+def snapshot_pending_state(model):
+    """Clone mutable per-forward pending rows; persistent queues are separate."""
+    before = {}
+    for name, value in vars(model).items():
+        if not (name.endswith("_pending") or name.endswith("_rows")
+                or name in ("_ac_buf_tok_i", "_ac_buf_tok_t")):
+            continue
+        if isinstance(value, list):
+            before[name] = list(value)
+        elif isinstance(value, dict):
+            # pending dicts contain lists that forward_losses appends to; a
+            # shallow dict copy would alias those lists and fail to restore.
+            before[name] = {
+                key: (list(item) if isinstance(item, list)
+                      else item.clone() if torch.is_tensor(item)
+                      else item)
+                for key, item in value.items()
+            }
+        elif torch.is_tensor(value):
+            before[name] = value.clone()
+        else:
+            before[name] = value
+    return before
+
+
+def restore_pending_state(model, before):
+    for name, value in before.items():
+        if hasattr(model, name):
+            setattr(model, name, value)
+
+
+def snapshot_teacher_key_state(model):
+    """Clone teacher-key FIFO buffers and pending rows for exact restoration."""
+    state = {}
+    for name in ("teacher_key_queue_image", "teacher_key_queue_text",
+                 "teacher_key_q_queue_image", "teacher_key_q_queue_text"):
+        queue = getattr(model, name, None)
+        if queue is None:
+            continue
+        state[name] = {
+            "rows": queue.rows.detach().clone(),
+            "ptr": queue.ptr.detach().clone(),
+            "size": queue.size.detach().clone(),
+        }
+    pending_state = snapshot_pending_state(model)
+    if "_teacher_key_pending" in pending_state:
+        state["_teacher_key_pending"] = pending_state["_teacher_key_pending"]
+    return state
+
+
+def restore_teacher_key_state(model, state):
+    for name, value in state.items():
+        if name == "_teacher_key_pending":
+            model._teacher_key_pending = value
+            continue
+        queue = getattr(model, name)
+        with torch.no_grad():
+            queue.rows.copy_(value["rows"])
+            queue.ptr.copy_(value["ptr"])
+            queue.size.copy_(value["size"])
+
+
+def drain_teacher_key_pending(model):
+    """Commit only the already detached teacher/query rows to local FIFOs.
+
+    This is NOT an optimizer/EMA update.  It lets an eval-only diagnostic create
+    the nonempty history required by min_queue.  Caller owns restoration.
+    """
+    pending = getattr(model, "_teacher_key_pending", None)
+    if not isinstance(pending, dict):
+        return 0
+    queued = 0
+    for name, queue_name in (
+            ("g_image", "teacher_key_queue_image"),
+            ("g_text", "teacher_key_queue_text"),
+            ("q_image", "teacher_key_q_queue_image"),
+            ("q_text", "teacher_key_q_queue_text")):
+        rows = pending.get(name) or []
+        if not rows:
+            continue
+        queue = getattr(model, queue_name, None)
+        if queue is None:
+            raise RuntimeError(f"missing teacher-key queue {queue_name}")
+        before = int(queue.size.item())
+        queue.enqueue(torch.cat(rows, dim=0))
+        queued += int(queue.size.item()) - before
+        pending[name] = []
+    return queued
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("ckpt")
@@ -219,7 +320,21 @@ def main(argv=None):
     p.add_argument("--step", type=int, default=400)
     p.add_argument("--total-steps", type=int, default=400)
     p.add_argument("--allow-gpu-memory-mib", type=int, default=2048)
+    p.add_argument("--label", default="c217_core_gradient_drift")
+    p.add_argument("--teacher-key-identity", action="store_true",
+                   help="override cfg to enable p0h teacher-key i2t identity loss for this diagnostic")
+    p.add_argument("--teacher-key-weight", type=float, default=1.0)
+    p.add_argument("--teacher-key-warmup", type=int, default=0,
+                   help="read-only real samples used to fill empty teacher-key FIFOs "
+                        "before measuring; no optimizer/EMA/queue commit")
+    p.add_argument("--teacher-global-proj-from-frozen-bank", action="store_true",
+                   help="copy ckpt frozen_bank_head shared W into fixed teacher_global_proj")
+    p.add_argument("--verify-total-backward", action="store_true",
+                   help="on first measured sample, populate p.grad from total and compare "
+                        "with the sum of independently differentiated weighted groups")
     args = p.parse_args(argv)
+    if args.teacher_key_warmup < 0:
+        p.error("--teacher-key-warmup must be >=0")
     if not torch.cuda.is_available():
         raise SystemExit("0.3B gradient probe requires CUDA")
     free_mem, total_mem = torch.cuda.mem_get_info()
@@ -230,7 +345,58 @@ def main(argv=None):
             f">{args.allow_gpu_memory_mib}; no other training may share the card")
     device = torch.device("cuda")
     blob = load_blob(args.ckpt)
+    if args.teacher_key_identity:
+        raw_cfg = blob["cfg"]
+        if isinstance(raw_cfg, dict):
+            raw_cfg.update({
+                "teacher_key_contrast_weight": args.teacher_key_weight,
+                "teacher_key_contrast_loss": "infonce",
+                "teacher_key_contrast_shared": True,
+                "teacher_key_contrast_kind": "identity",
+                "teacher_key_contrast_direction": "i2t",
+                "teacher_key_query_source": "content",
+                "teacher_key_contrast_queue": 256,
+                "teacher_key_contrast_min_queue": 32,
+                "teacher_key_contrast_temperature": 0.07,
+                "teacher_key_contrast_bias": 0.0,
+                "teacher_key_contrast_center": True,
+                "teacher_key_contrast_energy_weight": 0.0,
+                "teacher_global_token": True,
+            })
+        else:
+            for key, value in {
+                "teacher_key_contrast_weight": args.teacher_key_weight,
+                "teacher_key_contrast_loss": "infonce",
+                "teacher_key_contrast_shared": True,
+                "teacher_key_contrast_kind": "identity",
+                "teacher_key_contrast_direction": "i2t",
+                "teacher_key_query_source": "content",
+                "teacher_key_contrast_queue": 256,
+                "teacher_key_contrast_min_queue": 32,
+                "teacher_key_contrast_temperature": 0.07,
+                "teacher_key_contrast_bias": 0.0,
+                "teacher_key_contrast_center": True,
+                "teacher_key_contrast_energy_weight": 0.0,
+                "teacher_global_token": True,
+            }.items():
+                setattr(raw_cfg, key, value)
     cfg, tok, model = build_model(blob, device, eval_mode=True)
+    proj_copy = None
+    if args.teacher_global_proj_from_frozen_bank:
+        from model.sample_contrast import extract_linear_proj_weight
+        weight = extract_linear_proj_weight(
+            blob["model"], shared=True, prefix="frozen_bank_head")
+        target = getattr(model, "teacher_global_proj", None)
+        if target is None or tuple(weight.shape) != tuple(target.shape):
+            raise RuntimeError("frozen-bank W and teacher_global_proj shape mismatch")
+        with torch.no_grad():
+            target.copy_(weight.to(device=target.device, dtype=target.dtype))
+        proj_copy = {
+            "source": "frozen_bank_head.shared_proj.net.weight",
+            "shape": list(weight.shape),
+            "sha256": hashlib.sha256(
+                weight.float().cpu().numpy().tobytes()).hexdigest(),
+        }
     # Training forward semantics (mask generation, gates) but no dropout/BN updates.
     model.train()
     for module in model.modules():
@@ -246,6 +412,10 @@ def main(argv=None):
     init_blob = load_blob(args.init_ckpt) if args.init_ckpt else None
     drift = parameter_drift(blob, init_blob, rows)
 
+    # Seed mask/dropout RNG independently of the data iterator.  Model construction
+    # above may consume RNG, so reset immediately before the forward stream.
+    torch.manual_seed(args.seed)
+    torch.cuda.manual_seed_all(args.seed)
     manifest = json.loads(Path(args.manifest).read_text())
     iterator = mixture_iterator(
         manifest["train"], tok, tok.pad_id, cfg.text_len, cfg.image_size,
@@ -255,32 +425,75 @@ def main(argv=None):
 
     memory = model.memory_bank
     model.memory_bank = _ReadOnlyMemory(memory)
+    teacher_state_initial = snapshot_teacher_key_state(model)
+    teacher_sizes_initial = {
+        name: int(getattr(model, name).size.item())
+        for name in ("teacher_key_queue_image", "teacher_key_queue_text",
+                     "teacher_key_q_queue_image", "teacher_key_q_queue_text")
+        if getattr(model, name, None) is not None
+    }
+    if args.teacher_key_warmup and not teacher_sizes_initial:
+        raise SystemExit("--teacher-key-warmup requires teacher-key queues; "
+                          "use --teacher-key-identity with a compatible cfg")
+    teacher_measure_state = None
+    teacher_queue_sizes_before_measure = teacher_sizes_initial
+    block_rows = defaultdict(list)
+    for row in rows:
+        block_rows[str(row["block"])].append(row)
     records = []
+    warmup_records = []
+    direction_vectors = {"teacher_key_contrast": [], "total_core": []}
     try:
-        for index in range(args.samples):
+        for index in range(args.teacher_key_warmup + args.samples):
+            measure = index >= args.teacher_key_warmup
             image, ids, _source = next(iterator)
             image = image.unsqueeze(0).to(device=device, dtype=torch.float32)
             ids = torch.as_tensor(ids).unsqueeze(0).to(device)
             model.zero_grad(set_to_none=True)
-            before_pending = {}
-            for name, value in vars(model).items():
-                if not (name.endswith("_pending") or name.endswith("_rows")
-                        or name in ("_ac_buf_tok_i", "_ac_buf_tok_t")):
-                    continue
-                if isinstance(value, list):
-                    before_pending[name] = list(value)
-                elif isinstance(value, dict):
-                    before_pending[name] = dict(value)
-                elif torch.is_tensor(value):
-                    before_pending[name] = value.clone()
+            before_pending = snapshot_pending_state(model)
+            if measure and args.teacher_key_warmup:
+                if teacher_measure_state is None:
+                    teacher_measure_state = snapshot_teacher_key_state(model)
+                    teacher_queue_sizes_before_measure = {
+                        name: int(getattr(model, name).size.item())
+                        for name in ("teacher_key_queue_image", "teacher_key_queue_text",
+                                     "teacher_key_q_queue_image", "teacher_key_q_queue_text")
+                        if getattr(model, name, None) is not None}
                 else:
-                    before_pending[name] = value
+                    # Freeze the same real warm-up history for every measured
+                    # sample; measured forwards never enqueue rows themselves.
+                    restore_teacher_key_state(model, teacher_measure_state)
             from training.losses import forward_losses, maybe_autocast
             with maybe_autocast(device):
                 total, parts, stats, contrib, weighted = forward_losses(
                     model, image, ids, tok.pad_id, tok.mask_id,
                     step=args.step, total_steps=args.total_steps,
-                    diagnostics=False, return_contrib=True, return_weighted=True)
+                    diagnostics=measure, return_contrib=True, return_weighted=True)
+            if not measure:
+                tk_value = weighted.get("teacher_key_contrast")
+                warmup_record = {
+                    "data_index": index,
+                    "total_weighted_loss": float(total.detach()),
+                    "teacher_key_contrast_weighted": (
+                        float(tk_value.detach()) if torch.is_tensor(tk_value) else None),
+                }
+                # Only detached teacher/query rows enter the diagnostic FIFO.
+                # No backward, optimizer step or EMA update is performed.
+                drain_teacher_key_pending(model)
+                warmup_record["queue_sizes_after"] = {
+                    name: int(getattr(model, name).size.item())
+                    for name in ("teacher_key_queue_image", "teacher_key_queue_text",
+                                 "teacher_key_q_queue_image", "teacher_key_q_queue_text")
+                    if getattr(model, name, None) is not None}
+                warmup_records.append(warmup_record)
+                if (index + 1) % 8 == 0 or index + 1 == args.teacher_key_warmup:
+                    print(json.dumps({"warmup": index + 1,
+                                      "queue_sizes": warmup_record["queue_sizes_after"]}),
+                          flush=True)
+                del total, parts, stats, contrib, weighted
+                restore_pending_state(model, before_pending)
+                model.zero_grad(set_to_none=True)
+                continue
             nonzero = {k: v for k, v in weighted.items()
                        if torch.is_tensor(v) and bool(v.detach().abs().sum() > 0)}
             unknown = sorted(set(k for k in nonzero if k not in GROUP_BY_LOSS))
@@ -294,6 +507,7 @@ def main(argv=None):
             # jepa_img/jepa_txt are detached in forward_losses and stay combined.
             from training.losses import curriculum_gates
             gates = curriculum_gates(args.step, args.total_steps, cfg)
+            # Keep gate replay identical to the original diagnostic.
             image_gate = gates["anchor"] if cfg.anchor_modality == "image" else gates["new"]
             text_gate = gates["new"] if cfg.anchor_modality == "image" else gates["anchor"]
             if "recon" in group_losses:
@@ -314,6 +528,7 @@ def main(argv=None):
             vectors = {}
             block_vectors = defaultdict(dict)
             raw_norms = {}
+            modality_norms = {}
             for group, tensors in sorted(group_losses.items()):
                 loss = sum(tensors)
                 grads = torch.autograd.grad(
@@ -321,27 +536,61 @@ def main(argv=None):
                 if all(g is None for g in grads):
                     raw_norms[group] = {"unused_on_core": True}
                     continue
-                vecs, tensor_norms = flatten_named(rows, grads)
+                group_mod_sq = {}
+                vecs, tensor_norms = flatten_named(rows, grads, group_mod_sq)
+                modality_norms[group] = {
+                    modality: value ** 0.5
+                    for modality, value in group_mod_sq.items()}
                 vectors[group] = vecs["all"]
                 for block, vec in vecs.items():
                     if block != "all":
                         block_vectors[block][group] = vec
                 raw_norms[group] = tensor_norms
+            total_vec = torch.stack(list(vectors.values())).sum(0)
+            tk_stats = {}
+            for key in ("n", "keys", "pos", "neg", "energy_img", "energy_txt"):
+                value = stats.get(f"teacher_key_contrast_{key}")
+                if value is not None:
+                    tk_stats[key] = float(value)
+            backward_check = None
+            if args.verify_total_backward and len(records) == 0:
+                total.backward()
+                actual_vecs, _ = flatten_named(rows, [p.grad for p in params])
+                predicted = total_vec
+                actual = actual_vecs["all"]
+                residual = actual - predicted
+                backward_check = {
+                    "total_core_norm": float(actual.norm()),
+                    "group_sum_core_norm": float(predicted.norm()),
+                    "residual_norm": float(residual.norm()),
+                    "relative_l2": float(residual.norm() / actual.norm().clamp_min(1e-12)),
+                    "cosine_total_vs_group_sum": cosine(actual, predicted),
+                }
+                from training.train import build_param_groups, _grad_norms_by_param_group
+                optimizer_groups = build_param_groups(model, 2e-4)
+                group_norms = _grad_norms_by_param_group(type("Opt", (), {
+                    "param_groups": optimizer_groups})())
+                backward_check["optimizer_group_grad_norms"] = {
+                    name: float(value) for name, value in group_norms.items()}
+            direction_vectors["teacher_key_contrast"].append(
+                vectors["teacher_key_contrast"])
+            direction_vectors["total_core"].append(total_vec)
             sample = {
-                "index": index,
+                "index": index - args.teacher_key_warmup,
+                "data_index": index,
                 "n_text_valid": int((ids != tok.pad_id).sum()),
+                "teacher_key_stats": tk_stats,
+                "total_backward_check": backward_check,
                 "total_weighted_loss": float(total.detach()),
                 "weighted_loss_values": {k: float(v.detach()) for k, v in nonzero.items()},
                 "unused_on_core": sorted(
                     g for g, v in raw_norms.items()
                     if isinstance(v, dict) and v.get("unused_on_core")),
                 "summary": summarize_vectors(vectors),
+                "modality_grad_norm": modality_norms,
                 "per_tensor_norm": raw_norms,
             }
             # Block-level aggregate cosine and norm; no full gradient vectors saved.
-            block_rows = defaultdict(list)
-            for row in rows:
-                block_rows[str(row["block"])].append(row)
             block_summary = {}
             for block, brows in sorted(block_rows.items()):
                 bsummary = summarize_vectors(block_vectors[block])
@@ -353,19 +602,29 @@ def main(argv=None):
             sample["blocks"] = block_summary
             records.append(sample)
             print(json.dumps({
-                "index": index,
+                "index": sample["index"],
                 "loss": sample["total_weighted_loss"],
                 "groups": sample["summary"]["group_norm"],
                 "total_norm": sample["summary"]["total_norm"],
             }, ensure_ascii=False), flush=True)
             del total, parts, stats, contrib, weighted, nonzero, group_losses
-            del vectors, block_vectors, raw_norms
-            for name, value in before_pending.items():
-                if hasattr(model, name):
-                    setattr(model, name, value)
+            del vectors, block_vectors, raw_norms, modality_norms
+            restore_pending_state(model, before_pending)
+            model.zero_grad(set_to_none=True)
     finally:
+        restore_teacher_key_state(model, teacher_state_initial)
         model.memory_bank = memory
         model.zero_grad(set_to_none=True)
+
+    if args.teacher_key_warmup:
+        final_sizes = warmup_records[-1]["queue_sizes_after"]
+        for name in ("teacher_key_queue_image", "teacher_key_queue_text",
+                     "teacher_key_q_queue_image", "teacher_key_q_queue_text"):
+            if final_sizes.get(name, 0) < 32:
+                raise SystemExit(
+                    f"teacher-key warmup did not reach min_queue for {name}: "
+                    f"{final_sizes.get(name)}; increase --teacher-key-warmup "
+                    "(some samples may be unpaired)")
 
     # Aggregate only scalar summaries across samples.
     groups = sorted({g for r in records for g in r["summary"]["group_norm"]})
@@ -383,6 +642,16 @@ def main(argv=None):
             ) / max(len(records), 1),
         }
     pair_names = sorted({key for r in records for key in r["summary"]["cosine"]})
+    modality_summary = {}
+    for group in groups:
+        for modality in ("image", "text", "shared"):
+            vals = [r.get("modality_grad_norm", {}).get(group, {}).get(modality)
+                    for r in records]
+            vals = [x for x in vals if x is not None]
+            if vals:
+                modality_summary.setdefault(group, {})[modality] = {
+                    "mean": sum(vals) / len(vals),
+                    "min": min(vals), "max": max(vals), "n": len(vals)}
     cosine_summary = {}
     for pair in pair_names:
         vals = [r["summary"]["cosine"].get(pair) for r in records]
@@ -393,9 +662,49 @@ def main(argv=None):
                 "min": min(vals), "max": max(vals),
                 "negative_count": sum(v < 0 for v in vals),
             }
+    direction_summary = {}
+    for group, vecs in direction_vectors.items():
+        if not vecs:
+            continue
+        stack = torch.stack(vecs)
+        mean_vec = stack.mean(0)
+        pairwise = []
+        for i in range(len(vecs)):
+            for j in range(i + 1, len(vecs)):
+                value = cosine(vecs[i], vecs[j])
+                if value is not None:
+                    pairwise.append(value)
+        for g in (1, 4):
+            if len(vecs) >= g:
+                avg = stack[:g].mean(0)
+                direction_summary[f"first_{g}_mean"] = direction_summary.get(
+                    f"first_{g}_mean", {})
+                direction_summary[f"first_{g}_mean"][group] = {
+                    "norm": float(avg.norm()),
+                    "mean_of_sample_norms": float(stack[:g].norm(dim=1).mean()),
+                }
+        direction_summary[group] = {
+            "pairwise_cosine_mean": (sum(pairwise) / len(pairwise)
+                                      if pairwise else None),
+            "pairwise_cosine_min": min(pairwise) if pairwise else None,
+            "pairwise_cosine_max": max(pairwise) if pairwise else None,
+            "mean_direction_norm": float(mean_vec.norm()),
+            "mean_direction_over_mean_sample_norm": (
+                float(mean_vec.norm() / stack.norm(dim=1).mean().clamp_min(1e-12))),
+        }
     payload = {
-        "kind": "c217_core_gradient_drift",
+        "kind": args.label,
+        "teacher_key_identity_override": bool(args.teacher_key_identity),
+        "teacher_key_weight": args.teacher_key_weight,
+        "teacher_key_warmup_requested": args.teacher_key_warmup,
+        "teacher_key_warmup_records": warmup_records,
+        "teacher_queue_sizes_initial": teacher_sizes_initial,
+        "teacher_queue_sizes_before_measure": teacher_queue_sizes_before_measure,
+        "teacher_queue_frozen_during_measure": bool(args.teacher_key_warmup),
+        "teacher_global_proj_copy": proj_copy,
         "ckpt": args.ckpt, "step": blob.get("step"),
+        "checkpoint_cfg": (
+            raw_cfg if isinstance(raw_cfg, dict) else getattr(raw_cfg, "__dict__", {})),
         "optimizer": {
             "present": "optimizer" in blob and blob["optimizer"] is not None,
             "kind": "8bit Adam state1/state2/qmap/absmax; not decoded here",
@@ -417,13 +726,18 @@ def main(argv=None):
         "core_parameter_tensors": len(rows),
         "core_parameter_numel": sum(r["param"].numel() for r in rows),
         "historical_parameter_drift_c66_to_p0h": drift,
-        "aggregate": {"groups": aggregate, "cosine": cosine_summary},
+        "aggregate": {"groups": aggregate, "cosine": cosine_summary,
+                      "modality_grad_norm": modality_summary,
+                      "cross_sample_direction": direction_summary},
         "records": records,
         "boundary": (
             "one current B=1 graph per sample; raw weighted gradients, not "
             "Adam updates or accumulated g=4 window; historical c66->p0h drift "
             "is cumulative and cannot be attributed to one current loss; "
-            "read-only memory observe and restored pending tensors"),
+            "read-only memory observe and restored pending tensors; "
+            "optional teacher-key warmup performs forward/detached FIFO commits "
+            "only, with all teacher-key buffers restored before exit; when warmup "
+            "is used, the same warmup FIFO is frozen for every measured sample"),
     }
     out = Path(args.output)
     out.parent.mkdir(parents=True, exist_ok=True)

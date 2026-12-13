@@ -7,9 +7,12 @@
   外积 = 0，所以均匀配对的 centered CCA 在数学上恒为零，不能判断 token
   几何；用模型自身特征再做 OT 软配对又会把"是否已对齐"混进配对构造里。
 - 可辨识的对象是每个样本 token 云张成的**子空间**：两个子空间之间的
-  canonical angles 与基的选取无关，也不受任一模态整体旋转影响。最小
-  subspace Procrustes 残差就是 ``1 - mean(sigma_i)``，其中 sigma_i 是
-  ``U_x^T U_y`` 的奇异值（canonical correlations）。
+  canonical angles 与各自基的选取无关（U→UQ），最小 subspace Procrustes
+  残差就是 ``1 - mean(sigma_i)``，其中 sigma_i 是 ``U_x^T U_y`` 的奇异值。
+  注意它**不是**对"任一模态整体旋转"不变的：本项目图文共享同一个 Z 坐标，
+  联合训练的对齐目标是同一子空间，而不是任意旋转后的子空间；若要对分别
+  训练的编码器检验"只差一个旋转"，必须先拟合旋转（pooled 全维 Procrustes
+  已给出否定结果）。
 
 因此本探针测的是：token 云是否共享低维子空间，而不是逐 token 对应。
 

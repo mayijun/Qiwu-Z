@@ -150,6 +150,20 @@ uv run python -m evaluation.teacher_bank verify \
 
 导出的 `.pt` 只含 `image_weight [d,D_I]`、`text_weight [d,D_T]`、`image_center [d]`、`text_center [d]` 和 schema/元数据；同名 `.json` 记录教师模型、预处理、来源 step/SHA 和制品 SHA。中心是 `mean(W queue_rows)`，**不保存 FIFO 行，也不在推理时更新**。大型源 ckpt 的 SHA 计算可用 `--no-source-sha256` 跳过，但正式归档建议保留。
 
+队列均值是短程 replay 估计，样本少时会破坏双向对称性。若训练清单的教师特征可用（`.pt` 含 `teacher_image` / `teacher_text_nomask`），推荐只重建中心、保留原 W：
+
+```bash
+uv run python dev/build_teacher_bank_centers.py \
+  --artifact runs/mjepa_teacher_bank_v1.pt \
+  --train-features runs/train_teacher_features.pt \
+  --output runs/mjepa_teacher_bank_v2_traincenter.pt
+uv run python dev/eval_teacher_bank_interface.py \
+  --bank runs/mjepa_teacher_bank_v2_traincenter.pt \
+  --eval-teacher runs/eval_teacher_features.npz
+```
+
+builder 默认拒绝覆盖、写入 `center_source=train_manifest_teacher_mean` 与 parent/features SHA；固定 eval 工具报告 bank i2t/t2i，并可用 `--eval-content` 附加 content/hybrid 对照。p0h_s400 上同一 W 由 v1 的 85/36 恢复到 v2 的 85/84，但这是样本级接口结果，不是内容 Z 对齐。
+
 在已有原始教师特征的离线检索/服务代码中：
 
 ```python

@@ -2418,6 +2418,8 @@ k^T=\mathrm{norm}\big(g^T-\mu_k^T\big),\quad k^I=\mathrm{norm}\big(g^I-\mu_k^I\b
 
 **4f. P0 冻结特征 bank（2026-12-13 最终）。** 冻结 SigLIP pooler 特征（768, detach）经 linear shared projection 到 d，queue 256 保存原始特征并按当前头重投影，中心化 + balanced siglip + bias 0；只训头、不回传 encoder。固定 eval 集（512 对，307/102/103）的步数曲线：100 步 holdout **10.68%/8.74%**、margin 0.0916；200 步 14.56%/12.62%、0.1095；300 步 15.53%/16.50%、0.1226；**400 步 20.39%/16.50%、margin 0.1275**（all 512 7.23%/7.23%）。旧 4.85%/0.0783 是探针随机头错误；旧 14.56%/7.77 是另一 eval draw。结论：强特征 + B=1 queue 可学，且随配对预算单调改善；内容 Z direct 仍 1.94%/0.97%，是表示瓶颈；该 projection 的 margin 是 g 的约 6 倍，可作为内容蒸馏目标与样本级接口。
 
+**4g. C241 起点梯度剂量（2026-12-13，只读诊断）。** 对 p0h_s400 临时启用 identity i2t，先用 40 个真实前向填充 FIFO，再测 8 个 B=1 样本：shared/core raw weighted gradient 均值为 40.19，JEPA/recon-text/cross-text 为 .236/.104/.145；teacher-key/JEPA 逐例比值中位 161.65（129.5–258.8）。它与 JEPA/recon-text/cross-text 的平均 cos 仅 −.006/−.002/−.004，不支持“强直接冲突抵消”；跨样本两两 cos 均值 .028，前 4 例平均后范数仍 22.05，说明方向样本特异且不一致。图像去中心能量 \(E=\|r\|^2/d\) 与梯度范数相关 −.934（n=8）。归一化映射的逐行 Jacobian 是 \((I-qq^\top)/\|r\|\)，与小残差放大相容；这只是局部链式法则解释，不是完整网络梯度上界、因果证明或收敛结论。**边界：**该测量在 p0h 起点、临时 40 行 FIFO、单 microbatch core 上成立，不是 C239 s100、g=4 平均、全参数/裁剪后梯度或 8-bit Adam 更新；全局 clip 的共同标量也不等于基础 Adam 方向被单独抑制。故不据此加权重或上 PCGrad，更新级剂量需另行验证。报告见 [C241](../experiments/2026-12-13_c241-teacher-key-gradient-dose/README.md)。
+
 **5. 验收。** 100 步 B=1/g=4、c66 init、`teacher_global_token=1`。主指标：教师 key 空间下新头的 held-out 检索、内容 direct 检索（103 候选）、self R² 与 token 能量。门禁：内容 direct 至少达到基线的 3 倍（约 3%）且 self R² 不下降超过 0.05、能量不塌缩，才允许扩到 400/800 步；否则否定、不扫权重、不转默认。
 
 <a id="sec-2.2.37"></a>

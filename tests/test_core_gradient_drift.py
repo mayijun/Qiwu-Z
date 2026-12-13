@@ -5,10 +5,15 @@ import torch
 
 from dev.probe_core_gradient_drift import (
     _ReadOnlyMemory,
+    drain_teacher_key_pending,
     flatten_named,
     parameter_drift,
+    restore_teacher_key_state,
+    snapshot_pending_state,
+    snapshot_teacher_key_state,
     summarize_vectors,
 )
+from model.sample_contrast import SampleQueue
 
 
 class CoreGradientDriftTests(unittest.TestCase):
@@ -58,6 +63,45 @@ class CoreGradientDriftTests(unittest.TestCase):
         self.assertFalse(out["by_block"]["0"]["relative_drift_defined"])
         self.assertEqual(out["by_block"]["final_norm"]["relative_l2_delta"], 0.0)
         self.assertIn("missing.weight", out["missing_or_shape_mismatch"])
+
+    def test_pending_dict_restore_does_not_alias_appended_lists(self):
+        model = SimpleNamespace(_teacher_key_pending={"g_image": [torch.ones(2)]})
+        before = snapshot_pending_state(model)
+        original = before["_teacher_key_pending"]["g_image"]
+        model._teacher_key_pending["g_image"].append(torch.zeros(2))
+        model._teacher_key_pending["g_image"] = []
+        # Restore by assigning the saved snapshot through the same path used by
+        # the probe's per-sample finally block.
+        for name, value in before.items():
+            setattr(model, name, value)
+        self.assertEqual(len(model._teacher_key_pending["g_image"]), 1)
+        self.assertIs(model._teacher_key_pending["g_image"], original)
+
+    def test_teacher_key_warmup_enqueue_and_restore(self):
+        model = SimpleNamespace(
+            teacher_key_queue_image=SampleQueue(4, 2),
+            teacher_key_queue_text=SampleQueue(4, 2),
+            teacher_key_q_queue_image=SampleQueue(4, 2),
+            teacher_key_q_queue_text=SampleQueue(4, 2),
+            _teacher_key_pending={
+                "g_image": [torch.ones(1, 2)],
+                "g_text": [torch.ones(1, 2)],
+                "q_image": [torch.ones(1, 2)],
+                "q_text": [torch.ones(1, 2)],
+            })
+        state = snapshot_teacher_key_state(model)
+        self.assertEqual(drain_teacher_key_pending(model), 4)
+        self.assertEqual(int(model.teacher_key_queue_image.size), 1)
+        self.assertEqual(model._teacher_key_pending["g_image"], [])
+        for _ in range(4):
+            model._teacher_key_pending["g_image"] = [torch.ones(1, 2)]
+            drain_teacher_key_pending(model)
+        self.assertEqual(int(model.teacher_key_queue_image.size), 4)
+        restore_teacher_key_state(model, state)
+        self.assertEqual(int(model.teacher_key_queue_image.size), 0)
+        self.assertTrue(torch.equal(model.teacher_key_queue_image.rows,
+                                    torch.zeros(4, 2)))
+        self.assertEqual(len(model._teacher_key_pending["g_image"]), 1)
 
     def test_read_only_memory_keeps_history_flags_and_suppresses_commits(self):
         class Memory:

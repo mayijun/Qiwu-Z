@@ -56,6 +56,7 @@ class SigLIPTokenizer:
         self.pad_id = self.tok.pad_token_id
         if self.pad_id is None:
             self.pad_id = 0
+        self.eos_id = getattr(self.tok, "eos_token_id", None)
         self.mask_id = int(mask_id)
         self.vocab_size = len(self.tok)
 
@@ -116,10 +117,46 @@ def encode_text(tokenizer, text, length, pad_id):
     return ids + [pad_id] * (length - len(ids))
 
 
-def image_transform(pil_img, size, train=True):
-    """PIL 图像 → [C,H,W] float32 ∈ [0,1]，统一 resize 到 size（不依赖 torchvision）。"""
+def random_resized_crop(pil_img, size, scale=(0.5, 1.0), ratio=(0.75, 1.333),
+                        rng=None):
+    """随机 resized crop（不依赖 torchvision）。
+
+    good-view 的图像源视图用它制造“不同构图”；目标视图仍用完整 resize。
+    ``rng`` 必须是独立 ``random.Random``，避免消费模型/掩码 RNG。裁剪框
+    连续 10 次不合法时退回整图 resize，保证尺寸与数值范围不变。
+    """
+    import math
+
     img = pil_img.convert("RGB") if hasattr(pil_img, "convert") else pil_img
-    img = img.resize((size, size))
+    rng = rng or random
+    w, h = img.size
+    area = float(w * h)
+    for _ in range(10):
+        target = area * rng.uniform(*scale)
+        aspect = math.exp(rng.uniform(math.log(ratio[0]), math.log(ratio[1])))
+        cw = int(round(math.sqrt(target * aspect)))
+        ch = int(round(math.sqrt(target / aspect)))
+        if 0 < cw <= w and 0 < ch <= h:
+            x0 = rng.randint(0, w - cw)
+            y0 = rng.randint(0, h - ch)
+            return img.crop((x0, y0, x0 + cw, y0 + ch)).resize((size, size))
+    return img.resize((size, size))
+
+
+def image_transform(pil_img, size, train=True, crop=None):
+    """PIL 图像 → [C,H,W] float32 ∈ [0,1]，统一 resize 到 size（不依赖 torchvision）。
+
+    ``crop`` 传入 ``{"scale": (...), "ratio": (...), "rng": Random}`` 时先做
+    random resized crop；默认 None 保持原 resize 行为。
+    """
+    img = pil_img.convert("RGB") if hasattr(pil_img, "convert") else pil_img
+    if crop is not None:
+        img = random_resized_crop(
+            img, size, scale=crop.get("scale", (0.5, 1.0)),
+            ratio=crop.get("ratio", (0.75, 1.333)),
+            rng=crop.get("rng"))
+    else:
+        img = img.resize((size, size))
     arr = np.asarray(img, dtype=np.float32) / 255.0
     arr = arr.transpose(2, 0, 1)
     if train and random.random() < 0.5:  # 训练时随机水平翻转做增强。
@@ -212,8 +249,11 @@ def real_batch_fn(gen, batch_size, device, pin_memory=False, non_blocking=False)
     """
     def fn():
         imgs, ids, sources, regions = [], [], [], []
+        good_imgs, good_ids, good_distinct = [], [], []
+        good_use_img, good_use_txt = [], []
         has_source = None
         has_region = None
+        has_good = None
         for _ in range(batch_size):
             try:
                 item = next(gen)
@@ -222,13 +262,17 @@ def real_batch_fn(gen, batch_size, device, pin_memory=False, non_blocking=False)
             im, tids = item[0], item[1]
             source = None
             region = None
+            good = None
             for extra in item[2:]:
-                if isinstance(extra, dict) and "groups" in extra:
+                if isinstance(extra, dict) and "good_view" in extra:
+                    good = extra["good_view"]
+                elif isinstance(extra, dict) and "groups" in extra:
                     region = extra
                 elif isinstance(extra, str):
                     source = extra
             item_has_source = source is not None
             item_has_region = region is not None
+            item_has_good = good is not None
             if has_source is None:
                 has_source = item_has_source
             elif item_has_source != has_source:
@@ -237,11 +281,21 @@ def real_batch_fn(gen, batch_size, device, pin_memory=False, non_blocking=False)
                 has_region = item_has_region
             elif item_has_region != has_region:
                 raise ValueError("同一数据流不能混用带区域元数据与不带区域元数据的样本")
+            if has_good is None:
+                has_good = item_has_good
+            elif item_has_good != has_good:
+                raise ValueError("同一数据流不能混用带 good-view 与不带 good-view 的样本")
             imgs.append(im)
             ids.append(tids)
             regions.append(region)
             if has_source:
                 sources.append(str(source))
+            if has_good:
+                good_imgs.append(good["image"])
+                good_ids.append(good["text"])
+                good_distinct.append(bool(good.get("distinct", False)))
+                good_use_img.append(bool(good.get("use_image", True)))
+                good_use_txt.append(bool(good.get("use_text", True)))
         if not imgs:
             raise StopIteration("真实数据生成器未产生任何样本")
         images = torch.stack(imgs)
@@ -251,11 +305,30 @@ def real_batch_fn(gen, batch_size, device, pin_memory=False, non_blocking=False)
             text = text.pin_memory()
         fn.last_sources = tuple(sources) if has_source else None
         fn.last_regions = tuple(regions) if has_region else None
+        if has_good:
+            good_images = torch.stack(good_imgs)
+            good_text = torch.tensor(good_ids, dtype=torch.long)
+            if pin_memory and device.type == "cuda":
+                good_images = good_images.pin_memory()
+                good_text = good_text.pin_memory()
+            fn.last_good_view = {
+                "image": good_images.to(device, non_blocking=non_blocking),
+                "text": good_text.to(device, non_blocking=non_blocking),
+                "distinct": torch.tensor(
+                    good_distinct, dtype=torch.bool, device=device),
+                "use_image": torch.tensor(
+                    good_use_img, dtype=torch.bool, device=device),
+                "use_text": torch.tensor(
+                    good_use_txt, dtype=torch.bool, device=device),
+            }
+        else:
+            fn.last_good_view = None
         return (images.to(device, non_blocking=non_blocking),
                 text.to(device, non_blocking=non_blocking))
 
     fn.last_sources = None
     fn.last_regions = None
+    fn.last_good_view = None
     return fn
 
 
@@ -280,27 +353,149 @@ def _select_text(text, selection="first", rng=None):
     return text or ""
 
 
+def trim_ids_prefix(ids, target_len, pad_id, eos_id=None, keep_eos=False):
+    """按 donor 有效长度确定性裁剪首 caption，其余补 pad。
+
+    这是 ids 级前缀裁剪：不 decode/re-encode，不改写词表。``target_len``
+    来自同图随机 caption；若首 caption 本身不更长，则保持原样。
+    ``keep_eos=False`` 严格保留前 ``target_len`` 个 id，可能删掉原 EOS；
+    ``keep_eos=True`` 仅在确实发生裁剪时保留前 ``target_len-1`` 个 id，
+    并把第 ``target_len`` 位写成 EOS，使有效长度不变且句尾特殊 token 不缺失。
+    """
+    ids = list(ids)
+    valid_len = sum(int(t) != int(pad_id) for t in ids)
+    if target_len is None or int(target_len) <= 0 or int(target_len) >= valid_len:
+        return ids
+    keep = int(target_len)
+    if keep_eos:
+        if eos_id is None:
+            raise ValueError("keep_eos trim requires tokenizer.eos_id")
+        if keep < 1:
+            return ids
+        kept = ids[:max(0, keep - 1)] + [int(eos_id)]
+    else:
+        kept = ids[:keep]
+    return kept + [int(pad_id)] * (len(ids) - len(kept))
+
+
+def _select_two_texts(text, rng, source_first=False):
+    """为 good-view 选源 caption A 与目标 caption B；不足两条时回退同一条。
+
+    ``source_first=True`` 用于目标单独消融：A 固定为首 caption，只随机 B，
+    从而保持 control 的源文本分布。返回 ``(caption_a, caption_b, distinct)``。
+    """
+    if isinstance(text, (list, tuple)):
+        caps = [x for x in text if x]
+        if not caps:
+            return "", "", False
+        if len(caps) == 1:
+            return caps[0], caps[0], False
+        if source_first:
+            rest = list(range(1, len(caps)))
+            rng.shuffle(rest)
+            for j in rest:
+                if caps[j] != caps[0]:
+                    return caps[0], caps[j], True
+            return caps[0], caps[rest[0]], False
+        for _ in range(4):
+            i, j = rng.sample(range(len(caps)), 2)
+            if caps[i] != caps[j]:
+                return caps[i], caps[j], True
+        i, j = rng.sample(range(len(caps)), 2)
+        return caps[i], caps[j], False
+    value = text or ""
+    return value, value, False
+
+
 def _make_stream(ds, image_key, text_key, tokenizer, pad_id, text_len, image_size,
-                 augment=True, text_selection="first", seed=42):
+                 augment=True, text_selection="first", seed=42,
+                 good_view=False, good_view_data=True, good_view_target=False,
+                 good_view_crop=None, good_view_random_caption=None,
+                 crop_scale=(0.5, 1.0), crop_ratio=(0.75, 1.333)):
     """单个数据集的无限流式生成器：顺序遍历完一轮后自动重头再来。
 
     ``augment=False`` 关闭随机水平翻转，供只读 checkpoint 探针在不同模型间使用
     完全相同的图像；默认 True 保持训练数据增强行为不变。``text_selection`` 是
     数据 manifest 的显式协议；random 使用独立 RNG，不改变模型初始化/mask RNG。
+
+    ``good_view=True`` 时每个样本返回 ``(crop, ids_a, {"good_view": {...}})``：
+    ``ids_a`` 是源 caption，extra 里是完整图像 target 与同一图像的另一条
+    caption target。``good_view_target=False`` 仅用于数据视图消融：仍返回
+    target 供审计，但显式 ``use_image/use_text=False``，训练不得替换目标。
+    默认 False，保持既有二元样本契约。
     """
-    if text_selection not in ("first", "random"):
+    use_crop = bool(good_view_data if good_view_crop is None else good_view_crop)
+    use_random_caption = bool(
+        good_view_data if good_view_random_caption is None
+        else good_view_random_caption)
+    if good_view:
+        # 即使只做 target-only，也要走该分支生成 B/full；source_first 由
+        # use_random_caption=False 保证 A 固定首 caption。
+        text_selection = "good_view"
+    if text_selection not in (
+            "first", "random", "good_view", "trim_first",
+            "trim_first_keep_eos"):
         raise ValueError(f"unsupported text_selection={text_selection!r}")
     text_rng = random.Random(int(seed) + 104)
+    image_rng = random.Random(int(seed) + 211)
 
     def gen():
         while True:
             for ex in ds:
                 img = ex.get(image_key)
-                text = _select_text(ex.get(text_key), text_selection, text_rng)
-                if img is None or not text:
+                if img is None:
                     continue
-                yield (image_transform(img, image_size, train=augment),
-                       encode_text(tokenizer, text, text_len, pad_id))
+                if text_selection == "good_view":
+                    text_a, text_b, distinct = _select_two_texts(
+                        ex.get(text_key), text_rng,
+                        source_first=not use_random_caption)
+                    if not text_a:
+                        continue
+                    crop = {"scale": crop_scale, "ratio": crop_ratio,
+                            "rng": image_rng} if use_crop else None
+                    yield (
+                        image_transform(img, image_size, train=augment,
+                                        crop=crop),
+                        encode_text(tokenizer, text_a, text_len, pad_id),
+                        {"good_view": {
+                            "image": image_transform(
+                                img, image_size, train=False),
+                            "text": encode_text(
+                                tokenizer, text_b, text_len, pad_id),
+                            "distinct": bool(distinct),
+                            "use_image": bool(good_view_target),
+                            "use_text": bool(good_view_target),
+                        }},
+                    )
+                elif text_selection in ("trim_first", "trim_first_keep_eos"):
+                    caps = [x for x in (ex.get(text_key) or []) if x] \
+                        if isinstance(ex.get(text_key), (list, tuple)) \
+                        else [ex.get(text_key)]
+                    if not caps or not caps[0]:
+                        continue
+                    first_ids = encode_text(
+                        tokenizer, caps[0], text_len, pad_id)
+                    # 与 _select_two_texts 相同的 rng.sample 路径，取随机 A
+                    # 的有效长度作为目标；不使用 B，也不改变源图。
+                    if len(caps) >= 2:
+                        i, _j = text_rng.sample(range(len(caps)), 2)
+                        donor_ids = encode_text(
+                            tokenizer, caps[i], text_len, pad_id)
+                        target_len = sum(t != pad_id for t in donor_ids)
+                    else:
+                        target_len = sum(t != pad_id for t in first_ids)
+                    trimmed = trim_ids_prefix(
+                        first_ids, target_len, pad_id,
+                        eos_id=getattr(tokenizer, "eos_id", None),
+                        keep_eos=text_selection == "trim_first_keep_eos")
+                    yield (image_transform(img, image_size, train=augment),
+                           trimmed)
+                else:
+                    text = _select_text(ex.get(text_key), text_selection, text_rng)
+                    if not text:
+                        continue
+                    yield (image_transform(img, image_size, train=augment),
+                           encode_text(tokenizer, text, text_len, pad_id))
 
     return gen()
 
@@ -439,7 +634,9 @@ def _load_spec_dataset(spec, seed, shuffle_buffer):
 
 def mixture_iterator(specs, tokenizer, pad_id, text_len, image_size, seed=42,
                      shuffle_buffer=10000, ledger=None, include_source=False,
-                     augment=True):
+                     augment=True, good_view=False, good_view_data=True,
+                     good_view_target=False, good_view_crop=None,
+                     good_view_random_caption=None):
     """多个数据集的加权混合流：每步按 weight 抽样选数据集，再从该数据集取一个样本，无限循环。
 
     等价于「有放回地按比例混合多个无限数据集」，而非顺序遍历各数据集。每个数据集各自维护
@@ -456,6 +653,9 @@ def mixture_iterator(specs, tokenizer, pad_id, text_len, image_size, seed=42,
     rng = random.Random(seed)
     streams, weights, source_labels = [], [], []
     for source_index, spec in enumerate(specs):
+        if good_view and spec.get("type") in ("imagefolder", "flickr_entities"):
+            raise ValueError(
+                "good_view 目前只支持 parquet/HF 图文对，不支持 imagefolder/flickr_entities")
         if spec.get("type") == "imagefolder":
             stream = _imagefolder_stream(spec, tokenizer, pad_id, text_len, image_size, seed,
                                          ledger=ledger, augment=augment)
@@ -472,6 +672,12 @@ def mixture_iterator(specs, tokenizer, pad_id, text_len, image_size, seed=42,
                 ds, spec.get("image_key", "image"), spec.get("text_key", "text"),
                 tokenizer, pad_id, text_len, image_size, augment=augment,
                 text_selection=spec.get("text_selection", "first"), seed=seed,
+                good_view=good_view, good_view_data=good_view_data,
+                good_view_target=good_view_target,
+                good_view_crop=good_view_crop,
+                good_view_random_caption=good_view_random_caption,
+                crop_scale=tuple(spec.get("good_view_crop_scale", (0.5, 1.0))),
+                crop_ratio=tuple(spec.get("good_view_crop_ratio", (0.75, 1.333))),
             )
         streams.append(stream)
         weights.append(float(spec.get("weight", 1.0)))

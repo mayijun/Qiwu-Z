@@ -48,7 +48,11 @@ class SampleProjectionHead(nn.Module):
     def __init__(self, dim, proj_dim, kind="mlp"):
         super().__init__()
         self.kind = str(kind)
-        if self.kind == "linear":
+        if self.kind == "identity":
+            if dim != proj_dim:
+                raise ValueError("identity projection requires dim == proj_dim")
+            self.net = nn.Identity()
+        elif self.kind == "linear":
             self.net = nn.Linear(dim, proj_dim, bias=False)
         elif self.kind == "mlp":
             self.net = nn.Sequential(
@@ -57,7 +61,7 @@ class SampleProjectionHead(nn.Module):
                 nn.Linear(proj_dim, proj_dim),
             )
         else:
-            raise ValueError("sample_contrast_head_kind 只支持 mlp|linear")
+            raise ValueError("sample_contrast_head_kind 只支持 mlp|linear|identity（仅 teacher-key）")
 
     def forward(self, z):
         return self.net(z)
@@ -134,6 +138,160 @@ class SampleQueue(nn.Module):
             return self.rows[:n].clone()
         p = int(self.ptr.item())
         return torch.cat([self.rows[p:], self.rows[:p]], dim=0).clone()
+
+
+class SampleSlotQueue(nn.Module):
+    """K 个共享槽的 B=1 FIFO 环；行是 fp32 `[K,d]`，随 checkpoint 保存/恢复。
+
+    与 `SampleQueue` 相同的历史 replay 语义：队列不是当前分布的独立同分布
+    样本，只是槽级 InfoNCE 的负例与统计窗口（math/dev.md §2.2.52）。
+    """
+
+    def __init__(self, capacity, n_slots, dim):
+        super().__init__()
+        self.capacity = int(capacity)
+        self.n_slots = int(n_slots)
+        self.dim = int(dim)
+        self.register_buffer(
+            "rows", torch.zeros(self.capacity, self.n_slots, self.dim),
+            persistent=True)
+        self.register_buffer(
+            "ptr", torch.zeros((), dtype=torch.long), persistent=True)
+        self.register_buffer(
+            "size", torch.zeros((), dtype=torch.long), persistent=True)
+
+    @torch.no_grad()
+    def reset(self):
+        self.rows.zero_()
+        self.ptr.zero_()
+        self.size.zero_()
+
+    @torch.no_grad()
+    def enqueue(self, rows):
+        rows = rows.detach().to(device=self.rows.device, dtype=self.rows.dtype)
+        n = int(rows.size(0))
+        if n <= 0:
+            return
+        if n >= self.capacity:
+            self.rows.copy_(rows[-self.capacity:])
+            self.size.fill_(self.capacity)
+            self.ptr.zero_()
+            return
+        idx = (self.ptr + torch.arange(n, device=self.rows.device)) % self.capacity
+        self.rows[idx] = rows
+        self.ptr.copy_((self.ptr + n) % self.capacity)
+        self.size.fill_(min(int(self.size.item()) + n, self.capacity))
+
+    @torch.no_grad()
+    def snapshot(self):
+        n = int(self.size.item())
+        if n <= 0:
+            return self.rows.new_zeros((0, self.n_slots, self.dim))
+        if n < self.capacity:
+            return self.rows[:n].clone()
+        p = int(self.ptr.item())
+        return torch.cat([self.rows[p:], self.rows[:p]], dim=0).clone()
+
+
+def sample_slot_contrast_loss(slots_i, slots_t, paired, queue_i, queue_t, *,
+                              temperature=0.07, min_queue=32, center=True,
+                              var_weight=0.0, eps=1e-6):
+    """共享槽级对称 InfoNCE（math/dev.md §2.2.52；默认关闭）。
+
+    `slots_i/slots_t` 是同一 `SampleCrossAttentionPool` 在图像/文本 token 上
+    的 `[B,K,d]` 槽级输出，保留梯度；`paired` 选有效配对行。正例是当前配对的
+    另一模态同槽行，负例来自 `SampleSlotQueue` 的历史同槽行。队列不足
+    `min_queue` 时 contrast/var 精确旁路；pending 仍返回当前槽行，供 optimizer
+    step 末入队。
+
+    返回 `(loss, var, info, pending_i, pending_t)`。B=1 时当前 batch 没有负例，
+    负例全部来自历史队列；这不是当前分布的独立同分布负例。
+    """
+    if slots_i.ndim != 3 or slots_t.ndim != 3:
+        raise ValueError("sample_slot_contrast_loss 需要 [B,K,d] 的槽")
+    if slots_i.shape != slots_t.shape:
+        raise ValueError("图像/文本槽形状必须一致")
+    B, K, D = slots_i.shape
+    if paired.numel() != B:
+        raise ValueError("paired 长度必须等于 batch")
+    paired = paired.to(device=slots_i.device, dtype=torch.bool)
+    si = slots_i[paired].float()
+    st = slots_t[paired].float()
+    n = int(si.size(0))
+    zero = slots_i.sum() * 0.0 + slots_t.sum() * 0.0
+    var_zero = zero
+    pending_i = slots_i[paired].detach()
+    pending_t = slots_t[paired].detach()
+    info = {
+        "valid": False, "n": n, "n_slots": int(K),
+        "queue_image": int(queue_i.size.item()) if queue_i is not None else 0,
+        "queue_text": int(queue_t.size.item()) if queue_t is not None else 0,
+        "center": int(bool(center)), "pos_logit": None, "neg_logit": None,
+        "center_image_norm": 0.0, "center_text_norm": 0.0,
+    }
+    if n == 0 or queue_i is None or queue_t is None:
+        return zero, var_zero, info, pending_i, pending_t
+    qi_rows = queue_i.snapshot().to(si)
+    qt_rows = queue_t.snapshot().to(st)
+    qn_i, qn_t = int(qi_rows.size(0)), int(qt_rows.size(0))
+    qn = min(qn_i, qn_t)
+    if qn < int(min_queue):
+        return zero, var_zero, info, pending_i, pending_t
+    qi_rows = qi_rows[:qn]
+    qt_rows = qt_rows[:qn]
+    if center:
+        mu_i = qi_rows.mean(dim=0, keepdim=True)
+        mu_t = qt_rows.mean(dim=0, keepdim=True)
+        info["center_image_norm"] = float(mu_i.norm().detach())
+        info["center_text_norm"] = float(mu_t.norm().detach())
+        si_c = si - mu_i
+        st_c = st - mu_t
+        qi_c = qi_rows - mu_i
+        qt_c = qt_rows - mu_t
+    else:
+        si_c, st_c, qi_c, qt_c = si, st, qi_rows, qt_rows
+    si_n = F.normalize(si_c, dim=-1, eps=eps)
+    st_n = F.normalize(st_c, dim=-1, eps=eps)
+    qi_n = F.normalize(qi_c, dim=-1, eps=eps)
+    qt_n = F.normalize(qt_c, dim=-1, eps=eps)
+    # keys: the CURRENT batch contains n paired candidate rows.  For query n,
+    # its positive is row n (not always row 0); all other current rows and
+    # historical same-slot rows are negatives.  B=1 reduces to index 0.
+    keys_t = torch.cat([st_n, qt_n], dim=0)  # [n+qn,K,d]
+    keys_i = torch.cat([si_n, qi_n], dim=0)
+    scale = 1.0 / float(temperature)
+    logits_i = torch.einsum("nkd,mkd->nkm", si_n, keys_t) * scale
+    logits_t = torch.einsum("nkd,mkd->nkm", st_n, keys_i) * scale
+    positive = torch.arange(n, device=slots_i.device)
+    pos_index = positive.view(n, 1, 1).expand(-1, K, 1)
+    pos_logits_i = logits_i.gather(-1, pos_index).squeeze(-1)
+    pos_logits_t = logits_t.gather(-1, pos_index).squeeze(-1)
+    log_prob_i = F.log_softmax(logits_i, dim=-1).gather(
+        -1, pos_index).squeeze(-1)
+    log_prob_t = F.log_softmax(logits_t, dim=-1).gather(
+        -1, pos_index).squeeze(-1)
+    loss = -0.5 * (log_prob_i.mean() + log_prob_t.mean())
+    var = zero
+    if float(var_weight) > 0.0:
+        rows_i = torch.cat([si_c, qi_c], dim=0)
+        rows_t = torch.cat([st_c, qt_c], dim=0)
+        std_i = rows_i.std(dim=0, unbiased=False)
+        std_t = rows_t.std(dim=0, unbiased=False)
+        var = 0.5 * (
+            F.relu(1.0 - std_i).square().mean()
+            + F.relu(1.0 - std_t).square().mean())
+    with torch.no_grad():
+        pos_i = pos_logits_i.mean()
+        pos_t = pos_logits_t.mean()
+        n_neg = max(logits_i.numel() - pos_logits_i.numel(), 1)
+        neg_i = (logits_i.sum() - pos_logits_i.sum()) / n_neg
+        neg_t = (logits_t.sum() - pos_logits_t.sum()) / n_neg
+        info.update(
+            valid=True, pos_logit=0.5 * (pos_i + pos_t),
+            neg_logit=0.5 * (neg_i + neg_t),
+            queue_used=qn,
+        )
+    return loss, var, info, pending_i, pending_t
 
 
 def infonce_loss(q, k, positive_index, scale):
@@ -268,6 +426,75 @@ def _contrast_loss(q, k, positive_index, scale, bias, mode):
     if mode == "siglip":
         return siglip_pairwise_loss(q, k, positive_index, scale, bias)
     raise ValueError("sample_contrast_loss 只支持 infonce|siglip")
+
+
+def hard_negative_infonce(q, k, positive_index, scale, k_hard, tau=0.9, eps=1e-6):
+    """教师相似度硬负例 InfoNCE（§2.2.47，仅用于 teacher-key 实验）。
+
+    ``q`` 为 ``[N,d]``（带梯度），``k`` 为 ``[K,d]``（detach、单位化后的 key 空间）。
+    对每个 query，以正键 ``k[p]`` 为锚，按 key-key 余弦选择 top-``k_hard`` 个负键；
+    与正键余弦 ``>= tau`` 的负键视为疑似假负例并排除。选择只用 detach 的教师 key，
+    不依赖 query 梯度。返回 ``(loss, info)``；无可用负例时该 query 跳过，全部跳过
+    时返回零损失和 ``valid=False``。
+
+    边界：子集负例损失 ≤ 全集损失（Lean `subset_negative_loss_le_full`），
+    因此这是全 softmax 损失的下界，不是上界；硬负例不保证语义对齐或训练收益。
+    """
+    if q.ndim != 2 or k.ndim != 2:
+        raise ValueError("hard_negative_infonce 需要 [N,d]/[K,d]")
+    if q.size(1) != k.size(1):
+        raise ValueError("hard_negative_infonce 的 q/k 维度不一致")
+    if int(k_hard) < 1:
+        raise ValueError("k_hard 必须 >=1")
+    if tau is not None and not (-1.0 <= float(tau) <= 1.0):
+        raise ValueError("tau 必须在 [-1,1] 或 None")
+    n, num_keys = int(q.size(0)), int(k.size(0))
+    if positive_index.numel() != n:
+        raise ValueError("positive_index 长度必须等于 query 行数")
+    losses, pos_logits, neg_logits = [], [], []
+    selected_counts, blocked_counts = [], []
+    for i in range(n):
+        p = int(positive_index[i].item())
+        if p < 0 or p >= num_keys:
+            raise ValueError("positive_index 越界")
+        sim = k @ k[p]
+        allowed = torch.ones(num_keys, dtype=torch.bool, device=k.device)
+        allowed[p] = False
+        if tau is not None:
+            allowed = allowed & (sim < float(tau))
+        blocked_counts.append(int(num_keys - 1 - int(allowed.sum().item())))
+        idx = allowed.nonzero(as_tuple=False).squeeze(1)
+        if idx.numel() == 0:
+            continue
+        if idx.numel() > int(k_hard):
+            idx = idx[torch.topk(sim[idx], int(k_hard)).indices]
+        pos_score = (q[i] * k[p]).sum().unsqueeze(0)
+        neg_scores = q[i] @ k[idx].t()
+        logits = (scale * torch.cat([pos_score, neg_scores], dim=0)).unsqueeze(0)
+        loss = F.cross_entropy(
+            logits, torch.zeros(1, dtype=torch.long, device=q.device))
+        losses.append(loss)
+        pos_logits.append(logits[0, 0].detach())
+        neg_logits.append(logits[0, 1:].mean().detach())
+        selected_counts.append(int(idx.numel()))
+    if not losses:
+        zero = q.sum() * 0.0
+        return zero, {
+            "valid": False, "n_query": 0, "n_key": num_keys,
+            "k_hard": int(k_hard), "tau": None if tau is None else float(tau),
+            "selected_mean": 0.0, "blocked_mean": 0.0,
+            "pos_logit": None, "neg_logit": None,
+        }
+    loss = torch.stack(losses).mean()
+    info = {
+        "valid": True, "n_query": len(losses), "n_key": num_keys,
+        "k_hard": int(k_hard), "tau": None if tau is None else float(tau),
+        "selected_mean": sum(selected_counts) / len(selected_counts),
+        "blocked_mean": sum(blocked_counts) / len(blocked_counts),
+        "pos_logit": torch.stack(pos_logits).mean(),
+        "neg_logit": torch.stack(neg_logits).mean(),
+    }
+    return loss, info
 
 
 def target_key_contrast_loss(head, query_i, query_t, key_i, key_t, paired,
@@ -442,6 +669,9 @@ def teacher_key_contrast_loss(head, query_i, query_t, key_i, key_t, paired,
                               key_queue_i, key_queue_t, q_queue_i, q_queue_t, *,
                               temperature, bias=-10.0, min_queue=32,
                               loss_mode="infonce", center=True,
+                              direction="both",
+                              hard_neg_k=0, hard_neg_tau=0.9,
+                              pair_dual_weight=0.0,
                               energy_weight=0.0, energy_gamma=0.2, eps=1e-6):
     """§2.2.36 教师键控样本级对比：学生内容 query 检索冻结教师 g key。
 
@@ -457,6 +687,24 @@ def teacher_key_contrast_loss(head, query_i, query_t, key_i, key_t, paired,
     """
     if query_i.ndim != 2 or query_t.ndim != 2 or key_i.ndim != 2 or key_t.ndim != 2:
         raise ValueError("teacher_key_contrast_loss 需要 [B,d] 的 query/key")
+    if direction not in ("both", "i2t", "t2i"):
+        raise ValueError("teacher_key_contrast_direction 只支持 both|i2t|t2i")
+    hard_neg_k = int(hard_neg_k)
+    if hard_neg_k < 0:
+        raise ValueError("teacher_key_contrast_hard_neg_k 必须 >=0")
+    pair_dual_weight = float(pair_dual_weight)
+    if loss_mode == "pair" and hard_neg_k > 0:
+        raise ValueError("loss_mode=pair 不使用 hard_neg_k，需显式设为 0")
+    if pair_dual_weight > 0.0 and loss_mode != "pair":
+        raise ValueError("pair_dual_weight>0 仅支持 loss_mode=pair")
+    if pair_dual_weight > 0.0 and direction != "both":
+        raise ValueError("pair_dual_weight>0 要求 direction=both")
+    if pair_dual_weight < 0.0:
+        raise ValueError("pair_dual_weight 必须 >=0")
+    if hard_neg_k > 0 and loss_mode != "infonce":
+        raise ValueError("hard_neg_k>0 只实现 InfoNCE；拒绝被静默忽略的 siglip 配置")
+    if hard_neg_tau is not None and not (-1.0 <= float(hard_neg_tau) <= 1.0):
+        raise ValueError("teacher_key_contrast_hard_neg_tau 必须在 [-1,1] 或 None")
     if head is None and query_i.size(1) != key_i.size(1):
         raise ValueError("head=None 时 query/key 维度必须一致")
     world, rank = _world_rank()
@@ -484,7 +732,12 @@ def teacher_key_contrast_loss(head, query_i, query_t, key_i, key_t, paired,
         "q_energy_image": None, "q_energy_text": None,
         "center_image_norm": None, "center_text_norm": None,
         "queue_image": key_queue_i.size, "queue_text": key_queue_t.size,
-        "loss_mode": str(loss_mode),
+        "loss_mode": str(loss_mode), "direction": str(direction),
+        "hard_neg_k": hard_neg_k,
+        "hard_neg_tau": None if hard_neg_tau is None else float(hard_neg_tau),
+        "pair_dual_weight": float(pair_dual_weight),
+        "pair_dual": None,
+        "loss_i2t": None, "loss_t2i": None,
     }
     if n_local == 0:
         empty = local_q_i.new_zeros((0, local_q_i.size(1)))
@@ -530,24 +783,97 @@ def teacher_key_contrast_loss(head, query_i, query_t, key_i, key_t, paired,
     k_i = F.normalize(key_rows_i - mu_k_i, dim=-1, eps=float(eps))
     k_t = F.normalize(key_rows_t - mu_k_t, dim=-1, eps=float(eps))
     pos = torch.arange(n_local, device=local_q_i.device) + offset
-    loss_i2t, info_i2t = _contrast_loss(
-        q_i, k_t, pos, 1.0 / float(temperature), bias, loss_mode)
-    loss_t2i, info_t2i = _contrast_loss(
-        q_t, k_i, pos, 1.0 / float(temperature), bias, loss_mode)
-    loss = 0.5 * (loss_i2t + loss_t2i)
+    _scale = 1.0 / float(temperature)
+    if loss_mode == "pair":
+        # §2.2.48：逐样本配对余弦，不含 softmax 负例。每个 query 只对齐自己的
+        # 教师 key；dual 项直接惩罚两侧 query 的不一致（默认 0）。
+        rows = torch.arange(n_local, device=q_i.device)
+        logits_i = q_i @ k_t.t()
+        logits_t = q_t @ k_i.t()
+        pos_i = logits_i[rows, pos]
+        pos_t = logits_t[rows, pos]
+        denom = max(int(logits_i.numel()) - n_local, 1)
+        neg_i = (logits_i.sum() - pos_i.sum()) / denom
+        neg_t = (logits_t.sum() - pos_t.sum()) / denom
+        loss_i2t = (1.0 - pos_i).mean()
+        loss_t2i = (1.0 - pos_t).mean()
+        info_i2t = {
+            "valid": True, "n_query": n_local, "n_key": n_key,
+            "pos_logit": pos_i.mean().detach(),
+            "neg_logit": neg_i.detach(),
+        }
+        info_t2i = {
+            "valid": True, "n_query": n_local, "n_key": n_key,
+            "pos_logit": pos_t.mean().detach(),
+            "neg_logit": neg_t.detach(),
+        }
+        info["pair_dual"] = (1.0 - (q_i * q_t).sum(dim=-1)).mean()
+    elif hard_neg_k > 0:
+        loss_i2t, info_i2t = hard_negative_infonce(
+            q_i, k_t, pos, _scale, hard_neg_k, hard_neg_tau, eps)
+        loss_t2i, info_t2i = hard_negative_infonce(
+            q_t, k_i, pos, _scale, hard_neg_k, hard_neg_tau, eps)
+    else:
+        loss_i2t, info_i2t = _contrast_loss(
+            q_i, k_t, pos, _scale, bias, loss_mode)
+        loss_t2i, info_t2i = _contrast_loss(
+            q_t, k_i, pos, _scale, bias, loss_mode)
+    valid_i2t = bool(info_i2t.get("valid", False))
+    valid_t2i = bool(info_t2i.get("valid", False))
+    # §2.2.46：both 保持旧行为；单方向仍取对应项的 0.5 半权重，使
+    # direction 只删除另一方向，不改变保留方向的权重尺度。
+    if direction == "i2t":
+        loss = 0.5 * loss_i2t
+        pos_logit = info_i2t["pos_logit"] if valid_i2t else None
+        neg_logit = info_i2t["neg_logit"] if valid_i2t else None
+        valid = valid_i2t
+    elif direction == "t2i":
+        loss = 0.5 * loss_t2i
+        pos_logit = info_t2i["pos_logit"] if valid_t2i else None
+        neg_logit = info_t2i["neg_logit"] if valid_t2i else None
+        valid = valid_t2i
+    elif valid_i2t and valid_t2i:
+        loss = 0.5 * (loss_i2t + loss_t2i)
+        pos_logit = 0.5 * (info_i2t["pos_logit"] + info_t2i["pos_logit"])
+        neg_logit = 0.5 * (info_i2t["neg_logit"] + info_t2i["neg_logit"])
+        valid = True
+    elif valid_i2t:
+        loss = 0.5 * loss_i2t
+        pos_logit = info_i2t["pos_logit"]
+        neg_logit = info_i2t["neg_logit"]
+        valid = True
+    elif valid_t2i:
+        loss = 0.5 * loss_t2i
+        pos_logit = info_t2i["pos_logit"]
+        neg_logit = info_t2i["neg_logit"]
+        valid = True
+    else:
+        loss = zero
+        pos_logit = neg_logit = None
+        valid = False
+    if (direction == "both" and loss_mode == "pair"
+            and float(pair_dual_weight) > 0.0):
+        loss = loss + float(pair_dual_weight) * info["pair_dual"]
     info.update(
-        valid=True,
-        pos_logit=0.5 * (info_i2t["pos_logit"] + info_t2i["pos_logit"]),
-        neg_logit=0.5 * (info_i2t["neg_logit"] + info_t2i["neg_logit"]),
+        valid=valid,
+        direction=str(direction),
+        loss_i2t=loss_i2t.detach(),
+        loss_t2i=loss_t2i.detach(),
+        pos_logit=pos_logit,
+        neg_logit=neg_logit,
     )
     if os.environ.get("TK_DEBUG"):
-        _p = next(head.parameters())
-        _g = _p.grad
+        _p = next(head.parameters(), None) if head is not None else None
+        _g = None if _p is None else _p.grad
         _gn = "None" if _g is None else f"{float(_g.norm()):.3e}"
-        print(f"[tkdebug] n={n_local} K={n_key} "
+        _i2t_pos = "nan" if pos_logit is None else f"{float(pos_logit):.3f}"
+        _i2t_neg = "nan" if neg_logit is None else f"{float(neg_logit):.3f}"
+        _t2i_pos = "nan" if not valid_t2i else f"{float(info_t2i['pos_logit']):.3f}"
+        _t2i_neg = "nan" if not valid_t2i else f"{float(info_t2i['neg_logit']):.3f}"
+        print(f"[tkdebug] n={n_local} K={n_key} hard_k={hard_neg_k} "
               f"qE={float(energy_i.mean()):.4f}/{float(energy_t.mean()):.4f} "
-              f"i2t pos={float(info_i2t['pos_logit']):.3f} neg={float(info_i2t['neg_logit']):.3f} "
-              f"t2i pos={float(info_t2i['pos_logit']):.3f} neg={float(info_t2i['neg_logit']):.3f} "
+              f"i2t pos={_i2t_pos} neg={_i2t_neg} "
+              f"t2i pos={_t2i_pos} neg={_t2i_neg} "
               f"qreq={bool(q_rows_i.requires_grad)} wgrad={_gn}",
               flush=True)
     return loss, energy, info, pending_g_i, pending_g_t, q_rows_i.detach(), q_rows_t.detach()

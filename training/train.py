@@ -188,6 +188,24 @@ def apply_pac_schedule(optimizer, step, total_steps, cfg):
         g["lr"] = g["base_lr"] * (z_scale if name == "shared" else 1.0)
 
 
+def freeze_teacher_key_query_head(model):
+    """§2.2.49：冻结共享线性 query 读出，并排除出优化器参数组。
+
+    只适用于 `teacher_key_contrast_kind=linear` 且 `shared=True`。冻结后任何
+    teacher-key 损失的下降只能来自内容 Z，不能来自读出头；bias 不参与该损失
+    （query 由队列中心化吸收常数偏置）。
+    """
+    head = getattr(model, "teacher_key_head", None)
+    if head is None:
+        raise RuntimeError("teacher_key_query_frozen 需要已创建的 teacher_key_head")
+    frozen = set(getattr(model, "_c18_frozen_param_ids", set()))
+    for p in head.parameters():
+        p.requires_grad_(False)
+        frozen.add(id(p))
+    model._c18_frozen_param_ids = frozen
+    return head
+
+
 def ema_decay_at(step, total_steps, cfg):
     """§2.2.31 目标编码器 EMA 的常量/cosine 调度。
 
@@ -565,6 +583,9 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
         text_len_max = None
         text_positions = 0
         text_samples = 0
+        good_target_nonpad = None
+        good_target_samples = 0
+        good_target_distinct = 0
         # Cross-CE target counts cover all microbatches; the stats dict alone
         # retains only the last value. Empty replaced sets have a connected
         # zero loss but still receive zero gradient in fixed-g accumulation.
@@ -622,6 +643,25 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
             # 因此训练后的健康检查/评估可安全复用同一个 batch_fn。
             sources = getattr(batch_fn, "last_sources", None)
             region_meta = getattr(batch_fn, "last_regions", None)
+            good_view = getattr(batch_fn, "last_good_view", None)
+            use_good_target = bool(getattr(raw.cfg, "good_view_target", False))
+            if use_good_target and good_view is None:
+                raise RuntimeError(
+                    "good_view_target=True 但 batch 没有 good-view target；"
+                    "请检查 manifest/数据流是否支持多 caption")
+            use_good_img = use_good_target and bool(
+                good_view is not None and good_view["use_image"].all().item())
+            use_good_txt = use_good_target and bool(
+                good_view is not None and good_view["use_text"].all().item())
+            good_view_img = good_view["image"] if use_good_img else None
+            good_view_txt = good_view["text"] if use_good_txt else None
+            if good_view is not None and writer is not None and step == 1:
+                with torch.no_grad():
+                    target_nonpad = (good_view["text"] != pad_id).sum()
+                    good_target_nonpad = (target_nonpad if good_target_nonpad is None
+                                          else good_target_nonpad + target_nonpad)
+                    good_target_samples += int(good_view["text"].size(0))
+                    good_target_distinct = int(good_view["distinct"].sum())
             micro_sources.append(tuple(str(x) for x in sources) if sources else ())
             if sources:
                 for source in sources:
@@ -653,6 +693,8 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
                     global_micro_step=next_micro_step + micro_index,
                     region_meta=region_meta,
                     joint_window_recorder=joint_recorder,
+                    good_view_img=good_view_img,
+                    good_view_txt=good_view_txt,
                 )
             if writer is not None:
                 micro_loss, parts, stats, micro_contrib = micro_outputs
@@ -833,7 +875,9 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
         if polar_stats and full_diagnostics:
             stats.update({f"text_head_polar_{k}": v for k, v in polar_stats.items()})
         raw.commit_sample_queue()
+        raw.commit_sample_slot_queue()
         raw.commit_teacher_key_queue()
+        raw.commit_cross_pred_pool_queue()
         raw.commit_frozen_bank_queue()
         raw.commit_teacher_memory()
         raw.commit_sequence_mean_memory(step)
@@ -914,6 +958,11 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
                                    text_nonpad_value / max(1, text_samples), step)
                 writer.add_scalar("train/txt_len_min", float(text_len_min), step)
                 writer.add_scalar("train/txt_len_max", float(text_len_max), step)
+            if good_target_nonpad is not None:
+                writer.add_scalar("train/good_target_txt_len_mean",
+                                   float(good_target_nonpad.detach()) / max(1, good_target_samples), step)
+                writer.add_scalar("train/good_target_distinct_frac",
+                                   good_target_distinct / max(1, good_target_samples), step)
             for source, count in source_counts.items():
                 if source not in source_tags:
                     base = _source_tag(source)
@@ -1158,6 +1207,13 @@ def apply_c111_resume_overrides(cfg, args):
     cfg even though their CLI defaults are tri-state/None.  ``None`` preserves
     the restored value; an explicit False/0 must still override it.
     """
+    for name in ("good_view_enabled", "good_view_data", "good_view_target",
+                 "good_view_crop", "good_view_random_caption"):
+        value = getattr(args, name, None)
+        if value is not None:
+            # 数据/目标视图切换不改变参数形状；允许在旧 ckpt 上显式开启/关闭，
+            # 但训练语义已变，不是严格 resume 同一数据流。
+            setattr(cfg, name, bool(value))
     if getattr(args, "cross_ms_weight", None) is not None:
         cfg.cross_ms_weight = args.cross_ms_weight
     if getattr(args, "cross_ms_max_sources", None) is not None:
@@ -1439,6 +1495,16 @@ def main():
     parser.add_argument("--cross-mask", type=lambda s: s.lower() in ("1", "true", "yes"), default=None)
     parser.add_argument("--cross-text-all-mask-query", type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
                         help="文本→图像跨模态 CE 使用全 mask 文本 query（默认关闭）")
+    parser.add_argument("--good-view-enabled", type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
+                        help="多 caption + 图像 crop 的 good-view 总开关（默认关闭；需 parquet/HF manifest）")
+    parser.add_argument("--good-view-data", type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
+                        help="C234：源视图使用 crop + 随机 caption A；None=继承 good-view-enabled")
+    parser.add_argument("--good-view-target", type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
+                        help="C234：cross-pred target 使用完整图 + caption B；None=继承 good-view-enabled")
+    parser.add_argument("--good-view-crop", type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
+                        help="C234：源图 random resized crop；None=继承 good-view-data")
+    parser.add_argument("--good-view-random-caption", type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
+                        help="C234：源 caption A 随机选择；False=首 caption；None=继承 data")
     parser.add_argument("--cross-text-dense-ce", type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
                         help="跨模态文本 CE 监督全部有效位置；必须同时开启全 mask query（默认关闭）")
     parser.add_argument("--cross-text-content-only-ce", type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
@@ -1553,10 +1619,24 @@ def main():
                         help="C92 phrase->masked-region JEPA 权重，默认 0")
     parser.add_argument("--region-jepa-max-groups", type=int, default=None,
                         help="C92 每图最多 phrase group 数，默认 8")
+    parser.add_argument("--region-phrase-margin-weight", type=float, default=None,
+                        help="C253 同图 phrase–region margin 权重，默认 0")
+    parser.add_argument("--region-phrase-margin", type=float, default=None,
+                        help="C253 margin 间隔，默认 0.1")
+    parser.add_argument("--region-phrase-margin-max-groups", type=int, default=None,
+                        help="C253 每图最多 phrase group 数，默认 8")
     parser.add_argument("--cross-pred-center-weight", type=float, default=None,
                         help="序列内中心化 cross-prediction 辅助权重，默认 0")
     parser.add_argument("--cross-pred-center-eps", type=float, default=None,
                         help="中心化目标残差范数门限，默认 1e-6")
+    parser.add_argument("--cross-pred-pool-residual-weight", type=float, default=None,
+                        help="§2.2.50 pooled 残差余弦权重（先减 FIFO target 均值）；默认 0")
+    parser.add_argument("--cross-pred-pool-queue", type=int, default=None,
+                        help="§2.2.50 FIFO 容量；默认 256")
+    parser.add_argument("--cross-pred-pool-min-rows", type=int, default=None,
+                        help="§2.2.50 FIFO 最少行数；默认 2")
+    parser.add_argument("--cross-pred-pool-eps", type=float, default=None,
+                        help="§2.2.50 目标残差范数门限；默认 1e-6")
     parser.add_argument("--pac", type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
                         help="覆盖 PAC 开关（默认开启；传 0 关闭）")
     parser.add_argument("--anchor-modality", choices=["image", "text"], default=None)
@@ -1664,6 +1744,14 @@ def main():
     parser.add_argument("--sample-pool-num-queries", type=int, default=None)
     parser.add_argument("--sample-pool-heads", type=int, default=None)
     parser.add_argument("--sample-pool-cond-rank", type=int, default=None)
+    parser.add_argument("--sample-pool-slot-weight", type=float, default=None,
+                        help="§2.2.52 共享槽级 InfoNCE；默认 0")
+    parser.add_argument("--sample-pool-slot-queue", type=int, default=None)
+    parser.add_argument("--sample-pool-slot-min-queue", type=int, default=None)
+    parser.add_argument("--sample-pool-slot-temperature", type=float, default=None)
+    parser.add_argument("--sample-pool-slot-center", type=int, choices=[0, 1],
+                        default=None)
+    parser.add_argument("--sample-pool-slot-var-weight", type=float, default=None)
     parser.add_argument("--sample-contrast-use-teacher-global", type=int,
                         choices=[0, 1], default=None)
     parser.add_argument("--sample-contrast-key-source",
@@ -1693,12 +1781,13 @@ def main():
     parser.add_argument("--sample-anticollapse-eps", type=float, default=None)
     parser.add_argument("--teacher-key-contrast-weight", type=float, default=None,
                         help="§2.2.36 冻结教师 g 作队列 key 的样本级 SigLIP/InfoNCE；默认 0")
-    parser.add_argument("--teacher-key-contrast-loss", choices=["siglip", "infonce"],
-                        default=None, help="默认 siglip；infonce 为 softmax 备选")
+    parser.add_argument("--teacher-key-contrast-loss", choices=["siglip", "infonce", "pair"],
+                        default=None, help="默认 infonce；siglip=逐对 sigmoid；"
+                                           "pair=§2.2.48 逐样本配对余弦（无负例）")
     parser.add_argument("--teacher-key-contrast-shared", type=int, choices=[0, 1],
                         default=None, help="1=image/text 共用同一投影头（默认 1）")
-    parser.add_argument("--teacher-key-contrast-kind", choices=["linear", "mlp"],
-                        default=None, help="默认 linear（无 bias 单线性）")
+    parser.add_argument("--teacher-key-contrast-kind", choices=["linear", "mlp", "identity"],
+                        default=None, help="默认 linear；identity 无参数、仅用于 teacher-key 维度相同的 query")
     parser.add_argument("--teacher-key-contrast-queue", type=int, default=None)
     parser.add_argument("--teacher-key-contrast-min-queue", type=int, default=None)
     parser.add_argument("--teacher-key-contrast-temperature", type=float, default=None)
@@ -1708,6 +1797,22 @@ def main():
     parser.add_argument("--teacher-key-contrast-energy-weight", type=float, default=None,
                         help="query 中心化残差的总能量下限权重；默认 0")
     parser.add_argument("--teacher-key-contrast-energy-gamma", type=float, default=None)
+    parser.add_argument("--teacher-key-contrast-direction",
+                        choices=["both", "i2t", "t2i"], default=None,
+                        help="§2.2.46 非对称方向：both=旧行为；i2t=只保留 0.5*i2t；"
+                             "t2i=只保留 0.5*t2i")
+    parser.add_argument("--teacher-key-contrast-hard-neg-k", type=int, default=None,
+                        help="§2.2.47 教师相似度硬负例 top-k；0=关闭（默认）")
+    parser.add_argument("--teacher-key-contrast-hard-neg-tau", type=float, default=None,
+                        help="§2.2.47 假负例门控：key-key cos>=tau 的负键排除；默认 .9")
+    parser.add_argument("--teacher-key-contrast-pair-dual-weight", type=float, default=None,
+                        help="§2.2.48 pair 模式的 1-cos(q_i,q_t) 权重；默认 0，仅 direction=both")
+    parser.add_argument("--teacher-key-text-nomask", type=int, choices=[0, 1],
+                        default=None, help="§2.2.48 教师文本 key 用固定长度 no-mask 末位 pooler；默认 0")
+    parser.add_argument("--teacher-key-query-ckpt", type=str, default=None,
+                        help="§2.2.49 冻结共享线性 query 读出 A（z->key）的制品；"
+                             "需要 teacher-key-contrast-weight>0、kind=linear、shared=1，"
+                             "且不能与 --resume 同用")
     parser.add_argument("--teacher-key-query-source", choices=["content", "tokens"],
                         default=None, help="§2.2.39 query 来源；默认 content")
     parser.add_argument("--frozen-bank-weight", type=float, default=None,
@@ -2121,6 +2226,12 @@ def main():
         sample_pool_num_queries=args.sample_pool_num_queries,
         sample_pool_heads=args.sample_pool_heads,
         sample_pool_cond_rank=args.sample_pool_cond_rank,
+        sample_pool_slot_weight=args.sample_pool_slot_weight,
+        sample_pool_slot_queue=args.sample_pool_slot_queue,
+        sample_pool_slot_min_queue=args.sample_pool_slot_min_queue,
+        sample_pool_slot_temperature=args.sample_pool_slot_temperature,
+        sample_pool_slot_center=args.sample_pool_slot_center,
+        sample_pool_slot_var_weight=args.sample_pool_slot_var_weight,
         sample_contrast_use_teacher_global=(
             None if args.sample_contrast_use_teacher_global is None
             else bool(args.sample_contrast_use_teacher_global)),
@@ -2156,6 +2267,13 @@ def main():
                                      else bool(args.teacher_key_contrast_center)),
         teacher_key_contrast_energy_weight=args.teacher_key_contrast_energy_weight,
         teacher_key_contrast_energy_gamma=args.teacher_key_contrast_energy_gamma,
+        teacher_key_contrast_direction=args.teacher_key_contrast_direction,
+        teacher_key_contrast_hard_neg_k=args.teacher_key_contrast_hard_neg_k,
+        teacher_key_contrast_hard_neg_tau=args.teacher_key_contrast_hard_neg_tau,
+        teacher_key_contrast_pair_dual_weight=args.teacher_key_contrast_pair_dual_weight,
+        teacher_key_text_nomask=(None if args.teacher_key_text_nomask is None
+                                 else bool(args.teacher_key_text_nomask)),
+        teacher_key_query_frozen=(args.teacher_key_query_ckpt is not None),
         teacher_key_query_source=args.teacher_key_query_source,
         frozen_bank_weight=args.frozen_bank_weight,
         frozen_bank_loss=args.frozen_bank_loss,
@@ -2270,6 +2388,9 @@ def main():
         cross_pred_loss=args.cross_pred_loss,
         region_jepa_weight=args.region_jepa_weight,
         region_jepa_max_groups=args.region_jepa_max_groups,
+        region_phrase_margin_weight=args.region_phrase_margin_weight,
+        region_phrase_margin=args.region_phrase_margin,
+        region_phrase_margin_max_groups=args.region_phrase_margin_max_groups,
         stat_pred_weight=args.stat_pred_weight,
         stat_pred_img_weight=args.stat_pred_img_weight,
         stat_pred_rank=args.stat_pred_rank,
@@ -2277,6 +2398,11 @@ def main():
         stat_pred_seed=args.stat_pred_seed,
         stat_pred_hidden_dim=args.stat_pred_hidden_dim,
         cross_text_all_mask_query=args.cross_text_all_mask_query,
+        good_view_enabled=args.good_view_enabled,
+        good_view_data=args.good_view_data,
+        good_view_target=args.good_view_target,
+        good_view_crop=args.good_view_crop,
+        good_view_random_caption=args.good_view_random_caption,
         cross_text_dense_ce=args.cross_text_dense_ce,
         cross_text_content_only_ce=args.cross_text_content_only_ce,
         cross_text_decoder_valid=args.cross_text_decoder_valid,
@@ -2339,6 +2465,10 @@ def main():
         ema_decay_start=args.ema_decay_start,
         ema_decay_end=args.ema_decay_end,
         cross_pred_center_weight=args.cross_pred_center_weight,
+        cross_pred_pool_residual_weight=args.cross_pred_pool_residual_weight,
+        cross_pred_pool_queue=args.cross_pred_pool_queue,
+        cross_pred_pool_min_rows=args.cross_pred_pool_min_rows,
+        cross_pred_pool_eps=args.cross_pred_pool_eps,
         cross_pred_center_eps=args.cross_pred_center_eps,
         pac_enabled=args.pac,
         anchor_modality=args.anchor_modality,
@@ -2550,12 +2680,18 @@ def main():
         if data_cfg and data_cfg.get("train"):
             # 中档 manifest：train 多数据集加权混合 + 独立 eval 集。
             train_specs = data_cfg["train"]
+            _region_groups = 0
             if cfg.region_jepa_weight > 0:
+                _region_groups = max(_region_groups, int(cfg.region_jepa_max_groups))
+            if cfg.region_phrase_margin_weight > 0:
+                _region_groups = max(
+                    _region_groups, int(cfg.region_phrase_margin_max_groups))
+            if _region_groups > 0:
                 from data_prepare.flickr_entities import bind_region_train_spec
                 train_specs = [
                     bind_region_train_spec(
                         spec, vision_patch=cfg.vision_patch,
-                        max_groups=cfg.region_jepa_max_groups)
+                        max_groups=_region_groups)
                     for spec in train_specs
                 ]
             eval_specs = data_cfg.get("eval") or train_specs
@@ -2568,6 +2704,13 @@ def main():
                 train_specs, tokenizer, pad_id, cfg.text_len, cfg.image_size,
                 seed=args.seed + rank, shuffle_buffer=args.shuffle_buffer,
                 ledger=ledger, include_source=True,
+                good_view=bool(getattr(cfg, "good_view_data", False)
+                               or getattr(cfg, "good_view_target", False)),
+                good_view_data=bool(getattr(cfg, "good_view_data", False)),
+                good_view_target=bool(getattr(cfg, "good_view_target", False)),
+                good_view_crop=getattr(cfg, "good_view_crop", None),
+                good_view_random_caption=getattr(
+                    cfg, "good_view_random_caption", None),
             )
             eval_gen = mixture_iterator(
                 eval_specs, tokenizer, pad_id, cfg.text_len, cfg.image_size,
@@ -2614,6 +2757,30 @@ def main():
         cfg.caption_bow_vocab_size = int(vocab_size)
     validate_cross_modal_config(cfg)
     validate_tokenizer_frontend(cfg, tokenizer)
+    use_good_data = bool(getattr(cfg, "good_view_data", None)) if getattr(
+        cfg, "good_view_data", None) is not None else bool(
+            getattr(cfg, "good_view_enabled", False))
+    use_good_target = bool(getattr(cfg, "good_view_target", None)) if getattr(
+        cfg, "good_view_target", None) is not None else bool(
+            getattr(cfg, "good_view_enabled", False))
+    cfg.good_view_data = use_good_data
+    cfg.good_view_target = use_good_target
+    cfg.good_view_crop = use_good_data if getattr(
+        cfg, "good_view_crop", None) is None else bool(cfg.good_view_crop)
+    cfg.good_view_random_caption = use_good_data if getattr(
+        cfg, "good_view_random_caption", None) is None else bool(
+            cfg.good_view_random_caption)
+    if use_good_data or use_good_target:
+        if args.data != "real" or not (data_cfg and data_cfg.get("train")):
+            raise SystemExit(
+                "good-view data/target 需要 --data real + parquet/HF manifest（多 caption）")
+        if not bool(getattr(cfg, "cross_mask", False)):
+            raise ValueError(
+                "good-view target 需要 cross_mask=True：只接在 cross-pred 目标上")
+        if str(getattr(cfg, "cross_pred_query_mode", "legacy")) != "legacy":
+            raise ValueError(
+                "good-view target 目前只支持 cross_pred_query_mode=legacy；"
+                "C70 的 mask 目标位与不同视图不共享位置语义")
 
     if resume_blob is not None:
         vocab_size = resume_blob["vocab_size"]  # 词表大小以 checkpoint 为准
@@ -2665,6 +2832,35 @@ def main():
         sync_initialized_text_copies(raw)
         if rank == 0:
             print("text-embedding-init: " + json.dumps(init_info, ensure_ascii=False))
+    if args.teacher_key_query_ckpt:
+        if resume_blob is not None:
+            raise ValueError("--teacher-key-query-ckpt 不能与 --resume 同用；"
+                             "恢复实验沿用 checkpoint 内冻结读出")
+        if not bool(getattr(cfg, "teacher_key_contrast_weight", 0.0)):
+            raise ValueError("--teacher-key-query-ckpt 需要 teacher_key_contrast_weight>0")
+        _head = getattr(raw, "teacher_key_head", None)
+        if _head is None or not getattr(_head, "shared", False) or _head.kind != "linear":
+            raise ValueError("--teacher-key-query-ckpt 需要 shared linear teacher_key_head")
+        _q_blob = torch.load(args.teacher_key_query_ckpt, map_location="cpu", weights_only=True)
+        if _q_blob.get("format") != "jepa.teacher_key_readout/v1":
+            raise ValueError("--teacher-key-query-ckpt 不是 jepa.teacher_key_readout/v1")
+        _qw = _q_blob.get("weight")
+        _target = _head.shared_proj.net.weight
+        if not torch.is_tensor(_qw) or _qw.ndim != 2:
+            raise ValueError("query readout 制品缺少二维 weight")
+        if tuple(_qw.shape) != tuple(_target.t().shape):
+            raise ValueError(
+                f"query readout weight {tuple(_qw.shape)} 与 head {tuple(_target.shape)} 不匹配")
+        with torch.no_grad():
+            _target.copy_(_qw.float().t().to(device=_target.device, dtype=_target.dtype))
+        freeze_teacher_key_query_head(raw)
+        if rank == 0:
+            print(f"teacher-key-query: 从 {args.teacher_key_query_ckpt} 加载冻结线性读出 "
+                  f"{tuple(_target.shape)}（不训练）")
+    elif bool(getattr(cfg, "teacher_key_query_frozen", False)):
+        freeze_teacher_key_query_head(raw)
+        if rank == 0:
+            print("teacher-key-query: 按 checkpoint cfg 冻结 query 读出")
     if resume_blob is not None:
         raw.load_state_dict_for_restore(resume_blob["model"])
         # 新 checkpoint 保存完整 target/anchor；旧 checkpoint 缺这些键时才从

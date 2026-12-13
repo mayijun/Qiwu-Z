@@ -2,6 +2,7 @@ import unittest
 
 import torch
 
+from model.config import build_config
 from model.jepa import prefixed_module_keys
 from model.representation import hybrid_sample_z, teacher_bank_key
 from model.sample_contrast import (
@@ -10,6 +11,7 @@ from model.sample_contrast import (
     TokenIdentityReadout,
     extract_linear_proj_weight,
     frozen_bank_contrast_loss,
+    hard_negative_infonce,
     siglip_pairwise_loss,
     teacher_key_contrast_loss,
 )
@@ -40,9 +42,37 @@ class TeacherKeyContrastTests(unittest.TestCase):
     def _run(self, qi, qt, ki, kt, ki_q, kt_q, qq_i, qq_t, paired, **kw):
         return teacher_key_contrast_loss(
             self.head, qi, qt, ki, kt, paired, ki_q, kt_q, qq_i, qq_t,
-            temperature=0.07, bias=-10.0, min_queue=2, loss_mode="siglip",
-            center=kw.get("center", False), energy_weight=kw.get("energy_weight", 0.0),
+            temperature=0.07, bias=-10.0, min_queue=2,
+            loss_mode=kw.get("loss_mode", "siglip"),
+            center=kw.get("center", False),
+            direction=kw.get("direction", "both"),
+            hard_neg_k=kw.get("hard_neg_k", 0),
+            hard_neg_tau=kw.get("hard_neg_tau", 0.9),
+            pair_dual_weight=kw.get("pair_dual_weight", 0.0),
+            energy_weight=kw.get("energy_weight", 0.0),
             energy_gamma=kw.get("energy_gamma", 0.2))
+
+    def test_identity_head_has_no_parameters_and_preserves_query_grad(self):
+        head = SampleContrastiveHead(self.d, self.d, shared=True, kind="identity")
+        self.assertEqual(len(list(head.parameters())), 0)
+        z = torch.randn(2, self.d, requires_grad=True)
+        self.assertIs(head.project(z, "image"), z)
+        self.assertIs(head.project(z, "text"), z)
+        with self.assertRaises(ValueError):
+            SampleContrastiveHead(self.d, self.d + 1, shared=True, kind="identity")
+        self.assertEqual(head.state_dict(), {})
+        queue = SampleQueue(4, self.d)
+        queue.enqueue(torch.randn(2, self.d))
+        self.assertTrue(any(k.startswith("rows") for k in queue.state_dict()))
+
+    def test_config_accepts_identity_only_for_teacher_key(self):
+        cfg = build_config(
+            "tiny", teacher_key_contrast_weight=1.0,
+            teacher_global_token=True, teacher_key_contrast_kind="identity")
+        self.assertEqual(cfg.teacher_key_contrast_kind, "identity")
+        with self.assertRaises(ValueError):
+            build_config("tiny", sample_contrast_weight=1.0,
+                         sample_contrast_head_kind="identity")
 
     def test_aligned_queries_beat_constant_queries(self):
         paired = torch.ones(self.n, dtype=torch.bool)
@@ -88,6 +118,228 @@ class TeacherKeyContrastTests(unittest.TestCase):
             _queue(self.g_t + shift), _queue(self.g_i + shift),
             paired, center=True)
         self.assertTrue(torch.allclose(base, shifted, atol=1e-6))
+
+    def test_direction_selects_half_component(self):
+        paired = torch.ones(self.n, dtype=torch.bool)
+        args = (self.g_t, self.g_i, self.g_i, self.g_t,
+                _queue(self.g_i), _queue(self.g_t),
+                _queue(self.g_t), _queue(self.g_i), paired)
+        both, _, info, *_ = self._run(*args, loss_mode="infonce")
+        i2t, _, info_i, *_ = self._run(*args, loss_mode="infonce", direction="i2t")
+        t2i, _, info_t, *_ = self._run(*args, loss_mode="infonce", direction="t2i")
+        self.assertEqual(info["direction"], "both")
+        self.assertEqual(info_i["direction"], "i2t")
+        self.assertEqual(info_t["direction"], "t2i")
+        self.assertAlmostEqual(
+            float(i2t), 0.5 * float(info["loss_i2t"]), places=6)
+        self.assertAlmostEqual(
+            float(t2i), 0.5 * float(info["loss_t2i"]), places=6)
+        self.assertAlmostEqual(
+            float(both),
+            0.5 * (float(info["loss_i2t"]) + float(info["loss_t2i"])),
+            places=6)
+
+    def test_invalid_direction_raises(self):
+        paired = torch.ones(self.n, dtype=torch.bool)
+        with self.assertRaises(ValueError):
+            self._run(
+                self.g_t, self.g_i, self.g_i, self.g_t,
+                _queue(self.g_i), _queue(self.g_t),
+                _queue(self.g_t), _queue(self.g_i), paired,
+                direction="diagonal")
+
+    def test_hard_neg_k0_matches_default(self):
+        paired = torch.ones(self.n, dtype=torch.bool)
+        args = (self.g_t, self.g_i, self.g_i, self.g_t,
+                _queue(self.g_i), _queue(self.g_t),
+                _queue(self.g_t), _queue(self.g_i), paired)
+        base, *_ = self._run(*args, loss_mode="infonce")
+        off, *_ = self._run(*args, loss_mode="infonce", hard_neg_k=0)
+        self.assertTrue(torch.allclose(base, off, atol=1e-7))
+
+    def test_hard_neg_selects_hardest_and_gate(self):
+        q = torch.nn.functional.normalize(torch.tensor([[1.0, 0.0, 0.0, 0.0]]), dim=-1)
+        k = torch.nn.functional.normalize(torch.tensor([
+            [1.0, 0.0, 0.0, 0.0],
+            [0.99, 0.1, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+        ]), dim=-1)
+        pos = torch.zeros(1, dtype=torch.long)
+        loss, info = hard_negative_infonce(q, k, pos, 14.0, 1, tau=0.999)
+        self.assertTrue(info["valid"])
+        self.assertEqual(info["selected_mean"], 1.0)
+        self.assertEqual(info["blocked_mean"], 0.0)
+        # tau=.99 会屏蔽与正键余弦约 .995 的 hard key，只剩 easy key。
+        loss_gated, info_gated = hard_negative_infonce(
+            q, k, pos, 14.0, 1, tau=0.99)
+        self.assertTrue(info_gated["valid"])
+        self.assertEqual(info_gated["blocked_mean"], 1.0)
+        self.assertTrue(torch.isfinite(loss))
+        self.assertTrue(torch.isfinite(loss_gated))
+        self.assertGreater(float(loss), float(loss_gated))
+
+    def test_hard_neg_b1_grad_and_invalid(self):
+        q = torch.randn(1, self.d, requires_grad=True)
+        k = torch.randn(6, self.d)
+        pos = torch.zeros(1, dtype=torch.long)
+        loss, info = hard_negative_infonce(
+            torch.nn.functional.normalize(q, dim=-1),
+            torch.nn.functional.normalize(k, dim=-1), pos, 14.0, 3, tau=0.999)
+        self.assertTrue(info["valid"])
+        loss.backward()
+        self.assertIsNotNone(q.grad)
+        self.assertTrue(torch.isfinite(q.grad).all())
+        with self.assertRaises(ValueError):
+            hard_negative_infonce(q, k, pos, 14.0, 0)
+
+    def test_loss_hard_neg_integration(self):
+        paired = torch.ones(self.n, dtype=torch.bool)
+        loss, _, info, *_ = self._run(
+            self.g_t, self.g_i, self.g_i, self.g_t,
+            _queue(self.g_i), _queue(self.g_t),
+            _queue(self.g_t), _queue(self.g_i), paired,
+            loss_mode="infonce", direction="i2t", hard_neg_k=2)
+        self.assertTrue(info["valid"])
+        self.assertEqual(info["direction"], "i2t")
+        self.assertEqual(info["hard_neg_k"], 2)
+        self.assertIsNotNone(info["loss_i2t"])
+        self.assertIsNotNone(info["pos_logit"])
+        self.assertTrue(torch.isfinite(loss))
+
+    def test_config_rejects_negative_hard_neg_k(self):
+        from model.config import build_config
+        with self.assertRaises(ValueError):
+            build_config("tiny", teacher_key_contrast_hard_neg_k=-1)
+
+    def test_hard_neg_rejects_silent_siglip_override(self):
+        from model.config import build_config
+        with self.assertRaisesRegex(ValueError, "仅支持 infonce"):
+            build_config(
+                "tiny", teacher_key_contrast_weight=1.0,
+                teacher_global_token=True,
+                teacher_key_contrast_loss="siglip",
+                teacher_key_contrast_hard_neg_k=2)
+
+    def test_pair_loss_zero_when_queries_match_keys(self):
+        paired = torch.ones(self.n, dtype=torch.bool)
+        loss, _, info, *_ = self._run(
+            self.g_t, self.g_i, self.g_i, self.g_t,
+            _queue(self.g_i), _queue(self.g_t),
+            _queue(self.g_t), _queue(self.g_i), paired,
+            loss_mode="pair", center=False)
+        self.assertTrue(info["valid"])
+        self.assertAlmostEqual(float(loss), 0.0, places=6)
+        self.assertAlmostEqual(float(info["pos_logit"]), 1.0, places=6)
+        self.assertLess(float(info["neg_logit"]), 1.0)
+
+    def test_pair_direction_keeps_half_weight(self):
+        paired = torch.ones(self.n, dtype=torch.bool)
+        args = (self.g_t, self.g_i, self.g_i, self.g_t,
+                _queue(self.g_i), _queue(self.g_t),
+                _queue(self.g_t), _queue(self.g_i), paired)
+        both, _, info, *_ = self._run(*args, loss_mode="pair")
+        i2t, _, _, *_ = self._run(*args, loss_mode="pair", direction="i2t")
+        t2i, _, _, *_ = self._run(*args, loss_mode="pair", direction="t2i")
+        self.assertAlmostEqual(
+            float(i2t), 0.5 * float(info["loss_i2t"]), places=6)
+        self.assertAlmostEqual(
+            float(t2i), 0.5 * float(info["loss_t2i"]), places=6)
+        self.assertAlmostEqual(
+            float(both),
+            0.5 * (float(info["loss_i2t"]) + float(info["loss_t2i"])),
+            places=6)
+
+    def test_pair_dual_weight_adds_exact_penalty(self):
+        paired = torch.ones(self.n, dtype=torch.bool)
+        args = (self.g_t, self.g_i, self.g_i, self.g_t,
+                _queue(self.g_i), _queue(self.g_t),
+                _queue(self.g_t), _queue(self.g_i), paired)
+        base, _, base_info, *_ = self._run(*args, loss_mode="pair")
+        dual, _, dual_info, *_ = self._run(
+            *args, loss_mode="pair", pair_dual_weight=1.0)
+        penalty = float(dual) - float(base)
+        self.assertGreater(penalty, 0.0)
+        self.assertAlmostEqual(penalty, float(dual_info["pair_dual"]), places=5)
+        self.assertAlmostEqual(
+            float(base_info["loss_i2t"]), float(dual_info["loss_i2t"]), places=6)
+
+    def test_pair_constant_query_on_centered_keys_is_not_zero_loss(self):
+        # 对称键集均值为零；常数 query 的平均余弦为 0，配对损失应为 1。
+        keys = torch.tensor([[1.0] + [0.0] * (self.d - 1),
+                             [-1.0] + [0.0] * (self.d - 1)])
+        paired = torch.ones(2, dtype=torch.bool)
+        constant = torch.ones(2, self.d)
+        loss, _, info, *_ = self._run(
+            constant, constant, keys, keys,
+            _queue(keys), _queue(keys),
+            SampleQueue(4, self.d), SampleQueue(4, self.d), paired,
+            loss_mode="pair", center=True)
+        self.assertTrue(info["valid"])
+        self.assertAlmostEqual(float(loss), 1.0, places=6)
+        self.assertAlmostEqual(float(info["pos_logit"]), 0.0, places=6)
+
+    def test_frozen_query_config_and_freeze_helper(self):
+        from model.config import build_config
+        from training.train import freeze_teacher_key_query_head
+        cfg = build_config(
+            "tiny", teacher_key_contrast_weight=1.0,
+            teacher_global_token=True, teacher_key_contrast_kind="linear",
+            teacher_key_contrast_shared=True, teacher_key_query_frozen=True)
+        self.assertTrue(cfg.teacher_key_query_frozen)
+        with self.assertRaisesRegex(ValueError, "kind=linear"):
+            build_config(
+                "tiny", teacher_key_contrast_weight=1.0,
+                teacher_global_token=True, teacher_key_contrast_kind="mlp",
+                teacher_key_query_frozen=True)
+        with self.assertRaisesRegex(ValueError, "shared=True"):
+            build_config(
+                "tiny", teacher_key_contrast_weight=1.0,
+                teacher_global_token=True, teacher_key_contrast_shared=False,
+                teacher_key_query_frozen=True)
+        model = torch.nn.Module()
+        model.teacher_key_head = SampleContrastiveHead(
+            self.d, self.d, shared=True, kind="linear")
+        head = freeze_teacher_key_query_head(model)
+        self.assertIs(head, model.teacher_key_head)
+        self.assertTrue(all(not p.requires_grad for p in head.parameters()))
+        self.assertTrue(all(id(p) in model._c18_frozen_param_ids
+                            for p in head.parameters()))
+
+    def test_pair_config_validation(self):
+        from model.config import build_config
+        cfg = build_config(
+            "tiny", teacher_key_contrast_weight=1.0,
+            teacher_global_token=True, teacher_key_contrast_loss="pair")
+        self.assertEqual(cfg.teacher_key_contrast_loss, "pair")
+        with self.assertRaisesRegex(ValueError, "仅支持 infonce"):
+            build_config(
+                "tiny", teacher_key_contrast_weight=1.0,
+                teacher_global_token=True,
+                teacher_key_contrast_loss="pair",
+                teacher_key_contrast_hard_neg_k=2)
+        with self.assertRaisesRegex(ValueError, "仅支持 loss=pair"):
+            build_config(
+                "tiny", teacher_key_contrast_weight=1.0,
+                teacher_global_token=True,
+                teacher_key_contrast_loss="infonce",
+                teacher_key_contrast_pair_dual_weight=1.0)
+        with self.assertRaisesRegex(ValueError, "direction=both"):
+            build_config(
+                "tiny", teacher_key_contrast_weight=1.0,
+                teacher_global_token=True,
+                teacher_key_contrast_loss="pair",
+                teacher_key_contrast_direction="i2t",
+                teacher_key_contrast_pair_dual_weight=1.0)
+        with self.assertRaisesRegex(ValueError, "text_frontend=siglip2_text"):
+            build_config(
+                "tiny", teacher_key_contrast_weight=1.0,
+                teacher_global_token=True, teacher_key_text_nomask=True)
+        paired = torch.ones(self.n, dtype=torch.bool)
+        args = (self.g_t, self.g_i, self.g_i, self.g_t,
+                _queue(self.g_i), _queue(self.g_t),
+                _queue(self.g_t), _queue(self.g_i), paired)
+        with self.assertRaisesRegex(ValueError, "只实现 InfoNCE"):
+            self._run(*args, loss_mode="siglip", hard_neg_k=2)
 
     def test_b1_shape_and_gradients(self):
         paired = torch.ones(1, dtype=torch.bool)

@@ -310,6 +310,20 @@ class MultimodalJEPA(nn.Module):
             _qsize = int(getattr(cfg, "sample_contrast_queue_size", 1024))
             self.sample_queue_image = SampleQueue(_qsize, cfg.dim)
             self.sample_queue_text = SampleQueue(_qsize, cfg.dim)
+        # §2.2.52：共享槽读出（默认关闭）。同一组 K 个共享 query 作用于图像/
+        # 文本 token；队列保存历史 `[K,d]` 槽行，供槽级 InfoNCE 负例与统计。
+        self.sample_slot_queue_image = None
+        self.sample_slot_queue_text = None
+        self._sample_slot_pending = {"image": [], "text": []}
+        _slot_w = float(getattr(cfg, "sample_pool_slot_weight", 0.0) or 0.0)
+        if _slot_w > 0.0:
+            from .sample_contrast import SampleSlotQueue
+            _slot_q = int(getattr(cfg, "sample_pool_slot_queue", 256))
+            _slot_k = int(getattr(cfg, "sample_pool_num_queries", 4))
+            self.sample_slot_queue_image = SampleSlotQueue(
+                _slot_q, _slot_k, cfg.dim)
+            self.sample_slot_queue_text = SampleSlotQueue(
+                _slot_q, _slot_k, cfg.dim)
         # 条件样本记忆（默认关闭）：fresh/hard/stats 三层；只有显式启用才创建。
         self.conditional_memory = None
         if bool(getattr(cfg, "conditional_memory_enable", False)):
@@ -395,6 +409,15 @@ class MultimodalJEPA(nn.Module):
             self.teacher_key_q_queue_text = SampleQueue(_tk_q, cfg.dim)
         self._teacher_key_pending = {
             "g_image": [], "g_text": [], "q_image": [], "q_text": []}
+        # §2.2.50：cross-pred pooled 残差目标的 FIFO target 均值；只跨 step 累积。
+        self.cross_pred_pool_queue_image = None
+        self.cross_pred_pool_queue_text = None
+        self._cross_pred_pool_pending = {"image": [], "text": []}
+        if float(getattr(cfg, "cross_pred_pool_residual_weight", 0.0) or 0.0) > 0.0:
+            from .sample_contrast import SampleQueue
+            _cpr_q = int(getattr(cfg, "cross_pred_pool_queue", 256))
+            self.cross_pred_pool_queue_image = SampleQueue(_cpr_q, cfg.dim)
+            self.cross_pred_pool_queue_text = SampleQueue(_cpr_q, cfg.dim)
         self._teacher_audit_pending = {
             "teacher_image": [], "teacher_text": [],
             "student_image": [], "student_text": []}
@@ -438,8 +461,10 @@ class MultimodalJEPA(nn.Module):
             _sm_w = float(getattr(cfg, "source_margin_weight", 0.0) or 0.0)
             _hp_w = float(getattr(cfg, "hard_pair_token_weight", 0.0) or 0.0)
             _hpt_w = float(getattr(cfg, "hard_pair_text_token_weight", 0.0) or 0.0)
+            _ss_w = float(getattr(cfg, "sample_pool_slot_weight", 0.0) or 0.0)
             if (_np_w > 0.0 or _np_rw > 0.0 or _tk_pool_w > 0.0
-                    or _sw_w > 0.0 or _sm_w > 0.0 or _hp_w > 0.0 or _hpt_w > 0.0):
+                    or _sw_w > 0.0 or _sm_w > 0.0 or _hp_w > 0.0
+                    or _hpt_w > 0.0 or _ss_w > 0.0):
                 self.sample_pool = build_sample_pool(cfg, cfg.dim)
         self._sample_pending = {"image": [], "text": []}
         self._sample_step_rows = {"image": [], "text": []}
@@ -925,6 +950,30 @@ class MultimodalJEPA(nn.Module):
                 queue.enqueue(torch.cat(rows, dim=0))
             self._teacher_key_pending[name] = []
 
+    def commit_cross_pred_pool_queue(self):
+        """optimizer step 后提交 §2.2.50 的 cross-pred target pooled 行。"""
+        if self.cross_pred_pool_queue_image is None:
+            self._cross_pred_pool_pending = {"image": [], "text": []}
+            return
+        for mod, queue in (("image", self.cross_pred_pool_queue_image),
+                           ("text", self.cross_pred_pool_queue_text)):
+            rows = self._cross_pred_pool_pending.get(mod) or []
+            if rows:
+                queue.enqueue(torch.cat(rows, dim=0))
+            self._cross_pred_pool_pending[mod] = []
+
+    def commit_sample_slot_queue(self):
+        """optimizer step 后提交 §2.2.52 的共享槽行 `[K,d]`。"""
+        if getattr(self, "sample_slot_queue_image", None) is None:
+            self._sample_slot_pending = {"image": [], "text": []}
+            return
+        for mod, queue in (("image", self.sample_slot_queue_image),
+                           ("text", self.sample_slot_queue_text)):
+            rows = self._sample_slot_pending.get(mod) or []
+            if rows:
+                queue.enqueue(torch.cat(rows, dim=0))
+            self._sample_slot_pending[mod] = []
+
     def commit_frozen_bank_queue(self):
         """optimizer step 后提交 §2.2.36 4f / §2.2.38 的原始教师 pooled 特征行。"""
         if self.frozen_bank_head is None:
@@ -1018,7 +1067,8 @@ class MultimodalJEPA(nn.Module):
     def forward(self, img, txt, pad_id=None, mask_id=None, step=None, total_steps=None,
                 mode="pretrain", drift=None, mbar_delta=None, diagnostics=True,
                 return_contrib=False, return_weighted=False, global_micro_step=None,
-                region_meta=None, joint_window_recorder=None):
+                region_meta=None, joint_window_recorder=None,
+                good_view_img=None, good_view_txt=None):
         """训练前向。mode="pretrain"：编码→对齐/推理→解码（§2-§5）；
         mode="flow"：只训速度场 v_ψ（§4.2(e)），冻结 E_ξ/E_θ，仅 velocity 产生梯度。
 
@@ -1036,7 +1086,9 @@ class MultimodalJEPA(nn.Module):
                               return_weighted=return_weighted,
                               global_micro_step=global_micro_step,
                               region_meta=region_meta,
-                              joint_window_recorder=joint_window_recorder)
+                              joint_window_recorder=joint_window_recorder,
+                              good_view_img=good_view_img,
+                              good_view_txt=good_view_txt)
 
     def _forward_flow(self, img, txt, pad_id=None):
         """Flow 阶段：冻结 online 条件与目标分布，只训练速度场。"""
@@ -1361,6 +1413,12 @@ class MultimodalJEPA(nn.Module):
             allowed_missing += ("sample_contrast.",)
         if _sample_pool_missing or _sample_pool_mismatch:
             allowed_missing += ("sample_pool.",)
+        if (float(getattr(self.cfg, "sample_pool_slot_weight", 0.0) or 0.0)
+                > 0.0 and getattr(self, "sample_slot_queue_image", None) is not None):
+            # §2.2.52：init-from 旧 ckpt 时共享槽队列从空开始；resume 的新 ckpt
+            # 会保存它们。队列是历史 replay，缺失不改变模型参数语义。
+            allowed_missing += ("sample_slot_queue_image.",
+                                "sample_slot_queue_text.")
         if (float(getattr(self.cfg, "teacher_token_anchor_weight", 0.0) or 0.0)
                 > 0.0 and self.teacher_token_proj is not None):
             # 固定投影由种子确定性重建；旧 ckpt 没有该 buffer 时允许缺失。
@@ -1376,6 +1434,11 @@ class MultimodalJEPA(nn.Module):
                 > 0.0):
             # 队列是运行状态；旧 ckpt 缺少时从空队列开始。
             allowed_missing += ("teacher_global_pred_queue.",)
+        if (getattr(self, "cross_pred_pool_queue_image", None) is not None
+                and float(getattr(self.cfg, "cross_pred_pool_residual_weight", 0.0) or 0.0)
+                > 0.0):
+            # §2.2.50 FIFO 是运行状态；旧 ckpt 缺少时从空队列开始。
+            allowed_missing += ("cross_pred_pool_queue_",)
         if (float(getattr(self.cfg, "native_pool_residual_weight", 0.0) or 0.0)
                 > 0.0):
             # C43 运行均值从零初始化；旧 ckpt 没有这些 buffer 时允许缺失。

@@ -61,6 +61,7 @@
 | `TeacherMemoryDistill.lean` | [ACTIVE §2.2.21](../math/active.md#sec-2.2.21) TMRD1：有限 profile 平方误差非负、零集（逐条目相等）、常数学生 profile 在教师 profile 有非零条目时严格正、教师 profile margin `δ>2ε` ⇒ 学生 top-1 与教师一致。实现中的 `1/K` 与教师能量分母是正缩放/旁路，不改变零集；不证明记忆漂移、教师语义、优化收敛、DDP 或 held-out 泛化 |
 | `CrossPoolDistill.lean` | [ACTIVE §2.2.20](../math/active.md#sec-2.2.20) CPD1：标量余弦损失 `cosLoss=1-c` 在 `c≤1` 时非负、为零 iff `c=1`；单位向量 `1-⟪x,y⟫=‖x-y‖²/2`；`|⟪x,z⟫-⟪y,z⟫|≤‖x-y‖`（`‖z‖=1`）；逐样本 L2 误差 `ε` 与教师 margin `δ>2ε` ⇒ 学生 top-1 与教师一致（复用 `TeacherGramAlign.top1_of_margin`）。不证明适配器可达零损失、教师语义、优化收敛、适配器吸收或 held-out 泛化 |
 | `TeacherGramAlign.lean` | [ACTIVE §2.2.19](../math/active.md#sec-2.2.19) TGA1：跨模态 Gram 逐条目平方误差和非负、零集（`gramLoss=0 ↔ 全条目相等`）、`G=1` 退化为单个条目、学生 Gram 全 1 时常数塌缩零集等价于教师 Gram 全 1、教师 Gram 非全 1 时塌缩严格正损失，以及教师逐行 margin `δ` + 学生逐条目误差 `ε<δ/2` ⇒ 学生 top-1 与教师一致。实现中的 `1/G²` 是正缩放，不改变零集；不证明向量 L2 归一化实现、编码器 Jacobian/参数梯度非零、教师语义正确、假负例、DDP、优化器更新或 held-out 检索泛化 |
+| `TeacherKeyContrast.lean` | [DEV §2.2.46](../math/dev.md#sec-2.2.46) 非对称教师键控：`both_eq_halves` 证 `L_both=0.5L_i2t+0.5L_t2i`；`both_zero_iff` 证非负分支对称损失为零 iff 两分支同时为零；`drop_t2i_leaves_i2t_half` 证单方向保留 `0.5L_i2t` 而非翻倍；`i2t_zero_not_both_zero` 证 `i2t=0` 不推出 `both=0`（零集严格松弛）；`both_nonneg` 证半权重和非负。§2.2.47 硬负例：`subset_negative_loss_le_full` 证子集负例损失 ≤ 全集（硬负例优化的是下界）、`harder_negative_loss_ge` 证同规模下更硬负例损失更大、`hard_vs_easy_negative_witness` 给出硬/易损失严格不同的数值 witness。原有 `centered_inner`/`margin_preserved`/`softplus_pos` 保留。不证明 InfoNCE softmax 泛化界、优化可达性、图文信息不对称假设、硬负例训练收益、语义对齐或训练收益 |
 | `RankDeficiencyMemory.lean` | [DEV §2.2.14.26 R26.0–R26.5](../math/dev.md#sec-2.2.14.26)：显式特征值支撑上的秩自适应完整零集；跨序列 \(W\) 的 \(\sum_g\min(d,n_g-1)\) 与 \(N-G\) 秩界；变长加权 \(B\) 的 \(G-1\) 秩界；\(V=V_2\) 与完整序列块可加；分数 EMA 计数不能套用有限并集秩界的抽象反例。未连接 PSD 矩阵谱支撑、概率期望、当前参数梯度、实际 EMA Chan 递推或训练收益 |
 | `RFFMeanMemory.lean` | [DEV §2.2.14.26 R26.6–R26.10](../math/dev.md#sec-2.2.14.26)：固定特征映射下不相交子集的非中心均值合并；给定特征导数的单特征平方损失方向导数；具体余弦投影路径导数；余弦特征对不同常数点的碰撞 witness。未形式化高斯相位期望、RFF 近似误差、完整 \(m\) 维梯度、参数 Jacobian、完整分布零集或训练收益 |
 | `DirectionPrototypeMemory.lean` | [DEV §2.2.14.26 R26.11–R26.14](../math/dev.md#sec-2.2.14.26)：固定历史键的相似度路径、单键/多键平方损失方向导数、零残差/零键的零导数，以及 \(x=0,n=1\) 的非零导数 witness。未证明参数梯度非零、满秩更新、历史版本安全、路由学习或语义收益 |
@@ -152,6 +153,8 @@
 | `LeanMath/Encoder/MaskedL1Prediction.lean` | [DEV §2.2.16 C75](../math/dev.md#sec-2.2.16-c75)：复用有效位置/空集均值，证明坐标平均 L1 非负、非空 active 集合零集、非目标位置无关、数乘与三角不等式、有限向量 C-S/RMS 界、非零坐标导数 `sgn(r)/d`、`abs` 零点不可微、`sqrt(r²+ε²)` 的导数及 `|r|≤hε≤|r|+ε`、g=4 等权窗口线性；不证明真实 PyTorch 零点/次梯度、bf16/kernel、完整编码器 Jacobian、DDP/resume、优化、配对、反塌缩或训练收益；已接入默认关闭的 `cross_pred_loss=l1`（默认 cosine），J1a 100 步未通过跨窗口配对验收 |
 | `LeanMath/Encoder/MaskedStatPrediction.lean` | [DEV §2.2.16 C80](../math/dev.md#sec-2.2.16-c80)：统计坐标选中 MSE 的非负/零集/空集/非目标坐标无关，以及 hidden 输入擦除与隐藏值无关；不证明真实协方差/半正交投影、完整计算图无 target 泄漏、编码器/Jacobian、预测可达、优化、DDP、反塌缩、配对或训练收益 |
 | `LeanMath/Encoder/RegionTargetJepa.lean` | [DEV §2.2.16 C92](../math/dev.md#sec-2.2.16-c92)：非空/空区域均值、区域 mask 对非空区域的覆盖、区域内取值一致时均值同余、group 空损失与有效行同余，以及 microbatch/g4 等权代数；不证明 Flickr 标注/offset/flip、真实编码器无泄漏、cosine eps、reader/predictor 可达、参数梯度、DDP/resume、B=1 稳定、反塌缩、语义身份或训练收益。100步五窗口同 query 配对未显示超过 C66-LIF 的稳定增量且存在锚/数据/重置混淆，默认 `region_jepa_weight=0` |
+| `LeanMath/Encoder/RegionPhraseMargin.lean` | [DEV §2.2.54 C253](../math/dev.md#sec-2.2.54)：同图有效有序对上的 phrase–region margin，证明非负、零损失⇔每个负例比正例低至少 `m`、正负分数相等（常数/共模解）时损失恰为 `m>0`；空对集在实现中返回图连接零并标 `valid=False`，不计入有效图。不证明 Flickr 标注/框/patch 映射、phrase span、编码器可达性、优化收敛、raw Z/语义/decoder/训练收益；默认 `region_phrase_margin_weight=0`，C253 预注册未跑 |
+| `LeanMath/Encoder/ASVDCore.lean` | [DEV §2.2.55](../math/dev.md#sec-2.2.55)：ASV-D 首批有限代数。验证器 hinge 非负/零集/有限均值，真假分数相等时损失恰为 `m` 且 `m>0` 严格为正；可选槽多样性平方 hinge 非负、零集⇔所有余弦 `≤τ`、所有余弦为 1 时为 `(1−τ)²`；两点 `±1` 目标上常数码 MSE `=1+c²≥1`，分离预测 `(1,−1)` MSE 为 0。只覆盖非空有限对集、给定分数/余弦与两点 witness；不覆盖真实 encoder/decoder、腐蚀生成、参数梯度、优化、语义/grounding、DDP、记忆恢复、收敛或训练收益；未接入生产 |
 | `LeanMath/Encoder/MaskedJepaLoss.lean` | 原 Architecture M2；现行口径见 [current-contract.md §2.1](../math/current-contract.md#21-编码与-jepa)：区分 `valid`、`target` 与输入 mask；有效位置损失的分子/均值只依赖有效目标位，空集合显式为零，正计数分母为正；`sharedJepaLossMulti` 允许两个模态使用不同位置类型/长度；共享 Z-JEPA 的模态加权分解；任意计数的全窗口 token 加权恒等式，等有效数时 microbatch/rank 等权平均等于全窗口 token 均值，并用 `N=1,100` 的有限反例说明不等有效数时二者一般不同；`maskedElementMean` 覆盖 Flow 等逐元素损失的 `N_valid*d` 分母和空集合零。2026-12-05 新增定理已分别通过 `lake env lean`。仅为有限求和代数，不证明零向量余弦语义、梯度非零、DDP 通信实现、真实 kernel 或训练收益 |
 | `LeanMath/AntiCollapse/SecondOrder/TraceEnergy.lean` | 候选平均能量 hinge \(\max(0,t-1)^2\)：非负、\(t\le1\) 零集、高低区导数；不证明协方差估计、编码器梯度或训练收益。默认关闭 |
 | `LeanMath/AntiCollapse/SecondOrder/TraceNormalizedSpectral.lean` | [DEV §2.2.11.6](../math/dev.md#sec-2.2.11.6)：非负谱、正迹、d>1 时迹归一化谱的尺度不变、非负、均匀谱零值、秩 1 为 1 与 d=2 闭式；一般上界/完整零集逆命题、矩阵特征值接口、导数和训练收益未证。默认关闭 |
@@ -165,6 +168,7 @@
 | `LeanMath/Encoder/BackboneArchitecture.lean` | §2.13：$L^2d$ 与 $Ld^2$ 的交叉/preset 代数、固定线性映射不能实现指定内容交换、局部层 reach 复合与深度下界；完整主干成本、attention 唯一性和深度经验最优未证 |
 | `LeanMath/Encoder/RelationField.lean` | [DEV §2.14](../math/dev.md#sec-2.14)：sigmoid 的 \([0,1]\) 与 \(1/4\)-Lipschitz、有限有效源集合的同步置换不变/query 等变/空集零消息、标量平均幅度界、阻尼非扩张与收缩因子、pair/参数计数及平均消息非单射 witness；不证明完整向量算子范数、真实 mask kernel、参数梯度非零、训练收敛、语义对应或 GPU 收益 |
 | `LeanMath/Encoder/UniversalZCore.lean` | [DEV §2.15](../math/dev.md#sec-2.15)：任意模态有限源读取的非负/归一权重、无效值无关、全空零消息、命名空间/版本/未来拒绝、置换不变、单源读取、值路径条件导数与空源零导数、非单射/同一 Z 不能恢复不同目标 witness、新源 softmax 权重稀释、联合权重≤模态内权重、模态门控幅度界、零初始化 tanh 门控的零值/非零导数、槽位权重和/数量上限、两两 reader 计数、冻结参数及旧路由隔离。未实现通用模态接口；不证离散槽位选择、覆盖重构、真实 SDPA/Jacobian/Adam、检索语义、泛化、收敛、checkpoint 或 GPU 收益 |
+| `LeanMath/Encoder/GoodView.lean` | [DEV §3.18](../math/dev.md#sec-3.18)：多 caption / 图像 crop 的 good-view 有限契约：good-view 平方距离和非负、零集⇔嵌入对 nuisance 完全不变、同视图损失恒为 0（同 caption/同 crop 的 mask 对不约束 nuisance）、只依赖共享状态时损失为 0、正权重采样与全枚举同零集、存在 nuisance 依赖时损失严格为正。不证真实 caption/crop 分布与独立性、EMA、学习 predictor、token 级 Z、reader/target-query、反塌缩组合动力学或训练收益 |
 
 ### `LeanMath/Reasoning/` — 阶段二·对齐与推理 / 算子谱系（§3.4 / §3.7 / §3.9–§3.17）
 
@@ -832,6 +836,21 @@ $\mathbb R$ 内积空间补充 $\rho$ 的**几何**与**率失真优化 / 自适
 | A4：变长 source/query cross-attention 内容安全 | `maskedCrossAttention_content_safe` | \(n_q,n_s\) 独立；score/value 只在有效 source 上相同；不是 M4 代码已实现 |
 
 完整实现门禁见 [DEV §2.2.14.22](../math/dev.md#sec-2.2.14.22)。本节只记录数学证明；文本编码实现状态见 `math/current-contract.md` 与 `Architecture.md`。
+
+### 36. Good-view 多 caption / crop 的 nuisance 不变性（§3.18，DEV）
+
+`Encoder/GoodView.lean` 把“同一世界状态的两次观测”抽象为 \((z,\nu)\)，验证：
+
+| 断言 | 定理 | 边界 |
+|------|------|------|
+| good-view 平方距离和非负 | `goodSum_nonneg` | 有限类型、有限坐标；不涉及真实图像/文本分布 |
+| 零集 ⇔ 对 nuisance 完全不变 | `goodSum_eq_zero_iff` | 未归一化有限和；与归一化平均只差正数倍 |
+| 同视图（同 caption / 同 crop）损失恒为 0 | `sameViewSum_eq_zero` | 说明同视图 mask 对不能约束 nuisance，不是 good view |
+| 只依赖共享状态则损失为 0 | `goodSum_of_shared` | 不证明共享状态可辨识或表示已学到 |
+| 正权重采样与全枚举同零集 | `weightedSum_eq_zero_iff_goodSum` | 要求每对权重严格正；不证采样方差/收敛 |
+| 存在 nuisance 依赖时损失严格为正 | `goodSum_pos_of_coord_ne` | 有限 witness 方向；不证真实梯度非零/收益 |
+
+未形式化：真实 caption/crop 生成与 nuisance 独立性、EMA 目标、学习 predictor、token 级 Z、reader/target-query、与反塌缩的组合训练动力学、B=1 梯度与训练收益。完整实现状态见 [DEV §3.18](../math/dev.md#sec-3.18) 与 `Architecture.md`。
 
 ## 数值校验结果
 

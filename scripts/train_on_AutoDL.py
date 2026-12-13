@@ -828,6 +828,11 @@ def run_train(args, manifest_path, ckpt, logdir):
         ("--train-native-connector-img", getattr(args, "train_native_connector_img", None)),
         ("--native-text-no-mask", getattr(args, "native_text_no_mask", None)),
         ("--cross-text-all-mask-query", getattr(args, "cross_text_all_mask_query", None)),
+        ("--good-view-enabled", getattr(args, "good_view_enabled", None)),
+        ("--good-view-data", getattr(args, "good_view_data", None)),
+        ("--good-view-target", getattr(args, "good_view_target", None)),
+        ("--good-view-crop", getattr(args, "good_view_crop", None)),
+        ("--good-view-random-caption", getattr(args, "good_view_random_caption", None)),
         ("--cross-text-dense-ce", getattr(args, "cross_text_dense_ce", None)),
         ("--cross-text-content-only-ce", getattr(args, "cross_text_content_only_ce", None)),
         ("--cross-text-decoder-valid", getattr(args, "cross_text_decoder_valid", None)),
@@ -897,6 +902,12 @@ def run_train(args, manifest_path, ckpt, logdir):
         ("--sample-pool-num-queries", getattr(args, "sample_pool_num_queries", None)),
         ("--sample-pool-heads", getattr(args, "sample_pool_heads", None)),
         ("--sample-pool-cond-rank", getattr(args, "sample_pool_cond_rank", None)),
+        ("--sample-pool-slot-weight", getattr(args, "sample_pool_slot_weight", None)),
+        ("--sample-pool-slot-queue", getattr(args, "sample_pool_slot_queue", None)),
+        ("--sample-pool-slot-min-queue", getattr(args, "sample_pool_slot_min_queue", None)),
+        ("--sample-pool-slot-temperature", getattr(args, "sample_pool_slot_temperature", None)),
+        ("--sample-pool-slot-center", getattr(args, "sample_pool_slot_center", None)),
+        ("--sample-pool-slot-var-weight", getattr(args, "sample_pool_slot_var_weight", None)),
         ("--sample-contrast-key-source", getattr(args, "sample_contrast_key_source", None)),
         ("--sample-contrast-queue-size", getattr(args, "sample_contrast_queue_size", None)),
         ("--sample-contrast-min-queue", getattr(args, "sample_contrast_min_queue", None)),
@@ -1129,6 +1140,16 @@ def parse_args():
     p.add_argument("--higher-order-joint-gate", type=lambda s: s.lower() in ("1", "true", "yes"), default=None)
     p.add_argument("--cross-text-all-mask-query", type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
                    help="文本→图像跨模态 CE 使用全 mask query（实验开关，默认不传）")
+    p.add_argument("--good-view-enabled", type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
+                   help="多 caption + 图像 crop 的 good-view 总开关（实验开关，默认不传）")
+    p.add_argument("--good-view-data", type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
+                   help="C234：源视图 crop + 随机 caption A；None=继承总开关")
+    p.add_argument("--good-view-target", type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
+                   help="C234：cross-pred target 完整图 + caption B；None=继承总开关")
+    p.add_argument("--good-view-crop", type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
+                   help="C234：源图 crop；None=继承 data")
+    p.add_argument("--good-view-random-caption", type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
+                   help="C234：随机源 caption A；False=首 caption；None=继承 data")
     p.add_argument("--cross-text-dense-ce", type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
                    help="跨模态文本 CE 监督全部有效位置；需同时开启全 mask query")
     p.add_argument("--cross-text-content-only-ce", type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
@@ -1247,6 +1268,12 @@ def parse_args():
     p.add_argument("--sample-pool-num-queries", type=int, default=None)
     p.add_argument("--sample-pool-heads", type=int, default=None)
     p.add_argument("--sample-pool-cond-rank", type=int, default=None)
+    p.add_argument("--sample-pool-slot-weight", type=float, default=None)
+    p.add_argument("--sample-pool-slot-queue", type=int, default=None)
+    p.add_argument("--sample-pool-slot-min-queue", type=int, default=None)
+    p.add_argument("--sample-pool-slot-temperature", type=float, default=None)
+    p.add_argument("--sample-pool-slot-center", type=int, choices=[0, 1], default=None)
+    p.add_argument("--sample-pool-slot-var-weight", type=float, default=None)
     p.add_argument("--sample-contrast-key-source", choices=["online", "target"],
                    default=None)
     p.add_argument("--sample-contrast-queue-size", type=int, default=None)

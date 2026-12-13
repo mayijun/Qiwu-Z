@@ -128,6 +128,30 @@ class NativePoolMeanLifecycleTests(unittest.TestCase):
         batch = (torch.randn(1, 3, 32, 32), torch.tensor([[2, 7, 8, 3]])); model._reset_ac_buffer(); loss, _, stats = model(*batch, pad_id=0, mask_id=4, step=1)
         self.assertTrue(torch.isfinite(loss)); self.assertEqual(int(stats['teacher_token_anchor_valid']), 1)
         self.assertGreater(float(stats['teacher_token_anchor_cos_image']), -1.0); loss.backward(); self.assertIsNone(self._model().teacher_token_proj)
+    def test_teacher_key_text_nomask_only_overrides_global_t(self):
+        model = self._model(
+            teacher_global_token=True, teacher_key_contrast_weight=1.0,
+            teacher_key_contrast_min_queue=2, teacher_key_text_nomask=True)
+        model.train(); batch = (torch.randn(1, 3, 32, 32), torch.tensor([[2, 7, 8, 3]]))
+        captured = {}; original = losses.teacher_key_contrast_loss
+        def wrap(head, qi, qt, ki, kt, *args, **kwargs):
+            captured['kt'] = kt.detach().clone()
+            captured['valid_t'] = None
+            return original(head, qi, qt, ki, kt, *args, **kwargs)
+        model._reset_ac_buffer()
+        with patch('training.losses.teacher_key_contrast_loss', side_effect=wrap):
+            loss, _, _ = model(*batch, pad_id=0, mask_id=4, step=1)
+        self.assertIn('kt', captured)
+        ids = torch.tensor([[2, 7, 8, 3]])
+        with torch.no_grad():
+            nomask = model.text_target.patch_embed.text(
+                input_ids=ids, attention_mask=None).pooler_output
+            expected = F.layer_norm(
+                nomask.float() @ model.teacher_global_proj.float().t(),
+                (int(model.cfg.dim),))
+        torch.testing.assert_close(captured['kt'], expected, atol=1e-5, rtol=1e-5)
+        self.assertTrue(torch.isfinite(loss))
+
     def test_c56_last_nomask_only_changes_direct_text_teacher(self):
         model = self._model(native_pool_text_last_nomask=True); model.train(); batch = (torch.randn(1, 3, 32, 32), torch.tensor([[2, 7, 8, 3]]))
         model._reset_ac_buffer(); captured = {}; original_loss = losses.native_pool_cosine_from_pooled

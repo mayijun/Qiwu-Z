@@ -90,6 +90,7 @@ import LeanMath.Encoder.EncoderPaddingInvariance
 import LeanMath.Encoder.SharedZBoundary
 import LeanMath.Encoder.MaskedJepaLoss
 import LeanMath.Encoder.ModalDropoutViews
+import LeanMath.Encoder.GoodView
 import LeanMath.Encoder.MaskedL1Prediction
 import LeanMath.Encoder.MaskedStatPrediction
 import LeanMath.Encoder.RegionTargetJepa
@@ -114,6 +115,13 @@ import LeanMath.Encoder.MaskedAttentionPool
 import LeanMath.Encoder.ConditionalCrossAttentionPool
 import LeanMath.Encoder.TeacherTokenAnchor
 import LeanMath.Encoder.TeacherKeyContrast
+import LeanMath.Encoder.PairedKeyAlignment
+import LeanMath.Encoder.FrozenReadout
+import LeanMath.Encoder.CrossPredResidual
+import LeanMath.Encoder.TeacherMarginPrecision
+import LeanMath.Encoder.SharedSlotAlignment
+import LeanMath.Encoder.RegionPhraseMargin
+import LeanMath.Encoder.ASVDCore
 import LeanMath.Encoder.EmaCosineSchedule
 import LeanMath.Encoder.LossWeightScaling
 import LeanMath.Encoder.PacSpectralGate

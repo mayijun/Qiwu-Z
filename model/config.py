@@ -123,6 +123,19 @@ class MJEPAConfig:
     # 当前作用于文本→图像 CE；cross_mask=True 时也作用于双向 cross_pred。
     # 这不是源依赖性或对齐收敛保证；额外目标编码前向，默认关闭作对照。
     cross_text_all_mask_query: bool = False
+    # 多 caption + 图像 crop 的 good-view target：同一图像取两条不同 caption，
+    # 源视图为 random resized crop + caption A，目标视图为完整图像 + caption B；
+    # 只用于 cross-pred 目标，self-JEPA/反塌缩仍用源视图。默认关闭；需要
+    # parquet/HF manifest、cross_mask=True 且 cross_pred_query_mode=legacy。
+    good_view_enabled: bool = False
+    # C234 单变量消融：None 时继承 good_view_enabled（旧 checkpoint 兼容）。
+    # data=True 改变源视图（crop + 随机 caption A）；target=True 让 cross-pred
+    # 使用完整图像 + caption B。两者可独立开关，避免把数据分布变化误归因于目标。
+    good_view_data: bool | None = None
+    good_view_target: bool | None = None
+    # C234 数据视图内部因子：None 继承 good_view_data。
+    good_view_crop: bool | None = None
+    good_view_random_caption: bool | None = None
     # True=跨模态文本 CE 监督全部有效位置，而非仅随机替换位置。
     # 必须与 cross_text_all_mask_query=True 同时使用，否则未替换标签会经 query 回灌。
     cross_text_dense_ce: bool = False
@@ -271,6 +284,14 @@ class MJEPAConfig:
     sample_pool_num_queries: int = 4
     sample_pool_heads: int = 4
     sample_pool_cond_rank: int = 32
+    # §2.2.52：共享槽读出（默认关闭）。K 个共享 query 的槽级对称 InfoNCE；
+    # 队列保存历史 [K,d] 槽行。只有 crossattn 池化提供槽级输出。
+    sample_pool_slot_weight: float = 0.0
+    sample_pool_slot_queue: int = 256
+    sample_pool_slot_min_queue: int = 32
+    sample_pool_slot_temperature: float = 0.07
+    sample_pool_slot_center: int = 1
+    sample_pool_slot_var_weight: float = 0.0
     # False（新建默认）：学生 pooled Z 成为 query/key 和条件记忆行；教师只做
     # 审计/门控。旧 ckpt 缺少此字段时迁移为 True，保留历史教师 g 对比路由。
     sample_contrast_use_teacher_global: bool = False
@@ -362,6 +383,27 @@ class MJEPAConfig:
     teacher_key_contrast_center: bool = True
     teacher_key_contrast_energy_weight: float = 0.0
     teacher_key_contrast_energy_gamma: float = 0.2
+    # §2.2.46（DEV）：非对称教师键控方向。both=0.5*(i2t+t2i)（旧行为）；
+    # i2t=只保留 0.5*i2t（image query -> text key），t2i=只保留 0.5*t2i。
+    # 单方向仍保持与 both 中对应项相同的半权重，不把该方向权重翻倍。
+    teacher_key_contrast_direction: str = "both"
+    # §2.2.47（DEV）：教师相似度硬负例。0=关闭（旧行为）；>0 时每个 query
+    # 只保留 top-k 教师 key 相似的负键，tau 为假负例门控（key-key cos >= tau
+    # 的负键排除）。默认关闭，不改变旧 checkpoint 行为。
+    teacher_key_contrast_hard_neg_k: int = 0
+    teacher_key_contrast_hard_neg_tau: float = 0.9
+    # §2.2.48（DEV）：配对余弦教师键目标。loss=pair 时使用逐样本
+    # 0.5*(1-cos(q_i,k_t)) + 0.5*(1-cos(q_t,k_i))，不含 softmax 队列负例；
+    # dual_weight>0 且 direction=both 时再加 dual_weight*(1-cos(q_i,q_t))。
+    # 默认 0 保持旧 InfoNCE/SigLIP 行为。
+    teacher_key_contrast_pair_dual_weight: float = 0.0
+    # §2.2.48（DEV）：教师 key 的文本侧改用固定长度 no-mask 原生末位 pooler
+    # （C228/C56 协议），不覆盖 JEPA/NP 的 valid 教师特征。默认 False。
+    teacher_key_text_nomask: bool = False
+    # §2.2.49（DEV）：冻结在训练清单上拟合的共享线性 query 读出 A（z->key）。
+    # 只允许 kind=linear、shared=True；A 无梯度，损失下降只能来自内容 Z。
+    # 默认 False；resume 时由 checkpoint cfg 保持冻结状态。
+    teacher_key_query_frozen: bool = False
     # §2.2.39：teacher-key 的 query 来源；content=内容池化经投影头，tokens=冻结
     # token 上的可训练 attention-pool 读出（只服务样本级读出，不进 JEPA/decoder）。
     teacher_key_query_source: str = "content"
@@ -575,9 +617,19 @@ class MJEPAConfig:
     cross_pred_loss: str = "cosine"
     cross_pred_center_weight: float = 0.0  # 序列内中心化辅助预测；默认关闭
     cross_pred_center_eps: float = 1e-6   # 目标残差范数门限，不是健康 std 阈值
+    # §2.2.50（DEV）：cross-pred pooled 残差目标。先减 FIFO 历史 target 均值，
+    # 再最小化预测/目标残差余弦；默认 0 保持旧行为。FIFO 只跨 step 累积。
+    cross_pred_pool_residual_weight: float = 0.0
+    cross_pred_pool_queue: int = 256
+    cross_pred_pool_min_rows: int = 2
+    cross_pred_pool_eps: float = 1e-6
     # C92/DEV：occurrence/chain phrase->masked-region JEPA；默认关闭。
     region_jepa_weight: float = 0.0
     region_jepa_max_groups: int = 8
+    # C253/DEV：同图 phrase–region margin（math/dev.md §2.2.54）；默认关闭。
+    region_phrase_margin_weight: float = 0.0
+    region_phrase_margin: float = 0.1
+    region_phrase_margin_max_groups: int = 8
     cross_mask_ratio_start: float = 0.2  # ρ_mask(t) 起始掩码比
     cross_mask_ratio_end: float = 0.8    # ρ_mask(t) 终点掩码比
 
@@ -809,6 +861,21 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
         raise ValueError("cross_pred_query_mode 只支持 legacy|ctx|alternate")
     if getattr(cfg, "cross_pred_loss", "cosine") not in ("cosine", "l1"):
         raise ValueError("cross_pred_loss 只支持 cosine|l1")
+    _cpr_w = float(getattr(cfg, "cross_pred_pool_residual_weight", 0.0) or 0.0)
+    if not math.isfinite(_cpr_w) or _cpr_w < 0.0:
+        raise ValueError("cross_pred_pool_residual_weight 必须为有限非负数")
+    if _cpr_w > 0.0:
+        if not bool(getattr(cfg, "cross_mask", True)):
+            raise ValueError("cross_pred_pool_residual_weight>0 需要 cross_mask=True")
+        _cpr_q = int(getattr(cfg, "cross_pred_pool_queue", 256))
+        if _cpr_q < 2:
+            raise ValueError("cross_pred_pool_queue 必须 >=2")
+        _cpr_min = int(getattr(cfg, "cross_pred_pool_min_rows", 2))
+        if _cpr_min < 2 or _cpr_min > _cpr_q:
+            raise ValueError("cross_pred_pool_min_rows 必须位于 [2,queue]")
+        _cpr_eps = float(getattr(cfg, "cross_pred_pool_eps", 1e-6))
+        if not math.isfinite(_cpr_eps) or _cpr_eps <= 0.0:
+            raise ValueError("cross_pred_pool_eps 必须为正有限数")
     if getattr(cfg, "spectral_reg", "gauss") not in (
             "none", "gauss", "bures", "lower", "logdet", "logsq"):
         raise ValueError("spectral_reg 只支持 none|gauss|bures|lower|logdet|logsq")
@@ -939,6 +1006,23 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
             min_q = int(getattr(cfg, "sample_contrast_min_queue", 32))
             if min_q < 2 or min_q > qsize:
                 raise ValueError("sample_contrast_min_queue 必须位于 [2,queue_size]")
+    ss_w = float(getattr(cfg, "sample_pool_slot_weight", 0.0) or 0.0)
+    if not math.isfinite(ss_w) or ss_w < 0.0:
+        raise ValueError("sample_pool_slot_weight 必须为有限非负数")
+    if ss_w > 0.0:
+        _pool_kind = str(getattr(cfg, "sample_pool_kind", "crossattn"))
+        if _pool_kind != "crossattn":
+            raise ValueError("sample_pool_slot_weight>0 需要 sample_pool_kind=crossattn")
+        _sq = int(getattr(cfg, "sample_pool_slot_queue", 256))
+        _smq = int(getattr(cfg, "sample_pool_slot_min_queue", 32))
+        if _sq < 2 or _smq < 2 or _smq > _sq:
+            raise ValueError("sample_pool_slot_queue/min_queue 必须满足 2<=min<=queue")
+        _st = float(getattr(cfg, "sample_pool_slot_temperature", 0.07))
+        if not math.isfinite(_st) or _st <= 0.0:
+            raise ValueError("sample_pool_slot_temperature 必须为正有限数")
+        _sv = float(getattr(cfg, "sample_pool_slot_var_weight", 0.0))
+        if not math.isfinite(_sv) or _sv < 0.0:
+            raise ValueError("sample_pool_slot_var_weight 必须为有限非负数")
     if sa_w > 0.0 or sw_w > 0.0:
         gamma = float(getattr(cfg, "sample_anticollapse_var_gamma", 1.0))
         if not math.isfinite(gamma) or gamma <= 0.0:
@@ -1102,6 +1186,15 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
     _tk_src = str(getattr(cfg, "teacher_key_query_source", "content"))
     if _tk_src not in ("content", "tokens"):
         raise ValueError("teacher_key_query_source 只支持 content|tokens")
+    _tk_dir = str(getattr(cfg, "teacher_key_contrast_direction", "both"))
+    if _tk_dir not in ("both", "i2t", "t2i"):
+        raise ValueError("teacher_key_contrast_direction 只支持 both|i2t|t2i")
+    _tk_hk = int(getattr(cfg, "teacher_key_contrast_hard_neg_k", 0))
+    if _tk_hk < 0:
+        raise ValueError("teacher_key_contrast_hard_neg_k 必须 >=0")
+    _tk_ht = float(getattr(cfg, "teacher_key_contrast_hard_neg_tau", 0.9))
+    if not math.isfinite(_tk_ht) or not (-1.0 <= _tk_ht <= 1.0):
+        raise ValueError("teacher_key_contrast_hard_neg_tau 必须在 [-1,1]")
     if not math.isfinite(tk_w) or tk_w < 0.0:
         raise ValueError("teacher_key_contrast_weight 必须为有限非负数")
     if _tk_src == "tokens" and tk_w <= 0.0:
@@ -1109,10 +1202,31 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
     if tk_w > 0.0:
         if not bool(getattr(cfg, "teacher_global_token", False)):
             raise ValueError("teacher_key_contrast_weight>0 需要 teacher_global_token=True")
-        if str(getattr(cfg, "teacher_key_contrast_loss", "siglip")) not in ("siglip", "infonce"):
-            raise ValueError("teacher_key_contrast_loss 只支持 siglip|infonce")
-        if str(getattr(cfg, "teacher_key_contrast_kind", "linear")) not in ("linear", "mlp"):
-            raise ValueError("teacher_key_contrast_kind 只支持 linear|mlp")
+        _tk_loss = str(getattr(cfg, "teacher_key_contrast_loss", "siglip"))
+        if _tk_loss not in ("siglip", "infonce", "pair"):
+            raise ValueError("teacher_key_contrast_loss 只支持 siglip|infonce|pair")
+        if _tk_hk > 0 and _tk_loss != "infonce":
+            raise ValueError("teacher_key_contrast_hard_neg_k>0 仅支持 infonce；"
+                             "siglip/pair 不会使用 hard-neg softmax 路径")
+        _tk_dual = float(getattr(cfg, "teacher_key_contrast_pair_dual_weight", 0.0))
+        if not math.isfinite(_tk_dual) or _tk_dual < 0.0:
+            raise ValueError("teacher_key_contrast_pair_dual_weight 必须为有限非负数")
+        if _tk_dual > 0.0 and _tk_loss != "pair":
+            raise ValueError("teacher_key_contrast_pair_dual_weight>0 仅支持 loss=pair")
+        if _tk_dual > 0.0 and _tk_dir != "both":
+            raise ValueError("teacher_key_contrast_pair_dual_weight>0 要求 direction=both")
+        _tk_nomask = bool(getattr(cfg, "teacher_key_text_nomask", False))
+        if _tk_nomask and str(getattr(cfg, "text_frontend", "")) != "siglip2_text":
+            raise ValueError("teacher_key_text_nomask=1 需要 text_frontend=siglip2_text")
+        if bool(getattr(cfg, "teacher_key_query_frozen", False)):
+            if tk_w <= 0.0:
+                raise ValueError("teacher_key_query_frozen=1 需要 teacher_key_contrast_weight>0")
+            if str(getattr(cfg, "teacher_key_contrast_kind", "linear")) != "linear":
+                raise ValueError("teacher_key_query_frozen=1 只支持 teacher_key_contrast_kind=linear")
+            if not bool(getattr(cfg, "teacher_key_contrast_shared", True)):
+                raise ValueError("teacher_key_query_frozen=1 需要 teacher_key_contrast_shared=True")
+        if str(getattr(cfg, "teacher_key_contrast_kind", "linear")) not in ("linear", "mlp", "identity"):
+            raise ValueError("teacher_key_contrast_kind 只支持 linear|mlp|identity")
         _tk_qsize = int(getattr(cfg, "teacher_key_contrast_queue", 256))
         if _tk_qsize < 2:
             raise ValueError("teacher_key_contrast_queue 必须 >=2")
