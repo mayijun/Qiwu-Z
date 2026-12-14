@@ -7,6 +7,7 @@ from model.config import build_config, config_from_checkpoint, validate_cross_mo
 from model.jepa import MultimodalJEPA
 from model.shared_concept import (
     class_balance_weights, concept_labels, shared_concept_loss,
+    token_set_mil_loss,
 )
 
 
@@ -469,6 +470,156 @@ class SharedConceptModelTests(unittest.TestCase):
             writer.scalars["train/shared_concept_multi_words_mean", 1], 1.0)
         self.assertGreater(
             writer.scalars["train/shared_concept_multi_target_entropy", 1], 0.0)
+
+    def test_b1_g4_token_set_mil_train_step_finite(self):
+        from training.train import train
+
+        ids = (4, 5, 6, 7, 8, 9, 10, 11)
+        cfg = self._cfg(shared_concept_token_weight=0.05,
+                        shared_concept_token_class_ce=True,
+                        shared_concept_lexicon_ids=ids)
+        model = MultimodalJEPA(cfg, 32)
+        self.assertIsNotNone(model.shared_concept_head)
+        samples = iter([
+            (torch.randn(1, 3, 16, 16), torch.tensor([[4, 5, 7, 0, 0, 0, 0, 0]])),
+            (torch.randn(1, 3, 16, 16), torch.tensor([[6, 8, 10, 0, 0, 0, 0, 0]])),
+            (torch.randn(1, 3, 16, 16), torch.tensor([[9, 11, 4, 6, 0, 0, 0, 0]])),
+            (torch.randn(1, 3, 16, 16), torch.tensor([[5, 7, 9, 11, 0, 0, 0, 0]])),
+        ])
+
+        class Writer:
+            def __init__(self):
+                self.scalars = {}
+
+            def add_scalar(self, key, value, step):
+                self.scalars[key, step] = value
+
+            def flush(self):
+                pass
+
+        writer = Writer()
+        train(model, lambda: next(samples), pad_id=0, mask_id=31,
+              device=torch.device("cpu"), steps=1, lr=1e-4, optim="adamw",
+              writer=writer, max_grad_norm=1.0, grad_accum=4,
+              diag_every=1, schedule_steps=1)
+        self.assertTrue(torch.isfinite(torch.tensor(writer.scalars["train/loss", 1])))
+        self.assertGreater(
+            abs(writer.scalars["train/shared_concept_token", 1]), 0.0)
+        self.assertGreater(
+            writer.scalars["train/shared_concept_token_active_rows", 1], 0.0)
+
+
+class TokenSetMilLossTests(unittest.TestCase):
+    def setUp(self):
+        torch.manual_seed(11)
+        self.head = torch.nn.Linear(6, 6, bias=False)
+        self.img = torch.randn(2, 4, 6, requires_grad=True)
+        self.txt = torch.randn(2, 5, 6, requires_grad=True)
+        self.valid_i = torch.tensor(
+            [[True, True, True, False], [True, True, True, True]])
+        self.txt_ids = torch.tensor([[4, 5, 0, 0, 0], [6, 0, 0, 0, 0]])
+        self.valid_t = self.txt_ids != 0
+        self.lex = torch.tensor([4, 5, 6, 7, 8, 9])
+
+    def test_loss_grad_and_anchor_detach(self):
+        total, mil, info = token_set_mil_loss(
+            self.head, self.img, self.valid_i, self.txt_ids, self.valid_t,
+            self.lex)
+        self.assertTrue(torch.isfinite(total))
+        self.assertTrue(torch.isfinite(mil))
+        self.assertEqual(int(info["active_rows"]), 2)
+        self.assertAlmostEqual(float(info["words_mean"]), 1.5, places=6)
+        total.backward()
+        self.assertIsNotNone(self.img.grad)
+        self.assertGreater(float(self.img.grad.abs().sum()), 0.0)
+        self.assertIsNone(self.head.weight.grad)
+        self.assertIsNone(self.txt.grad)
+
+    def test_invalid_tokens_are_masked(self):
+        img1 = self.img[:1].detach().clone().requires_grad_(True)
+        valid = self.valid_i[:1]
+        txt_ids = self.txt_ids[:1]
+        valid_t = self.valid_t[:1]
+        total1, mil1, _ = token_set_mil_loss(
+            self.head, img1, valid, txt_ids, valid_t, self.lex)
+        img2 = img1.detach().clone()
+        with torch.no_grad():
+            img2[:, 3, :] += 5.0
+        img2.requires_grad_(True)
+        total2, mil2, _ = token_set_mil_loss(
+            self.head, img2, valid, txt_ids, valid_t, self.lex)
+        self.assertTrue(torch.allclose(total1, total2, atol=1e-6))
+        self.assertTrue(torch.allclose(mil1, mil2, atol=1e-6))
+
+    def test_empty_rows_return_connected_zero(self):
+        txt_ids = torch.tensor([[1, 2, 3, 0, 0], [1, 2, 3, 0, 0]])
+        valid_t = txt_ids != 0
+        img = self.img.detach().clone().requires_grad_(True)
+        total, _, info = token_set_mil_loss(
+            self.head, img, self.valid_i, txt_ids, valid_t, self.lex)
+        self.assertEqual(float(total.detach()), 0.0)
+        self.assertEqual(int(info["active_rows"]), 0)
+        total.backward()
+        self.assertTrue(torch.equal(img.grad, torch.zeros_like(img)))
+
+    def test_coverage_nonnegative_and_argument_validation(self):
+        total, _, info = token_set_mil_loss(
+            self.head, self.img, self.valid_i, self.txt_ids, self.valid_t,
+            self.lex, coverage_weight=0.5, coverage_gamma=0.5)
+        self.assertGreaterEqual(float(info["coverage"]), 0.0)
+        self.assertTrue(torch.isfinite(total))
+        with self.assertRaises(ValueError):
+            token_set_mil_loss(
+                self.head, self.img, self.valid_i, self.txt_ids, self.valid_t,
+                self.lex, coverage_gamma=0.0)
+        with self.assertRaises(ValueError):
+            token_set_mil_loss(
+                self.head, self.img, self.valid_i, self.txt_ids, self.valid_t,
+                self.lex, tau=0.0)
+
+    def test_class_ce_uses_class_denominator_and_preserves_old_default(self):
+        # 单行单正词：class-CE 必须等于 token-LSE logits 的标准 CE。
+        img = self.img[1:2].detach().clone().requires_grad_(True)
+        valid = self.valid_i[1:2]
+        ids = self.txt_ids[1:2]
+        valid_t = self.valid_t[1:2]
+        total, mil, info = token_set_mil_loss(
+            self.head, img, valid, ids, valid_t, self.lex,
+            center_tokens=False, class_ce=True)
+        z = torch.nn.functional.normalize(img.float(), dim=-1)
+        w = torch.nn.functional.normalize(self.head.weight.detach().float(), dim=-1)
+        logits = torch.logsumexp(torch.einsum("bld,md->blm", z, w) / 0.07, dim=1)
+        expected = torch.nn.functional.cross_entropy(logits, torch.tensor([2]))
+        self.assertTrue(torch.allclose(total, expected, atol=1e-6))
+        self.assertEqual(info["objective_class_ce"], 1)
+        self.assertAlmostEqual(info["class_ce"], float(expected.detach()), places=5)
+        # 默认仍是原 token 维覆盖目标，不暗中切换损失。
+        old_total, _, old_info = token_set_mil_loss(
+            self.head, img, valid, ids, valid_t, self.lex,
+            center_tokens=False)
+        self.assertEqual(old_info["objective_class_ce"], 0)
+        expected_mil = -logits[0, 2]
+        self.assertTrue(torch.allclose(old_total, expected_mil, atol=1e-6))
+        self.assertGreater(float(abs(old_total - total).detach()), 1e-4)
+
+    def test_config_requires_lexicon_for_token_weight(self):
+        cfg = build_config("tiny", dim=16, hidden_dim=32, depth=1, heads=4,
+                           image_size=16, patch_size=8, text_max_len=8,
+                           shared_concept_token_weight=0.1)
+        with self.assertRaises(ValueError):
+            validate_cross_modal_config(cfg, require_content_ids=True)
+        cfg2 = build_config("tiny", dim=16, hidden_dim=32, depth=1, heads=4,
+                            image_size=16, patch_size=8, text_max_len=8,
+                            shared_concept_token_weight=0.1,
+                            shared_concept_lexicon_ids=(4, 5))
+        validate_cross_modal_config(cfg2, require_content_ids=True)
+        with self.assertRaises(ValueError):
+            build_config("tiny", dim=16, hidden_dim=32, depth=1, heads=4,
+                         image_size=16, patch_size=8, text_max_len=8,
+                         shared_concept_token_weight=0.1,
+                         shared_concept_lexicon_ids=(4, 5),
+                         shared_concept_token_coverage_weight=0.1,
+                         shared_concept_token_coverage_gamma=0.0)
 
 
 if __name__ == "__main__":

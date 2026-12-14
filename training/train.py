@@ -1974,6 +1974,19 @@ def main():
                         help="§2.2.89：跨 step EMA 追踪类均值 logit；0=关闭（默认）")
     parser.add_argument("--shared-concept-multi-positive", action="store_true", default=None,
                         help="§2.2.83：同句所有词表词作为均匀正例（默认关闭）")
+    parser.add_argument("--shared-concept-token-weight", type=float, default=None,
+                        help="§2.2.114：集合值 token MIL（逐词 logsumexp）；默认 0")
+    parser.add_argument("--shared-concept-token-coverage-weight", type=float,
+                        default=None,
+                        help="§2.2.114：覆盖 hinge 权重；默认 0（只监控）")
+    parser.add_argument("--shared-concept-token-coverage-gamma", type=float,
+                        default=None,
+                        help="§2.2.114：覆盖阈值 γ 相对均匀份额 1/S 的比例；默认 0.5")
+    parser.add_argument("--shared-concept-token-center", type=int, default=None,
+                        help="§2.2.114：1=每图 token 去均值（默认），0=原始余弦")
+    parser.add_argument("--shared-concept-token-class-ce", type=int,
+                        choices=[0, 1], default=None,
+                        help="§2.2.114/C377：1=词类维多标签 CE（替代纯覆盖项）；默认 0")
     parser.add_argument("--residual-queue-weight", type=float, default=None,
                         help="§2.2.84：per-class EMA 残差队列 InfoNCE；默认 0")
     parser.add_argument("--residual-queue-capacity", type=int, default=None,
@@ -2044,6 +2057,19 @@ def main():
     parser.add_argument("--class-gram-eps", type=float, default=None)
     parser.add_argument("--class-gram-spectral-balance", type=float, default=None,
                         help="§2.2.109：目标 Gram 逆二阶谱加权的相对地板 ρ（0=平权，默认 0）")
+    parser.add_argument("--shape-width-weight", type=float, default=None,
+                        help="DEV §2.2.113：逐词角向宽度上限（默认 0）；"
+                             "需要 shared_concept_weight>0 与 --shape-width-anchor")
+    parser.add_argument("--shape-width-eps", type=float, default=None,
+                        help="§2.2.113：κ 上限的相对松弛 ε，默认 0.1")
+    parser.add_argument("--shape-width-eta", type=float, default=None,
+                        help="§2.2.113：逐词 EMA 速率下限；η_c=max(η,1/(N_c+1))，默认 0.05")
+    parser.add_argument("--shape-width-min-count", type=int, default=None,
+                        help="§2.2.113：进入惩罚的最少累计观测，默认 10")
+    parser.add_argument("--shape-width-delta", type=float, default=None,
+                        help="§2.2.113：1−R̄ 的数值地板，默认 1e-3")
+    parser.add_argument("--shape-width-anchor", type=str, default=None,
+                        help="§2.2.113：冻结自锚 JSON（ids 与 rbar0，p0h 流特征估计）")
     parser.add_argument("--cross-pool-distill-weight", type=float, default=None,
                         help="逐样本跨模态教师蒸馏；B=1 有定义（默认 0）")
     parser.add_argument("--cross-pool-distill-eps", type=float, default=None)
@@ -2519,10 +2545,12 @@ def main():
         _scon_bias = tuple(float(x) for x in _bias_blob)
         if not _scon_bias:
             raise ValueError("--shared-concept-logit-bias 为空")
-    if (float(getattr(args, "shared_concept_weight", 0.0) or 0.0) > 0.0
+    if ((float(getattr(args, "shared_concept_weight", 0.0) or 0.0) > 0.0
+         or float(getattr(args, "shared_concept_token_weight", 0.0) or 0.0) > 0.0)
             and len(_scon_ids) < 2):
         raise ValueError(
-            "--shared-concept-weight>0 需要 --shared-concept-lexicon 提供 >=2 个 ids")
+            "--shared-concept-weight/--shared-concept-token-weight>0 "
+            "需要 --shared-concept-lexicon 提供 >=2 个 ids")
     cfg = build_config(
         args.preset,
         image_size=image_size,
@@ -2618,6 +2646,17 @@ def main():
             float(args.shared_concept_logit_bias_ema)
             if getattr(args, "shared_concept_logit_bias_ema", None) is not None else 0.0),
         shared_concept_multi_positive=args.shared_concept_multi_positive,
+        shared_concept_token_weight=args.shared_concept_token_weight,
+        shared_concept_token_coverage_weight=(
+            args.shared_concept_token_coverage_weight),
+        shared_concept_token_coverage_gamma=(
+            args.shared_concept_token_coverage_gamma),
+        shared_concept_token_center=(
+            None if args.shared_concept_token_center is None
+            else bool(args.shared_concept_token_center)),
+        shared_concept_token_class_ce=(
+            None if args.shared_concept_token_class_ce is None
+            else bool(args.shared_concept_token_class_ce)),
         residual_queue_weight=args.residual_queue_weight,
         residual_queue_capacity=args.residual_queue_capacity,
         residual_queue_beta=args.residual_queue_beta,
@@ -2660,6 +2699,12 @@ def main():
         class_gram_shrink=args.class_gram_shrink,
         class_gram_eps=args.class_gram_eps,
         class_gram_spectral_balance=args.class_gram_spectral_balance,
+        shape_width_weight=args.shape_width_weight,
+        shape_width_eps=args.shape_width_eps,
+        shape_width_eta=args.shape_width_eta,
+        shape_width_min_count=args.shape_width_min_count,
+        shape_width_delta=args.shape_width_delta,
+        shape_width_anchor=args.shape_width_anchor,
         cross_pool_distill_weight=args.cross_pool_distill_weight,
         cross_pool_distill_eps=args.cross_pool_distill_eps,
         teacher_memory_distill_weight=args.teacher_memory_distill_weight,

@@ -356,11 +356,17 @@ def main(argv=None) -> int:
 
         pred = readout(z[hold], w, tau, cols, n_classes)
         res = macro_micro(pred, gold[hold], cols)
+        _hold_gold = gold[hold]
+        _present = torch.unique(_hold_gold)
+        _hit = torch.bincount(pred[pred == _hold_gold], minlength=n_classes)
         res.update({
             "anchor": path, "anchor_sha256": _sha(path), "tau": tau,
             "x_chance": res["macro"] / chance,
             "max_share": float(torch.bincount(pred, minlength=n_classes)
                                .float().max() / pred.numel()),
+            # C378/DEV §2.2.114 G2：至少命中一次的 hold-out gold 类占比。
+            "coverage": float((_hit[_present] > 0).float().mean())
+            if int(_present.numel()) else 0.0,
         })
         if zr is not None:
             res["x_chance_reference"] = _ref_readout(zr[hold])

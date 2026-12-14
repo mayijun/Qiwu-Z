@@ -320,6 +320,19 @@ class MJEPAConfig:
     # DEV §2.2.83：caption 多词监督（同句所有词表词作为均匀正例）；默认关闭，
     # 与 class_balance 互斥，k=1 时退化为 §2.2.80 的单字 CE。
     shared_concept_multi_positive: bool = False
+    # DEV §2.2.114：集合值文本锚 MIL（默认关闭）。对每个 caption 词在有效图像
+    # token 上取 logsumexp，训练 token 集合覆盖词锚；不经过 pooled 读出。
+    # coverage_weight>0 时加覆盖 hinge，gamma 是均匀份额 1/S 的比例。
+    shared_concept_token_weight: float = 0.0
+    shared_concept_token_coverage_weight: float = 0.0
+    shared_concept_token_coverage_gamma: float = 0.5
+    # 每图 token 去均值：对共同平移不变，消灭“所有 token 压到共模向量”的
+    # 塌缩解；默认开启。原始余弦（0）只作机制诊断臂。
+    shared_concept_token_center: bool = True
+    # DEV §2.2.114 / C377：False=原 token 维覆盖目标；True=把 LSE 作为逐词
+    # logit，在词类维对 caption present 集合做均匀多标签 CE。后者才有词类间
+    # 竞争；token 维 logsumexp 自身的分母不是词类负例。
+    shared_concept_token_class_ce: bool = False
     # DEV §2.2.84 / C323：per-class EMA 残差 + FIFO 双队列 InfoNCE（默认关闭）。
     # 用 gold 首词的 per-class EMA 均值 μ_y 把 pooled Z 分成 μ_y+r，在图文残差上
     # 做对称 InfoNCE；队列提供 B=1 负例，uniformity 项在残差常数塌缩点提供
@@ -381,6 +394,17 @@ class MJEPAConfig:
     class_gram_eps: float = 1e-6
     # §2.2.109 D6：目标 Gram 的逆二阶谱加权（0=平权旧行为；0.01=相对地板 ρ=1% λ_max）
     class_gram_spectral_balance: float = 0.0
+    # 逐词角向宽度上限（math/dev.md §2.2.113；默认关闭）。
+    # 在固定中心化坐标下逐词 EMA 记忆 pooled Z 与 R̄_c，按 (113.4)/(113.5′)
+    # 约束 R̄_c ≤ 1−(1−R̄⁰_c)/(1+ε)（等价于 κ_c ≤ (1+ε)κ⁰_c，T7）。自锚 R̄⁰
+    # 由 --shape-width-anchor 指向的冻结文件给出（p0h 流特征估计）；无锚的词
+    # 不惩罚并记录覆盖率。B=1 逐样本可估；不碰读出/桥/全局谱带。
+    shape_width_weight: float = 0.0
+    shape_width_eps: float = 0.1
+    shape_width_eta: float = 0.05
+    shape_width_min_count: int = 10
+    shape_width_delta: float = 1e-3
+    shape_width_anchor: str = ""
     # 逐样本跨模态教师蒸馏（math/active.md §2.2.20；默认关闭）。
     # image pooled Z -> 配对 teacher text、text pooled Z -> 配对 teacher image，
     # 两个无 bias 线性适配器 + 余弦损失；B=1 逐样本有定义，无队列/负样本。
@@ -1570,9 +1594,26 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
     sc_w = float(getattr(cfg, "shared_concept_weight", 0.0) or 0.0)
     if not math.isfinite(sc_w) or sc_w < 0.0:
         raise ValueError("shared_concept_weight 必须为有限非负数")
+    _sct_w = float(getattr(cfg, "shared_concept_token_weight", 0.0) or 0.0)
+    if not math.isfinite(_sct_w) or _sct_w < 0.0:
+        raise ValueError("shared_concept_token_weight 必须为有限非负数")
+    _sct_cov = float(getattr(
+        cfg, "shared_concept_token_coverage_weight", 0.0) or 0.0)
+    if not math.isfinite(_sct_cov) or _sct_cov < 0.0:
+        raise ValueError(
+            "shared_concept_token_coverage_weight 必须为有限非负数")
+    _sct_gamma = float(getattr(
+        cfg, "shared_concept_token_coverage_gamma", 0.5) or 0.0)
+    if not 0.0 < _sct_gamma <= 1.0:
+        raise ValueError(
+            "shared_concept_token_coverage_gamma 必须在 (0,1]")
+    if _sct_cov > 0.0 and _sct_w <= 0.0:
+        raise ValueError(
+            "shared_concept_token_coverage_weight>0 需要 "
+            "shared_concept_token_weight>0")
     _sc_ids = tuple(int(x) for x in
                     (getattr(cfg, "shared_concept_lexicon_ids", ()) or ()))
-    if sc_w > 0.0 and require_content_ids:
+    if (sc_w > 0.0 or _sct_w > 0.0) and require_content_ids:
         if len(_sc_ids) < 2:
             raise ValueError(
                 "shared_concept_weight>0 需要至少两个共享概念 lexicon ids")

@@ -1,4 +1,4 @@
-"""DEV §2.2.80：文本锚定的在线概念分类器（默认关闭的实验损失）。
+"""DEV §2.2.80/§2.2.114：文本锚定的在线概念分类器与集合值 token MIL（默认关闭）。
 
 设计边界：
 
@@ -414,3 +414,134 @@ def shared_concept_loss(
     info["text_rows"] = int(active_t.sum().item())
     total = float(image_weight) * loss_i + float(text_weight) * loss_t
     return total, loss_i, loss_t, info
+
+
+def token_set_mil_loss(
+    head: torch.nn.Module,
+    img_tokens: torch.Tensor,
+    valid_i: torch.Tensor,
+    txt_ids: torch.Tensor,
+    valid_t: torch.Tensor,
+    lexicon_ids: torch.Tensor,
+    *,
+    tau: float = 0.07,
+    image_weight: float = 1.0,
+    min_rows: int = 1,
+    coverage_weight: float = 0.0,
+    coverage_gamma: float = 0.5,
+    center_tokens: bool = True,
+    class_ce: bool = False,
+):
+    r"""DEV §2.2.114：冻结文本锚的集合值 token MIL（只更新图像侧）。
+
+    对每个 caption 词 \(c\)，在有效图像 token 上取 logsumexp：
+
+    \[
+    L_{\rm mil}=\frac1{|\mathcal C|}\sum_{c\in\mathcal C}
+    \left[-\log\sum_{j\in\mathcal S}\exp\!\big(\cos(W_c,\tilde z_j)/\tau\big)\right],
+    \qquad \tilde z_j=z_j-\bar z,\quad \bar z=\frac1{|\mathcal S|}\sum_j z_j .
+    \]
+
+    ``center_tokens=True``（默认）先做每图 token 去均值：数学上对任意共同
+    平移 \(z_j\mapsto z_j+v\) 不变（Lean `centerBy_add_const`），因此“把所有
+    token 压到同一个共模向量”不能降低损失。CPU 预检（166 词锚、S=256）显示
+    原始余弦下质心解只比“每词一个专用 token”差 **0.82 nat**（几乎最优），
+    去均值后质心解降到随机基线（-5.67 vs 理想 -11.90），而 4 个专用 token
+    仍显著高于随机（-5.96）。
+
+    可选覆盖 hinge（``coverage_weight>0``）把每个词的 token softmax 平均成
+    \(u_j\)，惩罚 \(u_j<\gamma\) 的死 token；\(\gamma\) 是均匀份额
+    \(1/|\mathcal S|\) 的 ``coverage_gamma`` 倍。注意它**不**惩罚“所有 token
+    同向”的共模塌缩（此时 $u$ 均匀、hinge 为 0），所以去均值是必需的，覆盖
+    hinge 只是补充。
+
+    与 ``shared_concept_loss`` 的区别：不经过 pooled 读出，梯度逐词、逐
+    token；锚 ``head.weight`` 恒 detach，文本路不参与；B=1 逐样本有定义，
+    无跨 batch 统计。
+
+    返回 ``(total, mil, info)``；``mil`` 不含 ``image_weight``，``total`` 含。
+    """
+    if float(tau) <= 0.0 or not math.isfinite(float(tau)):
+        raise ValueError("token_set_mil tau 必须为有限正数")
+    if float(image_weight) < 0.0 or not math.isfinite(float(image_weight)):
+        raise ValueError("token_set_mil image_weight 必须为有限非负数")
+    if float(coverage_weight) < 0.0 or not math.isfinite(float(coverage_weight)):
+        raise ValueError("token_set_mil coverage_weight 必须为有限非负数")
+    if not 0.0 < float(coverage_gamma) <= 1.0:
+        raise ValueError("token_set_mil coverage_gamma 必须在 (0,1]")
+    if img_tokens.ndim != 3 or valid_i.shape != img_tokens.shape[:2]:
+        raise ValueError("token_set_mil 需要 [B,L,d] img_tokens 与 [B,L] valid_i")
+    if head.weight.ndim != 2 or head.weight.size(0) != lexicon_ids.numel():
+        raise ValueError("token_set_mil head 输出维度必须等于 lexicon_ids 长度")
+    if head.weight.size(1) != img_tokens.size(-1):
+        raise ValueError("token_set_mil head 与 img_tokens 维度不一致")
+
+    present, _, active = concept_labels(txt_ids, valid_t, lexicon_ids)
+    active_i = active & valid_i.any(dim=1)
+    info = {
+        "active_rows": int(active_i.sum().item()),
+        "words_mean": 0.0,
+        "mil": 0.0,
+        "coverage": 0.0,
+        "usage_min": 0.0,
+        "usage_entropy": 0.0,
+        "centered": int(bool(center_tokens)),
+    }
+    # 空行也必须保持图连接：用 scores 的零乘子返回，而不是新建常量。
+    tok = img_tokens.float()
+    if bool(center_tokens):
+        # 每图 token 去均值：消灭“所有 token 压到同一共模向量”的塌缩解。
+        tok = tok - masked_mean(tok, valid_i).unsqueeze(1)
+    z = F.normalize(tok, dim=-1, eps=1e-6)
+    w = F.normalize(head.weight.detach().float(), dim=-1, eps=1e-6)
+    scores = torch.einsum("bld,md->blm", z, w) / float(tau)
+    valid_f = valid_i.to(device=scores.device, dtype=torch.bool).unsqueeze(-1)
+    scores = scores.masked_fill(~valid_f, -1e4)
+    zero = scores.sum() * 0.0
+    if int(active_i.sum().item()) < max(1, int(min_rows)):
+        return zero * float(image_weight), zero, info
+
+    present_f = present.to(device=scores.device, dtype=scores.dtype)
+    counts = present_f.sum(dim=1).clamp_min(1.0)
+    lse = torch.logsumexp(scores, dim=1)  # [B,M]
+    row_mil = -(lse * present_f).sum(dim=1) / counts
+    mil = row_mil[active_i].mean()
+    class_ce_value = zero
+    objective = mil
+    if bool(class_ce):
+        # C377：词类维才有真正的类间 softmax。目标与 §2.2.83/C321 相同：
+        # 同句 present 词均匀为正，其余词为弱负例；逐行均值后对 active 行等权。
+        # 这里的 logits 是逐词 token-LSE，而不是 pooled cosine。
+        logp = F.log_softmax(lse[active_i], dim=-1)
+        target = present_f[active_i] / counts[active_i].unsqueeze(1)
+        row_ce = -(target * logp).sum(dim=1)
+        class_ce_value = row_ce.mean()
+        objective = class_ce_value
+
+    coverage = zero
+    if float(coverage_weight) > 0.0:
+        alpha = torch.softmax(scores, dim=1)  # [B,L,M]
+        usage = (alpha * present_f.unsqueeze(1)).sum(dim=2) / counts.view(-1, 1)
+        valid_count = valid_i.to(device=scores.device, dtype=scores.dtype).sum(
+            dim=1).clamp_min(1.0).view(-1, 1)
+        gamma = float(coverage_gamma) / valid_count
+        hinge = (gamma - usage).clamp_min(0.0).pow(2)
+        hinge = hinge * valid_i.to(device=scores.device, dtype=scores.dtype)
+        coverage = (hinge.sum(dim=1) / valid_count.view(-1)).mean()
+    total = float(image_weight) * objective + float(coverage_weight) * coverage
+    with torch.no_grad():
+        usage_detached = None
+        if float(coverage_weight) > 0.0:
+            usage_detached = usage.detach()
+        info["words_mean"] = float(counts[active_i].mean().item())
+        info["mil"] = float(mil.detach().item())
+        info["class_ce"] = float(class_ce_value.detach().item())
+        info["objective_class_ce"] = int(bool(class_ce))
+        info["coverage"] = float(coverage.detach().item()) if torch.is_tensor(coverage) else 0.0
+        if usage_detached is not None and usage_detached.numel() > 0:
+            u = usage_detached[active_i][valid_i[active_i]]
+            if u.numel() > 0:
+                info["usage_min"] = float(u.min().item())
+                p = u.clamp_min(1e-12)
+                info["usage_entropy"] = float((-(p * p.log()).sum()).item())
+    return total, mil, info

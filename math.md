@@ -191,11 +191,14 @@
 | Flow Matching / Euler 采样 | [§4.1.1](math/active.md#sec-4.1.1)–[§4.1.4](math/active.md#sec-4.1.4) |
 | 解码读出与采样鲁棒性 | [§4.2](math/active.md#sec-4.2) |
 | 推理软投影及其流形边界 | [§4.1.7](math/active.md#sec-4.1.7) |
+| 黎曼直觉的两条可检验陈述：拉回度量在可见商恒零曲率（P1）、reflow/AR 的容量守恒（P2） | [§4.1.10](math/dev.md#sec-4.1.10) |
+| 对齐给的是商而非度量（P3）：曲率不可辨识、纤维一致性判据与集合值文本的率分配 | [§4.1.11](math/dev.md#sec-4.1.11) |
 | 自反馈概念闭环（未完整实现） | [§5](math/dev.md#sec-5) |
 | 核谱势 / GSP / MMD 等开放反塌缩方向 | [§2.2.11](math/dev.md#sec-2.2.11)–[§2.2.13](math/dev.md#sec-2.2.13) |
 | CARO / Looped / 时间分层 / 液态等候选结构 | [§2.9](math/dev.md#sec-2.9)、[§2.10](math/dev.md#sec-2.10)、[§3.11](math/dev.md#sec-3.11)、[§3.16](math/dev.md#sec-3.16) |
 | 动态关系场 / 乘性门控关系神经元：置换与 mask、条件收缩、复杂度及 Lean 边界（DEV，未接入） | [§2.14](math/dev.md#sec-2.14) |
 | Good-view（多 caption + 图像 crop）的 nuisance 不变性、同视图零约束与采样零集（DEV，实现默认关闭） | [§3.18](math/dev.md#sec-3.18) |
+| 集合值文本锚 token MIL（DEV；M1–M7，C378 原覆盖目标）与 C377 词类维 CE 修正 | [§2.2.114](math/dev.md#sec-2.2.114)：token 维 LSE 不提供词类负例；C377 100 步 macro AP .2975 pooled vs .3064 token，Δ+.0088 CI 跨 0，token 聚合增量未通过；类间目标相对 init/control 有强提升，不证明 instance/生成对齐 |
 
 ## 细粒度定位
 

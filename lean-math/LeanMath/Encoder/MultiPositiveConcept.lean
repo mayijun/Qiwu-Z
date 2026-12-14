@@ -11,7 +11,9 @@ import Mathlib
 2. **梯度 = 单字梯度均值**：\(p_j-t_j=\frac1{|P|}\sum_{y\in P}(p_j-\mathbf 1[y=j])\)；
    多词梯度是句内各词单字梯度的算术平均。
 3. **目标熵 = log |P|**：均匀目标的熵为 \(\log|P|\)，严格大于单字目标的 0
-   （\(|P|>1\)），即目标更平滑、共模先验被稀释。
+   （\(|P|>1\)），即目标更平滑、共模先验被稀释；
+4. **交叉熵地板**：任意严格正 softmax 概率的均匀正词 CE ≥ log|P|，
+   不同词数行的 CE 绝对值不可直接比较（M4）。
 
 不验证：真实 caption 词是否视觉可见、图像侧可解性、softmax/CE 最优性、
 word-marginal 的实际最大份额、优化收敛、梯度方差、top-1 提升或
@@ -108,5 +110,46 @@ theorem uniform_target_entropy (P : Finset ι) (hP : P.Nonempty) :
   rw [Finset.sum_congr rfl hterm, Finset.sum_const, nsmul_eq_mul,
       Real.log_inv]
   field_simp
+
+/-- M4：均匀多标签目标的交叉熵不低于 `log |P|`。即使预测把全部概率质量
+均匀放在正词集合 P 上，也只能达到这个熵地板；不同 |P| 的行不能直接比较 CE
+绝对值。证明对正词概率使用加权 AM-GM，并用 `∑_{c∈P} q c ≤ 1`。 -/
+theorem uniform_positive_crossEntropy_ge_log_card
+    (P : Finset ι) (hP : P.Nonempty) (q : ι → ℝ)
+    (hqpos : ∀ c, 0 < q c) (hqsum : ∑ c, q c = 1) :
+    Real.log (P.card : ℝ) ≤
+      -∑ c ∈ P, (P.card : ℝ)⁻¹ * Real.log (q c) := by
+  have hCpos : (0 : ℝ) < (P.card : ℝ) := by
+    exact_mod_cast (Finset.card_pos.mpr hP)
+  have hw : (∑ _c ∈ P, (P.card : ℝ)⁻¹) = 1 := by
+    rw [Finset.sum_const, nsmul_eq_mul]
+    field_simp
+  have hqP_le_one : (∑ c ∈ P, q c) ≤ 1 := by
+    calc
+      (∑ c ∈ P, q c) ≤ ∑ c ∈ (Finset.univ : Finset ι), q c := by
+        apply Finset.sum_le_sum_of_subset_of_nonneg (Finset.subset_univ P)
+        intro i _hi _hnot
+        exact (hqpos i).le
+      _ = 1 := hqsum
+  have hamgm := Real.geom_mean_le_arith_mean_weighted (s := P)
+    (w := fun _c => (P.card : ℝ)⁻¹) (z := q)
+    (fun i _hi => by positivity) hw (fun i _hi => (hqpos i).le)
+  have hmean_le : (∑ c ∈ P, (P.card : ℝ)⁻¹ * q c) ≤ (P.card : ℝ)⁻¹ := by
+    rw [← Finset.mul_sum]
+    calc
+      (P.card : ℝ)⁻¹ * (∑ c ∈ P, q c) ≤ (P.card : ℝ)⁻¹ * 1 := by
+        exact mul_le_mul_of_nonneg_left hqP_le_one (inv_nonneg.mpr hCpos.le)
+      _ = (P.card : ℝ)⁻¹ := mul_one _
+  have hprod_le : (∏ c ∈ P, q c ^ (P.card : ℝ)⁻¹) ≤ (P.card : ℝ)⁻¹ :=
+    hamgm.trans hmean_le
+  have hprod_pos : 0 < ∏ c ∈ P, q c ^ (P.card : ℝ)⁻¹ :=
+    Finset.prod_pos (fun c _hc => Real.rpow_pos_of_pos (hqpos c) _)
+  have hlog := Real.log_le_log hprod_pos hprod_le
+  rw [Real.log_prod] at hlog
+  · rw [Finset.sum_congr rfl (fun c hc => Real.log_rpow (hqpos c) _),
+        Real.log_inv] at hlog
+    linarith
+  · intro c _hc
+    exact (Real.rpow_pos_of_pos (hqpos c) _).ne'
 
 end MultiPositiveConcept

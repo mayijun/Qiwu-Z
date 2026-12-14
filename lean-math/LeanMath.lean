@@ -12,6 +12,7 @@ import LeanMath.InfoTheory.Lossy
 import LeanMath.InfoTheory.DataProcessing
 import LeanMath.InfoTheory.ConditionalDPI
 import LeanMath.InfoTheory.ReconInformationGap
+import LeanMath.InfoTheory.CapacityBudget
 
 -- 反塌缩：二阶族
 import LeanMath.AntiCollapse.SecondOrder.AntiCollapse
@@ -145,9 +146,11 @@ import LeanMath.Encoder.OrthogonalBridge
 import LeanMath.Encoder.ReadoutBias
 import LeanMath.Encoder.CosineReadoutTangent
 import LeanMath.Encoder.ShapeCertificate
+import LeanMath.Encoder.SetValuedMIL
 import LeanMath.Encoder.TokenAnchorResidual
 import LeanMath.Encoder.SoftTokenAnchor
 import LeanMath.Encoder.FixedReadoutDistill
+import LeanMath.Encoder.FixedReadoutCentered
 import LeanMath.Encoder.ReadoutRowInvariance
 import LeanMath.Encoder.ClassPriorDrift
 import LeanMath.Encoder.ReferenceLogitAnchoring
@@ -232,6 +235,7 @@ import LeanMath.Decoder.SelectionAmplification
 import LeanMath.Decoder.ConditionPathEncoding
 import LeanMath.Decoder.AttentionReadoutBound
 import LeanMath.Decoder.Retraction
+import LeanMath.Decoder.PullbackGeometry
 
 -- 读出接口 / 记忆 bank
 import LeanMath.Readout.WordReadoutBank
