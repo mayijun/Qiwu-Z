@@ -1,0 +1,35 @@
+# dev/ 工具登记表
+#
+# 规则（见 AGENTS.md「dev/ 目录通用化约束」）：
+#   * 新增顶层 dev/*.py 必须在下面登记，写清「换模型 / 换 run 后为什么仍可用」；
+#   * 一次性分析脚本不登记、不落库：写 /tmp/<task>/（远程 /root/jepa_scratch/），
+#     需要留档的写 experiments/<date>_<slug>/scripts/；
+#   * 同口径变体（正则项、非线性、多一个对照臂）只能给既有入口加参数，
+#     不得新建 *_v2 / *_nonlinear / *_new 文件。
+#
+# 校验：python scripts/check_repo_hygiene.py --staged （pre-commit 自动执行）
+
+[[tool]]
+name = "probe"
+family = "dispatch"
+why = "统一探针入口：任意 ckpt / 特征归档，按子命令派发；新探针优先加在这里"
+
+[[tool]]
+name = "diag"
+family = "dispatch"
+why = "任意 tfevents 文件的只读诊断（进度/轨迹/吞吐/两 run 对照）"
+
+[[tool]]
+name = "summarize"
+family = "dispatch"
+why = "任意已完成报告 JSON / 训练日志的汇总，不重算模型证据"
+
+[[tool]]
+name = "autodl_lease"
+family = "ops"
+why = "远程主机租约登记与回收，与模型结构无关"
+
+[[tool]]
+name = "monitor_remote"
+family = "ops"
+why = "任意远程 run 的轮询监控，run 名由参数传入"

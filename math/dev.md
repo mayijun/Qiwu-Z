@@ -11141,6 +11141,8 @@ L(z)=\frac{\|z-r\|^2+c}{Jm}.
 
 **C378 语义池化 + 结构臂实测（2026-12-14，200 步、冻结 reader、seed42）。** 8 行初始梯度标定 \(\lambda_{\mathrm{pool}}=170.14\)（\(g_{\mathrm{feat}}=1.4369,g_{\mathrm{pool}}=1.6891\)），且 \(\cos(g_{\mathrm{feat}},g_{\mathrm{pool}})=-.683\)；该余弦是参数空间初始事实，不违反 S5 的 token 空间正交。两次同 seed 执行（170.148/170.14，仅舍入差）分别达到 feat util .599/.606、pool util .848/.847、PR/d .1181/.1148，故 **G_feat/G_pool/G_rank/G_health 过**；但 val own 仅 **.1823/.1719**，低于 stage1 .28125−6pp 的 .22125，相对 stage1 配对差 −.0990 \([-.1615,-.0365]\) / −.1094 \([-.1823,-.0313]\)，**G_accuracy 失败**。source gap 仍有 +.120/+.109，teacher 降到 .141/.146；150 步一次 own .255 时 PR=.091，175 步 PR=.103 时 own=.208，没有已评估点同时过 accuracy+rank，且无 ckpt 可供事后选择。**关键混淆**：该 projector-scope 臂没有 `detach-task-z`，CE+蒸馏仍向 Z 反传，25 步 PR 已降至约 .019，随后由结构项拉回；因此不能把准确率损失全部归因于 pool/feat 方向或“任何强稠密项”。结论是：语义池化目标可达且最终秩可保，但冻结 reader 的准确率非劣未成立；下一步必须先隔离任务梯度（C379 G/S 或等价 detach 对照），在冻结 reader 的 200 步语境下不得据此扫 λ、降权或延长；若解冻 reader，则必须作为新的 400 步预注册臂并保存 ckpt，不能直接沿用本臂的准确率结论。两次同 seed 运行不构成 seed 方差证据。
 
+**跨模态均值目标的 query 陷阱与 C391 修正（2026-12-14，启动前）。** 原 `cross-modal-mean-target` 准备把 cloze `query_ids` 的均值当作逐行文本目标，但审计 C328 的 944 条样本：944 个不同 row/caption、全部 `query_mode=constant`，且只有 **1 个唯一 query 序列**（`[MASK]+7[PAD]`；`dev/mine_discriminative_cloze.py` 固定模板）。故该目标 \(t(r)\approx t_0\) 与图像行无关，去批均值后的文本矩阵近似为零，配对检索不构成图文对齐证据；原预注册在执行前撤回。C391 改为独立编码样本的完整 `caption`，按 `(row,caption_index,token_position,target_id)` 缓存，并在唯一序列/跨样本均值退化时拒绝启动。另明确：S5 的“均值目标对零和 token 扰动不变、与去中心结构梯度正交”只覆盖**逐图均值子空间**，不能保证跨图像均值不塌缩；token PR/d 先减每个 token 行的全局均值，也看不到 \(\bar z_i\) 的跨样本塌缩。因此 C391 额外记录 `mean_pr_over_d`、`between_row_std_rms` 与居中余弦，这些是有限 192 行诊断阈值，不是收敛/泛化定理。完整 caption 均值含非视觉词与句法，不等于词义集合或 patch 对应；即便通过也只支持均值级配对，不支持 instance、decoder 或生成对齐。
+
 **S5（语义池化目标的结构盲性；C378 前置命题，Lean 已过：`PooledSemanticTarget` 的 `meanVec_add` / `meanVec_eq_zero_of_zeroSum` / `meanVec_add_of_zeroSum` / `pooled_loss_invariant` / `inner_const_zeroSum`，18255 jobs、无 sorry）。** 池化目标 \(L_{\text{pool}}=\|W_s\bar z-e\|^2\)（\(e\) 为冻结 SigLIP 的 attention-pooled 语义嵌入）只依赖逐图均值 \(\bar z=\frac1J\sum_j z_j\)：对任意零和 token 扰动 \(u\)（\(\sum_j u_j=0\)）有 \(\overline{z+u}=\bar z\)，故 \(L_{\text{pool}}\) 完全不变 ⇒ **它不提供任何 token 秩信号**。同时池化项在 token 空间的梯度逐 token 相同（常数向量），去中心结构项的梯度零和，二者逐 token 内积之和为零 ⇒ 两目标在 **token 空间正交**、不能互相替代：池化管逐图语义，结构项管秩。**边界**：只证 token 空间的正交分解；不证参数空间（共享 proj）无干扰、不证优化收敛、不证语义对齐成立。
 
 **S6（C377 的梯度路由边界：sg 是块坐标最小化，不是联合驻点；不需要形式化的定义性事实 + 一个反例）。** 记 \(Z\) 为图像 token 场、\(\theta\) 为 reader/decoder 参数，
@@ -14596,18 +14598,19 @@ $$\sum_{t<T}r\log\frac{\tau_t}{\tau_{t+1}}=r\log\frac{\tau_0}{\tau_T}.$$
 
 *(d) 端到端三量的理论对应.*
 
-1. **一致率**：线性读出下 $\ell(z+\delta)-\ell(z)=J_D\delta$，故 $\|\ell(z+\delta)-\ell(z)\|=\|\delta\|_{\mathbf G}$（P1.9 等距，**等式**而非不等式）。于是解码 token 不变当且仅当 $\mathbf G$-扰动不超过到决策边界距离的一半：
-$$\Pr[\text{consistent}]=\Pr\Bigl[\|\delta\|_{\mathbf G}<\tfrac12\mathrm{margin}(z)\Bigr].$$
-推论：一致率只由 $\mathbf G$ 度量下的扰动分布决定；在环境欧氏度量下测它会给出错的口径——这正是 P3.9(b) 表格里"分离 / margin 必须用 $\mathbf G$"的定量依据。
+1. **一致率**：若读出是严格线性的 $\ell(z)=Wz$（无额外偏置），则 $\ell(z+\delta)-\ell(z)=W\delta$，从而 $\|\ell(z+\delta)-\ell(z)\|_2=\|W\delta\|_2=\|\delta\|_{\mathbf G}$（P1.9 等距，端点差**等式**而非上界）。设原胜者为 $i$、初始 margin 为 $m_i(z)=\min_{j\ne i}(\ell_i(z)-\ell_j(z))>0$。每个 logit 的变动都不超过 $\|W\delta\|_2$，故
+$$\|W\delta\|_2<\frac{m_i(z)}2\quad\Longrightarrow\quad \arg\max_j\ell_j(z+\delta)=i,$$
+并给出 $\Pr[\mathrm{consistent}]\ge\Pr[\|\delta\|_{\mathbf G}<m_i(z)/2]$。这里的 $m_i/2$ 只是逐坐标一致扰动的**充分保守半径**，不是到多类决策边界的精确距离，也不是 argmax 不变的必要条件；精确翻转条件还依赖 $w_i-w_j$ 与 $\delta$ 的方向。概率一般只有下界，不能写成等式，也不能说一致率只由 $\mathbf G$ 范数分布决定（初始 logits 与各行差值同样进入事件）。在环境欧氏度量下使用同一半径会把输出尺度与 $\mathbf G$ 可见几何混同；这是 P3.9(b) 的分离 / margin 应同时报告 $\mathbf G$ 口径的理由，而不是“环境度量必然错误”的证明。
 
-2. **有效秩**：设可见商上奇异值 $\sigma_1\ge\cdots\ge\sigma_r$。容差把 $\sigma_i<\tau$ 的方向判为不可分辨（沿该方向扰动 logits 只变 $<\tau$），记付费方向数 $\rho_\tau=\#\{i:\sigma_i\ge\tau\}$，则付费对数体积
-$$\log|\det J|_{\ge\tau}:=\sum_{\sigma_i\ge\tau}\log\frac{\sigma_i}{\tau}\ \le\ \rho_\tau\log\frac{\sigma_{\max}}{\tau}.$$
-即 $\log|\det J|$ 中低于 $\tau$ 的部分按容差**免费**，付费部分被"有效秩 × 对数动态范围"夹住。
+2. **有效秩（先统一容差单位）**：设可见商上读出 Jacobian 的奇异值 $\sigma_1\ge\cdots\ge\sigma_r$。P3.11 的 $\tau_z$ 是 **$Z$ 中重建残差半径**，而 $\sigma_i$ 把 $Z$ 方向映射为 logit 变化，二者不能直接比较。若改用 **logit 容差 $\eta>0$** 定义“低于分辨率”的方向，则一阶判据为 $\sigma_i<\eta$，并记付费方向数 $\rho_\eta=\#\{i:\sigma_i\ge\eta\}$、付费对数体积
+$$\log|\det J|_{\ge\eta}:=\sum_{\sigma_i\ge\eta}\log\frac{\sigma_i}{\eta}\ \le\ \rho_\eta\log\frac{\sigma_{\max}}{\eta}.$$
+若坚持使用 $Z$ 容差 $\tau_z$，沿单位右奇异方向的一阶输出尺度是 $\sigma_i\tau_z$，应与选定的 $\eta$ 比较；有限位移则应使用 P3.14 的 $L_{\mathrm{seg}}\tau_z$ 而非端点 $\sigma_i$。因此“低于 $\eta$ 的部分免费”只有在另行定义输出分辨率 / 截断计费后才成立，不能由 $\tau_z$ 直接推出。
 
-3. **$\log|\det J|$**：付费部分正是 P2.3 里熵增长的货币，$\sum_t\log|\det J_{F_t}|\le r\,C$。
+3. **$\log|\det J|$**：只有对 $r\times r$ 方阵（或固定 $r$ 维可见商上的限制）才直接写 $\det J$；一般 $V\times d$ 的读出应使用 $\sqrt{\det(J^\top J)}=\prod_i\sigma_i$（非零奇异值乘积或伪行列式），不能把矩形矩阵硬写成行列式。P2.3 的 $\sum_t\log|\det J_{F_t}|\le rC$ 针对**流映射** $F_t$ 的 Jacobian，而这里的 $J=D\Phi_z$ 是**读出** Jacobian；二者只有在显式复合、同一映射与同一体积形式下才能连接，不能把读出谱分解直接当成 P2 容量预算已经兑现。
 
-三者链成一个分解：
-$$\underbrace{\log|\det J|}_{\text{总体积}}=\underbrace{\sum_{\sigma_i\ge\tau}\log\frac{\sigma_i}{\tau}}_{\le\,\rho_\tau\log(\sigma_{\max}/\tau)}+\underbrace{r\log\tau+\sum_{\sigma_i<\tau}\log\sigma_i}_{\text{低于容差，按 }\tau\text{ 折算}}$$
+对固定读出 $J$ 的奇异值，三者可链成一个**精确代数恒等式**（对同一输出阈值 $\eta$，令 $k=\rho_\eta=\#\{i:\sigma_i\ge\eta\}$，并要求所有 $\sigma_i>0$ 才能取 $\log\sigma_i$；奇异或零奇异值须单独按 $-\infty$/伪行列式处理）：
+$$\underbrace{\log|\det J|}_{\text{总体积}}=\underbrace{\sum_{\sigma_i\ge\eta}\log\frac{\sigma_i}{\eta}}_{\le\,\rho_\eta\log(\sigma_{\max}/\eta)}+\underbrace{k\log\eta+\sum_{\sigma_i<\eta}\log\sigma_i}_{\text{其余项的精确残差，不是“免费”的定量证明}}.$$
+等价地，也可写成 $\log|\det J|=r\log\eta+\sum_i\log(\sigma_i/\eta)$，再把 $i$ 拆成 $\sigma_i\ge\eta$ 与 $\sigma_i<\eta$ 两组；后一组的归一化对数为负，不能直接丢掉。只有另行定义“低于 $\eta$ 不计费”的截断体积，才能说该部分免费；它不是原 $\log|\det J|$ 中某项自动消失。
 
 *(e) 三量联合判读（实验口径）.*
 
@@ -14618,27 +14621,63 @@ $$\underbrace{\log|\det J|}_{\text{总体积}}=\underbrace{\sum_{\sigma_i\ge\tau
 | 有效秩降 | 模型把方向合并了，超出容差允许范围 |
 | $\log\|\det J\|$ 不降 | 容差未生效（$\tau$ 相对 $\sigma_{\max}$ 太小） |
 
-*(f) 未证.* (a) 只在有限 / 紧支撑下成立，连续支撑的下界需要度量熵的测度论；(b) 的体积正则是**假设**；(d)1 的等式依赖线性读出（P1.9 已 Lean 化），非线性读出下只剩不等式 $\|\ell(z+\delta)-\ell(z)\|\le L_\ell\|\delta\|$；(d)2 的夹界是初等计数，未 Lean 化。
+*(f) 未证.* (a) 只在有限 / 紧支撑下成立，连续支撑的下界需要度量熵的测度论；(b) 的体积正则是**假设**；(d)1 的端点差等式只对严格线性读出生效（P1.9 已 Lean 化），argmax 稳定概率仍只有充分下界，非线性读出下需使用 P3.14 的路径积分界；(d)2 的夹界是初等计数，未 Lean 化。
 
 *(g) 边界.* DEV；无代码改动；未做端到端测量。
 
-**P3.14（非线性读出：不等式链与次 Finsler 化）.** P3.13(d)1 的**等式**依赖线性读出；这里补上一般情形。
+**P3.14（非线性读出：积分链式不等式、路径长度与度量前提）.** P3.13(d)1 的端点差等式依赖严格线性读出；这里补上一般 $C^1$ 读出的积分估计，并纠正“任意路径长度都能换成 $\|\delta\|$”“变 $G$ 就不是黎曼度量”等过强说法。
 
-*(a) 链式不等式.* 设读出 $\ell=D_\eta:Z\to\mathbb R^V$ 为 $C^1$，$\gamma:[0,1]\to Z$ 为连接 $z$ 与 $z+\delta$ 的 $C^1$ 路径，$\bar L=\max_t\|J_\ell(\gamma(t))\|$。则
-$$\|\ell(z+\delta)-\ell(z)\|\ \le\ \int_0^1\|J_\ell(\gamma(t))\dot\gamma(t)\|\,dt\ \le\ \bar L\int_0^1\|\dot\gamma(t)\|\,dt\ \le\ \bar L\,\|\delta\| .$$
-第一式是微积分基本定理 + Bochner 积分三角不等式，第二式是算子范数次乘性，第三式取直线段。线性读出时 $J_\ell\equiv W$ 为常数，第一式取等且 $\bar L=\|W\|$，回收 P3.13(d)1。
+*(a) 设定与精确命题.* 令 $Z$ 为实 Banach 空间（当前模型是有限维 $\mathbb R^d$），logit 空间 $F=\mathbb R^V$ 取范数 $\|\cdot\|$；$\Phi:U\to F$ 为读出，$U\subseteq Z$ 开。取路径 $\gamma:[0,1]\to U$，$\gamma(0)=z$、$\gamma(1)=z+\delta$，记 $v(t)=\dot\gamma(t)$、$J(t)=D\Phi_{\gamma(t)}$。设 $\Phi\circ\gamma$ 在 $[0,1]$ 连续、在 $(0,1)$ 内可导且导数 $J(t)v(t)$ 区间可积，并设
+$$L_\gamma\ :=\ \sup_{t\in[0,1]}\|J(t)\|_{\mathrm{op}}\ <\ \infty .$$
+定义路径长度与读出长度
+$$\mathrm{len}(\gamma):=\int_0^1\|v(t)\|\,dt,\qquad
+\mathrm{len}_\Phi(\gamma):=\int_0^1\|J(t)v(t)\|\,dt .$$
+则积分形式的链式不等式为
+$$\boxed{\;
+\|\Phi(z+\delta)-\Phi(z)\|
+\ \le\ \int_0^1\|J(t)v(t)\|\,dt
+\ \le\ L_\gamma\int_0^1\|v(t)\|\,dt
+\ =\ L_\gamma\,\mathrm{len}(\gamma).\;}$$
+若进一步取**完全位于 $U$ 内的直线段** $\gamma(t)=z+t\delta$，则 $v(t)\equiv\delta$、$\mathrm{len}(\gamma)=\|\delta\|$，并令
+$$L_{\mathrm{seg}}(z,\delta):=\sup_{t\in[0,1]}\|D\Phi_{z+t\delta}\|_{\mathrm{op}},$$
+得到通常的端点 Lipschitz 估计
+$$\boxed{\;\|\Phi(z+\delta)-\Phi(z)\|\le L_{\mathrm{seg}}(z,\delta)\|\delta\|.\;}$$
+对任意弯曲路径，只能再写 $\|\delta\|=\|\gamma(1)-\gamma(0)\|\le\mathrm{len}(\gamma)$，**不能反向把 $\mathrm{len}(\gamma)$ 替换成 $\|\delta\|$**；弯曲、绕路和回折都会使前者更大。若确需全局常数 $L$，可在凸邻域或整个 $U$ 上取 $\sup_z\|D\Phi_z\|_{\mathrm{op}}$，但它通常比沿线段的 $L_{\mathrm{seg}}$ 保守。
 
-*(b) 几何对象是次 Finsler 度量，不是黎曼.* 左端只依赖 $\mathrm{len}_\ell(\gamma)=\int_0^1\|J_\ell(\gamma(t))\dot\gamma(t)\|dt$。逐点这是切空间上的**半范数**（可退化：$\ker J_\ell(z)$ 上为零），故整体是**次 Finsler 度量**；只有当 $J_\ell$ 沿路径平行（等价 $\mathbf G(z)=J_\ell^\top J_\ell$ 沿路径不变）时才退化为黎曼距离。非线性读出下 $\mathbf G(z)$ 随 $z$ 变（实测见 P3.9(g′)：$\lambda_{\max}$ 跨 $z$ 差约 3.9 倍），所以**一般不存在良定义的全局"$\mathbf G$-距离"**，只有沿路径的方向性下界。
+*(b) 四步推导与取等边界.* 令 $f=\Phi\circ\gamma$。链式法则给 $f'(t)=J(t)v(t)$；微积分基本定理给 $f(1)-f(0)=\int_0^1f'(t)\,dt$。于是
+1. **FTC**：$\Delta\Phi=\Phi(\gamma1)-\Phi(\gamma0)=\int_0^1J(t)v(t)\,dt$；
+2. **Bochner 积分三角不等式**：$\|\Delta\Phi\|\le\int_0^1\|J(t)v(t)\|\,dt=\mathrm{len}_\Phi(\gamma)$；
+3. **算子范数次乘性**：逐点 $\|J(t)v(t)\|\le\|J(t)\|_{\mathrm{op}}\|v(t)\|\le L_\gamma\|v(t)\|$；
+4. **积分单调 + 常数积分**：$\int_0^1\|Jv\|\le L_\gamma\int_0^1\|v\|=L_\gamma\mathrm{len}(\gamma)$；直线段再用 $\int_0^1\|\delta\|dt=\|\delta\|$。
 
-*(c) 一致率的下界（离散内核已 Lean 化）.* 记 $m(z)$ 为原 argmax 的 margin、$\bar m=\min_t m(\gamma(t))$。若 $\mathrm{len}_\ell(\gamma)<\bar m/2$，则 $\arg\max\ell(z+\delta)=\arg\max\ell(z)$。离散内核 `argmax_stable_of_margin`：原 logits 在 $i$ 上领先至少 $m$，扰动后每个 logit 变动 $<m/2$ ⇒ $i$ 仍严格领先。于是
-$$\Pr[\text{consistent}]\ \ge\ \Pr\bigl[\mathrm{len}_\ell(\gamma)<\bar m/2\bigr]\ \ge\ \Pr\bigl[\bar L\|\delta\|<\bar m/2\bigr].$$
-两点必须注意：其一，非线性下只有下界，线性读数时两层都取等；其二，$\bar m$ 是**路径上的最小 margin**，不是终点 margin——用终点 margin 会把一致率估高。
+第一步到第二步的不等式即使线性读出也可能严格：$\int Jv(t)\,dt$ 中的向量会因方向改变而抵消，而 $\int\|Jv\|dt$ 不抵消。只有 $\int Jv$ 的各方向“同向”等条件下才取等。若 $\Phi(z)=Wz+b$ 为仿射读出且 $\gamma$ 为直线，则 $\Delta\Phi=W\delta$、$\mathrm{len}_\Phi(\gamma)=\|W\delta\|$，故第一不等式取等；但 $\|W\delta\|\le\|W\|_{\mathrm{op}}\|\delta\|$ 仍一般严格，只有 $\delta$ 达到或逼近 $W$ 的最大奇异方向等条件才取等。因此不能笼统声称“线性读出时整条链取等”。若 $\delta$ 是进入非线性 decoder  backbone 的 $Z$ 扰动，$J(z)=W\,D h_z$ 并非常数；只有把 $\delta$ 定义为最后线性词头的输入扰动时，才可直接把 $J$ 写成固定的 $W$。
 
-*(d) 不可积性.* $\ker J_\ell(z)$ 随 $z$ 变，构成一个分布而非叶状结构，一般不可积（Frobenius 条件不满足）。因此"纤维"只在每点局部存在、整体不存在——与 §4.1.10 P1 的非完整性备注是同一条事实。
+*(c) 度量解释：变 $G$、半范数与真正的黎曼情形.* 逐点拉回对称双线性形式为 $G_z=D\Phi_z^*D\Phi_z$，且 $\|D\Phi_z u\|^2=u^\top G_zu$。当 $\operatorname{rank}D\Phi_z=d$ 时，$G_z$ 正定，$z\mapsto G_z$ 光滑变化恰恰定义一个**变系数黎曼度量**；相应的路径能量长度为 $\int\sqrt{\dot\gamma^\top G_{\gamma}\dot\gamma}\,dt$，两点距离应是对所有允许路径的长度取下确界。此时不能因为 $G_z$ 随 $z$ 变就说“不是黎曼”或“不存在全局 $G$-距离”；只能说不存在一个固定矩阵 $G_{z_0}$ 给出的全局 $\|\delta\|_{G_{z_0}}$ 公式，且 $\|\delta\|_{G_z}$ 一般只是无穷小/局部近似，不是有限两点距离。
 
-*(e) Lean 状态.* `argmax_stable_of_margin`（[FiberTolerance.lean](../lean-math/LeanMath/Decoder/FiberTolerance.lean) §3）已过。**未证**：积分形式的链式不等式（Mathlib 有中值不等式可搬运，本节未做）、次 Finsler 距离的三角不等式、不可积性。
+这里的 $D\Phi_z^*$ 与转置公式要求 $Z$ 为实 Hilbert 空间（有限维 $\mathbb R^d$ 满足）；一般 Banach 空间只有对偶算子，没有同一个 $Z$ 上的对称矩阵 $D\Phi_z^\top D\Phi_z$。当 $\ker D\Phi_z\ne\{0\}$ 时，$u\mapsto\|D\Phi_zu\|$ 是切空间上的退化半范数，逐点结构才可称为次 Finsler（或拉回半黎曼）结构。定义
+$$d_\Phi(p,q):=\inf_{\gamma:p\leadsto q}\mathrm{len}_\Phi(\gamma)$$
+（只允许位于 $U$ 内、满足可积条件的路径）；在可连接的同一分量上，拼接路径给出三角不等式，反向路径给出对称性，$d_\Phi(p,p)=0$。退化时 $d_\Phi(p,q)=0$ 不蕴含 $p=q$，所以一般只是伪距离；若某些点之间没有有限长度路径，还需把距离扩到 $+\infty$ 或限制在可连接分量上。上述积分链给出的是**输出变化的上界和稳定证书**，不是商距离的下界，也不证明不同输出之间存在正距离；可见性/分离必须另加最小奇异值、逆映射或决策间隔条件。
 
-*(f) 边界.* DEV；无代码改动；$\bar m$ 依赖路径，实验上需沿 $\delta$ 采样估计，成本高于线性读出口径；本节不主张任何"$\mathbf G$-距离"作为全局量使用。
+*(d) 一致率的充分下界与 margin 的正确用法.* 固定原胜者 $i$，定义初始 margin
+$$m_i(z):=\min_{j\ne i}\bigl(\Phi_i(z)-\Phi_j(z)\bigr)>0.$$
+若每个 logit 的终点变动满足 $|\Phi_j(z+\delta)-\Phi_j(z)|<m_i(z)/2$，则 `argmax_stable_of_margin` 给出同一胜者。由于 $|\Delta_j|\le\|\Delta\Phi\|$，可由积分链得到充分条件并链化概率下界：
+$$
+\begin{aligned}
+\Pr[\mathrm{consistent}]
+&\ge \Pr\!\left[\|\Delta\Phi\|<\frac{m_i(z)}2\right]\\
+&\ge \Pr\!\left[\mathrm{len}_\Phi(\gamma_\delta)<\frac{m_i(z)}2\right]\\
+&\ge \Pr\!\left[L_{\gamma_\delta}\mathrm{len}(\gamma_\delta)<\frac{m_i(z)}2\right].
+\end{aligned}
+$$
+直线段上最后一事件可写成 $L_{\mathrm{seg}}(z,\delta)\|\delta\|<m_i(z)/2$。这些包含关系一般严格，线性读出也不把概率下界变成等式；$m_i/2$ 是按**每个坐标的扰动都不超过同一范数界**得到的保守半径，不是多类 argmax 的精确距离。
+
+路径最小 margin 不是终点稳定的必需量。若另定义 $m_i(t)=\min_{j\ne i}(\Phi_i(\gamma t)-\Phi_j(\gamma t))$ 与 $\bar m_i=\min_t m_i(t)$，则 $\bar m_i\le m_i(z)$；在 $\bar m_i>0$ 时，$\mathrm{len}_\Phi(\gamma)<\bar m_i/2$ 是更强的路径级条件，可用于要求沿整条路径维持同一胜者或分段颁发局部证书。只用终点一致性时，应使用**初始胜者的 $m_i(z)$**；用 $\bar m_i$ 只会更保守，而用终点 margin 代替初始 margin 则没有一般保证（路径可能先跨边界再返回）。
+
+*(e) 不可积性应指向水平补分布，而非自动指向核.* 在 $D\Phi$ 秩恒定的正则区，常秩/淹没定理说明 $\ker D\Phi_z$ 是局部水平集（纤维）的切空间；在适当光滑性下，核分布的可积性由 Frobenius 定理保证，而不是“一般不可积”。真正可能不可积的是选取的水平补空间 $H_z=(\ker D\Phi_z)^\perp$：若把 $D\Phi$ 看作投影，水平分布的 Brackets 出现竖直分量时才产生曲率/非完整性。仅观察到 $G_z$ 随 $z$ 变化不足以判定 $H_z$ 不可积；秩下降的临界点还会破坏常秩叶状结构。上述命题均未在本仓库形式化。
+
+*(f) Lean 状态.* [FiberTolerance.lean](../lean-math/LeanMath/Decoder/FiberTolerance.lean) §4 已通过单文件 `lake env lean` 检查的定理为：`norm_sub_le_integral_norm_deriv`（FTC + 积分范数三角不等式）、`integral_readout_speed_le`（算子范数放大与积分单调）、`norm_endpoint_le_integral_norm_velocity`（端点位移 ≤ 路径长度）、`norm_sub_le_mul_integral_norm_velocity`（任意路径的合并估计）、`hasDerivAt_straightLine`、`straightLine_speed_integral`、`linear_straight_readout_eq` 与 `straight_readout_bound`（非线性读出的直线段端点估计）。§3 的 `argmax_stable_of_margin` 覆盖离散 margin 内核。形式化使用区间 $(0,1)$ 上的 Bochner/interval integral，显式要求闭区间连续、开区间可导、导数区间可积及 $[0,1]$ 上的算子范数界；并不从“网络在某处 $C^1$”自动推导真实 autograd 图、可积性或全局常数。**未证**：由连续导数自动实例化全部可积前提、最优/Lipschitz 常数的计算、概率事件可测性与分布下界、$d_\Phi$ 的完整伪距离/拼接定理、Frobenius 可积性和水平补曲率。
+
+*(g) 边界.* DEV；无生产代码或默认开关改动。实验上 $L_{\mathrm{seg}}$ 需沿线段采样 Jacobian 或使用幂迭代/有限差分估计，仅测端点 Jacobian 不足以约束整个线段；$\bar m_i$ 只有在需要路径级证书时才值得额外采样。本节的界可用于构造稳定半径和解释输出变化，不得当作语义一致率、商距离、纤维全局存在或训练收益的证明。
 
 **Lean 状态。** P3.2 的鼓包构造需要 $C^\infty$ 紧支撑函数与曲率张量，当前不落码；可落码的有限版本（"两组样本 Gram 相同 ⇒ 任何只读这些 Gram 的损失相同"）是定义级恒等，信息量过低，不单独形式化。P3.3 的包含 / 胖 / 分离 / 非退化是判据定义，不是定理。P3.9(d) 的"零点集 $=\Sigma=I$"复用 `AntiCollapseRedundancy` 的既有结论，无新增形式化。
 

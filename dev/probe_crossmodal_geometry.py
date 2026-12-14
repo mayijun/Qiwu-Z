@@ -19,7 +19,7 @@ r"""跨模态相对几何只读探针：CCA 谱 + 正交 Procrustes 残差（CPU
 对该方向敏感的量。
 
 **输入契约。** 一个 `.pt` blob（dict），含两个 `[N,d]` 行级特征（每个样本一个
-向量，通常是 pooled 读出），默认为 `export_eval_pooled_features.py` 写出的
+向量，通常是 pooled 读出），默认为既有 pooled eval 导出写出的
 `image_final_mean` / `text_final_mean`。行顺序即配对顺序。不接受 token 级
 `[N,L,d]`：token 集合没有天然对应关系，逐 token 的 CCA/Procrustes 需要另定
 对应口径，不在本入口内假装。

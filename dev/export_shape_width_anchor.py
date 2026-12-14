@@ -5,7 +5,7 @@ r"""导出自锚 $\bar R^0_c$：DEV §2.2.113 逐词宽度证书的参考宽度�
 
 - 分析对象：任意 checkpoint（`--ckpt`）+ 任意数据配置（`--data-config`）的**图像
   pooled Z** 与词表隶属；`--rows/--skip/--seed/--shuffle-buffer` 决定取哪些行，
-  与 `dev/export_eval_pooled_features.py` 同一流口径。
+  与既有 pooled eval 导出（同 `--rows/--skip/--seed` 语义）保持同一流口径。
 - 分析口径：`--origin {mean,none}` 决定中心化原点（`mean`=所导行的均值，近似
   p0h 训练流均值）；`--min-samples` 决定哪些词可入锚（不足者写 `null`）；
   `--device/--dtype/--image-size/--text-max-len` 决定前向配置。
@@ -19,7 +19,7 @@ r"""导出自锚 $\bar R^0_c$：DEV §2.2.113 逐词宽度证书的参考宽度�
 本工具保留为**测量入口**：它同时给出每词计数，用来判断任何逐词统计在给定预算下是否
 可估（C379 的 `min_count` 修正就是靠它算出来的）。
 
-**为什么不能只给现有入口加参数。** `dev/export_eval_pooled_features.py` 只导出
+**为什么不能只给现有入口加参数。** 既有 pooled eval 导出只导出
 pooled 特征，不带词表隶属；`dev/eval_concept_anchor_features.py` 拟合的是文本锚
 $W$（cosine head），不是逐词角宽度；`dev/common/stats.py` 的
 `representation_geometry` 只有全局谱 / PR，没有逐词 $\bar R$。三者都无法在不

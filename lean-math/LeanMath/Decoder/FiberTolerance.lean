@@ -164,6 +164,7 @@ theorem norm_sub_le_integral_norm_deriv
   rw [← hftc]
   exact intervalIntegral.norm_integral_le_integral_norm zero_le_one
 
+omit [CompleteSpace F] in
 /-- 逐点使用算子范数的次乘性，把读出速度积分压到 `L` 乘路径速度积分。 -/
 theorem integral_readout_speed_le
     (J : ℝ → E →L[ℝ] F) (v : ℝ → E) (L : ℝ)
@@ -180,6 +181,16 @@ theorem integral_readout_speed_le
         (mul_le_mul_of_nonneg_right (hJ t ht) (norm_nonneg (v t)))
     _ = L * ∫ t in (0 : ℝ)..1, ‖v t‖ := by
       rw [intervalIntegral.integral_const_mul]
+
+/-- 路径长度是端点距离的上界，而不是相反：`‖γ 1 - γ 0‖ ≤ len(γ)`。
+因此任意弯曲路径的长度一般不能替换成端点位移 `‖δ‖`。 -/
+theorem norm_endpoint_le_integral_norm_velocity
+    [CompleteSpace E] (γ v : ℝ → E)
+    (hcont : ContinuousOn γ (Set.Icc 0 1))
+    (hderiv : ∀ t ∈ Set.Ioo (0 : ℝ) 1, HasDerivAt γ (v t) t)
+    (hint : IntervalIntegrable v volume 0 1) :
+    ‖γ 1 - γ 0‖ ≤ ∫ t in (0 : ℝ)..1, ‖v t‖ :=
+  norm_sub_le_integral_norm_deriv γ v hcont hderiv hint
 
 /-- 任意 `C¹` 路径上的两段链式估计；`f' t = J t (v t)` 由实际链式法则提供。 -/
 theorem norm_sub_le_mul_integral_norm_velocity
@@ -202,9 +213,21 @@ theorem hasDerivAt_straightLine (z δ : E) (t : ℝ) :
   have hid : HasDerivAt (fun s : ℝ => s) (1 : ℝ) t := hasDerivAt_id' t
   simpa using (hid.smul_const δ).const_add z
 
+omit [NormedSpace ℝ E] in
 /-- 单位参数区间上，恒定速度 `δ` 的路径长度恰为 `‖δ‖`。 -/
 theorem straightLine_speed_integral (δ : E) :
     ∫ _t in (0 : ℝ)..1, ‖δ‖ = ‖δ‖ := by
+  simp
+
+omit [CompleteSpace F] in
+/-- 线性读出在直线段上的端点差恰为常速度 `W δ`，故其范数等于读出速度积分。
+注意这不等于 `‖W δ‖ = ‖W‖ * ‖δ‖`：后者只在 `δ` 达到算子范数方向等条件下成立。 -/
+theorem linear_straight_readout_eq (W : E →L[ℝ] F) (z δ : E) :
+    ‖W (z + δ) - W z‖ = ∫ _t in (0 : ℝ)..1, ‖W δ‖ := by
+  have hsub : W (z + δ) - W z = W δ := by
+    rw [map_add]
+    abel
+  rw [hsub]
   simp
 
 /-- 非线性读出沿直线段的端点估计：若线段上 `‖DΦ‖ ≤ L`，则
