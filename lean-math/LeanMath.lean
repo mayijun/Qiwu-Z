@@ -86,6 +86,8 @@ import LeanMath.Encoder.LoopedEncoder
 import LeanMath.Encoder.RhoCompress
 import LeanMath.Encoder.ModalityAlignment
 import LeanMath.Encoder.InferenceCompress
+import LeanMath.Encoder.PooledSpectralBand
+import LeanMath.Encoder.SpectralBand
 import LeanMath.Encoder.SharedPrivateSplit
 import LeanMath.Encoder.BackboneArchitecture
 import LeanMath.Encoder.RelationField
@@ -132,6 +134,7 @@ import LeanMath.Encoder.TokenClozeReadout
 import LeanMath.Encoder.ReadoutLogitPath
 import LeanMath.Encoder.BagFloorReadout
 import LeanMath.Encoder.CenteredTokenReadout
+import LeanMath.Encoder.ClassGramMemory
 import LeanMath.Encoder.ProjectionBank
 import LeanMath.Encoder.FrozenConceptAnchor
 import LeanMath.Encoder.FrozenAnchorCandidate
@@ -140,8 +143,11 @@ import LeanMath.Encoder.SemanticMetricDiscipline
 import LeanMath.Encoder.WhitenedCrossSpectrum
 import LeanMath.Encoder.OrthogonalBridge
 import LeanMath.Encoder.ReadoutBias
+import LeanMath.Encoder.CosineReadoutTangent
+import LeanMath.Encoder.ShapeCertificate
 import LeanMath.Encoder.TokenAnchorResidual
 import LeanMath.Encoder.SoftTokenAnchor
+import LeanMath.Encoder.FixedReadoutDistill
 import LeanMath.Encoder.ReadoutRowInvariance
 import LeanMath.Encoder.ClassPriorDrift
 import LeanMath.Encoder.ReferenceLogitAnchoring
@@ -224,6 +230,7 @@ import LeanMath.Decoder.SourceConditionedResidual
 import LeanMath.Decoder.VerifierSearchedGeneration
 import LeanMath.Decoder.SelectionAmplification
 import LeanMath.Decoder.ConditionPathEncoding
+import LeanMath.Decoder.AttentionReadoutBound
 import LeanMath.Decoder.Retraction
 
 -- 读出接口 / 记忆 bank

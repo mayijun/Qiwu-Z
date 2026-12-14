@@ -154,6 +154,10 @@ class MJEPAConfig:
     # 输入尾部（共用最后一个位置槽，不新增参数），让 decoder 自注意力直接检索每个
     # 源 token，而不是只读 reader 汇聚出的消息。只允许图像源；文本源会泄漏答案。
     cross_text_source_access: str = "off"
+    # DEV §2.2.110 / C364：源 token 视图（只改变 reader 看到的源，不改参数）。
+    # "off"（默认）逐位不变；"centered" 去掉每图 bag 码，使均匀注意力变成零消息，
+    # 从而任何 CE 收益都必须来自选择性注意力；"mean" 只留 bag 码（诊断用）。
+    cross_text_source_view: str = "off"
     # DEV §2.2.95 / C344：源 token → 文本 head 行的 logsumexp 加性读出项。
     # logits_k += weight * tau * logsumexp_j cos(P s_j, w_k) / tau，w_k 为文本 head 行。
     # 0（默认）= 不创建模块、不改变任何 logits，与旧路径逐位相同。
@@ -366,6 +370,17 @@ class MJEPAConfig:
     teacher_cross_gram_weight: float = 0.0
     teacher_cross_gram_min_pairs: int = 2
     teacher_cross_gram_eps: float = 1e-6
+    # 类均值 Gram 记忆目标（math/dev.md §2.2.109；默认关闭）。
+    # 逐类 EMA 记忆图像 pooled Z（η_c=max(η,1/(n_c+1))，历史 stop-gradient、
+    # 当前 microbatch 的行保梯度），把去共模余弦 Gram 对齐到冻结锚行 Gram。
+    # B=1 可估；记忆 [C,d] 随 checkpoint 保存；不接 reader/decoder/JEPA/Flow。
+    class_gram_weight: float = 0.0
+    class_gram_eta: float = 0.05
+    class_gram_min_count: int = 2
+    class_gram_shrink: float = 8.0
+    class_gram_eps: float = 1e-6
+    # §2.2.109 D6：目标 Gram 的逆二阶谱加权（0=平权旧行为；0.01=相对地板 ρ=1% λ_max）
+    class_gram_spectral_balance: float = 0.0
     # 逐样本跨模态教师蒸馏（math/active.md §2.2.20；默认关闭）。
     # image pooled Z -> 配对 teacher text、text pooled Z -> 配对 teacher image，
     # 两个无 bias 线性适配器 + 余弦损失；B=1 逐样本有定义，无队列/负样本。
@@ -664,6 +679,16 @@ class MJEPAConfig:
     # —— DINOv3 Gram-anchoring（§3.4）：冻结 Gram teacher 锚定 dense 特征 Gram 矩阵 ——
     gram_anchor_weight: float = 0.1  # ‖X_S·X_Sᵀ − X_G·X_Gᵀ‖²_F，X_G 来自冻结锚点
     token_anchor_weight: float = 0.0  # 逐 token 有效位 MSE 到冻结初始锚；默认关（DEV C6）
+    # §2.2.106 谱带证书：每图去中心 token 协方差的特征值地板 μ=ρ·λ_max。
+    # 0=关闭（逐位旧行为）；开启后模型前向（含 eval）即满足 PR/d ≥ ρ²。
+    token_spectral_floor_rel: float = 0.0
+    # §2.2.111 池化谱带：跨样本协方差的迹保持收缩（目标 PR/d = target_pr）。
+    # target_pr<=0 关闭（逐位旧行为）；开启后 pooled 读出经 (z-mu)M+mu。
+    pooled_spectral_band_target: float = 0.0
+    pooled_spectral_band_ridge_rel: float = 0.05
+    pooled_spectral_band_beta: float = 0.0
+    pooled_spectral_band_min_rows: int = 512
+    pooled_spectral_band_solve_every: int = 25
     # C8：锚能量归一化居中几何 + detach 能量门控的当前 microbatch 序列内 PR。
     token_center_anchor_weight: float = 0.0
     token_center_anchor_min_energy: float = 0.01
@@ -990,6 +1015,9 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
         raise ValueError("cross_text_source_access 只支持 off|append")
     if _src_access == "append" and int(getattr(cfg, "text_max_len", 2)) < 2:
         raise ValueError("cross_text_source_access=append 需要 text_max_len>=2")
+    _src_view = str(getattr(cfg, "cross_text_source_view", "off"))
+    if _src_view not in ("off", "centered", "mean"):
+        raise ValueError("cross_text_source_view 只支持 off|centered|mean")
     # DEV §2.2.95 / C344：加性源词读出项
     _swr_w = float(getattr(cfg, "source_word_readout_weight", 0.0) or 0.0)
     if not math.isfinite(_swr_w) or _swr_w < 0.0:
@@ -1671,6 +1699,20 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
         raise ValueError(
             "shared_concept_center=1 需要 cross_modal_bridge_enabled=1"
             "（运行均值由桥记忆维护）")
+    _band_p = float(getattr(cfg, "pooled_spectral_band_target", 0.0) or 0.0)
+    if not (0.0 <= _band_p <= 1.0):
+        raise ValueError("pooled_spectral_band_target 必须在 [0,1] 内")
+    if _band_p > 0.0:
+        if float(getattr(cfg, "pooled_spectral_band_ridge_rel", 0.05)) < 0.0:
+            raise ValueError("pooled_spectral_band_ridge_rel 必须非负")
+        if int(getattr(cfg, "pooled_spectral_band_min_rows", 512)) < 2:
+            raise ValueError("pooled_spectral_band_min_rows 必须 >=2")
+        if int(getattr(cfg, "pooled_spectral_band_solve_every", 25)) < 1:
+            raise ValueError("pooled_spectral_band_solve_every 必须 >=1")
+    _floor_rel = float(getattr(cfg, "token_spectral_floor_rel", 0.0) or 0.0)
+    if not (0.0 <= _floor_rel < 1.0):
+        raise ValueError(
+            "token_spectral_floor_rel 必须在 [0,1) 内（1 会把谱压成单位阵）")
     if _rv_w > 0.0 and require_content_ids and len(_sc_ids) < 2:
         raise ValueError(
             "residual_vicreg_weight>0 需要 shared_concept_lexicon_ids"

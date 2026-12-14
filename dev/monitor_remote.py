@@ -17,7 +17,7 @@ def main(argv=None)->int:
 		except Exception as B:return f"EXC: {B}"
 	def K():out=C(f"grep '^step ' {H} 2>/dev/null | tail -1");m=re.search('step\\s+(\\d+)',out);return int(m.group(1))if m else None
 	def L():
-		cmd=f"cd {J} && export PYTHONPATH={J} && F=$(ls -t {O}/{I}/events.out.tfevents* 2>/dev/null | head -1); .venv/bin/python dev/diag_tfevents.py \"$F\" 2>&1 | grep -E 'max step|train/loss |train/align_spectral|train/z_std|train/readout_cos'";out=''
+		cmd=f"cd {J} && export PYTHONPATH={J} && F=$(ls -t {O}/{I}/events.out.tfevents* 2>/dev/null | head -1); .venv/bin/python dev/diag.py tfevents \"$F\" 2>&1 | grep -E 'max step|train/loss |train/align_spectral|train/z_std|train/readout_cos'";out=''
 		for A in range(3):
 			out=C(cmd)
 			if'max step'in out:return out

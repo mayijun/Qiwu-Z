@@ -201,6 +201,12 @@ class MultimodalJEPA(nn.Module):
                 self.text_target, _seed if _share else _seed + 1)
         self.image_target.load_state_dict(normalize_state_dict_keys(self.image_online.state_dict()))
         self.text_target.load_state_dict(normalize_state_dict_keys(self.text_online.state_dict()))
+        # §2.2.106 谱带地板：模型前向（eval 也生效），在线与 EMA target 同步；
+        # 不新增参数/buffer，关闭时逐位旧行为。
+        _floor_rel = float(getattr(cfg, "token_spectral_floor_rel", 0.0) or 0.0)
+        if _floor_rel > 0.0:
+            self.image_online.spectral_floor_rel = _floor_rel
+            self.image_target.spectral_floor_rel = _floor_rel
         # C18：只冻结在线模态的输入嵌入/投影、位置表和 frontend 块；head 与
         # shared/独立 core 仍可训练。必须在 anchor deepcopy 前执行，使锚保持同值。
         self._frozen_online_frontends = []
@@ -509,6 +515,23 @@ class MultimodalJEPA(nn.Module):
             self.register_buffer(
                 "shared_concept_bias_ema_ready",
                 torch.tensor([bool(_sc_bias_init)], dtype=torch.bool), persistent=True)
+        # DEV §2.2.109：类均值 Gram 记忆目标。只在显式权重>0 时创建。
+        # 记忆 [C,d] + 计数随 checkpoint 保存；锚行复用冻结的 shared_concept_head。
+        self.class_gram = None
+        _cg_w = float(getattr(cfg, "class_gram_weight", 0.0) or 0.0)
+        if _cg_w > 0.0:
+            if self.shared_concept_head is None:
+                raise ValueError(
+                    "class_gram_weight>0 需要 shared_concept_weight>0"
+                    "（锚行来自冻结的 shared_concept_head）")
+            from model.class_gram_memory import ClassGramMemory
+            self.class_gram = ClassGramMemory(
+                len(_sc_ids), int(cfg.dim),
+                eta=float(getattr(cfg, "class_gram_eta", 0.05)),
+                min_count=int(getattr(cfg, "class_gram_min_count", 2)),
+                shrink=float(getattr(cfg, "class_gram_shrink", 8.0)),
+                eps=float(getattr(cfg, "class_gram_eps", 1e-6)),
+                spectral_balance=float(getattr(cfg, "class_gram_spectral_balance", 0.0)))
         # DEV §2.2.95 / C344：源 token → 文本 head 行的加性读出投影。
         # 只在显式权重>0 时创建；恒等初始化、fork_rng 保持其余初始化流不变。
         self.source_word_readout_proj = None
@@ -575,6 +598,19 @@ class MultimodalJEPA(nn.Module):
                     cfg, "cross_modal_bridge_solve_every", 25)))
         self._cross_modal_bridge_pending = []
         self.last_cross_modal_bridge_info = {}
+        # §2.2.111 池化谱带（默认关闭；target<=0 时不创建）。
+        self.pooled_spectral_band = None
+        if float(getattr(cfg, "pooled_spectral_band_target", 0.0) or 0.0) > 0.0:
+            from .pooled_spectral_band import PooledSpectralBand
+            self.pooled_spectral_band = PooledSpectralBand(
+                cfg.dim,
+                target_pr=float(cfg.pooled_spectral_band_target),
+                ridge_rel=float(getattr(cfg, "pooled_spectral_band_ridge_rel", 0.05)),
+                beta=float(getattr(cfg, "pooled_spectral_band_beta", 0.0)),
+                min_rows=int(getattr(cfg, "pooled_spectral_band_min_rows", 512)),
+                solve_every=int(getattr(cfg, "pooled_spectral_band_solve_every", 25)))
+        self._pooled_band_pending = []
+        self.last_pooled_band_info = {}
         # DEV §2.2.85 / C324：残差 VICReg（对齐 + 类内方差铰链 + 协方差）。默认关闭。
         self.residual_vicreg = None
         _rv_w = float(getattr(cfg, "residual_vicreg_weight", 0.0) or 0.0)
@@ -1194,6 +1230,21 @@ class MultimodalJEPA(nn.Module):
         return module.commit(torch.cat([r[0] for r in rows], dim=0),
                              torch.cat([r[1] for r in rows], dim=0))
 
+    def commit_pooled_spectral_band(self, step):
+        """optimizer step 后：把本 step 的池化行写进记忆，并按周期刷新收缩映射。"""
+        module = getattr(self, "pooled_spectral_band", None)
+        rows = getattr(self, "_pooled_band_pending", [])
+        self._pooled_band_pending = []
+        info = {}
+        if module is None:
+            return info
+        if rows:
+            module.observe(torch.cat(rows, dim=0))
+        if module.should_solve(step):
+            info = module.solve()
+        self.last_pooled_band_info = dict(info)
+        return info
+
     def commit_cross_modal_bridge(self, step):
         """optimizer step 后把本 step 的配对 pooled Z 写进桥记忆，并按周期刷新 R。
 
@@ -1546,6 +1597,20 @@ class MultimodalJEPA(nn.Module):
                 _rq_mismatch = True
             if _rq_mismatch:
                 _drop_prefixes.append("residual_queue.")
+        if getattr(self, "class_gram", None) is None:
+            _drop_prefixes.append("class_gram.")
+        else:
+            _cur_cg = prefixed_module_keys(self.class_gram, "class_gram.")
+            _cg_shapes = {k: tuple(v.shape)
+                          for k, v in self.class_gram.state_dict().items()}
+            _cg_mismatch = any(
+                k.startswith("class_gram.") and (
+                    k not in _cur_cg
+                    or k[len("class_gram."):] not in _cg_shapes
+                    or tuple(v.shape) != _cg_shapes[k[len("class_gram."):]])
+                for k, v in normalized.items())
+            if _cg_mismatch:
+                _drop_prefixes.append("class_gram.")
         if getattr(self, "residual_vicreg", None) is None:
             _drop_prefixes.append("residual_vicreg.")
         else:
@@ -1734,6 +1799,9 @@ class MultimodalJEPA(nn.Module):
             allowed_missing += ("residual_queue.",)
         if getattr(self, "residual_vicreg", None) is not None:
             allowed_missing += ("residual_vicreg.",)
+        if getattr(self, "class_gram", None) is not None:
+            # DEV §2.2.109：逐类 EMA 记忆是新运行状态，旧 ckpt 从零记忆开始。
+            allowed_missing += ("class_gram.",)
         if getattr(self, "source_donor_bank", None) is not None:
             allowed_missing += ("source_donor_bank.",)
         # C79 新模块只在权重>0时创建；旧 ckpt 缺少这些键时使用当前固定初始化。
@@ -1809,6 +1877,10 @@ class MultimodalJEPA(nn.Module):
             # §2.2.101 桥是运行状态（矩记忆 + 旋转）；旧 ckpt 缺少时从
             # rotation=I、矩为 0 开始，前 min_rows 行内 apply 为恒等。
             allowed_missing += ("cross_modal_bridge.",)
+        if (getattr(self, "pooled_spectral_band", None) is not None):
+            # §2.2.111 池化谱带是运行状态（矩记忆 + 收缩映射）；旧 ckpt 缺少时
+            # 从 map=I、n=0 开始，未就绪前 apply 为恒等。
+            allowed_missing += ("pooled_spectral_band.",)
         if (getattr(self, "cross_pred_pool_queue_image", None) is not None
                 and float(getattr(self.cfg, "cross_pred_pool_residual_weight", 0.0) or 0.0)
                 > 0.0):

@@ -238,4 +238,35 @@ theorem score_centered_le_log_card_add (w : Fin d → ℝ) (s : ι → Fin d →
     field_simp
   linarith [this, hcancel]
 
+/-- **D6（均匀 reader 是 bag 通道）**：均匀注意力（权重 `1/|ι|`）下，线性读出的
+token 平均恰等于读出的图像均值；源消息只经 `m`，与逐 token 变化 `c` 无关。 -/
+theorem sum_dot_eq_sum (a : Fin d → ℝ) (s : ι → Fin d → ℝ) :
+    ∑ j, dot (s j) a = ∑ i, (∑ j, s j i) * a i := by
+  simp only [dot]
+  rw [Finset.sum_comm]
+  refine Finset.sum_congr rfl ?_
+  intro i _
+  rw [Finset.sum_mul]
+
+theorem dot_mean_eq (a : Fin d → ℝ) (s : ι → Fin d → ℝ) :
+    dot (meanOf s) a = (∑ i, (∑ j, s j i) * a i) / (Fintype.card ι : ℝ) := by
+  have hcard : (Fintype.card ι : ℝ) ≠ 0 := card_ne_zero_real
+  simp only [dot, meanOf]
+  rw [eq_div_iff hcard]
+  rw [Finset.sum_mul]
+  refine Finset.sum_congr rfl ?_
+  intro i _
+  field_simp
+
+/-- **D6（均匀 reader 是 bag 通道）**：均匀注意力（权重 `1/|ι|`）下，线性读出的
+token 平均恰等于读出的图像均值；源消息只经 `m`，与逐 token 变化 `c` 无关。 -/
+theorem uniform_message_eq_mean (a : Fin d → ℝ) (s : ι → Fin d → ℝ) :
+    (∑ j, dot (s j) a) / (Fintype.card ι : ℝ) = dot (meanOf s) a := by
+  rw [sum_dot_eq_sum, dot_mean_eq]
+
+/-- D6 的推论：中心化分量在均匀 reader 下被精确消去（消息为零）。 -/
+theorem uniform_message_centerAt_zero (a : Fin d → ℝ) (s : ι → Fin d → ℝ) :
+    (∑ j, dot (centerAt (meanOf s) s j) a) / (Fintype.card ι : ℝ) = 0 := by
+  rw [sum_dot_centerAt, zero_div]
+
 end CenteredTokenReadout

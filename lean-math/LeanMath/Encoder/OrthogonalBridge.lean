@@ -101,4 +101,26 @@ theorem sum_sq_mulVec (R : Matrix n n ℝ) (hR : Rᵀ * R = 1) (x : n → ℝ) :
   have h := dot_self_mulVec R hR x
   simpa [dotProduct, pow_two] using h
 
+/-- O6：正交映射保持**双线性**内积 `⟨Rx, Ry⟩ = ⟨x, y⟩`（O3 是 y=x 的特例）。
+
+这是"二阶结构对接口免疫"的代数基础：类均值两两内积、余弦相似度矩阵、以及由它们
+定义的 RSA（秩相关）在 `R` 正交时逐项不变。注意方向：`x ↦ Rx` 是**行向量左乘**
+的转置约定，与 `model/cross_modal_bridge.py` 的 `(x − μ) @ Rᵀ` 一致。 -/
+theorem dot_mulVec_mulVec (R : Matrix n n ℝ) (hR : Rᵀ * R = 1)
+    (x y : n → ℝ) :
+    (R.mulVec x) ⬝ᵥ (R.mulVec y) = x ⬝ᵥ y := by
+  rw [Matrix.dotProduct_mulVec, Matrix.vecMul_mulVec, hR, Matrix.vecMul_one]
+
+/-- O7：正交映射保持**余弦相似度**（在两侧范数非零时）。
+
+`cos(Rx, Ry) = cos(x, y)`：任何只由跨样本余弦结构定义的读数（例如类均值 Gram
+矩阵上的 Spearman/RSA）都不可能被旋转、中心化后的正交桥改变 ⇒ 若某语义缺口是
+"坐标错位"，它在一阶读出上可见、在二阶 RSA 上**不可见**；反过来，二阶读数低
+就不能靠换接口修复，只能改训练信号。 -/
+theorem cosine_mulVec (R : Matrix n n ℝ) (hR : Rᵀ * R = 1) (x y : n → ℝ) :
+    ((R.mulVec x) ⬝ᵥ (R.mulVec y)) / (Real.sqrt ((R.mulVec x) ⬝ᵥ (R.mulVec x)) *
+        Real.sqrt ((R.mulVec y) ⬝ᵥ (R.mulVec y))) =
+      (x ⬝ᵥ y) / (Real.sqrt (x ⬝ᵥ x) * Real.sqrt (y ⬝ᵥ y)) := by
+  rw [dot_mulVec_mulVec R hR, dot_self_mulVec R hR x, dot_self_mulVec R hR y]
+
 end OrthogonalBridge

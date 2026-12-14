@@ -954,6 +954,13 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
         raw.commit_teacher_memory()
         raw.commit_residual_queue()
         raw.commit_cross_spectrum()
+        _band_info = raw.commit_pooled_spectral_band(step)
+        if _band_info and full_diagnostics:
+            for _k, _v in _band_info.items():
+                if isinstance(_v, bool):
+                    stats[f"pooled_spectral_band_{_k}"] = int(_v)
+                elif isinstance(_v, (int, float)):
+                    stats[f"pooled_spectral_band_{_k}"] = float(_v)
         _cmb_info = raw.commit_cross_modal_bridge(step)
         if _cmb_info and full_diagnostics:
             for _k, _v in _cmb_info.items():
@@ -1688,6 +1695,8 @@ def main():
                         help="C47：跨模态文本 decoder 接收目标 valid（内容位置/pad 隔离）；默认关闭")
     parser.add_argument("--cross-text-source-access", choices=["off", "append"], default=None,
                         help="DEV §2.2.90 / C331：源 token 直连文本 decoder（append=接到输入尾部，默认 off）")
+    parser.add_argument("--cross-text-source-view", choices=["off", "centered", "mean"], default=None,
+                        help="DEV §2.2.110 / C364：reader 看到的源 token 视图（centered=去每图 bag 码，默认 off）")
     parser.add_argument("--source-word-readout-weight", type=float, default=None,
                         help="DEV §2.2.95 / C344：源 token→文本 head 行的 logsumexp 加性读出权重（默认 0=关闭）")
     parser.add_argument("--source-word-readout-tau", type=float, default=None,
@@ -2023,6 +2032,18 @@ def main():
                         help="教师 Gram 锚定跨模态对齐；G=1 旁路（默认 0）")
     parser.add_argument("--teacher-cross-gram-min-pairs", type=int, default=None)
     parser.add_argument("--teacher-cross-gram-eps", type=float, default=None)
+    parser.add_argument("--class-gram-weight", type=float, default=None,
+                        help="DEV §2.2.109：类均值 Gram 记忆目标（默认 0）；"
+                             "需要 shared_concept_weight>0 提供冻结锚行")
+    parser.add_argument("--class-gram-eta", type=float, default=None,
+                        help="§2.2.109：逐类 EMA 速率下限；η_c=max(η,1/(n_c+1))，默认 0.05")
+    parser.add_argument("--class-gram-min-count", type=int, default=None,
+                        help="§2.2.109：进入 Gram 的最少类计数，默认 2")
+    parser.add_argument("--class-gram-shrink", type=float, default=None,
+                        help="§2.2.109：低计数类向类均值的收缩强度 λ，默认 8（0=不收缩）")
+    parser.add_argument("--class-gram-eps", type=float, default=None)
+    parser.add_argument("--class-gram-spectral-balance", type=float, default=None,
+                        help="§2.2.109：目标 Gram 逆二阶谱加权的相对地板 ρ（0=平权，默认 0）")
     parser.add_argument("--cross-pool-distill-weight", type=float, default=None,
                         help="逐样本跨模态教师蒸馏；B=1 有定义（默认 0）")
     parser.add_argument("--cross-pool-distill-eps", type=float, default=None)
@@ -2190,6 +2211,15 @@ def main():
     parser.add_argument("--gram-anchor-weight", type=float, default=None)    # 冻结锚点的逐 token Gram 权重
     parser.add_argument("--token-anchor-weight", type=float, default=None,
                         help="逐 token 有效位 MSE 到冻结初始锚；默认 0（DEV C6）")
+    parser.add_argument("--pooled-spectral-band-target", type=float, default=None,
+                        help="§2.2.111 池化谱带目标 PR/d；0=关闭。开启后 pooled 读出经 (z-mu)M+mu")
+    parser.add_argument("--pooled-spectral-band-ridge-rel", type=float, default=None)
+    parser.add_argument("--pooled-spectral-band-beta", type=float, default=None)
+    parser.add_argument("--pooled-spectral-band-min-rows", type=int, default=None)
+    parser.add_argument("--pooled-spectral-band-solve-every", type=int, default=None)
+    parser.add_argument("--token-spectral-floor-rel", type=float, default=None,
+                        help="§2.2.106 谱带证书：每图 token 协方差特征值地板 μ=ρ·λ_max，"
+                             "0=关闭；开启后前向（含 eval）满足 PR/d ≥ ρ²")
     parser.add_argument("--token-center-anchor-weight", type=float, default=None,
                         help="C7-N：锚能量归一化的序列内居中几何；默认 0（DEV C8）")
     parser.add_argument("--token-center-anchor-min-energy", type=float, default=None)
@@ -2624,6 +2654,12 @@ def main():
         teacher_cross_gram_weight=args.teacher_cross_gram_weight,
         teacher_cross_gram_min_pairs=args.teacher_cross_gram_min_pairs,
         teacher_cross_gram_eps=args.teacher_cross_gram_eps,
+        class_gram_weight=args.class_gram_weight,
+        class_gram_eta=args.class_gram_eta,
+        class_gram_min_count=args.class_gram_min_count,
+        class_gram_shrink=args.class_gram_shrink,
+        class_gram_eps=args.class_gram_eps,
+        class_gram_spectral_balance=args.class_gram_spectral_balance,
         cross_pool_distill_weight=args.cross_pool_distill_weight,
         cross_pool_distill_eps=args.cross_pool_distill_eps,
         teacher_memory_distill_weight=args.teacher_memory_distill_weight,
@@ -2757,6 +2793,12 @@ def main():
         spectral_smallbatch_mode=args.spectral_smallbatch_mode,
         gram_anchor_weight=args.gram_anchor_weight,
         token_anchor_weight=args.token_anchor_weight,
+        token_spectral_floor_rel=args.token_spectral_floor_rel,
+        pooled_spectral_band_target=args.pooled_spectral_band_target,
+        pooled_spectral_band_ridge_rel=args.pooled_spectral_band_ridge_rel,
+        pooled_spectral_band_beta=args.pooled_spectral_band_beta,
+        pooled_spectral_band_min_rows=args.pooled_spectral_band_min_rows,
+        pooled_spectral_band_solve_every=args.pooled_spectral_band_solve_every,
         token_center_anchor_weight=args.token_center_anchor_weight,
         token_center_anchor_min_energy=args.token_center_anchor_min_energy,
         token_var_weight=args.token_var_weight,
@@ -2828,6 +2870,7 @@ def main():
         stat_pred_hidden_dim=args.stat_pred_hidden_dim,
         cross_text_all_mask_query=args.cross_text_all_mask_query,
         cross_text_source_access=args.cross_text_source_access,
+        cross_text_source_view=args.cross_text_source_view,
         source_word_readout_weight=args.source_word_readout_weight,
         source_word_readout_tau=args.source_word_readout_tau,
         source_word_readout_chunk=args.source_word_readout_chunk,

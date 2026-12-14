@@ -23,6 +23,30 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 
+def source_view_tokens(tokens: torch.Tensor, valid: torch.Tensor, view: str
+                       ) -> tuple[torch.Tensor, torch.Tensor]:
+    """按 DEV §2.2.110 变换源 token 视图（无参数、可微）。
+
+    ``centered``：减去每样本有效 token 均值（去掉 bag 码、保留逐 token 变化）；
+    ``mean``：把每个 token 换成该样本均值（只留 bag 码）；
+    ``off``：逐位返回输入。
+
+    依据 D6：均匀 reader 下 ``mean`` 视图的消息与原始视图的消息只差 bag 项，
+    而 ``centered`` 视图让"均匀注意力"变成零消息——以它为训练源时，任何
+    优于 zero-attention 的收益都必须来自非均匀（选择性）注意力。
+    """
+    if view == "off":
+        return tokens, valid
+    if view not in ("centered", "mean"):
+        raise ValueError("source view 只支持 off|centered|mean")
+    mask = valid.unsqueeze(-1).to(tokens.dtype)
+    count = valid.sum(dim=1, keepdim=True).clamp_min(1).to(tokens.dtype)
+    mean = (tokens * mask).sum(dim=1, keepdim=True) / count.unsqueeze(-1)
+    if view == "centered":
+        return (tokens - mean) * mask, valid
+    return mean.expand_as(tokens) * mask, valid
+
+
 class SourceWordReadout(nn.Module):
     """学习投影 P；恒等初始化，保持默认路径的读出语义。"""
 

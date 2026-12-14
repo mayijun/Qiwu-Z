@@ -836,4 +836,200 @@ theorem generalMomentBlind {k : ℕ} :
 
 end E5GeneralWitness
 
+/-! ## E3 witness：同源 query 把条件互信息抹平
+
+E3 的 Fano 下界条件在 `q` 上。若 `q` 与目标 `x` 同源（`q = x`），则
+`H(x|q) = 0`，下界 `≤ 0`。本段给出两个具体的有限联合分布作为见证：
+两者都满足 `q = x`，因此 `H(x|q) = 0`、Fano 下界在 `ε = 0` 时等于 `0`；
+但一个完全对齐（`z = x`）、一个完全不对齐（`z` 独立），
+其**条件互信息 `I(z;x|q)` 都是 `0`**，而边缘互信息分别为 `log 2` 与 `0`。
+因此同源 query 使「重建误差 / 条件互信息」无法区分对齐与不对齐。 -/
+
+section E3Witness
+
+/-- `(Z,Q)` 边缘。 -/
+noncomputable def margZQ (p : (Fin 2 × Fin 2) × Fin 2 → ℝ) : Fin 2 × Fin 2 → ℝ :=
+  fun zq => ∑ x, p ((zq.1, x), zq.2)
+
+/-- `(X,Q)` 边缘。 -/
+noncomputable def margXQ (p : (Fin 2 × Fin 2) × Fin 2 → ℝ) : Fin 2 × Fin 2 → ℝ :=
+  fun xq => ∑ z, p ((z, xq.1), xq.2)
+
+/-- `Q` 边缘。 -/
+noncomputable def margQ (p : (Fin 2 × Fin 2) × Fin 2 → ℝ) : Fin 2 → ℝ :=
+  fun q => ∑ z, ∑ x, p ((z, x), q)
+
+/-- `(Z,X)` 边缘。 -/
+noncomputable def margZX (p : (Fin 2 × Fin 2) × Fin 2 → ℝ) : Fin 2 × Fin 2 → ℝ :=
+  fun zx => ∑ q, p (zx, q)
+
+/-- 条件熵 `H(X|Q) = H(X,Q) − H(Q)`。 -/
+noncomputable def condEntropyXQ (p : (Fin 2 × Fin 2) × Fin 2 → ℝ) : ℝ :=
+  entropy (margXQ p) - entropy (margQ p)
+
+/-- 条件互信息 `I(Z;X|Q) = H(Z,Q) + H(X,Q) − H(Q) − H(Z,X,Q)`。 -/
+noncomputable def condMI (p : (Fin 2 × Fin 2) × Fin 2 → ℝ) : ℝ :=
+  entropy (margZQ p) + entropy (margXQ p) - entropy (margQ p) - entropy p
+
+/-- 同源 query + 完全对齐：`q = x`、`z = x`、`x` 均匀。 -/
+noncomputable def pLeakAlign : (Fin 2 × Fin 2) × Fin 2 → ℝ :=
+  fun p => if p.1.1 = p.1.2 ∧ p.1.2 = p.2 then 1 / 2 else 0
+
+/-- 同源 query + 完全不对齐：`q = x`、`x` 均匀、`z` 独立均匀。 -/
+noncomputable def pLeakIndep : (Fin 2 × Fin 2) × Fin 2 → ℝ :=
+  fun p => if p.1.2 = p.2 then 1 / 4 else 0
+
+lemma margQ_pLeakAlign : margQ pLeakAlign = fun _ : Fin 2 => (1 / 2 : ℝ) := by
+  funext q
+  fin_cases q <;>
+    simp [margQ, pLeakAlign, Fintype.sum_prod_type, Fin.sum_univ_two]
+  all_goals norm_num
+
+lemma margQ_pLeakIndep : margQ pLeakIndep = fun _ : Fin 2 => (1 / 2 : ℝ) := by
+  funext q
+  fin_cases q <;>
+    simp [margQ, pLeakIndep, Fintype.sum_prod_type, Fin.sum_univ_two]
+  all_goals norm_num
+
+lemma margXQ_pLeakAlign :
+    margXQ pLeakAlign = fun p : Fin 2 × Fin 2 => if p.1 = p.2 then (1 / 2 : ℝ) else 0 := by
+  funext p
+  obtain ⟨x, q⟩ := p
+  fin_cases x <;> fin_cases q <;>
+    simp [margXQ, pLeakAlign, Fintype.sum_prod_type, Fin.sum_univ_two]
+  all_goals norm_num
+
+lemma margXQ_pLeakIndep :
+    margXQ pLeakIndep = fun p : Fin 2 × Fin 2 => if p.1 = p.2 then (1 / 2 : ℝ) else 0 := by
+  funext p
+  obtain ⟨x, q⟩ := p
+  fin_cases x <;> fin_cases q <;>
+    simp [margXQ, pLeakIndep, Fintype.sum_prod_type, Fin.sum_univ_two]
+  all_goals norm_num
+
+lemma margZQ_pLeakAlign :
+    margZQ pLeakAlign = fun p : Fin 2 × Fin 2 => if p.1 = p.2 then (1 / 2 : ℝ) else 0 := by
+  funext p
+  obtain ⟨z, q⟩ := p
+  fin_cases z <;> fin_cases q <;>
+    simp [margZQ, pLeakAlign, Fintype.sum_prod_type, Fin.sum_univ_two]
+  all_goals norm_num
+
+lemma margZQ_pLeakIndep :
+    margZQ pLeakIndep = fun _ : Fin 2 × Fin 2 => (1 / 4 : ℝ) := by
+  funext p
+  simp [margZQ, pLeakIndep, Fintype.sum_prod_type, Fin.sum_univ_two]
+
+lemma margZX_pLeakAlign :
+    margZX pLeakAlign = fun p : Fin 2 × Fin 2 => if p.1 = p.2 then (1 / 2 : ℝ) else 0 := by
+  funext p
+  obtain ⟨z, x⟩ := p
+  fin_cases z <;> fin_cases x <;>
+    simp [margZX, pLeakAlign, Fintype.sum_prod_type, Fin.sum_univ_two]
+  all_goals norm_num
+
+lemma margZX_pLeakIndep :
+    margZX pLeakIndep = fun _ : Fin 2 × Fin 2 => (1 / 4 : ℝ) := by
+  funext p
+  simp [margZX, pLeakIndep, Fintype.sum_prod_type, Fin.sum_univ_two]
+
+/-- 对角 `Fin 2 × Fin 2` 分布的熵为 `log 2`。 -/
+lemma entropy_diagFin2 :
+    entropy (fun p : Fin 2 × Fin 2 => if p.1 = p.2 then (1 / 2 : ℝ) else 0) = Real.log 2 := by
+  rw [entropy, Fintype.sum_prod_type]
+  simp only [Fin.sum_univ_two]
+  norm_num [Real.negMulLog]
+  rw [show (1 / 2 : ℝ) = 2⁻¹ by norm_num, Real.log_inv]
+  ring
+
+/-- `Fin 2 × Fin 2` 上均匀分布的熵为 `log 4`。 -/
+lemma entropy_uniform_fin2 :
+    entropy (fun _ : Fin 2 × Fin 2 => (1 / 4 : ℝ)) = Real.log 4 := by
+  rw [entropy, Finset.sum_const, Finset.card_univ, Fintype.card_prod]
+  simp only [Real.negMulLog, nsmul_eq_mul]
+  norm_num
+  rw [show (1 / 4 : ℝ) = 4⁻¹ by norm_num, Real.log_inv]
+  ring
+
+/-- `Fin 2 × Fin 2` 均匀边缘为均匀 `1/2`。 -/
+lemma marginalX_uniform_fin2 :
+    marginalX (fun _ : Fin 2 × Fin 2 => (1 / 4 : ℝ)) = fun _ : Fin 2 => 1 / 2 := by
+  funext a
+  simp only [marginalX, Finset.sum_const, Finset.card_univ, Fintype.card_fin]
+  simp only [nsmul_eq_mul]
+  norm_num
+
+lemma marginalY_uniform_fin2 :
+    marginalY (fun _ : Fin 2 × Fin 2 => (1 / 4 : ℝ)) = fun _ : Fin 2 => 1 / 2 := by
+  funext b
+  simp only [marginalY, Finset.sum_const, Finset.card_univ, Fintype.card_fin]
+  simp only [nsmul_eq_mul]
+  norm_num
+
+lemma entropy_pLeakAlign : entropy pLeakAlign = Real.log 2 := by
+  rw [entropy, Fintype.sum_prod_type, Fintype.sum_prod_type]
+  simp only [pLeakAlign, Fin.sum_univ_two]
+  norm_num [Real.negMulLog]
+  rw [show (1 / 2 : ℝ) = 2⁻¹ by norm_num, Real.log_inv]
+  ring
+
+lemma entropy_pLeakIndep : entropy pLeakIndep = Real.log 4 := by
+  rw [entropy, Fintype.sum_prod_type, Fintype.sum_prod_type]
+  simp only [pLeakIndep, Fin.sum_univ_two]
+  norm_num [Real.negMulLog]
+  rw [show (1 / 4 : ℝ) = 4⁻¹ by norm_num, Real.log_inv]
+  ring
+
+/-- **E3 的 witness**：同源 query 下，对齐与不对齐两个分布都满足
+`H(X|Q) = 0`、`I(Z;X|Q) = 0`，且 `ε = 0` 时 Fano 下界也等于 `0`；
+但两者的边缘互信息分别为 `log 2` 与 `0`。因此条件化在 query 上之后，
+重建误差与条件互信息都无法区分对齐与不对齐。 -/
+theorem queryLeak_witness :
+    condEntropyXQ pLeakAlign = 0 ∧
+    condEntropyXQ pLeakIndep = 0 ∧
+    condMI pLeakAlign = 0 ∧
+    condMI pLeakIndep = 0 ∧
+    mutualInformation (margZX pLeakAlign) = Real.log 2 ∧
+    mutualInformation (margZX pLeakIndep) = 0 ∧
+    FanoBound (condEntropyXQ pLeakAlign) 0 2 = 0 := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · unfold condEntropyXQ
+    rw [margXQ_pLeakAlign, margQ_pLeakAlign, entropy_diagFin2, entropy_half_fin2]
+    ring
+  · unfold condEntropyXQ
+    rw [margXQ_pLeakIndep, margQ_pLeakIndep, entropy_diagFin2, entropy_half_fin2]
+    ring
+  · unfold condMI
+    rw [margZQ_pLeakAlign, margXQ_pLeakAlign, margQ_pLeakAlign, entropy_pLeakAlign,
+      entropy_diagFin2, entropy_half_fin2]
+    ring
+  · unfold condMI
+    rw [margZQ_pLeakIndep, margXQ_pLeakIndep, margQ_pLeakIndep, entropy_pLeakIndep,
+      entropy_uniform_fin2, entropy_diagFin2, entropy_half_fin2]
+    ring
+  · have h : margZX pLeakAlign = diag id (fun _ : Fin 2 => (1 / 2 : ℝ)) := by
+      funext p
+      simp [margZX_pLeakAlign, diag]
+    rw [h, mutualInformation_eq_entropy_of_deterministic]
+    rw [map_id_eq, entropy_half_fin2]
+  · have h : margZX pLeakIndep = fun _ : Fin 2 × Fin 2 => (1 / 4 : ℝ) :=
+      margZX_pLeakIndep
+    rw [h]
+    unfold mutualInformation
+    rw [marginalX_uniform_fin2, marginalY_uniform_fin2, entropy_half_fin2,
+      entropy_uniform_fin2]
+    have h4 : Real.log 4 = 2 * Real.log 2 := by
+      rw [show (4 : ℝ) = 2 ^ 2 by norm_num, Real.log_pow]
+      push_cast
+      ring
+    rw [h4]
+    ring
+  · rw [show condEntropyXQ pLeakAlign = 0 from by
+      unfold condEntropyXQ
+      rw [margXQ_pLeakAlign, margQ_pLeakAlign, entropy_diagFin2, entropy_half_fin2]
+      ring]
+    exact fanoBound_zero_error 0 2
+
+end E3Witness
+
 end ReconInformationGap

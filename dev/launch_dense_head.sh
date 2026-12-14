@@ -7,7 +7,8 @@
 #   INIT_FROM     起始 ckpt（旧 lowrank head 会逐位迁移到 delta）
 #   OUT           目标 ckpt 路径（存在则拒绝覆盖）
 # 常用可覆盖：
-#   HEAD_KIND=dense|lowrank（默认 dense）  PRESET  STEPS  BATCH  GRAD_ACCUM  LR  SEED
+#   HEAD_KIND=dense|lowrank（默认 dense）  INIT_CONFIG_FROM（默认 init，继承 INIT_FROM 配方）
+#   PRESET  TOKENIZER  SIGLIP2_TEXT_MODEL  STEPS  BATCH  GRAD_ACCUM  LR  SEED
 #   LOGDIR  SAVE_EVERY  EXTRA_ARGS  GPU_MAX_MEM_MB  ALLOW_TRAINING_EXISTS  ALLOW_OVERWRITE
 #
 # 用法：
@@ -50,9 +51,9 @@ fi
 LOGDIR="${LOGDIR:-$(dirname "$OUT")/logs/$(basename "$OUT" .pt)}"
 mkdir -p "$LOGDIR" "$(dirname "$OUT")"
 STEPS="${STEPS:-100}"; BATCH="${BATCH:-1}"; GRAD_ACCUM="${GRAD_ACCUM:-4}"
-SEED="${SEED:-42}"; PRESET="${PRESET:-0.3b}"
+SEED="${SEED:-42}"; PRESET="${PRESET:-}"
 args=(
-  --preset "$PRESET"
+  --init-config-from "${INIT_CONFIG_FROM:-init}"
   --data-config "$DATA_CONFIG"
   --init-from "$INIT_FROM"
   --save "$OUT"
@@ -62,6 +63,9 @@ args=(
   --seed "$SEED"
   --logdir "$LOGDIR/tb"
 )
+[[ -n "$PRESET" ]] && args+=(--preset "$PRESET")
+[[ -n "${TOKENIZER:-}" ]] && args+=(--tokenizer "$TOKENIZER")
+[[ -n "${SIGLIP2_TEXT_MODEL:-}" ]] && args+=(--siglip2-text-model "$SIGLIP2_TEXT_MODEL")
 [[ -n "${LR:-}" ]]          && args+=(--lr "$LR")
 [[ -n "${SAVE_EVERY:-}" ]]  && args+=(--save-every "$SAVE_EVERY")
 # 唯一变量：dense 残差开关；对照臂保持旧 lowrank(16) 配置。

@@ -254,6 +254,6 @@ class VisualGridTests(unittest.TestCase):
         vision = FixedVision()
         with patch('transformers.AutoConfig.from_pretrained', return_value=SimpleNamespace(model_type='siglip')), patch('transformers.SiglipVisionModel.from_pretrained', return_value=vision) as load:
             front = SigLIP2Frontend('fixed-siglip2', hidden_dim=32, image_size=32); front(torch.zeros(1, 3, 32, 32))
-        load.assert_called_once_with('fixed-siglip2'); self.assertIs(front.vision, vision); self.assertTrue(vision.last_interpolate)
+        load.assert_called_once_with('fixed-siglip2', use_kernels=False); self.assertIs(front.vision, vision); self.assertTrue(vision.last_interpolate)
 if __name__ == '__main__':
     unittest.main()

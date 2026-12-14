@@ -97,11 +97,17 @@ def sample_pooled(model, tokens, valid):
 
     attention pool 的 query 与 token 可能 dtype 不同（训练 fp32 参数 + bf16
     激活），先对齐到 query dtype，再由 head/anti 统一转 fp32。
+    §2.2.111：若模型带池化谱带且已就绪，输出再经 (z-mu)M+mu（未就绪时原样）。
     """
     pool = getattr(model, "sample_pool", None)
     if pool is None:
-        return masked_token_mean(tokens.float(), valid)
-    return pool(tokens.to(dtype=pool.query.dtype), valid)
+        out = masked_token_mean(tokens.float(), valid)
+    else:
+        out = pool(tokens.to(dtype=pool.query.dtype), valid)
+    band = getattr(model, "pooled_spectral_band", None)
+    if band is not None and model.training:
+        out = band.apply(out)
+    return out
 
 
 def mask_patches(batch, n_patches, ratio, device):
@@ -3534,6 +3540,14 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         c302_src_i, c302_valid_i = model.image_online(
             img, mask=c302_cm_img_mask)
         _txt_cross_source_i, _txt_cross_source_valid = c302_src_i, c302_valid_i
+    # DEV §2.2.110 / C364：源视图（默认 off，与旧路径逐位相同）。
+    _src_view = str(getattr(cfg, "cross_text_source_view", "off"))
+    if _src_view in ("centered", "mean"):
+        from model.source_word_readout import source_view_tokens
+        _txt_cross_source_i, _txt_cross_source_valid = source_view_tokens(
+            _txt_cross_source_i, _txt_cross_source_valid, _src_view)
+    elif _src_view != "off":
+        raise ValueError("cross_text_source_view 只支持 off|centered|mean")
     txt_cross_z = model.txt_from_img(
         txt_cross_ctx, _txt_cross_source_i,
         q_valid=valid_t, source_valid=_txt_cross_source_valid)
@@ -3586,6 +3600,11 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         if _gen_point == "reader":
             _donor, _donor_valid = _bank.sample()
             if _donor is not None:
+                # §2.2.110：donor 分支必须与 own 分支使用同一源视图，否则
+                # centered 训练时 donor 仍是 full，source-swap 目标比较的不是同一接口。
+                if _src_view in ("centered", "mean"):
+                    _donor, _donor_valid = source_view_tokens(
+                        _donor, _donor_valid, _src_view)
                 _z_don = model.txt_from_img(
                     txt_cross_ctx, _donor, q_valid=valid_t,
                     source_valid=_donor_valid)
@@ -3746,6 +3765,15 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     # C103：每条有效序列只产生一个 masked mean。历史行在之前 microbatch
     # backward 前 detach；当前块保留梯度，并在计算后才加入历史。
     stats = {}
+    # §2.2.106：谱带地板的诊断（只在开启时由 ImageEncoder 写入；此处透传入 stats）。
+    _floor_info = getattr(
+        getattr(model, "image_online", None), "last_spectral_floor_info", None)
+    if diagnostics and _floor_info:
+        for _k, _v in _floor_info.items():
+            if isinstance(_v, bool):
+                stats[f"token_spectral_floor_{_k}"] = int(_v)
+            elif isinstance(_v, (int, float)):
+                stats[f"token_spectral_floor_{_k}"] = float(_v)
     # C325：margin 的 gap/own_ce/donor_ce 是 G1 的直接观测量，必须在每个日志步
     # 无条件输出；此前它被 full_diagnostics 门控，导致 C325 两条臂的日志里只有
     # 标量 loss，只能反解 gap（见 experiments/2026-12-14_c325-source-swap-margin）。
@@ -4196,6 +4224,12 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     # 只把本 microbatch 的配对 pooled Z（detach、fp32）排进 pending，
     # optimizer step 后由 `commit_cross_modal_bridge` 写进矩记忆；不改前向、
     # 不产生梯度路径，未启用时零开销。
+    _band = getattr(model, "pooled_spectral_band", None)
+    if _band is not None and model.training:
+        _band_rows = valid_i.any(dim=1)
+        if bool(_band_rows.any()):
+            model._pooled_band_pending.append(
+                masked_token_mean(img_tokens.float(), valid_i)[_band_rows].detach())
     _cmb = getattr(model, "cross_modal_bridge", None)
     if _cmb is not None and model.training:
         _cmb_paired = valid_i.any(dim=1) & valid_t.any(dim=1)
@@ -4257,6 +4291,34 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
             for _key, _value in shared_concept_info.items():
                 stats[f"shared_concept_{_key}"] = (
                     _value if isinstance(_value, float) else int(_value))
+    # —— DEV §2.2.109：类均值 Gram 记忆目标（opt-in，默认关闭）——
+    # 逐类 EMA 记忆图像 pooled Z（no_grad 写入；当前 microbatch 的行保梯度），
+    # 去共模余弦 Gram 对齐冻结锚行 Gram。rank-local、B=1 可估，不接 reader/decoder。
+    class_gram = torch.zeros((), device=device)
+    class_gram_info = {"valid": False, "classes": 0, "touched": 0, "coverage": 0.0,
+                       "mse": 0.0, "rsa_proxy": None, "mean_abs": 0.0}
+    _cg_w = float(getattr(cfg, "class_gram_weight", 0.0) or 0.0)
+    if _cg_w > 0.0 and model.training:
+        _cg_mod = getattr(model, "class_gram", None)
+        _cg_head = getattr(model, "shared_concept_head", None)
+        _cg_ids = getattr(model, "shared_concept_lexicon_ids", None)
+        if _cg_mod is None or _cg_head is None or _cg_ids is None:
+            raise RuntimeError(
+                "class_gram_weight>0 但模型缺少 class_gram/shared_concept_head/lexicon")
+        _cg_present, _, _ = concept_labels(txt, valid_t, _cg_ids)
+        _cg_pool = masked_token_mean(img_tokens, valid_i)
+        class_gram, class_gram_info = _cg_mod.loss(
+            _cg_pool, _cg_present, _cg_head.weight.detach())
+        _cg_mod.observe(_cg_pool, _cg_present)
+        if full_diagnostics:
+            stats["class_gram_valid"] = int(bool(class_gram_info["valid"]))
+            stats["class_gram_classes"] = int(class_gram_info["classes"])
+            stats["class_gram_touched"] = int(class_gram_info["touched"])
+            stats["class_gram_coverage"] = float(class_gram_info["coverage"])
+            stats["class_gram_mse"] = float(class_gram_info["mse"])
+            stats["class_gram_mean_abs"] = float(class_gram_info["mean_abs"])
+            if class_gram_info["rsa_proxy"] is not None:
+                stats["class_gram_rsa_proxy"] = float(class_gram_info["rsa_proxy"])
     # —— DEV §2.2.101 / C351：把 pooled 图像 Z 与词典金标暂存给训练侧 word_readout_bank ——
     if bool(getattr(cfg, "word_readout_bank", False)) and model.training:
         _wb_ids = tuple(getattr(cfg, "shared_concept_lexicon_ids", ()) or ())
@@ -5589,6 +5651,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         "cross_pool_distill": _cpd_w * cross_pool_distill,
         "teacher_memory_distill": _tmd_w * teacher_memory_distill,
         "teacher_cross_gram": _tcg_w * teacher_cross_gram,
+        "class_gram": _cg_w * class_gram,
         "token_spectral": _token_spec_effective_w * token_spectral,
         "token_trace": _trace_w * token_trace,
         "token_trace_norm": _tn_w * token_trace_norm,
@@ -5758,6 +5821,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         + base["cross_pool_distill"]
         + base["teacher_memory_distill"]
         + base["teacher_cross_gram"]
+        + base["class_gram"]   # DEV §2.2.109：类均值 Gram 记忆目标，rank-local
         + base["paired_hsic"]  # rank-local 配对统计，不乘 DDP world size
         + base["paired_contrast"]  # 同为 rank-local 窗口配对，不跨 rank 归并
         + base["caption_bow"]      # C209：B=1 有定义的多标签 BCE，不跨 rank 归并
@@ -6405,6 +6469,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
             "cross_pool_distill": 1.0,
             "teacher_memory_distill": 1.0,
             "teacher_cross_gram": 1.0,
+            "class_gram": 1.0,  # rank-local，不跨 rank 归并
             "token_spectral": world, "token_trace": world,
             "token_trace_norm": world, "token_mpr": world, "token_corr": world,
             "token_within": world, "pooled_mean_pr": 1.0,

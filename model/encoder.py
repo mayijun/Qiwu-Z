@@ -12,6 +12,20 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint
 
+from model.spectral_floor import spectral_floor
+
+
+def _from_pretrained_no_kernels(cls, model_name):
+    """transformers v5 支持 use_kernels=False；4.x 没有该参数（也不走 hub kernel）。
+
+    训练不应依赖联网/信任校验，v5 下显式关闭 hub kernel；4.x 直接退回默认加载，
+    两条路径的权重与数值等价，只是 API 有无该关键字不同。
+    """
+    try:
+        return cls.from_pretrained(model_name, use_kernels=False)
+    except TypeError:
+        return cls.from_pretrained(model_name)
+
 from .psco import associative_scan
 from .scan import get_mamba_selective_scan
 from .head_geometry import (
@@ -589,7 +603,7 @@ class SigLIP2Frontend(nn.Module):
                 raise ValueError(f"不支持的 SigLIP 视觉 checkpoint 类型: {model_type!r}")
             # transformers v5 在装有 `kernels` 包时默认走 hub kernel（需联网/信任校验）；
             # 训练不应依赖网络，且 kernel 只是融合激活、数值等价，故显式关闭。
-            self.vision = vision_cls.from_pretrained(model_name, use_kernels=False)
+            self.vision = _from_pretrained_no_kernels(vision_cls, model_name)
         self.freeze = freeze
         if freeze:
             self.vision.eval()
@@ -746,6 +760,10 @@ class ImageEncoder(nn.Module):
         h = self.frontend(tokens + self.pos_embed)
         z = self.core(self.head(h))
         valid = torch.ones(z.shape[:2], dtype=torch.bool, device=z.device)
+        # §2.2.106 谱带证书：开启后前向输出即满足 PR/d ≥ rel²（含 eval）。
+        rel = float(getattr(self, "spectral_floor_rel", 0.0) or 0.0)
+        if rel > 0.0:
+            z, self.last_spectral_floor_info = spectral_floor(z, valid, rel=rel)
         return z, valid
 
 
@@ -766,7 +784,7 @@ class SigLIPTextFrontend(nn.Module):
             self.text = shared_text
         else:
             from transformers import AutoModel
-            full = AutoModel.from_pretrained(model_name, use_kernels=False)
+            full = _from_pretrained_no_kernels(AutoModel, model_name)
             self.text = full.text_model
         self.freeze = freeze
         if freeze:

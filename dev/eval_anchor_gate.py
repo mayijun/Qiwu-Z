@@ -51,6 +51,13 @@ def parse_args(argv=None):
     p.add_argument("--center-anchors", action="store_true",
                    help="额外报告'减 pool 行均值'后的同一锚读数（DEV §2.2.103 R2："
                         "readout 缺截距；中心化 = 减类偏置）。默认关闭、输出逐位不变。")
+    p.add_argument("--bridge", default=None,
+                   help="probe_bridge_readout --save-bridge 保存的 {weight,mu,tau}；"
+                        "额外报告 (x−mu)@weight 后的同一锚读数（中心化 + 正交桥接口）")
+    p.add_argument("--reference-features-pt", default=None,
+                   help="可选：同流参考 ckpt 的特征（如 init/p0h）。对每个读出一并报告"
+                        "参考读数与倍数 x_chance_ratio_vs_reference——跨流绝对读数不可比，"
+                        "臂间比较应只用同流相对倍数（C362 §9）")
     p.add_argument("--fit-readout", action="store_true",
                    help="额外拟合线性 pooled 读出（train 行 CE，train 内部 val 选 epoch），"
                         "作为 zero-shot 锚的对照")
@@ -63,6 +70,16 @@ def parse_args(argv=None):
                    help="迁移评估的 caption 文件（缺省与主特征同一文件）")
     p.add_argument("--eval-caption-indices", default="0",
                    help="迁移评估用第几条 caption（逗号分隔，用于 held-out caption 检验）")
+    p.add_argument("--class-rsa", action="store_true",
+                   help="额外报告跨模态二阶语义结构（图像类均值几何 vs 锚行几何的 "
+                        "Spearman + 置换零假设）；默认关闭、输出逐位不变")
+    p.add_argument("--rsa-min-rows", type=int, default=2,
+                   help="RSA 只用出现次数 ≥ 该值的类")
+    p.add_argument("--rsa-permutations", type=int, default=400)
+    p.add_argument("--rsa-split-half", action="store_true",
+                   help="RSA 额外报类内两半行的 split-half 可靠性（噪声上限）")
+    p.add_argument("--rsa-jackknife", action="store_true",
+                   help="RSA 额外报留一类刀切 SE 与 CI95（两臂比较时拼保守区间）")
     p.add_argument("--output", required=True)
     return p.parse_args(argv)
 
@@ -78,7 +95,14 @@ def _sha(path: str) -> str:
 def load_captions(path: str, index: int) -> list[str]:
     raw = Path(path).read_text()
     if raw.lstrip().startswith("{"):
-        return [r["captions"][int(index)] for r in json.loads(raw)["rows"]]
+        blob = json.loads(raw)
+        rows = blob.get("rows")
+        if rows is None:
+            caps = blob.get("captions")
+            if caps is None:
+                raise SystemExit(f"{path} 缺少 rows/captions")
+            return [c if isinstance(c, str) else c[int(index)] for c in caps]
+        return [r["captions"][int(index)] for r in rows]
     return [json.loads(line)[int(index)]
             for line in raw.splitlines() if line.strip()]
 
@@ -120,12 +144,134 @@ def macro_micro(pred: torch.Tensor, gold: torch.Tensor, cols: torch.Tensor) -> d
             "classes": len(per)}
 
 
+def centered_energy(x: torch.Tensor) -> float:
+    """中心化后的平均平方范数 E‖x−μ‖²（§2.2.103 G2c 的能量地板读数）。"""
+    xc = x.float() - x.float().mean(0, keepdim=True)
+    return float(xc.pow(2).sum(dim=1).mean())
+
+
 def pr_over_d(x: torch.Tensor) -> float:
     xc = x.float() - x.float().mean(0, keepdim=True)
     lam = torch.linalg.svdvals(xc).pow(2)
     if float(lam.sum()) <= 0:
         return 0.0
     return float(lam.sum().pow(2) / lam.pow(2).sum() / x.size(1))
+
+
+def spectral_shares(x: torch.Tensor, ks=(1, 3, 10, 50)) -> dict:
+    r"""中心化协方差的头部特征值占比 \(s_k=\sum_{i\le k}\lambda_i/\sum_i\lambda_i\)。
+
+    PR/d 是一个标量，无法区分"头部集中"与"整体只剩少数方向"；\(s_1,s_3,s_{10}\)
+    定位能量往哪一段走（C362 / DEV §2.2.107 的 G2d/e 判据就基于它们）。
+    """
+    xc = x.float() - x.float().mean(0, keepdim=True)
+    lam = torch.linalg.svdvals(xc).pow(2)
+    tot = float(lam.sum())
+    if tot <= 0:
+        return {f"s{k}": 0.0 for k in ks}
+    return {f"s{k}": float(lam[: min(int(k), lam.numel())].sum()) / tot for k in ks}
+
+
+def _spearman(a: torch.Tensor, b: torch.Tensor) -> float:
+    ra = torch.argsort(torch.argsort(a)).double()
+    rb = torch.argsort(torch.argsort(b)).double()
+    ra = ra - ra.mean()
+    rb = rb - rb.mean()
+    den = float((ra * ra).sum() * (rb * rb).sum()) ** 0.5
+    return float((ra * rb).sum()) / den if den > 0 else 0.0
+
+
+def class_rsa(z: torch.Tensor, gold: torch.Tensor, active: torch.Tensor,
+              w: torch.Tensor, min_rows: int = 2,
+              permutations: int = 400, seed: int = 123,
+              split_half: bool = False, jackknife: bool = False) -> dict:
+    r"""跨模态**二阶**语义结构对照（RSA）：图像类均值几何 vs 锚行几何。
+
+    一阶读数（macro top-1）只问"对不对的类赢"；这里问"词与词的相似结构是否
+    在 Z 里同构"。在 centered（减 active 行全局均值）图像特征上取每个类的均值
+    \(m_c\)，与锚行 \(w_c\) 各自算类间余弦矩阵，再对**非对角项**做 Spearman
+    相关。零假设：把锚行与图像类均值的对应关系整体置换（结构存在但不对应）。
+
+    **正交不变性（本节读数存在的理由）**：RSA 只由内积结构决定，
+    \(\langle m_i R, m_j R\rangle=\langle m_i,m_j\rangle\) 对正交 \(R\) 成立，
+    因此任何旋转 / 中心化 / 正交桥都**不能**改变它；它是一阶读出（对方向、
+    尺度、截距敏感）的互补通道：一阶差距可由接口修复，二阶差距只能由训练信号
+    改变。低 RSA 不等于"没有语义"，只表示类均值两两相似度与教师词结构的秩一致
+    性弱。
+
+    `split_half=True` 时额外用类内两半行各算一份类均值，报告两者之间的 RSA
+    作为**可靠性上限**（噪声衰减：观测值不超过 \(\sqrt{\text{rel}}\)）。
+
+    边界：锚由文本侧拟合，因此这是"图像 Z 是否复现教师词结构"，不是人评语义；
+    单流单 ckpt；只覆盖出现 ≥`min_rows` 次的类（split-half 需 ≥2·min_rows）；
+    不证明因果或生成收益。
+    """
+    zc = z.float() - z.float().mean(0, keepdim=True)
+    rows = torch.where(active)[0]
+    cls, counts = torch.unique(gold[rows], return_counts=True)
+    need = 2 * int(min_rows) if split_half else int(min_rows)
+    keep = cls[counts >= need] if split_half else cls[counts >= int(min_rows)]
+    if int(keep.numel()) < 4:
+        return {"valid": False, "reason": "classes_lt_4"}
+    means = torch.stack([zc[rows[gold[rows] == c]].mean(0) for c in keep])
+    wa = w[keep.long()].float()
+    sim_z = _cosine_matrix(means)
+    sim_w = _cosine_matrix(wa)
+    n = int(keep.numel())
+    iu = torch.triu_indices(n, n, offset=1)
+    observed = _spearman(sim_z[iu[0], iu[1]], sim_w[iu[0], iu[1]])
+    gen = torch.Generator().manual_seed(int(seed))
+    null = []
+    for _ in range(int(permutations)):
+        p = torch.randperm(n, generator=gen)
+        null.append(_spearman(sim_z[iu[0], iu[1]], sim_w[p][:, p][iu[0], iu[1]]))
+    null_t = torch.tensor(null)
+    out = {
+        "valid": True, "classes": n, "pairs": int(iu.size(1)),
+        "spearman": observed,
+        "null_mean": float(null_t.mean()),
+        "null_p95": float(null_t.quantile(0.95)),
+        "p_one_sided": float((null_t >= observed).float().mean()),
+        "permutations": int(permutations),
+        "rsa_orthogonal_invariant": True,
+    }
+    if split_half:
+        g2 = torch.Generator().manual_seed(int(seed) + 11)
+        halves = [[], []]
+        for c in keep.tolist():
+            idx = rows[gold[rows] == c]
+            perm = idx[torch.randperm(len(idx), generator=g2)]
+            halves[0].append(perm[: len(idx) // 2])
+            halves[1].append(perm[len(idx) // 2:])
+        half_sim = []
+        for h in halves:
+            m_h = torch.stack([zc[i].mean(0) for i in h])
+            half_sim.append(_cosine_matrix(m_h))
+        rel = _spearman(half_sim[0][iu[0], iu[1]], half_sim[1][iu[0], iu[1]])
+        out["split_half_reliability"] = rel
+        out["attenuation_corrected"] = (observed / rel ** 0.5) if rel > 0 else None
+    if jackknife:
+        # 留一类刀切：RSA 是整体秩相关，不能对"对"做 iid bootstrap（对之间共享类）；
+        # 留一类重算给出确定性的 SE，用于两臂比较时拼保守区间（忽略配对相关）。
+        vals = []
+        for drop in range(n):
+            sel = [i for i in range(n) if i != drop]
+            sz = sim_z[sel][:, sel]
+            sw = sim_w[sel][:, sel]
+            m = len(sel)
+            ii = torch.triu_indices(m, m, offset=1)
+            vals.append(_spearman(sz[ii[0], ii[1]], sw[ii[0], ii[1]]))
+        v = torch.tensor(vals)
+        se = float((((n - 1) / n) * ((v - v.mean()) ** 2).sum()).sqrt())
+        out["jackknife_se"] = se
+        out["jackknife_ci95"] = [observed - 1.96 * se, observed + 1.96 * se]
+        out["jackknife_reps"] = n
+    return out
+
+
+def _cosine_matrix(x: torch.Tensor) -> torch.Tensor:
+    xn = F.normalize(x.float(), dim=1)
+    return xn @ xn.t()
 
 
 def main(argv=None) -> int:
@@ -167,13 +313,47 @@ def main(argv=None) -> int:
             "statistic": "macro = mean of per-class accuracy over held-out classes "
                          "(prior-free); micro only as reference",
             "pr_over_d_image_active": pr_over_d(z[act]),
+            "spectral_shares_image_active": spectral_shares(z[act]),
+            "centered_energy_image_active": centered_energy(z[act]),
         },
         "anchors": {},
     }
 
+    zr = None
+    if args.reference_features_pt:
+        rf = torch.load(args.reference_features_pt, map_location="cpu", weights_only=False)
+        if args.features_key not in rf:
+            raise SystemExit(f"参考特征缺少键 {args.features_key}")
+        zr = rf[args.features_key].float()[:n]
+        if zr.size(0) != z.size(0):
+            raise SystemExit("参考特征行数与特征文件不一致")
+        out["protocol"]["reference_features_pt"] = str(args.reference_features_pt)
+        out["protocol"]["reference_features_sha256"] = _sha(args.reference_features_pt)
+
+    z_bridge = None
+    if args.bridge:
+        blob = torch.load(args.bridge, map_location="cpu", weights_only=False)
+        rb = blob["weight"].float()
+        mb = blob.get("mu")
+        mb = mb.float() if mb is not None else torch.zeros(1, z.size(1))
+        if rb.size(0) != z.size(1):
+            raise SystemExit(f"桥维度 {rb.size(0)} != 特征维度 {z.size(1)}")
+        z_bridge = (z - mb) @ rb
+        out["bridge"] = {
+            "path": str(args.bridge), "sha256": _sha(args.bridge),
+            "fit_rows": int(blob.get("fit_rows", 0) or 0),
+            "ortho_defect": float((rb.t() @ rb - torch.eye(rb.size(0))).norm()),
+            "apply": "(x - mu) @ weight；不再减 pool 均值",
+        }
+
     for spec in [s for s in args.anchors.split(",") if s]:
         name, path = spec.split("=", 1)
         w, tau = load_anchor(path, lex_ids)
+
+        def _ref_readout(x: torch.Tensor) -> float:
+            return macro_micro(readout(x, w, tau, cols, n_classes),
+                               gold[hold], cols)["macro"] / chance
+
         pred = readout(z[hold], w, tau, cols, n_classes)
         res = macro_micro(pred, gold[hold], cols)
         res.update({
@@ -182,6 +362,10 @@ def main(argv=None) -> int:
             "max_share": float(torch.bincount(pred, minlength=n_classes)
                                .float().max() / pred.numel()),
         })
+        if zr is not None:
+            res["x_chance_reference"] = _ref_readout(zr[hold])
+            res["x_chance_ratio_vs_reference"] = res["x_chance"] / max(
+                float(res["x_chance_reference"]), 1e-12)
         out["anchors"][name] = res
         preds[name] = pred
         if args.center_anchors:
@@ -196,8 +380,34 @@ def main(argv=None) -> int:
                                    .float().max() / pred_c.numel()),
                 "centered_by": "pool_rows_mean",
             })
+            if zr is not None:
+                mu_ref = zr[pool].float().mean(0, keepdim=True)
+                res_c["x_chance_reference"] = _ref_readout(zr[hold] - mu_ref)
+                res_c["x_chance_ratio_vs_reference"] = res_c["x_chance"] / max(
+                    float(res_c["x_chance_reference"]), 1e-12)
             out["anchors"][f"{name}__centered"] = res_c
             preds[f"{name}__centered"] = pred_c
+        if z_bridge is not None:
+            pred_b = readout(z_bridge[hold], w, tau, cols, n_classes)
+            res_b = macro_micro(pred_b, gold[hold], cols)
+            res_b.update({
+                "anchor": path, "anchor_sha256": _sha(path), "tau": tau,
+                "x_chance": res_b["macro"] / chance,
+                "max_share": float(torch.bincount(pred_b, minlength=n_classes)
+                                   .float().max() / pred_b.numel()),
+                "bridged_by": str(args.bridge),
+            })
+            if zr is not None:
+                res_b["x_chance_reference"] = _ref_readout(((zr - mb) @ rb)[hold])
+                res_b["x_chance_ratio_vs_reference"] = res_b["x_chance"] / max(
+                    float(res_b["x_chance_reference"]), 1e-12)
+            out["anchors"][f"{name}__bridge"] = res_b
+            preds[f"{name}__bridge"] = pred_b
+        if args.class_rsa:
+            out["anchors"][f"{name}__rsa"] = class_rsa(
+                z, gold, active, w, min_rows=args.rsa_min_rows,
+                permutations=args.rsa_permutations, seed=args.seed,
+                split_half=args.rsa_split_half, jackknife=args.rsa_jackknife)
 
     if args.fit_readout:
         # 对照：在同一 train 行上拟合线性 pooled 读出（有监督），held-out 只评一次。

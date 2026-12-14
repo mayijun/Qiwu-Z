@@ -56,6 +56,23 @@ def test_inside_ball_is_identity():
     assert torch.equal(radial_project(d, 1.0), d)
 
 
+def test_saturated_mse_is_eps_squared_over_dim():
+    """C376：日志里的 elementwise MSE = ε²/d，不是 (ε×0.006)²。
+
+    ``radial_project`` 的 ε 是**逐 token L2 范数**上限；MSE 对 B*S*d 个元素求均值，
+    所以球面上的位移满足 ``MSE = ε²/d``。C370–C373 曾把 sqrt(MSE)（逐坐标 rms）
+    误当成逐 token 位移，得出“只用了 ε 的 0.6%”的错误结论。
+    """
+    d = 256
+    eps = 0.095
+    delta = torch.randn(4, 7, d) * 10.0  # 全部在球外
+    out = radial_project(delta, eps)
+    per_token_l2 = out.norm(dim=-1)
+    assert torch.allclose(per_token_l2, torch.full_like(per_token_l2, eps), atol=1e-5)
+    mse = out.square().mean()
+    assert abs(float(mse) - eps * eps / d) < 1e-8
+
+
 def test_nonpositive_eps_is_bitwise_identity():
     d = torch.randn(2, 5, 8)
     assert torch.equal(radial_project(d, 0.0), d)

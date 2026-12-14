@@ -53,6 +53,22 @@ def parse_args(argv=None):
                    help=">0 时在 P 拟合后训练图像路径，并每 refit_every 步重拟合 P")
     p.add_argument("--image-lr", type=float, default=2e-5)
     p.add_argument("--refit-every", type=int, default=25)
+    p.add_argument("--refit-check-every", type=int, default=0,
+                   help=">0 时按此间隔计算特征漂移；0=沿用 refit_every（仅漂移模式用）")
+    p.add_argument("--refit-drift", type=float, default=0.0,
+                   help=">0 时改为漂移触发重拟合：drift = max(相对均值变化, 相对协方差变化)，"
+                        "≥ 阈值才重拟合；0=固定间隔（旧行为，逐位不变）")
+    p.add_argument("--drift-rows", type=int, default=512,
+                   help="漂移统计用的训练子集行数（只影响 drift 计算，不影响重拟合数据）")
+    p.add_argument("--refit-max", type=int, default=8,
+                   help="漂移模式下的最大重拟合次数")
+    p.add_argument("--refit-flip", type=float, default=0.0,
+                   help=">0 时用 **val 预测翻转率** 触发重拟合（推荐 0.2）；与 --refit-drift 同时给出时优先 flip")
+    p.add_argument("--sem-weight", type=float, default=0.0,
+                   help=">0 时在图像路径上加入 C359 式语义项（冻结锚余弦 CE，中心化用 EMA 均值）")
+    p.add_argument("--sem-tau", type=float, default=0.07)
+    p.add_argument("--anchor", default=None, help="语义项用的冻结锚 {weight,ids,tau}")
+    p.add_argument("--lexicon", default=None, help="语义项用的词表（words 与锚行一一对应）")
     p.add_argument("--grad-accum", type=int, default=4)
     return p.parse_args(argv)
 
@@ -179,6 +195,18 @@ def fit_head(head, s_tr, v_tr, r_tr, m_tr, g_tr, s_va, v_va, r_va, m_va, g_va,
     return best, curve
 
 
+def _token_stats(srcs: torch.Tensor, valids: torch.Tensor, rows) -> tuple[torch.Tensor, torch.Tensor]:
+    r"""有效 token 行的均值与协方差（fp32），用于"特征是否真的移动"的漂移度量。"""
+    d = srcs.size(-1)
+    x = srcs[rows].float().reshape(-1, d)
+    m = valids[rows].float().reshape(-1, 1)
+    n = m.sum().clamp_min(1.0)
+    mu = (x * m).sum(0) / n
+    xc = (x - mu) * m
+    cov = xc.t() @ xc / n
+    return mu, cov
+
+
 def train_refit(model, head, head_weight, samples, images, cfg, device,
                 model_dtype, r_tr, m_tr, g_tr, va, r_va, m_va, g_va,
                 tr_idx, va_idx, args):
@@ -191,6 +219,20 @@ def train_refit(model, head, head_weight, samples, images, cfg, device,
     for p in img_params:
         p.requires_grad_(True)
 
+    sem_W = None
+    sem_mu = None
+    sem_row = None
+    if float(getattr(args, "sem_weight", 0.0)) > 0.0:
+        if not (args.anchor and args.lexicon):
+            raise SystemExit("--sem-weight>0 需要 --anchor 与 --lexicon")
+        lex = json.loads(open(args.lexicon).read())
+        W = torch.load(args.anchor, map_location="cpu", weights_only=False)["weight"].float()
+        if W.size(0) != len(lex["words"]):
+            raise SystemExit("锚行数与词表 words 数不一致")
+        sem_W = W.to(device=device, dtype=torch.float32)
+        sem_row = {w: i for i, w in enumerate(lex["words"])}
+        sem_mu = torch.zeros(W.size(1), device=device, dtype=torch.float32)
+
     def make_opt(h):
         return torch.optim.AdamW([
             {"params": img_params, "lr": args.image_lr},
@@ -199,6 +241,14 @@ def train_refit(model, head, head_weight, samples, images, cfg, device,
 
     opt = make_opt(head)
     curve = []
+    check_every = int(args.refit_check_every or args.refit_every)
+    drift_mode = float(args.refit_drift) > 0.0
+    flip_mode = float(args.refit_flip) > 0.0
+    mu_last = cov_last = None
+    preds_last = None
+    refits = 0
+    sem_acc = 0.0
+    sem_n = 0
     for step in range(1, args.refit_steps + 1):
         model.train()
         opt.zero_grad(set_to_none=True)
@@ -210,25 +260,77 @@ def train_refit(model, head, head_weight, samples, images, cfg, device,
             src, valid = model.image_online(img)
             loss = token_cloze_loss(head, src, valid, r_tr[j:j + 1],
                                     g_tr[j:j + 1], cand_mask=m_tr[j:j + 1])
+            if sem_W is not None and s.get("target_str") in sem_row:
+                from model.shared_concept import masked_mean
+                pooled = masked_mean(src, valid).float().mean(0)  # [d]
+                u = (pooled - sem_mu).clamp(-1e6, 1e6)
+                u = u / u.norm().clamp_min(1e-6)
+                w = sem_W / sem_W.norm(dim=-1, keepdim=True).clamp_min(1e-6)
+                logits = (w @ u) / float(args.sem_tau)          # [K]
+                gold = torch.tensor([sem_row[s["target_str"]]], device=device)
+                sem_loss = torch.nn.functional.cross_entropy(logits.unsqueeze(0), gold)
+                with torch.no_grad():
+                    sem_mu.mul_(0.9).add_(0.1 * pooled.detach())
+                loss = loss + float(args.sem_weight) * sem_loss
+                sem_acc += float(sem_loss.detach()) * len(gold)
+                sem_n += len(gold)
             (loss / args.grad_accum).backward()
         opt.step()
-        if step % args.refit_every == 0 or step == args.refit_steps:
+        if step % check_every == 0 or step == args.refit_steps:
             model.eval()
             srcs, valids = cache_tokens(model, samples, images, cfg.image_size,
                                         device, model_dtype, args.image_batch)
+            drift = 0.0
+            flip = None
+            do_refit = True
+            mu = cov = None
+            s_va2 = srcs[va_idx].to(device)
+            v_va2 = valids[va_idx].to(device)
+            if flip_mode:
+                _, pred_now = eval_top1(head, s_va2, v_va2, r_va, m_va, g_va, "own")
+                if preds_last is not None:
+                    flip = float((pred_now != preds_last).float().mean())
+                do_refit = (flip is None or flip >= float(args.refit_flip)) \
+                    and refits < int(args.refit_max)
+            elif drift_mode:
+                mu, cov = _token_stats(srcs, valids, tr_idx[: int(args.drift_rows)])
+                if mu_last is not None:
+                    mu_rel = float((mu - mu_last).norm() / mu_last.norm().clamp_min(1e-8))
+                    cov_rel = float((cov - cov_last).norm() / cov_last.norm().clamp_min(1e-8))
+                    drift = max(mu_rel, cov_rel)
+                do_refit = (mu_last is None or drift >= float(args.refit_drift)) \
+                    and refits < int(args.refit_max)
+            sem_mean = sem_acc / max(sem_n, 1)
+            if not do_refit:
+                curve.append({"step": step, "drift": drift, "flip": flip,
+                              "sem_loss": sem_mean, "refit": False})
+                print(json.dumps({"check_step": step, "drift": round(drift, 5),
+                                  "flip": None if flip is None else round(flip, 4),
+                                  "sem_loss": round(sem_mean, 4),
+                                  "refit": False}), flush=True)
+                continue
             s_tr2, v_tr2 = srcs[tr_idx].to(device), valids[tr_idx].to(device)
-            s_va2, v_va2 = srcs[va_idx].to(device), valids[va_idx].to(device)
             fresh = TokenClozeHead(head_weight.shape[1]).to(device)
             best, _ = fit_head(fresh, s_tr2, v_tr2, r_tr, m_tr, g_tr,
                                s_va2, v_va2, r_va, m_va, g_va, va, args)
             head = fresh
             opt = make_opt(head)
-            eq, _ = eval_top1(head, s_va2, v_va2, r_va, m_va, g_va, "own")
+            eq, pred_now = eval_top1(head, s_va2, v_va2, r_va, m_va, g_va, "own")
             micro, macro, _ = micro_macro(eq, va)
+            if drift_mode:
+                mu_last, cov_last = mu, cov
+            if flip_mode:
+                preds_last = pred_now
+            refits += 1
             curve.append({"step": step, "refit_epoch": best["epoch"],
                           "refit_val_micro": best["val_micro"],
-                          "own_micro": micro, "own_macro": macro})
-            print(json.dumps({"refit_step": step, **curve[-1]}), flush=True)
+                          "own_micro": micro, "own_macro": macro,
+                          "drift": drift, "flip": flip,
+                          "sem_loss": sem_mean, "refit": True})
+            print(json.dumps({"refit_step": step, "drift": round(drift, 5),
+                              "flip": None if flip is None else round(flip, 4),
+                              **{k: v for k, v in curve[-1].items()
+                                 if k not in ("step", "drift", "flip", "refit")}}), flush=True)
     model.eval()
     srcs, valids = cache_tokens(model, samples, images, cfg.image_size,
                                 device, model_dtype, args.image_batch)
