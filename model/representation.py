@@ -185,10 +185,13 @@ class CrossModalReader(nn.Module):
     def __init__(self, dim, heads, mlp_ratio=4.0, grad_checkpoint=False, depth=1,
                  q_adapter="none", q_adapter_ratio=0.25, q_adapter_beta=0.9,
                  q_adapter_threshold=0.5, q_adapter_steps=4, q_adapter_gamma=1.0,
-                 norm_position="pre"):
+                 norm_position="pre", query_residual_scale=1.0):
         super().__init__()
         if norm_position not in ("pre", "post"):
             raise ValueError("norm_position 只支持 pre|post")
+        if not 0.0 <= float(query_residual_scale) <= 1.0:
+            raise ValueError("query_residual_scale 必须在 [0,1]")
+        self.query_residual_scale = float(query_residual_scale)
         self.norm_position = norm_position
         self.dim = dim
         self.heads = heads
@@ -248,10 +251,10 @@ class CrossModalReader(nn.Module):
         h = _ckpt(self._attend, q, source, source_valid,
                   enabled=self.grad_checkpoint, training=self.training)
         if self.norm_position == "post":
-            x = self.norm1(q + h)
+            x = self.norm1(self.query_residual_scale * q + h)
             x = self.norm2(x + self.mlp(x))
         else:
-            x = q + self.norm1(h)
+            x = self.query_residual_scale * q + self.norm1(h)
             x = x + self.mlp(self.norm2(x))
         if source_valid is not None:
             has_source = source_valid.to(device=q.device, dtype=torch.bool).any(dim=1)

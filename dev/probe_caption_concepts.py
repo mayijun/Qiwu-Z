@@ -117,6 +117,54 @@ def ranking_metrics(pred, target, indices, k=10):
     }
 
 
+def concept_cross_retrieval(a, b, *, exclude_columns=None, permutations=20,
+                            seed=257):
+    """Paired retrieval between two predicted/reconstructed concept vectors.
+
+    The diagonal is the same source row.  This is deliberately a concept-bag
+    metric, not raw Z or exact-instance retrieval.
+    """
+    a = a.float().clone()
+    b = b.float().clone()
+    if exclude_columns is not None and exclude_columns.numel():
+        a[:, exclude_columns] = 0
+        b[:, exclude_columns] = 0
+    a_nonzero = (a.square().sum(1) > 1e-12)
+    b_nonzero = (b.square().sum(1) > 1e-12)
+    a = torch.nn.functional.normalize(a, dim=1)
+    b = torch.nn.functional.normalize(b, dim=1)
+    scores = a @ b.t()
+    n = scores.size(0)
+    ranks = (scores >= scores.diag()[:, None]).sum(1).long()
+
+    def metrics(matrix):
+        r = (matrix >= matrix.diag()[:, None]).sum(1).long()
+        return {
+            "top1": int((r == 1).sum()), "n": n,
+            "mrr": float((1.0 / r.double()).mean()),
+            "mean_rank_1based": float(r.double().mean()),
+        }
+
+    gen = torch.Generator().manual_seed(seed)
+    null = []
+    for i in range(int(permutations)):
+        perm = torch.randperm(n, generator=gen)
+        m = metrics(scores[:, perm])
+        null.append({"seed": i, "top1": m["top1"], "mrr": m["mrr"]})
+    return {
+        **metrics(scores),
+        "ranks_1based": ranks.tolist(),
+        "a_nonzero_rows": int(a_nonzero.sum()),
+        "b_nonzero_rows": int(b_nonzero.sum()),
+        "both_nonzero_rows": int((a_nonzero & b_nonzero).sum()),
+        "i_to_b_gallery": metrics(scores),
+        "b_to_i_gallery": metrics(scores.t()),
+        "row_permutation_null": null,
+        "note": "diagonal=same row; null permutes gallery rows only; "
+                "zero vectors after vocabulary filtering can tie at zero.",
+    }
+
+
 def semantic_top1(pred, target, documents, row_indices, *, exclude_top=0,
                   word_counts=None, vocab=(), seed=208):
     """Top-1 non-self caption overlap in predicted-concept space.
@@ -172,6 +220,8 @@ def main(argv=None):
     p.add_argument("--split-seed", type=int, default=123)
     p.add_argument("--test-start", type=int, default=512)
     p.add_argument("--test-end", type=int, default=1014)
+    p.add_argument("--test-rows-json",
+                   help="optional JSON list of explicit test row indices; overrides test-start/end and must be disjoint from fit")
     p.add_argument("--min-freq", type=int, default=2)
     p.add_argument("--lambdas", default="1,10,100,1000")
     p.add_argument("--nulls", type=int, default=5)
@@ -185,7 +235,12 @@ def main(argv=None):
     source_n = min(int(args.source_n), len(captions))
     tr, va, te_source = _split_indices(source_n, int(args.split_seed))
     fit = torch.cat([tr, va])
-    test = torch.arange(int(args.test_start), min(int(args.test_end), len(captions)))
+    if args.test_rows_json:
+        test = torch.tensor(json.loads(Path(args.test_rows_json).read_text()), dtype=torch.long)
+        if test.numel() == 0 or test.min() < 0 or test.max() >= len(captions):
+            raise SystemExit("test-rows-json contains an empty or out-of-range index list")
+    else:
+        test = torch.arange(int(args.test_start), min(int(args.test_end), len(captions)))
     if len(test) == 0 or set(test.tolist()) & set(fit.tolist()):
         raise SystemExit("test rows must be nonempty and disjoint from fit rows")
     y, vocab, counts = build_token_bag(documents, fit, len(captions), args.min_freq)
@@ -202,7 +257,9 @@ def main(argv=None):
             "source_n": source_n, "split_seed": int(args.split_seed),
             "train": tr.tolist(), "val": va.tolist(), "fit_n": int(fit.numel()),
             "source_holdout_n": int(te_source.numel()),
-            "test_start": int(test[0]), "test_end_exclusive": int(test[-1]) + 1,
+            "test_start": None if args.test_rows_json else int(test[0]),
+            "test_end_exclusive": None if args.test_rows_json else int(test[-1]) + 1,
+            "test_rows": test.tolist() if args.test_rows_json else None,
             "test_n": int(test.numel()), "min_freq": int(args.min_freq),
             "vocab_size": len(vocab), "lambdas": lambdas,
         },
@@ -211,6 +268,7 @@ def main(argv=None):
         "features": {},
     }
 
+    test_predictions = {}
     for name in names:
         x = torch.from_numpy(archive[FEATURES[name]].astype(np.float32))
         best = None
@@ -223,12 +281,13 @@ def main(argv=None):
         lam = best[1]
         model = fit_ridge(x, y, fit, lam)
         pred = predict_ridge(x, model, test)
+        test_predictions[name] = pred
         entry = {
             "selected_lambda": lam,
             "val_map": best[0],
             "external": ranking_metrics(pred, y, test),
         }
-        if name == "image_final":
+        if name in ("image_final", "text_final"):
             entry["semantic_retrieval"] = {
                 str(k): semantic_top1(
                     pred, y[test], documents, test.tolist(), exclude_top=k,
@@ -237,6 +296,28 @@ def main(argv=None):
             }
         report["features"][name] = entry
         print(name, json.dumps({"lambda": lam, **entry["external"]}, ensure_ascii=False))
+
+    if "image_final" in test_predictions and "text_final" in test_predictions:
+        cross = {}
+        for k in (0, 10, 25, 50):
+            frequent = sorted(vocab, key=lambda w: counts[w], reverse=True)[:k]
+            columns = torch.tensor(
+                [j for j, w in enumerate(vocab) if w in set(frequent)],
+                dtype=torch.long)
+            cross[str(k)] = {
+                "pred_image_vs_pred_text": concept_cross_retrieval(
+                    test_predictions["image_final"],
+                    test_predictions["text_final"], exclude_columns=columns),
+                "pred_image_vs_true_text_bag": concept_cross_retrieval(
+                    test_predictions["image_final"], y[test],
+                    exclude_columns=columns),
+                "pred_text_vs_true_text_bag": concept_cross_retrieval(
+                    test_predictions["text_final"], y[test],
+                    exclude_columns=columns),
+                "true_text_bag_self_reference": concept_cross_retrieval(
+                    y[test], y[test], exclude_columns=columns, permutations=0),
+            }
+        report["cross_modal_concept_consistency"] = cross
 
     # Target-pairing nulls permute only fit rows; external targets stay paired.
     if args.nulls > 0 and "image_final" in names:

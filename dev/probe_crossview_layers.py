@@ -115,7 +115,8 @@ def main(argv=None):
     p.add_argument("--output", required=True, help="small .pt row archive")
     p.add_argument("--report", required=True, help="JSON metrics")
     p.add_argument("--samples", type=int, default=256)
-    p.add_argument("--skip", type=int, default=0)
+    p.add_argument("--skip", type=int, default=0,
+                   help="eval 流起始跳过的样本数；默认 0")
     p.add_argument("--seed", type=int, default=123)
     p.add_argument("--step", type=int)
     p.add_argument("--permutations", type=int, default=16)

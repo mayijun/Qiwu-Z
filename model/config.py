@@ -68,6 +68,9 @@ class MJEPAConfig:
     text_head_norm_momentum: float = 0.01
     text_head_residual_scale: float = 0.0
     text_head_lowrank_rank: int = 0  # >0：P + U Vᵀ 可训练低秩残差（C195b）
+    # C304：冻结 JL 基 + 稠密零初始化残差 W = base + delta，行空间可学习；
+    # 默认关闭，开启时优先于 lowrank_rank，且与 residual_scale 互斥。
+    text_head_dense_residual: bool = False
     text_head_jl_seed: int = 20261211
     freeze_text_head: bool = False
     # C196：每个 optimizer step 后把在线文本 head 回拉到行正交 polar 因子；
@@ -146,9 +149,42 @@ class MJEPAConfig:
     # C47：跨模态文本 decoder 是否接收目标 valid（内容位置/pad 隔离）。
     # 默认 False 保持历史训练路径；不改变 CE 目标集合，只改变 decoder 表示。
     cross_text_decoder_valid: bool = False
+    # DEV §2.2.90 / C331：源 token 直连文本 decoder。
+    # "off"（默认）与旧路径逐位相同；"append" 把图像源 token 序列接到文本 decoder
+    # 输入尾部（共用最后一个位置槽，不新增参数），让 decoder 自注意力直接检索每个
+    # 源 token，而不是只读 reader 汇聚出的消息。只允许图像源；文本源会泄漏答案。
+    cross_text_source_access: str = "off"
+    # DEV §2.2.95 / C344：源 token → 文本 head 行的 logsumexp 加性读出项。
+    # logits_k += weight * tau * logsumexp_j cos(P s_j, w_k) / tau，w_k 为文本 head 行。
+    # 0（默认）= 不创建模块、不改变任何 logits，与旧路径逐位相同。
+    source_word_readout_weight: float = 0.0
+    source_word_readout_tau: float = 1.0
+    source_word_readout_chunk: int = 64
+    # True（默认）：逐分块 checkpoint，反向保存量 O(chunk·V) 而非 O(S·V)，
+    # 代价是多一次分块 matmul；纯推理/无梯度时自动退化。
+    source_word_readout_recompute: bool = True
+    # True 时读出项的 source 侧 stop-gradient：只改 logits（对照臂），不给编码器对齐压力。
+    source_word_readout_detach_source: bool = False
+    # 可选：caption-bag 自监督预热的 P（dev/fit_source_word_readout.py 产物）。
+    # 空 = 恒等初始化；freeze=True 时 P 不参与优化（只训练图像路径）。
+    source_word_readout_init: str = ""
+    source_word_readout_freeze: bool = False
+    # DEV §2.2.101 / C351：配对记忆读出头（opt-in）。训练侧 FIFO 保存 detach 的
+    # pooled 图像 Z 与词典金标，每 refit_every 个 optimizer step 做一次闭式岭回归
+    # 重拟合；读出头不进入任何损失，因此对编码器零梯度，Z 的 PR/d/maxshare 不变。
+    # False（默认）不创建任何对象，与旧路径逐位相同。
+    word_readout_bank: bool = False
+    word_readout_bank_capacity: int = 1024
+    word_readout_bank_refit_every: int = 25
     # C117：仅投影跨模态文本 CE 对 text_decoder 参数的梯度；0=旧行为，1=完全阻断。
     # 不 detach reader 输入，也不影响自重建或其他损失的 decoder 梯度。
     cross_text_decoder_grad_block: float = 0.0
+    # C291：完整冻结 text_decoder 参数（recon/cross 均不更新），但保留
+    # reader→decoder 输入梯度。默认关闭；不等同于 C117 的 cross-only 投影。
+    freeze_text_decoder: bool = False
+    # C302：I→T 跨模态 CE 的读取节点。reader=历史行为；predictor=复用
+    # txt_from_img→shared predictor 的同一预测节点计算 CE 与 cross-pred latent。
+    cross_text_gen_point: str = "reader"
     # other-source 反事实 CE 排序；other 分支 stop-gradient，B=1/g=1 无历史时旁路。
     cross_cf_weight: float = 0.0
     cross_cf_margin: float = 0.1
@@ -182,6 +218,16 @@ class MJEPAConfig:
     cross_txt_q_adapter_threshold: float = 0.5
     cross_txt_q_adapter_steps: int = 4
     cross_txt_q_adapter_gamma: float = 1.0
+    # DEV §2.2.86 / C325：txt_from_img 的 query 残差比例（1=旧行为，0=只用
+    # source attention 输出）。G0 显示 query 旁路主导 reader 输出，调低它可让
+    # donor margin 的源差从 ~.0003 升到 ~.014 CE；默认 1 保持逐位等价。
+    cross_txt_query_residual_scale: float = 1.0
+    # DEV §2.2.86：源交换重建 margin（默认关闭）。FIFO 存历史图像 token Z 作
+    # donor，margin = softplus(m + CE_donor - sg(CE_own))；只惩罚 donor CE，
+    # 不重复加权 own CE。B=1 有定义，donor 与正例都 detach 入队。
+    source_swap_margin_weight: float = 0.0
+    source_swap_margin_m: float = 0.2
+    source_swap_margin_capacity: int = 64
     # C42/DEV §2.2.16-c42：原生 SigLIP pooler 的逐样本方向保持；默认关闭。
     native_pool_distill_weight: float = 0.0
     native_pool_distill_eps: float = 1e-12
@@ -233,10 +279,86 @@ class MJEPAConfig:
     paired_contrast_weight: float = 0.0
     paired_contrast_temperature: float = 0.07
     paired_contrast_warmup_steps: int = 100
+    # final=shared core 后的共同 Z（旧行为）；head=head 输出、shared core 前。
+    # 仅选择同一辅助 InfoNCE 的作用点，不增加 decoder/reader 的 hidden 旁路。
+    paired_contrast_source: str = "final"
     # §2.2.41 C209：共享 pooled Z -> caption 内容 token 多热 BCE 辅助头。
     # 默认 0；只有 >0 时创建 [vocab,dim] 线性头。不使用队列/负样本，不接 decoder。
     caption_bow_weight: float = 0.0
     caption_bow_vocab_size: int = 0
+    # DEV §2.2.80：文本锚定在线概念分类器（默认关闭）。
+    # 文本侧停梯度 pooled Z 训练线性头 W；图像侧用 detach(W) 的余弦 CE
+    # 训练图像编码器。lexicon_ids 是固定视觉词 token id，由训练入口从
+    # --shared-concept-lexicon JSON 写入；只对齐 Z/ker W 的语义商空间。
+    shared_concept_weight: float = 0.0
+    shared_concept_lexicon_ids: tuple[int, ...] = ()
+    shared_concept_anchor_ckpt: str = ""
+    shared_concept_tau: float = 0.07
+    shared_concept_image_weight: float = 1.0
+    shared_concept_text_weight: float = 1.0
+    shared_concept_min_rows: int = 1
+    # DEV §2.2.81：类平衡重加权（C317）。class_prior 是训练流 gold 类边缘
+    # π_c（长度 = lexicon，非负、和为 1），class_balance 是 β：
+    # ω_c=π_c^{-β}/Σ_{π>0}π^{1-β}，β=0 退化为 C315 的等权；只在显式启用时
+    # 由训练入口从 --shared-concept-class-prior JSON 写入。
+    shared_concept_class_prior: tuple[float, ...] = ()
+    shared_concept_class_balance: float = 0.0
+    shared_concept_class_balance_cap: float = 0.0
+    # DEV §2.2.82：固定 p0h 参考类均值偏置（长度 = lexicon）。训练与读出都
+    # 用 u-b，b 由 dev/eval_concept_anchor_features.py --save-reference-bias
+    # 预计算；默认空 = 未校准（C315 路径）。
+    shared_concept_logit_bias: tuple[float, ...] = ()
+    # DEV §2.2.89 / C331：把固定偏置升级为跨 step EMA 类均值 logit 追踪。
+    # b_{t+1}=(1-α)b_t+α·mean_i u_i（图像侧全类 logits，detach），训练与读出
+    # 都用 u-b；α=0 关闭并逐位等价旧路径。初值取 shared_concept_logit_bias
+    # （若给出）或首个 batch 的类均值，状态是模型 buffer，不进主干参数。
+    shared_concept_logit_bias_ema: float = 0.0
+    # DEV §2.2.83：caption 多词监督（同句所有词表词作为均匀正例）；默认关闭，
+    # 与 class_balance 互斥，k=1 时退化为 §2.2.80 的单字 CE。
+    shared_concept_multi_positive: bool = False
+    # DEV §2.2.84 / C323：per-class EMA 残差 + FIFO 双队列 InfoNCE（默认关闭）。
+    # 用 gold 首词的 per-class EMA 均值 μ_y 把 pooled Z 分成 μ_y+r，在图文残差上
+    # 做对称 InfoNCE；队列提供 B=1 负例，uniformity 项在残差常数塌缩点提供
+    # 非零梯度障碍。纯记忆状态，不进入主干结构，不改 JEPA/reader/decoder。
+    residual_queue_weight: float = 0.0
+    residual_queue_capacity: int = 256
+    residual_queue_beta: float = 0.05
+    residual_queue_tau: float = 0.07
+    residual_queue_uniformity_weight: float = 0.1
+    # DEV §2.2.85 / C324：残差 VICReg（默认关闭）。图像残差对齐 detach 文本残差，
+    # 队列图像残差做每维方差铰链（下限 var_target，按 C315 exp100 的类内 std 取
+    # 0.21）与协方差去相关；没有负例，避免 C323 的异类分类捷径与类内方差收缩。
+    residual_vicreg_weight: float = 0.0
+    residual_vicreg_capacity: int = 256
+    residual_vicreg_beta: float = 0.05
+    residual_vicreg_align_weight: float = 0.1
+    residual_vicreg_var_weight: float = 1.0
+    residual_vicreg_var_target: float = 0.21
+    residual_vicreg_cov_weight: float = 0.04
+    residual_vicreg_eps: float = 1e-6
+    # 白化跨模态谱目标 + 跨 step 协方差记忆（math/dev.md §2.2.93；默认关闭）。
+    # 目标 J=tr(T^T T)，T=Sigma_xx^{-1/2}Sigma_xy Sigma_yy^{-1/2}；返回损失 1-J/d。
+    # 三个 d×d 协方差以 EMA 跨 step 维护（B=1 下唯一可估路径），白化与自协方差
+    # detach，只有当前 microbatch 的交叉项回传梯度；每样本先 L2 归一化。
+    # eps_rel 是相对谱下限（隐式秩截断），放大倍数上界 1/eps_rel。
+    cross_spectrum_weight: float = 0.0
+    cross_spectrum_beta: float = 0.05
+    cross_spectrum_eps_rel: float = 1e-2
+    cross_spectrum_min_rows: int = 4
+    # 无标签正交跨模态桥（math/dev.md §2.2.101；默认关闭）。
+    # 记忆维护配对 pooled Z 的 mu/Sigma_xx/Sigma_xy/Sigma_yy（EMA），每
+    # solve_every 个 optimizer step 用中心化交叉协方差做一次 d×d SVD，得到
+    # 正交旋转 R=UV^T；readout=1 时把它作用到 shared_concept 的图像侧读出，
+    # 使**同一个**冻结文本锚在图像侧生效。R 正交 ⇒ 范数/谱/PR/d 不变，
+    # 桥不可能塌缩表示（与白化/岭映射相反）。
+    cross_modal_bridge_enabled: bool = False
+    cross_modal_bridge_beta: float = 0.0   # 0=纯累积平均（与离线估计器同口径）
+    cross_modal_bridge_min_rows: int = 256
+    cross_modal_bridge_solve_every: int = 25
+    cross_modal_bridge_readout: bool = False
+    # 读出接口中心化（§2.2.101 附录 A）：shared_concept 的 cosine logits
+    # 先减掉记忆里的运行均值，再与锚做余弦。未启用桥时也可单独打开。
+    shared_concept_center: bool = False
     # 教师 Gram 锚定跨模态对齐（math/active.md §2.2.19；默认关闭）。
     # 当前 optimizer window 的学生 pooled Z 跨模态 Gram 回归冻结 SigLIP2
     # teacher Gram；教师 stop-gradient，G=1 旁路，G=4 只有 12 个非对角项。
@@ -615,6 +737,16 @@ class MJEPAConfig:
     # 第二次 cm mask 或目标集合。cosine 为历史逐位路径；l1 为 token 等权、
     # 坐标平均的 masked L1。不作用于同模态 JEPA。
     cross_pred_loss: str = "cosine"
+    # DEV §2.2.72：多边预测归一化。legacy=旧 target-only 分母、token 合并、
+    # target-sum、scale=1；layered=显式 source/target/缺失/行权重协议。
+    # 当前生产路由仍只有 image/text 两个模态；通用 K 边接口供三模态接入和测试。
+    cross_pred_normalization: str = "legacy"  # legacy|layered
+    cross_pred_source_norm: str = "mean"      # mean|sum
+    cross_pred_target_norm: str = "mean"      # mean|sum
+    cross_pred_row_weight: str = "instance"   # instance|token
+    cross_pred_missing: str = "legacy_target_only"  # renormalize|fixed_k|legacy_target_only
+    cross_pred_pair_scale: float = 2.0        # 仅 layered 最外层乘一次
+    cross_pred_target_weights: str = ""       # 可选 JSON: {"image":1,"text":1,...}; 空=1
     cross_pred_center_weight: float = 0.0  # 序列内中心化辅助预测；默认关闭
     cross_pred_center_eps: float = 1e-6   # 目标残差范数门限，不是健康 std 阈值
     # §2.2.50（DEV）：cross-pred pooled 残差目标。先减 FIFO 历史 target 均值，
@@ -630,6 +762,11 @@ class MJEPAConfig:
     region_phrase_margin_weight: float = 0.0
     region_phrase_margin: float = 0.1
     region_phrase_margin_max_groups: int = 8
+    # ASV-D/DEV §2.2.55：最小每样本 masked-view 验证器。默认 0；负例使用
+    # detach 的已有 txt_ctx，不是内容保持的语义硬负例，不证明语义 grounding。
+    asv_verifier_weight: float = 0.0
+    asv_verifier_margin: float = 0.1
+    asv_verifier_eps: float = 1e-6
     cross_mask_ratio_start: float = 0.2  # ρ_mask(t) 起始掩码比
     cross_mask_ratio_end: float = 0.8    # ρ_mask(t) 终点掩码比
 
@@ -694,6 +831,13 @@ class MJEPAConfig:
     ssm_spec_weight: float = 0.0     # L_spec 权重（>0 时兜底上界远离 1；默认 0 逐字等价旧行为）
     # C195c：SSM 扫描分支残差缩放。1.0=旧行为；<1 减弱因果低通 token mixing。
     ssm_scan_residual_scale: float = 1.0
+    # C282：state=直接返回前缀扫描状态（旧行为）；cd_rms=输入相关 C + 局部 D
+    # + 逐通道 RMS 门控读出。结构开关，resume 必须沿用，换结构用 init-from。
+    ssm_readout: str = "state"
+    # C307：仅 cd_rms 的 D/gamma 初始化标准差；0=C288 零初始化。C 仍恒等初始化。
+    ssm_readout_init_std: float = 0.0
+    # C307：读出参数独立 LR 倍率；1=留在原 shared/new 参数组，>1 建独立组。
+    ssm_readout_lr_scale: float = 1.0
     # C12：SSM norm1 前逐序列有效 token 共模插值 x-λ·mean(x)；0=旧路径，1=完整去共模。
     # 只改变扫描分支输入，不改残差主路；不是跨样本统计或新的反塌缩损失（DEV §2.2.16-c12）。
     ssm_token_center: float = 0.0
@@ -735,6 +879,18 @@ class MJEPAConfig:
                                            # （Lean combined_stricter_than_base 已证合成更严=只延迟、不误推进；Δ≡0 回退等价旧路径）。
     curriculum_mbar_delta_eps: float = 0.1   # 合成门控 Δ 平稳阈值 δ（设计断言，tiny 冒烟标定）：|mean(σ_fast)−mean(σ_slow)|<δ 判定尺度平稳；
                                            # token 空间 Δ 从 M̄ EMA 读出（cumulative_memory.health_diagnostics），与 §2.2.14.11 Adapt-M5 同口径。
+
+    # —— 统一重建–生成课程（DEV §2.2.75；默认关闭，逐字等价旧行为）——
+    # 目标可见度阶梯 T0 复读锚 → T1 单向预测 → T2 联觉补全 → T3 联觉生成。
+    # 仅调权重：w_cross 按步数先打开，w_gen 需源依赖门通过或到回退上界；
+    # 不改变任何损失定义。Lean UnifiedReconGen 已证门控不误推进/必前进（U3）。
+    unified_gen_curriculum: bool = False    # 总开关；False ⇒ unified_gen_weights 旁路
+    gen_ramp_start: float = 0.55            # 跨模态权重开始上升的归一化步数（T1 打开）
+    gen_ramp_end: float = 0.85              # 跨模态权重达 1 的归一化步数；<=start 时直接置 1
+    source_gate_max_frac: float = 0.9       # 源依赖门回退上界：t≥此值强制开放生成（前进性，Lean gen_eventually_advances）
+                                            # source_gate 须来自固定 dev 子集只读评测，不得反传
+    source_gate_value: bool = False         # 只读评测门结果注入（dev/eval_source_gate.py 的 decision.source_gate）；
+                                            # 只影响 w_gen 调度，不参与反传，False ⇒ 旧行为
 
     @property
     def vision_patch(self) -> int:
@@ -826,6 +982,62 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
     if (getattr(cfg, "cross_text_dense_ce", False)
             and not getattr(cfg, "cross_text_all_mask_query", False)):
         raise ValueError("cross_text_dense_ce=True 要求 cross_text_all_mask_query=True")
+    _gen_point = str(getattr(cfg, "cross_text_gen_point", "reader"))
+    if _gen_point not in ("reader", "predictor"):
+        raise ValueError("cross_text_gen_point 只支持 reader|predictor")
+    _src_access = str(getattr(cfg, "cross_text_source_access", "off"))
+    if _src_access not in ("off", "append"):
+        raise ValueError("cross_text_source_access 只支持 off|append")
+    if _src_access == "append" and int(getattr(cfg, "text_max_len", 2)) < 2:
+        raise ValueError("cross_text_source_access=append 需要 text_max_len>=2")
+    # DEV §2.2.95 / C344：加性源词读出项
+    _swr_w = float(getattr(cfg, "source_word_readout_weight", 0.0) or 0.0)
+    if not math.isfinite(_swr_w) or _swr_w < 0.0:
+        raise ValueError("source_word_readout_weight 必须是非负有限数")
+    if _swr_w > 0.0:
+        if float(getattr(cfg, "source_word_readout_tau", 1.0)) <= 0.0:
+            raise ValueError("source_word_readout_tau 必须为正")
+        if int(getattr(cfg, "source_word_readout_chunk", 64)) <= 0:
+            raise ValueError("source_word_readout_chunk 必须为正")
+    # DEV §2.2.101 / C351：配对记忆读出头
+    if bool(getattr(cfg, "word_readout_bank", False)):
+        if int(getattr(cfg, "word_readout_bank_capacity", 1024)) < 1:
+            raise ValueError("word_readout_bank_capacity 必须 >=1")
+        if int(getattr(cfg, "word_readout_bank_refit_every", 25)) < 1:
+            raise ValueError("word_readout_bank_refit_every 必须 >=1")
+        if not tuple(getattr(cfg, "shared_concept_lexicon_ids", ()) or ()):
+            raise ValueError("word_readout_bank 需要 shared_concept_lexicon_ids")
+    if _gen_point == "predictor":
+        # C302：这些限制保证 CE 与 latent 目标共享 query/source/pred 节点，
+        # 且不会在额外的 other/zero/ms 分支中绕过该节点。
+        _same_point_requirements = (
+            (bool(getattr(cfg, "cross_text_all_mask_query", False)),
+             "cross_text_gen_point=predictor 要求 cross_text_all_mask_query=True"),
+            (str(getattr(cfg, "cross_pred_query_mode", "legacy")) == "legacy",
+             "cross_text_gen_point=predictor 仅支持 cross_pred_query_mode=legacy"),
+            (bool(getattr(cfg, "cross_mask", True)),
+             "cross_text_gen_point=predictor 要求 cross_mask=True"),
+            (float(getattr(cfg, "cross_mask_weight", 0.0) or 0.0) > 0.0,
+             "cross_text_gen_point=predictor 要求 cross_mask_weight>0"),
+            (float(getattr(cfg, "cross_txt_weight", None)
+                   if getattr(cfg, "cross_txt_weight", None) is not None
+                   else getattr(cfg, "cross_weight", 0.0)) > 0.0,
+             "cross_text_gen_point=predictor 要求正的文本 cross CE 权重"),
+            (not any(bool(getattr(cfg, _name, False)) for _name in
+                     ("good_view_enabled", "good_view_data", "good_view_target")),
+             "cross_text_gen_point=predictor 暂不支持 good_view"),
+            (float(getattr(cfg, "cross_cf_weight", 0.0) or 0.0) == 0.0,
+             "cross_text_gen_point=predictor 不与 cross_cf_weight>0 混用"),
+            (float(getattr(cfg, "cross_target_logit_weight", 0.0) or 0.0) == 0.0,
+             "cross_text_gen_point=predictor 不与 cross_target_logit_weight>0 混用"),
+            (float(getattr(cfg, "cross_ms_weight", 0.0) or 0.0) == 0.0,
+             "cross_text_gen_point=predictor 不与 cross_ms_weight>0 混用"),
+            (float(getattr(cfg, "cross_zero_util_weight", 0.0) or 0.0) == 0.0,
+             "cross_text_gen_point=predictor 不与 cross_zero_util_weight>0 混用"),
+        )
+        for _ok, _message in _same_point_requirements:
+            if not _ok:
+                raise ValueError(_message)
     update_mode = str(getattr(cfg, "modality_update_mode", "all"))
     if update_mode not in ("all", "text", "image", "cycle", "phases"):
         raise ValueError("modality_update_mode 只支持 all|text|image|cycle|phases")
@@ -854,6 +1066,14 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
         raise ValueError("modality_update_schedule 不能为空")
     if str(getattr(cfg, "relation_norm_position", "pre")) not in ("pre", "post"):
         raise ValueError("relation_norm_position 只支持 pre|post")
+    if str(getattr(cfg, "ssm_readout", "state")) not in ("state", "cd_rms"):
+        raise ValueError("ssm_readout 只支持 state|cd_rms")
+    _readout_init_std = float(getattr(cfg, "ssm_readout_init_std", 0.0))
+    if not math.isfinite(_readout_init_std) or _readout_init_std < 0.0:
+        raise ValueError("ssm_readout_init_std 必须为有限非负数")
+    _readout_lr_scale = float(getattr(cfg, "ssm_readout_lr_scale", 1.0))
+    if not math.isfinite(_readout_lr_scale) or _readout_lr_scale <= 0.0:
+        raise ValueError("ssm_readout_lr_scale 必须为有限正数")
     if (str(getattr(cfg, "relation_norm_position", "pre")) == "post"
             and str(getattr(cfg, "cross_txt_reader", "attention")) == "relation_field"):
         raise ValueError("C169 post relation_norm_position 当前只支持 attention txt_from_img")
@@ -861,6 +1081,40 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
         raise ValueError("cross_pred_query_mode 只支持 legacy|ctx|alternate")
     if getattr(cfg, "cross_pred_loss", "cosine") not in ("cosine", "l1"):
         raise ValueError("cross_pred_loss 只支持 cosine|l1")
+    if getattr(cfg, "cross_pred_normalization", "legacy") not in ("legacy", "layered"):
+        raise ValueError("cross_pred_normalization 只支持 legacy|layered")
+    if getattr(cfg, "cross_pred_source_norm", "mean") not in ("mean", "sum"):
+        raise ValueError("cross_pred_source_norm 只支持 mean|sum")
+    if getattr(cfg, "cross_pred_target_norm", "mean") not in ("mean", "sum"):
+        raise ValueError("cross_pred_target_norm 只支持 mean|sum")
+    if getattr(cfg, "cross_pred_row_weight", "instance") not in ("instance", "token"):
+        raise ValueError("cross_pred_row_weight 只支持 instance|token")
+    if getattr(cfg, "cross_pred_missing", "renormalize") not in (
+            "renormalize", "fixed_k", "legacy_target_only"):
+        raise ValueError(
+            "cross_pred_missing 只支持 renormalize|fixed_k|legacy_target_only")
+    _cp_scale = float(getattr(cfg, "cross_pred_pair_scale", 2.0))
+    if not math.isfinite(_cp_scale) or _cp_scale <= 0.0:
+        raise ValueError("cross_pred_pair_scale 必须为有限正数")
+    _cp_target_weights = str(getattr(cfg, "cross_pred_target_weights", "") or "").strip()
+    if _cp_target_weights:
+        import json
+        try:
+            _cpw = json.loads(_cp_target_weights)
+        except json.JSONDecodeError as exc:
+            raise ValueError("cross_pred_target_weights 必须是 JSON 对象") from exc
+        if not isinstance(_cpw, dict) or not _cpw:
+            raise ValueError("cross_pred_target_weights 必须是非空 JSON 对象")
+        for _mod, _w in _cpw.items():
+            if not isinstance(_mod, str) or not _mod:
+                raise ValueError("cross_pred_target_weights 的键必须是非空字符串")
+            if isinstance(_w, bool) or not isinstance(_w, (int, float)):
+                raise ValueError("cross_pred_target_weights 的值必须是数字")
+            if not math.isfinite(float(_w)) or float(_w) < 0.0:
+                raise ValueError("cross_pred_target_weights 必须为有限非负数")
+    if (getattr(cfg, "cross_pred_normalization", "legacy") == "legacy"
+            and getattr(cfg, "cross_pred_missing", "legacy_target_only") != "legacy_target_only"):
+        raise ValueError("legacy 归一化不读取 cross_pred_missing；请勿显式混用")
     _cpr_w = float(getattr(cfg, "cross_pred_pool_residual_weight", 0.0) or 0.0)
     if not math.isfinite(_cpr_w) or _cpr_w < 0.0:
         raise ValueError("cross_pred_pool_residual_weight 必须为有限非负数")
@@ -924,6 +1178,20 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
             raise ValueError("cross_txt_q_adapter_steps 必须 >= 1")
         if not math.isfinite(gamma) or gamma <= 0.0:
             raise ValueError("cross_txt_q_adapter_gamma 必须为正有限数")
+    _qres = float(getattr(cfg, "cross_txt_query_residual_scale", 1.0))
+    if not math.isfinite(_qres) or not 0.0 <= _qres <= 1.0:
+        raise ValueError("cross_txt_query_residual_scale 必须在 [0,1] 内的有限数")
+    _ssm_w = float(getattr(cfg, "source_swap_margin_weight", 0.0) or 0.0)
+    if not math.isfinite(_ssm_w) or _ssm_w < 0.0:
+        raise ValueError("source_swap_margin_weight 必须为有限非负数")
+    _ssm_m = float(getattr(cfg, "source_swap_margin_m", 0.2))
+    if not math.isfinite(_ssm_m) or _ssm_m < 0.0:
+        raise ValueError("source_swap_margin_m 必须为有限非负数")
+    if int(getattr(cfg, "source_swap_margin_capacity", 64)) < 1:
+        raise ValueError("source_swap_margin_capacity 必须 >=1")
+    if _ssm_w > 0.0 and getattr(cfg, "cross_pred_query_mode", "legacy") != "legacy":
+        raise ValueError(
+            "source_swap_margin 首版只支持 cross_pred_query_mode=legacy")
     if not math.isfinite(float(getattr(cfg, "image_flow_weight", 0.0))):
         raise ValueError("image_flow_weight 必须为有限数")
     if int(getattr(cfg, "image_flow_sample_steps", 8)) <= 0:
@@ -945,6 +1213,12 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
     sw_w = float(getattr(cfg, "sample_window_weight", 0.0) or 0.0)
     sca_w = float(getattr(cfg, "sample_contrast_anti_weight", 0.0) or 0.0)
     sc_center = bool(getattr(cfg, "sample_contrast_center", False))
+    _pc_source = str(getattr(cfg, "paired_contrast_source", "final"))
+    if _pc_source not in ("final", "head"):
+        raise ValueError("paired_contrast_source 只支持 final|head")
+    if (float(getattr(cfg, "paired_contrast_weight", 0.0) or 0.0) <= 0.0
+            and _pc_source != "final"):
+        raise ValueError("paired_contrast_source=head 需要 paired_contrast_weight>0")
     if not math.isfinite(sc_w) or sc_w < 0.0:
         raise ValueError("sample_contrast_weight 必须为有限非负数")
     if not math.isfinite(sa_w) or sa_w < 0.0:
@@ -1263,6 +1537,144 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
         raise ValueError("caption_bow_vocab_size 必须为 0（加载 tokenizer 前占位）或 >=2")
     if bow_w > 0.0 and require_content_ids and _bow_vocab < 2:
         raise ValueError("caption_bow_weight>0 在模型/训练校验时需要 caption_bow_vocab_size>=2")
+    # DEV §2.2.80：文本锚定概念头。ids 只在训练入口加载 lexicon 后写入；
+    # 构建前的占位期允许为空，但 weight>0 的模型/训练校验必须非空。
+    sc_w = float(getattr(cfg, "shared_concept_weight", 0.0) or 0.0)
+    if not math.isfinite(sc_w) or sc_w < 0.0:
+        raise ValueError("shared_concept_weight 必须为有限非负数")
+    _sc_ids = tuple(int(x) for x in
+                    (getattr(cfg, "shared_concept_lexicon_ids", ()) or ()))
+    if sc_w > 0.0 and require_content_ids:
+        if len(_sc_ids) < 2:
+            raise ValueError(
+                "shared_concept_weight>0 需要至少两个共享概念 lexicon ids")
+        if len(set(_sc_ids)) != len(_sc_ids):
+            raise ValueError("shared_concept_lexicon_ids 不能有重复")
+    for _name in ("shared_concept_image_weight", "shared_concept_text_weight"):
+        _v = float(getattr(cfg, _name, 1.0) or 0.0)
+        if not math.isfinite(_v) or _v < 0.0:
+            raise ValueError(f"{_name} 必须为有限非负数")
+    if float(getattr(cfg, "shared_concept_tau", 0.07) or 0.0) <= 0.0:
+        raise ValueError("shared_concept_tau 必须 >0")
+    if int(getattr(cfg, "shared_concept_min_rows", 1)) < 1:
+        raise ValueError("shared_concept_min_rows 必须 >=1")
+    _sc_beta = float(getattr(cfg, "shared_concept_class_balance", 0.0) or 0.0)
+    if not math.isfinite(_sc_beta) or _sc_beta < 0.0:
+        raise ValueError("shared_concept_class_balance 必须为有限非负数")
+    _sc_prior = tuple(float(x) for x in
+                      (getattr(cfg, "shared_concept_class_prior", ()) or ()))
+    if _sc_prior:
+        if not all(math.isfinite(x) and x >= 0.0 for x in _sc_prior):
+            raise ValueError("shared_concept_class_prior 必须为有限非负数")
+        if abs(sum(_sc_prior) - 1.0) > 1e-3:
+            raise ValueError("shared_concept_class_prior 必须归一化到和=1")
+        if not any(x > 0.0 for x in _sc_prior):
+            raise ValueError("shared_concept_class_prior 至少需要一个正类")
+        if sc_w > 0.0 and require_content_ids and len(_sc_prior) != len(_sc_ids):
+            raise ValueError(
+                "shared_concept_class_prior 长度必须等于 lexicon ids 长度")
+    if _sc_beta > 0.0 and not _sc_prior:
+        raise ValueError(
+            "shared_concept_class_balance>0 需要 shared_concept_class_prior")
+    _sc_cap = float(getattr(cfg, "shared_concept_class_balance_cap", 0.0) or 0.0)
+    if not math.isfinite(_sc_cap) or _sc_cap < 0.0:
+        raise ValueError("shared_concept_class_balance_cap 必须为有限非负数")
+    if _sc_cap > 0.0 and _sc_beta <= 0.0:
+        raise ValueError(
+            "shared_concept_class_balance_cap>0 需要 class_balance>0")
+    if bool(getattr(cfg, "shared_concept_multi_positive", False)) and _sc_beta > 0.0:
+        raise ValueError(
+            "shared_concept_multi_positive 与 class_balance 互斥")
+    _sc_bias = tuple(float(x) for x in
+                     (getattr(cfg, "shared_concept_logit_bias", ()) or ()))
+    if _sc_bias:
+        if not all(math.isfinite(x) for x in _sc_bias):
+            raise ValueError("shared_concept_logit_bias 必须为有限值")
+        if sc_w > 0.0 and require_content_ids and len(_sc_bias) != len(_sc_ids):
+            raise ValueError(
+                "shared_concept_logit_bias 长度必须等于 lexicon ids 长度")
+    _sc_bias_ema = float(getattr(cfg, "shared_concept_logit_bias_ema", 0.0) or 0.0)
+    if not math.isfinite(_sc_bias_ema) or not 0.0 <= _sc_bias_ema <= 1.0:
+        raise ValueError("shared_concept_logit_bias_ema 必须在 [0,1]")
+    if _sc_bias_ema > 0.0 and sc_w <= 0.0:
+        raise ValueError(
+            "shared_concept_logit_bias_ema>0 需要 shared_concept_weight>0")
+    # DEV §2.2.84 / C323：residual queue InfoNCE。gold 词类取自同一 lexicon，
+    # beta/tau 是 EMA 速率与余弦温度，uniformity 是塌缩障碍权重。
+    _rq_w = float(getattr(cfg, "residual_queue_weight", 0.0) or 0.0)
+    if not math.isfinite(_rq_w) or _rq_w < 0.0:
+        raise ValueError("residual_queue_weight 必须为有限非负数")
+    if int(getattr(cfg, "residual_queue_capacity", 256)) < 1:
+        raise ValueError("residual_queue_capacity 必须 >=1")
+    _rq_beta = float(getattr(cfg, "residual_queue_beta", 0.05))
+    if not math.isfinite(_rq_beta) or not 0.0 < _rq_beta <= 1.0:
+        raise ValueError("residual_queue_beta 必须在 (0,1]")
+    _rq_tau = float(getattr(cfg, "residual_queue_tau", 0.07))
+    if not math.isfinite(_rq_tau) or _rq_tau <= 0.0:
+        raise ValueError("residual_queue_tau 必须为有限正数")
+    _rq_uw = float(getattr(cfg, "residual_queue_uniformity_weight", 0.1))
+    if not math.isfinite(_rq_uw) or _rq_uw < 0.0:
+        raise ValueError("residual_queue_uniformity_weight 必须为有限非负数")
+    if _rq_w > 0.0 and require_content_ids and len(_sc_ids) < 2:
+        raise ValueError(
+            "residual_queue_weight>0 需要 shared_concept_lexicon_ids"
+            " 提供 >=2 个 gold 词类")
+    # DEV §2.2.85 / C324：残差 VICReg。
+    _rv_w = float(getattr(cfg, "residual_vicreg_weight", 0.0) or 0.0)
+    if not math.isfinite(_rv_w) or _rv_w < 0.0:
+        raise ValueError("residual_vicreg_weight 必须为有限非负数")
+    if int(getattr(cfg, "residual_vicreg_capacity", 256)) < 2:
+        raise ValueError("residual_vicreg_capacity 必须 >=2")
+    _rv_beta = float(getattr(cfg, "residual_vicreg_beta", 0.05))
+    if not math.isfinite(_rv_beta) or not 0.0 < _rv_beta <= 1.0:
+        raise ValueError("residual_vicreg_beta 必须在 (0,1]")
+    for _name in ("residual_vicreg_align_weight", "residual_vicreg_var_weight",
+                  "residual_vicreg_cov_weight"):
+        _v = float(getattr(cfg, _name, 0.0) or 0.0)
+        if not math.isfinite(_v) or _v < 0.0:
+            raise ValueError(f"{_name} 必须为有限非负数")
+    _rv_target = float(getattr(cfg, "residual_vicreg_var_target", 0.21))
+    if not math.isfinite(_rv_target) or _rv_target <= 0.0:
+        raise ValueError("residual_vicreg_var_target 必须为有限正数")
+    _rv_eps = float(getattr(cfg, "residual_vicreg_eps", 1e-6))
+    if not math.isfinite(_rv_eps) or _rv_eps <= 0.0:
+        raise ValueError("residual_vicreg_eps 必须为有限正数")
+    # DEV §2.2.93 / C341：白化跨模态谱目标 + 跨 step 协方差记忆。
+    _cs_w = float(getattr(cfg, "cross_spectrum_weight", 0.0) or 0.0)
+    if not math.isfinite(_cs_w) or _cs_w < 0.0:
+        raise ValueError("cross_spectrum_weight 必须为有限非负数")
+    _cs_beta = float(getattr(cfg, "cross_spectrum_beta", 0.05))
+    if not math.isfinite(_cs_beta) or not 0.0 < _cs_beta <= 1.0:
+        raise ValueError("cross_spectrum_beta 必须在 (0,1]")
+    _cs_eps = float(getattr(cfg, "cross_spectrum_eps_rel", 1e-2))
+    if not math.isfinite(_cs_eps) or not 0.0 < _cs_eps < 1.0:
+        raise ValueError("cross_spectrum_eps_rel 必须在 (0,1)")
+    if int(getattr(cfg, "cross_spectrum_min_rows", 4)) < 1:
+        raise ValueError("cross_spectrum_min_rows 必须 >=1")
+    _cmb_beta = float(getattr(cfg, "cross_modal_bridge_beta", 0.0))
+    if not math.isfinite(_cmb_beta) or not 0.0 <= _cmb_beta <= 1.0:
+        raise ValueError("cross_modal_bridge_beta 必须在 [0,1]")
+    if int(getattr(cfg, "cross_modal_bridge_min_rows", 256)) < 2:
+        raise ValueError("cross_modal_bridge_min_rows 必须 >=2")
+    if int(getattr(cfg, "cross_modal_bridge_solve_every", 25)) < 1:
+        raise ValueError("cross_modal_bridge_solve_every 必须 >=1")
+    if (getattr(cfg, "cross_modal_bridge_readout", False)
+            and not getattr(cfg, "cross_modal_bridge_enabled", False)):
+        raise ValueError(
+            "cross_modal_bridge_readout=1 需要 cross_modal_bridge_enabled=1")
+    if (getattr(cfg, "cross_modal_bridge_readout", False)
+            and float(getattr(cfg, "shared_concept_weight", 0.0) or 0.0) <= 0.0):
+        raise ValueError(
+            "cross_modal_bridge_readout=1 需要 shared_concept_weight>0（桥只接读出）")
+    if (getattr(cfg, "shared_concept_center", False)
+            and not getattr(cfg, "cross_modal_bridge_enabled", False)):
+        raise ValueError(
+            "shared_concept_center=1 需要 cross_modal_bridge_enabled=1"
+            "（运行均值由桥记忆维护）")
+    if _rv_w > 0.0 and require_content_ids and len(_sc_ids) < 2:
+        raise ValueError(
+            "residual_vicreg_weight>0 需要 shared_concept_lexicon_ids"
+            " 提供 >=2 个 gold 词类")
     # vocab=0 只允许出现在 tokenizer 加载前的 build_config 占位期；训练入口在
     # 模型创建前写入实际词表并再次 validate，MultimodalJEPA 也会拒绝 0。
     if getattr(cfg, "cross_text_content_only_ce", False):

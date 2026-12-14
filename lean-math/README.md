@@ -27,6 +27,7 @@
 | `LeanMath/InfoTheory/Lossy.lean` | 命题 1/2/10 的**离散核心**：鸽笼原理下的有损性（`card β < card α ⟹ 非单射`）、碰撞 ⟹ 解码器不可逆、非单射 ⟹ 反馈创新非零 |
 | `LeanMath/InfoTheory/DataProcessing.lean` | 式 (5) / 命题 12 边际版：**数据处理不等式** `I(X;f(Y))\le I(X;Y)$（有限确定信道，`data_processing_inequality`）；互信息非负 `I(X;Y)\ge0`、`I(X;Y)\le H(X)/H(Y)`、条件熵粗化 `H(X|Y)\le H(X|f(Y))`（$-x\log x$ 凹性 + Jensen）；纯代数，无测度论 |
 | `LeanMath/InfoTheory/ConditionalDPI.lean` | 命题 12 的有限字母表条件 DPI：直接假设 $I(X;C\mid Y,Z)=0$，即 $X\!\perp\!\!\!\perp C\mid(Y,Z)$，才得 $I(X;Y\mid Z,C)\le I(X;Y\mid Z)$（`conditional_data_processing_with_context` / `conditional_data_processing`）。**式 (51) 的 $X_m\perp X_{m'}\mid W$ 不自动桥接到这个前提**；XOR 仅为文件/README 注释中的反例，未形式化。严格收益、$L_{\mathrm{kept}}$ 缩短和连续 MI 均未证 |
+| `LeanMath/InfoTheory/ReconInformationGap.lean` | [DEV §3.20.8](../math/dev.md#sec-3.20.8) 的 E3/E5：`binaryEntropy` / `FanoBound` 定义与「`H(x\|q)=0` 时下界 `≤0` 且被 `I≥0` 支配」（`fanoBound_nonpos` / `fanoBound_one_nonpos` / `fano_bound_dominated_by_trivial`，含 `\|X\|=1` 端点与 `ε=0` 退化）；`indepBool` 与 `diagBool` 共享 `z` 边缘但互信息 `0` vs `log 2`（`anticollapse_cannot_see_alignment`），`marginal_loss_blind` 说明只依赖边缘的损失不可区分；二维 witness `pAlign` / `pMis`（`Z = Fin 4` 四个 `(±1,±1)` 方向）共享零均值与 `Cov(z) = I₂`（`cov_is_identity`），但交叉矩 `1` vs `0`、互信息 `log 2` vs `0`（`sameCov_differentAlignment`），`secondMoment_loss_blind` 说明只依赖二阶矩的损失不可区分；三阶（非协方差）witness `pAlignCube` / `pMisCube`（`cube`：8 顶点 `(±1,±1,±1)`，`y` 由三阶交互 `z₀z₁z₂` 的符号确定）证明两解 `Cov(z) = I₃`、全部交叉二阶矩为零，只有三阶交叉矩 `1` vs `0`、互信息 `log 2` vs `0`（`nonCovarianceAlignmentWitness`），故任何到二阶为止的对齐度量不可区分（`cube_second_order_blind`）；一般维度 `d = 3 + k` 用 `ZGen` / `pzGenK` / `bitGenK` 与 `zMomK` 分解（`zMomK_eq`）证同一矩结构（`generalMomentBlind`），一般 `k` 的互信息未展开。不证完整 Fano（需条件熵链式 + `h_b` 凹性）、连续分布、一般 `k` 的互信息、四阶及以上矩或 `R(D)` 容量权衡 |
 
 ### `LeanMath/AntiCollapse/SecondOrder/` — 二阶反塌缩族（§2.2.4 / §2.2.8 / §2.2.9）
 
@@ -114,6 +115,16 @@
 | `LeanMath/Encoder/DenseCrossModalCE.lean` | [DEV §2.2.16](../math/dev.md#sec-2.2.16) D1：稀疏替换目标集是有效位置子集；非负逐位置损失的部分和不超过 dense 总和，全部替换时相等；空有效位置均值为零；全 mask 标签无关性复用 `SharedZAlgebra`；C52 补内容/特殊目标子集、不交、目标和分解与全 special 空集；C168 补固定1/g、活跃微批等权与目标token加权的有限样本恒等式 \(L_F=(a/g)L_A\)、等目标数 \(L_T=L_A\) 及三值反例，不证随机mask无偏、方差/收敛/配对优劣或优化器/DDP后等价。不证明 CE/均值单调、梯度非零、源被使用、语义对应或训练收益 |
 | `LeanMath/Encoder/CounterfactualSourceRanking.lean` | [DEV §2.2.16](../math/dev.md#sec-2.2.16) C1：softplus 正值、正违反大于 \(\log2\)、own/other 标量导数及等 CE 零边际时 ±1/2。当前实现只使用 other stop-gradient 后的 own 导数；不证明 other 是语义负样本、参数梯度非零、样本特异性改善或训练收敛 |
 | `LeanMath/Encoder/TargetLogitMargin.lean` | [DEV §2.2.16 C100](../math/dev.md#sec-2.2.16-c100)：目标 logit margin 的 softplus 正性、正违反大于 \(\log2\)、own/other 导数符号、等 logit 零边际 ∓1/2 与有限间隔条件。只覆盖有限标量代数，不证真实 token 均值实现、参数梯度非零、logit 有界、优化、检索、语义或收益 |
+| `LeanMath/Encoder/SSMReadout.lean` | [DEV §2.2.67 C282](../math/dev.md#sec-2.2.67)：证明 `C=1,D=γ=0` 时读出恒等、零门移除对应路径、额外有界 C/D 假设下的幅度界以及标量仿射残差导数含恒等项；生产 D 无幅度约束。未证完整网络梯度不消失、RMS/门控恢复秩、参数梯度始终非零、训练稳定、语义或检索收益；不覆盖 GPU kernel 数值等价 |
+| `LeanMath/Encoder/HeadRowSpace.lean` | [DEV §2.2.78 C304](../math/dev.md#sec-2.2.78)：证明左可逆因子不改变行空间、`P+UVᵀ` 的行空间被 `row P ⊔ row Vᵀ` 包含且维数 ≤ r、核包含 `ker W ⊓ ker Vᵀ ⊆ ker P`、一般位置假设下阈值 `r ≥ d_z`、`Δ=0` 恒等。未证训练收益、身份恢复或 GPU 语义 |
+| `LeanMath/Encoder/HeadSpectrum.lean` | [DEV §2.2.78 C304](../math/dev.md#sec-2.2.78)：`P P† = c²•id` 时证明 `‖P†y‖ = c‖y‖`、`‖Px‖ ≤ c‖x‖`；Weyl 型秩安全 `(c−d)‖y‖ ≤ ‖(P+D)†y‖` 与 `adjoint_injective`（`d<c` ⇒ 满行秩）；Wedin 型残差 `‖(1−proj)(P+D)†y‖ ≤ d/(c−d)‖(P+D)†y‖`。未证完整奇异值谱版 Weyl、`d/c` sin-Θ、数值误差或训练收益 |
+| `LeanMath/Encoder/DiscriminativeCloze.lean` | [DEV §2.2.79](../math/dev.md#sec-2.2.79)：受限候选判别任务的有限代数——均匀 gold 下源无关预测准确率恒为 \(1/K\)、严格正分布的平均 CE \(≥\log K\)（AM-GM）、gold 与 source 独立时任何预测器期望准确率仍为 \(1/K\)、均匀输出 \(p\neq e_y\)、\(K=2\) 时 \(\lVert p-e_y\rVert²=1/2\)、线性读出 \(W^\top\) 单射且 \(p\neq e\) 时梯度 \(W^\top(p-e)\neq0\) 及 \(K=d=2\) 见证。未证真实数据 \(I(z;y\mid c)>0\)、候选集平衡质量、优化收敛、raw Z 对齐、语义 grounding、decoder 使用或训练收益 |
+| `LeanMath/Encoder/FrozenConceptAnchor.lean` | [DEV §2.2.80](../math/dev.md#sec-2.2.80)：文本锚定在线概念分类器的有限代数——锚投影相同则 logits 相同；\(z-z'\in\ker W\) 时 logits 相同（概念损失只约束 \(Z/\ker W\) 商空间）；锚行线性组合 logits 等于与组合向量内积（图像语义梯度落在锚行张成空间）；停梯度后沿锚方向 \(\lVert w\rVert²>0\)；投影扰动界 \(\lvert\langle z,w\rangle-\langle z',w\rangle\rvert≤\lVert z-z'\rVert\lVert w\rVert\)。复用 `TeacherMarginPrecision` 与 `DiscriminativeCloze` 的均匀梯度命题。未证真实数据图像可解性、文本锚语义正确性、候选平衡、优化收敛、raw/instance 对齐、decoder 使用或训练收益 |
+| `LeanMath/Encoder/ClassPriorDrift.lean` | [DEV §2.2.81](../math/dev.md#sec-2.2.81)：类先验漂移与有界类平衡重加权的有限代数——常量后验聚合梯度等于“总权重×后验−加权先验”；类平衡权重总质量 \(\sum_c(K\pi_c)^{-1}\pi_c=1\)；不加权时 \(p=\pi\) 是零点（先验漂移固定点）；类平衡时 \(p=1/K\) 是零点而 \(p=\pi\)（\(\pi\) 非均匀）不是零点；加权 AM-GM 给出常量预测 \(q=\pi\) 的损失不低于均匀预测（\(K\log K≤-\sum_c\log\pi_c\)）；cap=1 的头/尾质量恒等式 \(\pi_j\min((K\pi_j)^{-1},1)=K^{-1}\)（未截断）或 \(\pi_j\)（截断）。**C317 200 步阴性**：类平衡未改变 class-3 漂移，且全训练流 black 先验第三，原“class 3 最高频”前提被证伪。未证真实数据图像侧实例信息、完整归一化后的收敛、B=1 梯度方差、top-1 提升、instance/decoder 使用或跨域收益 |
+| `LeanMath/Encoder/ReferenceLogitAnchoring.lean` | [DEV §2.2.82](../math/dev.md#sec-2.2.82)：参考类均值 logit 锚定——参考集上校准 logit `u_j-b_j` 的逐类均值为零（`reference_mean_zero`）；同一类跨样本 logit 差在校准后不变（`bias_cancels_in_sample_difference`）；零偏置逐位恒等（`zero_bias_identity`）；常数偏置不改变一阶导数（`bias_deriv_eq`）。未证 softmax/CE 完整最优性、参考集代表性、收敛、梯度方差、top-1 提升、instance/token/decoder 使用或跨域收益 |
+| `LeanMath/Encoder/MultiPositiveConcept.lean` | [DEV §2.2.83](../math/dev.md#sec-2.2.83)：caption 多词监督——多词目标等于句内 one-hot 的算术平均（`multiTarget_eq_mean_indicator`）；软目标梯度等于句内单字梯度的算术平均（`multiGrad_eq_mean_single`）；`|P|=1` 退化为 one-hot（`multiTarget_singleton`）；均匀目标熵为 `log |P|`（`uniform_target_entropy`）。未证 caption 词的视觉可见性、word marginal 实际最大份额、优化收敛、梯度方差、top-1 提升、instance/token/decoder 使用或跨域收益 |
+| `LeanMath/Encoder/ResidualQueueContrastive.lean` | [DEV §2.2.84](../math/dev.md#sec-2.2.84)：residual queue InfoNCE 的有限代数——class-mean 移除 `(z+μ)-μ=z`（`residual_add_mean_cancel`）；per-class EMA 的 `β=0`/`β=1` 端点（`ema_zero`/`ema_one`）；队列置换不变（`queue_order_invariant`）；常量残差塌缩点损失 `log(K+1)`（`constant_residual_loss`）。InfoNCE 互信息下界引用 Oord et al. 2018，未形式化；未证 per-class EMA 偏差、队列陈旧/相关负例、优化收敛、梯度方差、instance 检索收益或跨模态生成收益 |
+| `LeanMath/Encoder/ResidualSurprise.lean` | [DEV §2.2.66 C279](../math/dev.md#sec-2.2.66)：有限非空条件组的常数预测 MSE=组内方差+均值偏差²；同窗逐坐标二阶矩白化平均恒为 \(d\)；预测器集合扩张的 oracle 下确界风险单调不增；\(\rho=1-E_1/E_0\) 的符号/零集/上界；softplus×\(\max(\rho,0)\) 门控非负且 \(\rho≤0\) 时为零。未证测度论条件 MSE 分解、高斯/卡方、真实 \(\Sigma(c)\) 估计、固定模型上下文单调、独立 token、SGD/Adam、语义或记忆收益 |
 | `LeanMath/Encoder/HyperbolicMeanAndConeOptimality.lean` | [DEV §2.2.16 C129](../math/dev.md#sec-2.2.16-c129)：\(c=1\) Lorentz 上叶面的 \(q≥1\)、\(q=1\Rightarrow x=y\)、距离三角不等式、归一化中点 \(d(a,m)=L/2\)、\(q(m,z)=(q(a,z)+q(b,z))/s\) 与逐样本严格平方距离下降；有限非负加权能量的全局最小点唯一（至少一个正权重；不证存在性、收敛或全零权重）。Ganea 方面证 \(2r/(1-r²)=\sinh(2\operatorname{artanh}r)\)、共同行列式正弦律、给定角度序下 \(\sinψ_b\sinh R_b≤\sinψ_a\sinh R_a\)、\(h\) 非增时逐点最大 aperture 闭形式、可达性及 epsilon 阈值等价。**未证**任意 \(r<r'\) 的锥边界点存在、完整角度综合、Theorem 4 全局嵌套充分性、Theorem 5 Poincaré 隶属公式/hinge、一般 Hadamard/连续分布均值、语义/优化/训练收益 |
 | `LeanMath/Encoder/LorentzConeTransport.lean` | [DEV §2.2.16 C128](../math/dev.md#sec-2.2.16-c128)：一般 \(c>0\) Lorentz 叶面的 \(X(q^2-1)-N^2=c(XY-Z_s^2)\)、外角余弦有界及径向—弦切空间恒等式；\(r_x=0\)、\(q=1\) 的退化与 Lean 全除边界；近原点半角 \(\pi/2\)、值域和安全半径；\(q>1\) 时传输切向性与 Lorentz 等距；未传输跨基点加法、非切输入不保范数及 \(c=0,q=-1\) 域外 witness。Ganea 最优性与 Fréchet 唯一性由 C129 分范围补证；跨参考点 Chan/EMA 迁移、语义蕴含/传递、真实数值稳定性、损失梯度、训练收敛或收益仍未证。C128 编号避开 C127 FIFO |
 | `LeanMath/Encoder/TangentSpectralFrechet.lean` | [DEV §2.2.16 C126](../math/dev.md#sec-2.2.16-c126)：固定原点切空间的 C=W+B、W/B 秩界（复用 GroupedDispersion/RankDeficiencyMemory）、PR 缩放不变与低能量见证、H² 显式 Log 坐标及“切空间算术均值 t 非全局 Fréchet 均值”反例、方向余弦正径向不变、entail hinge 非负与零集。不证一般 Log/Fréchet 存在唯一性、跨参考点 Chan/EMA 状态迁移、传递性、语义负例、训练收益；锥角与传输边界由 C128 单独覆盖 |
@@ -153,8 +164,11 @@
 | `LeanMath/Encoder/MaskedL1Prediction.lean` | [DEV §2.2.16 C75](../math/dev.md#sec-2.2.16-c75)：复用有效位置/空集均值，证明坐标平均 L1 非负、非空 active 集合零集、非目标位置无关、数乘与三角不等式、有限向量 C-S/RMS 界、非零坐标导数 `sgn(r)/d`、`abs` 零点不可微、`sqrt(r²+ε²)` 的导数及 `|r|≤hε≤|r|+ε`、g=4 等权窗口线性；不证明真实 PyTorch 零点/次梯度、bf16/kernel、完整编码器 Jacobian、DDP/resume、优化、配对、反塌缩或训练收益；已接入默认关闭的 `cross_pred_loss=l1`（默认 cosine），J1a 100 步未通过跨窗口配对验收 |
 | `LeanMath/Encoder/MaskedStatPrediction.lean` | [DEV §2.2.16 C80](../math/dev.md#sec-2.2.16-c80)：统计坐标选中 MSE 的非负/零集/空集/非目标坐标无关，以及 hidden 输入擦除与隐藏值无关；不证明真实协方差/半正交投影、完整计算图无 target 泄漏、编码器/Jacobian、预测可达、优化、DDP、反塌缩、配对或训练收益 |
 | `LeanMath/Encoder/RegionTargetJepa.lean` | [DEV §2.2.16 C92](../math/dev.md#sec-2.2.16-c92)：非空/空区域均值、区域 mask 对非空区域的覆盖、区域内取值一致时均值同余、group 空损失与有效行同余，以及 microbatch/g4 等权代数；不证明 Flickr 标注/offset/flip、真实编码器无泄漏、cosine eps、reader/predictor 可达、参数梯度、DDP/resume、B=1 稳定、反塌缩、语义身份或训练收益。100步五窗口同 query 配对未显示超过 C66-LIF 的稳定增量且存在锚/数据/重置混淆，默认 `region_jepa_weight=0` |
-| `LeanMath/Encoder/RegionPhraseMargin.lean` | [DEV §2.2.54 C253](../math/dev.md#sec-2.2.54)：同图有效有序对上的 phrase–region margin，证明非负、零损失⇔每个负例比正例低至少 `m`、正负分数相等（常数/共模解）时损失恰为 `m>0`；空对集在实现中返回图连接零并标 `valid=False`，不计入有效图。不证明 Flickr 标注/框/patch 映射、phrase span、编码器可达性、优化收敛、raw Z/语义/decoder/训练收益；默认 `region_phrase_margin_weight=0`，C253 预注册未跑 |
+| `LeanMath/Encoder/RegionPhraseMargin.lean` | [DEV §2.2.54 C253](../math/dev.md#sec-2.2.54)：同图有效有序对上的 phrase–region margin，证明非负、零损失⇔每个负例比正例低至少 `m`、正负分数相等（常数/共模解）时损失恰为 `m>0`；空对集在实现中返回图连接零并标 `valid=False`，不计入有效图。不证明 Flickr 标注/框/patch 映射、phrase span、编码器可达性、优化收敛、raw Z/语义/decoder/训练收益；默认 `region_phrase_margin_weight=0`，C253 100 步微弱/阴性 |
+| `LeanMath/Encoder/CommonModeRegionMargin.lean` | [DEV §2.2.56 C253b](../math/dev.md#sec-2.2.56)：去共模 region margin 的可识别性边界。证明加性区域共模在分数差中抵消；K=2 每图中心化后 `S=[[a,-a],[-a,a]]`、margin=`2[m-2a]_+`；纯组序码 `a=1` 在 `m≤2` 时零损失（顺序码捷径）；`pos≤neg` 时 hinge 至少为 `m`。不证明真实编码器/优化、全局 vs 每图分解、语义 grounding、decoder 或训练收益；C253b 只做推导+只读分解，未实现/未训练 |
+| `LeanMath/Encoder/PairedRidgeBridge.lean` | [DEV §2.2.59 / C264](../math/dev.md#sec-2.2.59)：证明实矩阵 \(X^TX+\lambda I\) 在 \(\lambda>0\) 时正定且可逆；一维 ridge 目标配方、显式解、最小值与等号唯一；复用 J2 单配对行中心交叉矩为零。**一般非对称矩阵唯一最小解、FIFO 非 IID/陈旧性、当前行排除、编码器参数梯度、Adam、DDP、resume、语义和训练收益未在本文件证明**；C264 尚未接入生产 |
 | `LeanMath/Encoder/ASVDCore.lean` | [DEV §2.2.55](../math/dev.md#sec-2.2.55)：ASV-D 首批有限代数。验证器 hinge 非负/零集/有限均值，真假分数相等时损失恰为 `m` 且 `m>0` 严格为正；可选槽多样性平方 hinge 非负、零集⇔所有余弦 `≤τ`、所有余弦为 1 时为 `(1−τ)²`；两点 `±1` 目标上常数码 MSE `=1+c²≥1`，分离预测 `(1,−1)` MSE 为 0。只覆盖非空有限对集、给定分数/余弦与两点 witness；不覆盖真实 encoder/decoder、腐蚀生成、参数梯度、优化、语义/grounding、DDP、记忆恢复、收敛或训练收益；未接入生产 |
+| `LeanMath/Encoder/MultiModalPairNormalization.lean` | [DEV §2.2.72](../math/dev.md#sec-2.2.72)：K 模态预测边的 source 空集合/单 source/常数加权均值、target mean/sum、K=3 六边 \(1/6\) 与 scale-2 \(1/3\)、K=2 target-sum 归约，以及 instance/token 行权重在计数不等时的反例。只覆盖有限实数求和；未接 K=3 实现，不证明真实 token mask/autograd、DDP、梯度累积、优化、负例、反塌缩、绝对坐标、环闭合、语义或训练收益 |
 | `LeanMath/Encoder/MaskedJepaLoss.lean` | 原 Architecture M2；现行口径见 [current-contract.md §2.1](../math/current-contract.md#21-编码与-jepa)：区分 `valid`、`target` 与输入 mask；有效位置损失的分子/均值只依赖有效目标位，空集合显式为零，正计数分母为正；`sharedJepaLossMulti` 允许两个模态使用不同位置类型/长度；共享 Z-JEPA 的模态加权分解；任意计数的全窗口 token 加权恒等式，等有效数时 microbatch/rank 等权平均等于全窗口 token 均值，并用 `N=1,100` 的有限反例说明不等有效数时二者一般不同；`maskedElementMean` 覆盖 Flow 等逐元素损失的 `N_valid*d` 分母和空集合零。2026-12-05 新增定理已分别通过 `lake env lean`。仅为有限求和代数，不证明零向量余弦语义、梯度非零、DDP 通信实现、真实 kernel 或训练收益 |
 | `LeanMath/AntiCollapse/SecondOrder/TraceEnergy.lean` | 候选平均能量 hinge \(\max(0,t-1)^2\)：非负、\(t\le1\) 零集、高低区导数；不证明协方差估计、编码器梯度或训练收益。默认关闭 |
 | `LeanMath/AntiCollapse/SecondOrder/TraceNormalizedSpectral.lean` | [DEV §2.2.11.6](../math/dev.md#sec-2.2.11.6)：非负谱、正迹、d>1 时迹归一化谱的尺度不变、非负、均匀谱零值、秩 1 为 1 与 d=2 闭式；一般上界/完整零集逆命题、矩阵特征值接口、导数和训练收益未证。默认关闭 |
@@ -170,7 +184,7 @@
 | `LeanMath/Encoder/UniversalZCore.lean` | [DEV §2.15](../math/dev.md#sec-2.15)：任意模态有限源读取的非负/归一权重、无效值无关、全空零消息、命名空间/版本/未来拒绝、置换不变、单源读取、值路径条件导数与空源零导数、非单射/同一 Z 不能恢复不同目标 witness、新源 softmax 权重稀释、联合权重≤模态内权重、模态门控幅度界、零初始化 tanh 门控的零值/非零导数、槽位权重和/数量上限、两两 reader 计数、冻结参数及旧路由隔离。未实现通用模态接口；不证离散槽位选择、覆盖重构、真实 SDPA/Jacobian/Adam、检索语义、泛化、收敛、checkpoint 或 GPU 收益 |
 | `LeanMath/Encoder/GoodView.lean` | [DEV §3.18](../math/dev.md#sec-3.18)：多 caption / 图像 crop 的 good-view 有限契约：good-view 平方距离和非负、零集⇔嵌入对 nuisance 完全不变、同视图损失恒为 0（同 caption/同 crop 的 mask 对不约束 nuisance）、只依赖共享状态时损失为 0、正权重采样与全枚举同零集、存在 nuisance 依赖时损失严格为正。不证真实 caption/crop 分布与独立性、EMA、学习 predictor、token 级 Z、reader/target-query、反塌缩组合动力学或训练收益 |
 
-### `LeanMath/Reasoning/` — 阶段二·对齐与推理 / 算子谱系（§3.4 / §3.7 / §3.9–§3.17）
+### `LeanMath/Reasoning/` — 阶段二·对齐与推理 / 算子谱系（§3.4 / §3.7 / §3.9–§3.17 / §3.20）
 
 | 文件 | 内容 |
 |------|------|
@@ -182,24 +196,33 @@
 | `LeanMath/Reasoning/FixedPoint.lean` | （纯 Lean，无 mathlib）§3.7「结论状态 = 变换链不动点」：轨迹稳定 ⟹ 不动点、读模式退化为恒等、pred 迭代收敛到 0 |
 | `LeanMath/Reasoning/SharedZAlgebra.lean` | [DEV §2.2.16](../math/dev.md#sec-2.2.16) / M3–M6：共享预测器的加权 Fréchet 梯度相加、参数平均不等于函数平均的反例；目标位统一 mask 后确定性编码器输出与这些位置的原标签无关；全位置 mask 输入恒为同一 mask 序列（M4-A/M4-AE）；有限权重组的平方风险条件均值分解、Lipschitz 解码器端点误差界；非恒等 Z 变换落在解码器核内的反例。不覆盖 PyTorch 计算图、随机 dropout、一般测度条件期望、离散 token 边界、训练收敛或 checkpoint 迁移 |
 | `LeanMath/Reasoning/Semigroup.lean` | （纯 Lean，无 mathlib）§3.9 式 (29)–(30) 算子幺半群 + 命题 11 二分：`Ψ=id ⟺ 重建`、`Ψ≠id ⟺ 生成 ⟺ 移动了某点` |
+| `LeanMath/Reasoning/IdempotentAlignment.lean` | §3.20 训练顺序与幂等对齐：幂等算子像集 = 不动点集（`fixpoint_eq_range`）、交换性下复合仍幂等 + 非交换反例（`comp_projDiag_projSnd_not_idempotent`）、解码器非单射 ⟹ 两算子输出不可区分而不可辨识（`unidentifiable_of_decoder_not_injective`）、同模态零残差但代表性不共线（`intramodal_perfect_but_unaligned`）、幂等残差在常值 / 恒等两端同时为零；不证明解码器单射性、`P` 的存在性、秩界、优化动力学或训练收益 |
 | `LeanMath/Reasoning/LoopedZReasoner.lean` | §3.10 Looped Z-Reasoner 替代结构：把 Z 内 N 步算子复合折叠为单一权重共享算子迭代到不动点；形式化表达力三层包含、参数计数、反算子塌缩、Neumann 级数极限、收缩约束代价、串行深度 big-O、DEQ 极限 |
 | `LeanMath/Reasoning/DiscreteOperator.lean` | §3.15 离散算子：$Z$ 空间算子是否支持离散变换——消歧三种「离散」（瓶颈 / 模式开关 / 软松弛）；形式化 Kind 1 有限像必非单射（量化=瓶颈，命题 1 算子内推广）、Kind 2 开关复合成 $\Omega$ 子幺半群且胞内单射（无瓶颈）、Kind 3 有限软混合保连续、Lipschitz⇒连续的逆否给硬开关非收缩边界 |
 | `LeanMath/Reasoning/TemporalHierarchy.lean` | §3.11–§3.14 时间分层与隐式时间轴：慢 / 快谱分离单调性、跨步幂加法性、跨步保收缩、不动点跨步不变性、序列输入注入递推闭式（$Z$ 隐式时间轴）、慢特征保护 / 快特征自反馈、ZHierarchy 逐维软门控（GPU 并行 + 保收缩 + 保谱夹层） |
 | `LeanMath/Reasoning/Curriculum.lean` | §3.4.2：固定非零系数下仿射最优解追踪与非 Cauchy（定理 1）、Ψ/Flow/ρ 的代数目标追踪；定理 5 仅为相邻阶段在等距追踪下的抽象，Ψ 单阶段推论为 `psi_change_noncauchy_under_target_drift`。完整 S1→S2→S3→S4 链未证；原 ρ 收敛 `True` 占位已删除 |
 | `LeanMath/Reasoning/CurriculumGating.lean` | §3.4.2 loss U 型回升：单项/两项门控加权的代数分解，以及“分量非增、贡献上升 ⇒ 门控必上升”的限定条件；不是对真实训练因果的完整识别 |
 | `LeanMath/Reasoning/CurriculumDynamicGating.lean` | §3.4.2 指标动态门控的安全性质：把 S1→S3 推进判据 `advance_S3 ⟺ drift_t<ε ∨ t≥t_max` 形式化——不误推进（非平稳 ⟹ 不进 S3，`no_advance_when_nonstationary`）、前进性（到回退上界强制推进，`eventually_advances`）、充要刻画（`not_advance_iff_nonstationary_and_before_max`）；门控**规则**的安全性质已证，阈值 ε / 滑窗 w / t_max **取值**仍为设计断言。同文件新增**合成门控**：把 M̄ 方差尺度漂移 Δ=σ_fast−σ_slow 的平稳性（|Δ|<δ，依据 DS-2）合取进判据，证明合成更严（`combined_stricter_than_base`：合成推进⟹基础推进，只延迟不误推进）、不误推进（`combined_no_advance_when_nonstationary`）、前进性（`combined_eventually_advances`）、Δ≡0 回退等价（`combined_reduces_to_base_when_delta_zero`）——兑现 M̄ 重构价值；δ 取值仍为设计断言 |
+| `LeanMath/Reasoning/UnifiedReconGen.lean` | [DEV §2.2.75](../math/dev.md#sec-2.2.75) 统一重建–生成课程（URGC）的代数边界：U1 权重为 0 时统一目标退化为同模态项（`unified_zero_extra` / `unified_additive_in_gen`）；U2 退化目标下零生成损失的解集恰为无源解（`degenerate_target_prefers_source_free`）；U3 源依赖门 + 回退上界的推进判据（`gen_no_advance_when_gate_fails` / `gen_eventually_advances` / `gen_not_advance_iff`）；U4 商空间一致不蕴含逐点相等（`quotient_equality_not_pointwise` / `quotient_eq_of_pointwise`）；U5 正重建权重不排除常数塌缩最小点（`positive_recon_weight_does_not_exclude_collapse`）。不证训练收敛、语义对齐或生成质量 |
 | `LeanMath/Reasoning/StreamingFeedback.lean` | §3.6 / §5 流式反馈：标量仿射骨架中 $0\le a_n\le\rho<1$、$|b_n|\le B$ 时切换轨迹有界；状态与不动点均在 $M$ 球内且 $a\le\rho$ 时 dwell 残差 $\le\rho^N2M$；`exists_dwell` 要求 $0<\varepsilon<2M$，未组合成完整追踪定理，非线性/多维未证 |
 | `LeanMath/Reasoning/ActionFeedbackCore.lean` | [DEV §3.17](../math/dev.md#sec-3.17)：动作条件仿射 Z-Core 的两步复合、标量/向量不动点唯一性与几何误差、标量/向量动作敏感性和 dwell-time、有限时域/决策 witness、标量/向量切换与扰动有界、内部零创新 vs 外部比例校正、Lipschitz 解码与二元 margin。未实现动作接口；不证一般矩阵/非线性 PSCO、现实动力学、多分类 margin、策略优化、安全或任务成功 |
 | `LeanMath/Reasoning/LiquidTransient.lean` | §3.16 液态时间常数：连续→离散系数区间、已知时变仿射递推闭式、$\alpha_t\le c<1$ 时齐次前缀积→0、$\alpha_t\ge\delta>0$ 时单步单射、液态映射 Lipschitz/严格收缩及复合收缩；不证明时变输入下完整轨迹收敛，λ/α 区间需换算；状态依赖系数不可并行扫描 |
 | `LeanMath/Reasoning/SpectralSandwich.lean` | §3.7.3：**谱夹层严格强于谱半径收缩** $\rho<1$（`sandwich_strictly_stronger_than_rho_lt_one`，需 `[Nonempty ι]`）：夹层 $\delta\le a_i\le1-\gamma$（$\delta>0$）⟹ 迭代 $\to0$（`contracting_implies_iterates_tendsto_zero`），但存在 $\rho(A)<1$ 却不满足夹层的有限 witness（`exists_contracting_not_sandwich`，负特征值 / 过小收缩被夹层排除）；澄清 §3.7.1 与 §3.7.3 条件不可混用 |
 | `LeanMath/Reasoning/CellBanach.lean` | §3.15.5：**胞内 Banach 不动点存在性**——胞前向不变、胞完备且分支收缩 ⟹ 胞内存在不动点（`cell_fixedPoint_of_continuous_sel` / `cell_fixedPoint`）；当前 theorem 未返回唯一性。连续选择子版本不直接适用于一般硬开关，开胞需另证完备 |
 | `LeanMath/Reasoning/SelectiveScanSpectral.lean` | §3.7.4：ZOH 系数逐点 $(0,1)$、有界 Δ/A 的指数区间与谱夹层、统一上界下的齐次收缩、常数退化和单系数满射；不证明完整 SSMBlock 等价或时变输入轨迹收敛 |
+| `LeanMath/Reasoning/ReconAlignmentScope.lean` | [DEV §3.20.8](../math/dev.md#sec-3.20.8)：重建 × 反塌缩不构成对齐约束——E1a `zeroRecon_allJoint`（允许跨模态读取时，任意联合样本集都可由 `zᵢ:=xₜ, zₜ:=xᵢ` 与恒等解码器零重建，故重建项对联合分布零筛选）、E1b 对照 `not_zeroRecon_of_local_encoder`（只读本模态时常数模态无法同时精确解码两个目标，约束来自数据）、E2 `isotropicMarginals_zeroCrossCov`（16 点等概率联合分布：两个边缘二阶矩均为 `I`、交叉块为 `0`）、`anticollapse_zero_on_witness`（任何 `L 1 = 0` 的反塌缩损失在该见证上为零）、`sameMarginals_not_aligned`（边缘分布相同不蕴含联合对齐）。不证真实 `d=512` 谱、优化动力学、DDP、`B=1` 可估计性或训练收益 |
 
 ### `LeanMath/Decoder/` — 阶段三·解码 / 生成（§4.1.7）
 
 | 文件 | 内容 |
 |------|------|
 | `LeanMath/Decoder/ImageConditionalFlow.lean` | [§4.1.9](../math/active.md#sec-4.1.9) / C161：图像 patch 直线路径端点与逐坐标导数、有限正权重平方损失的加权均值最优/方差分解、空有效集合零均值约定；不覆盖概率条件期望、一般 DPI、CFM 收敛、ODE 误差、生成质量或接地 |
+| `LeanMath/Decoder/CrossModalGeneration.lean` | [DEV §3.19](../math/dev.md#sec-3.19)：跨模态生成目标的有限代数核心——交叉熵 `= H(y)-I(c;y)+E KL`、`H(y)-L ≤ I` 证书、配对−置换差 `Δ = I + KL_shuf - KL_own`、条件方差地板与中心最优、方差惩罚零集（塌缩）、与源无关的反事实损失 `≥ log 2`、满足间隔的解优于退化解。仅覆盖有限字表/有限维、源边缘严格正与 stop-grad 目标；不证真实分布、学习解码器/EMA、Flow 误差、token 级 Z、GPU/B=1 梯度、优化或训练收益，含非 Z bypass 的 DPI 论证不在本文件 |
+| `LeanMath/Decoder/SamePointGeneration.lean` | [DEV §2.2.76 C302](../math/dev.md#sec-2.2.76)：空目标加权和为零、全 1 掩码有限和、平方 latent 项导数、同一在线节点上 latent+decoder 损失的导数相加，以及达到 latent 目标不会自动归零 decoder 项。Lean 4.36.0 单文件类型检查通过；不覆盖真实张量/掩码、全 autograd 图、EMA、源视图隔离、优化器、B=1/g=4、语义、source grounding、泛化或训练收益；Python 另测同点接线与 T→I 干净图像旁路 |
+| `LeanMath/Decoder/SourceConditionedResidual.lean` | [DEV §3.21](../math/dev.md#sec-3.21)：源条件残差生成的有限代数核心——基座差与残差差的精确加性分解、线性验证器下配对差 = 基座项 + 残差项、基座与源无关时基座项精确抵消、残差证书的 Cauchy–Schwarz 预算与对齐残差达到上界、正交残差分量不产生证书且只增加能量、常数残差零贡献。仅覆盖有限维内积代数；不证真实 token CE 非线性、decoder/reader 参数、梯度噪声、B=1/g=4、DDP/resume、源信息存在性、语义、泛化或训练收益 |
+| `LeanMath/Decoder/VerifierSearchedGeneration.lean` | [DEV §3.22](../math/dev.md#sec-3.22)：验证器搜索条件生成的有限代数——soft-min 权重非负且和为 1、带权均值不低于最小候选（best-of-K 不构成 one-shot 证书）、任意 proposal 的配对差不超过逐臂 oracle 上界、两臂同残差时证书为零。仅覆盖有限代数；不证真实 token CE、搜索噪声与选择偏差、Adam 动力学、B=1/g=4、语义、泛化或训练收益 |
+| `LeanMath/Decoder/SelectionAmplification.lean` | [DEV §3.23](../math/dev.md#sec-3.23)：非局部候选验证器选择的有限代数——soft 权重严格为正、权重比 = `exp((ℓ_b-ℓ_a)/τ)` 的指数倾斜、零展布时带权均值等于常数（零选择增益）、带权均值不超过最大候选、选择增益不超过候选极差。仅覆盖有限代数；不证真实 flow 采样、选择偏差、B=1/g=4、语义、泛化或训练收益 |
+| `LeanMath/Decoder/ConditionPathEncoding.lean` | [DEV §3.24](../math/dev.md#sec-3.24)：条件路径居中-投影-门控编码的有限代数——减去固定均值是单射、均值中心化后为零、特异分量为零时族内损失相同（oracle 间隔为零）；复用 §3.21 的正交能量可加。仅覆盖有限代数；不证真实 token CE、PCA 统计、LayerNorm/门控、B=1/g=4、语义、泛化或训练收益 |
 | `LeanMath/Decoder/ImageReconReduction.lean` | [DEV §2.2.16 C120](../math/dev.md#sec-2.2.16-c120)：有限标量平方误差的 `pixelMse`/`patchSumMean` 归约、\(N=LP\) 时的 \(P\) 倍值与导数关系、固定非零仿射归一化导数。只覆盖有限代数；不证真实张量布局、训练集统计代表性、最佳尺度、Adam 均衡、源信息、语义、收敛或训练收益 |
 | `LeanMath/Decoder/Retraction.lean` | §4.1.7 黎曼流匹配 GPU 友好近似：retraction 公理与一阶一致、欧氏 retraction 退化特例、投影 retraction 幂等核心、低秩度量 `rank(JᵀJ) ≤ min(\|𝒱\|, d)` |
 
@@ -852,6 +875,40 @@ $\mathbb R$ 内积空间补充 $\rho$ 的**几何**与**率失真优化 / 自适
 
 未形式化：真实 caption/crop 生成与 nuisance 独立性、EMA 目标、学习 predictor、token 级 Z、reader/target-query、与反塌缩的组合训练动力学、B=1 梯度与训练收益。完整实现状态见 [DEV §3.18](../math/dev.md#sec-3.18) 与 `Architecture.md`。
 
+### 37. 重建 × 反塌缩不构成对齐约束（§3.20.8，DEV）
+
+`Reasoning/ReconAlignmentScope.lean` 只覆盖两条有限代数命题：
+
+| 断言 | 定理 | 边界 |
+|------|------|------|
+| 允许跨模态读取时，任意联合分布都能零重建 | `zeroRecon_allJoint` / `reconZeroSet_unconstrained` | 见证 `zᵢ:=xₜ, zₜ:=xᵢ`、解码器恒等；不适用于只读本模态的真实编码器 |
+| 只读本模态时零重建非普遍可达 | `not_zeroRecon_of_local_encoder` | `Bool` / `Unit` 最小反例；约束来自数据而非损失形状 |
+| 四个 `(±1,±1)` 方向的协方差为 `I` | `dir_outer_sum` | 整数方向避免 `√2`；不排除高阶矩退化 |
+| 16 点联合分布的两个边缘二阶矩为 `I` | `joint_marginal_sum_fst` / `joint_marginal_sum_snd` | 等概率乘积分布；不是真实 `d=512` 谱 |
+| 同一见证上交叉二阶矩为 `0` | `joint_cross_cov_zero` | 二阶意义完全正交；不覆盖高阶交叉矩 |
+| 以 `I` 为健康点的反塌缩损失在该见证上为零 | `anticollapse_zero_on_witness` | 只接受 `L 1 = 0` 的抽象；谱势 ⟺ 零集依赖 §2.2.10 已证定理 |
+| 边缘分布相同但联合不对齐 | `sameMarginals_not_aligned` | 只证二阶；不覆盖全分布匹配 |
+
+未形式化：共享解释器的循环性复用 `unidentifiable_of_decoder_not_injective`；信息论侧的 E3/E5 见 §38。完整推导见 [DEV §3.20.8](../math/dev.md#sec-3.20.8)。
+
+### 38. 重建信息下界与熵方向张力（§3.20.8 的 E3 / E5，DEV）
+
+`InfoTheory/ReconInformationGap.lean` 把两条 prose 命题降到有限字母表：
+
+| 断言 | 定理 | 边界 |
+|------|------|------|
+| 二元熵在 `ε ∈ [0,1]` 上非负 | `binaryEntropy_nonneg` | 只覆盖有限二元熵；不覆盖连续分布 |
+| `H(x\|q)=0`、`\|X\|≥2` 时 Fano 下界 `≤0` | `fanoBound_nonpos` | 只证下界，不证 Fano 不等式 |
+| `\|X\|=1` 端点 | `fanoBound_one` / `fanoBound_one_nonpos` | 依赖 `Real.log 0 = 0` 约定 |
+| 零误差端退化为 `H` | `fanoBound_zero_error` | 只说明 `ε=0` 时界等于 `H(x\|q)` |
+| 下界被 `I ≥ 0` 支配 | `fano_bound_dominated_by_trivial` | 以互信息非负为前提；这是空洞性的精确含义 |
+| 独立均匀分布的互信息为 `0` | `mutualInformation_indepBool` | `Bool × Bool`；`log 4 = 2 log 2` |
+| 确定耦合的互信息为 `log 2` | `mutualInformation_diagBool` | 同上；复用 `mutualInformation_eq_entropy_of_deterministic` |
+| 同一 `z` 边缘下互信息可不同 | `anticollapse_cannot_see_alignment` | 一阶/二阶最小见证；不覆盖 `d=512` 真实谱 |
+| 只依赖 `z` 边缘的损失不可区分 | `marginal_loss_blind` | 抽象损失；不覆盖谱势的具体梯度 |
+
+未形式化：完整 Fano 不等式（一般 `|X|`，需条件熵链式法则与 `h_b` 凹性）、`R(D)` 容量权衡、连续分布。完整推导见 [DEV §3.20.8](../math/dev.md#sec-3.20.8)。
+
 ## 数值校验结果
 
 `lake build` 的 `#eval` 输出与 `norm_num` 精确结果：
@@ -1132,6 +1189,15 @@ $H(T)=I(T;Y)+H(T\mid Y)$——指向以下效率方向：
 
 1. **此前算子族隐含「全连续」**：§3.9 把 $\Omega$ 定义为 $Z\to Z$ 的自映射幺半群（式 30，本身允许不连续映射），但 §3.7.1 / §3.10 围绕「收缩 $\rho<1$ ⇒ 全局 Banach 不动点」的论述实际只覆盖**连续**算子（`LipschitzWith.continuous` 的前提）。Kind 2 模式开关在决策边界不连续 ⇒ 不是 Lipschitz ⇒ 不进入该收敛保证（定理 E 的逆否）。math.md §3.15.5 已把这点作为**已知边界**显式标注：硬开关属于 $\Omega$ 的 $L_3$ 扩展，不享有 $L_2$ 收缩子族的全局不动点；胞内收缩 + 胞不变时才存在胞内不动点。
 2. ~~**胞内 Banach 未形式化**~~ **已形式化**：「胞不变 + 各分支各自收缩 ⇒ 每个收缩分支在其胞内有唯一不动点」原在 math.md §3.15.5 以 prose 声明，现由 `LeanMath/Reasoning/CellBanach.lean` 的 `cell_fixedPoint_of_continuous_sel`（及纯度量版 `cell_fixedPoint`）给出胞内版本 Lean 证明（定义「胞」与「胞不变迭代」，连续选择 + 各分支胞内严格收缩 ⟹ 胞内唯一不动点）。§1.0 对照表中该行已标 ✅。
+
+### 问题 17（§2.2.75 统一重建–生成课程：调度收益 / 门控阈值 / 生成质量均未形式化）
+
+`LeanMath/Reasoning/UnifiedReconGen.lean` 只机械化框架落地前必须成立的代数边界（U1–U5），以下断言**未在 Lean 中形式化**：
+
+1. **课程顺序带来收益**：「先重建、后跨模态潜在、再生成」优于同预算并发混合，是优化动力学/数据效率断言，需预注册等预算对照，不能由 U1–U5 推出。
+2. **源依赖门阈值与窗口**：own 相对 zero/shuffled source 的最小效应量、窗口数与前进性上界均为超参，需在固定 dev 子集标定；U3 只证规则不会死锁，不证阈值能识别真实源使用。
+3. **生成质量与端点可解码性**：Flow/decoder 采样端点落在可解码流形上、且条件确实控制输出，均未形式化；U2 只给出退化目标下的反例边界。
+4. **商空间 \(Q\) 的具体形式**：U4 只证明「商一致 ≠ 逐点相等」，未给出可训练、可识别的 \(Q\) 参数化；把它写成显式投影头或隐式读出均需另行推导。
 
 ### 问题 16（§2.11 跨模态对齐：B 的闭环动力学收敛 / $\hat W$ 充分性 / 步长选择为设计断言，未形式化）
 

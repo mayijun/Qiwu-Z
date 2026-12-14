@@ -108,6 +108,18 @@ theorem zero_margin_equal_ce_derivatives (a : ℝ) :
     rw [hv]
     norm_num
 
+/-- With the other CE detached at a fixed value `b₀`, the remaining scalar
+gradient is only the own-CE path `+sigmoid(x)`.  This is the `other_detach=True`
+contract: it is a weighted own-CE, not the full two-sided source-separation gradient. -/
+theorem detached_other_own_deriv (m b₀ a : ℝ) :
+    deriv (fun a => rankingLoss m a b₀) a
+      = Real.exp (violation m a b₀) / (1 + Real.exp (violation m a b₀)) :=
+  rankingLoss_own_deriv m a b₀
+
+theorem detached_other_fixed_hasDerivAt (m b₀ a : ℝ) :
+    HasDerivAt (fun _b => rankingLoss m a b₀) 0 a := by
+  simpa [rankingLoss, violation] using hasDerivAt_const a (rankingLoss m a b₀)
+
 end
 
 end CounterfactualSourceRanking

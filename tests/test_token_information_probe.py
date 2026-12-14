@@ -218,6 +218,54 @@ class TokenInformationProbeTests(unittest.TestCase):
         self.assertNotIn("coef", report["null"][0]["selected"])
         json.dumps(report)  # must not leak tensors into audit JSON
 
+    def test_student_pool_targets_use_final_masked_means(self):
+        from dev.probe_token_information import probe_target_rows
+
+        tokens_i = torch.tensor([[[1.0, 3.0], [100.0, 100.0]]])
+        tokens_t = torch.tensor([[[2.0, 4.0], [200.0, 200.0]]])
+        valid_i = torch.tensor([[1, 0]], dtype=torch.bool)
+        valid_t = torch.tensor([[1, 0]], dtype=torch.bool)
+        image, text = probe_target_rows({
+            "image_tokens": tokens_i, "image_valid": valid_i,
+            "text_tokens": tokens_t, "text_valid": valid_t,
+            "teacher_image": torch.zeros(1, 2),
+            "teacher_text": torch.ones(1, 2),
+        }, "student_pool")
+        torch.testing.assert_close(image, torch.tensor([[1.0, 3.0]]))
+        torch.testing.assert_close(text, torch.tensor([[2.0, 4.0]]))
+
+    def test_student_pool_cross_cli_selects_only_requested_direction(self):
+        from dev.probe_token_information import main as token_main
+
+        n, length, dim = 72, 3, 4
+        gen = torch.Generator().manual_seed(19)
+        arrays = {
+            "image_tokens": torch.randn(n, length, dim, generator=gen),
+            "text_tokens": torch.randn(n, length, dim, generator=gen),
+            "image_valid": torch.ones(n, length, dtype=torch.bool),
+            "text_valid": torch.ones(n, length, dtype=torch.bool),
+            "teacher_image": torch.randn(n, 6, generator=gen),
+            "teacher_text": torch.randn(n, 6, generator=gen),
+        }
+        with tempfile.TemporaryDirectory() as td:
+            rows = Path(td) / "rows.npz"
+            save_archive({"metadata": {"n": n}, "arrays": arrays}, rows)
+            out = Path(td) / "report.json"
+            token_main([
+                str(rows), "--output", str(out), "--feature-levels", "final",
+                "--source-modalities", "image", "--directions", "cross",
+                "--target-space", "student_pool", "--rbf-kinds", "mean_linear",
+                "--kernel-lambdas", "1", "--null-seeds", "0",
+                "--learning-sizes", "", "--run-attention", "0",
+            ])
+            report = json.loads(out.read_text())
+            self.assertEqual(report["protocol"]["target_space"], "student_pool")
+            self.assertEqual(report["protocol"]["directions"], ["cross"])
+            self.assertEqual(set(report["rbf"]), {"image_cross_mean_linear"})
+            self.assertEqual(report["rbf"]["image_cross_mean_linear"]["kind"], "linear_ridge")
+        # This is an execution/wiring smoke test.  Target construction is
+        # checked independently by masked_token_summaries in production path.
+
     def test_reader_donor_score_uses_same_predictions_and_paired_targets(self):
         from dev.probe_reader_source_information import _paired_score_delta
 

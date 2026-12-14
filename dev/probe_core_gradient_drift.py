@@ -345,6 +345,7 @@ def main(argv=None):
             f">{args.allow_gpu_memory_mib}; no other training may share the card")
     device = torch.device("cuda")
     blob = load_blob(args.ckpt)
+    raw_cfg = blob["cfg"]
     if args.teacher_key_identity:
         raw_cfg = blob["cfg"]
         if isinstance(raw_cfg, dict):
@@ -572,8 +573,9 @@ def main(argv=None):
                     "param_groups": optimizer_groups})())
                 backward_check["optimizer_group_grad_norms"] = {
                     name: float(value) for name, value in group_norms.items()}
-            direction_vectors["teacher_key_contrast"].append(
-                vectors["teacher_key_contrast"])
+            if "teacher_key_contrast" in vectors:
+                direction_vectors["teacher_key_contrast"].append(
+                    vectors["teacher_key_contrast"])
             direction_vectors["total_core"].append(total_vec)
             sample = {
                 "index": index - args.teacher_key_warmup,

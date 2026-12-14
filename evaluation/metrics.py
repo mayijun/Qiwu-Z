@@ -10,6 +10,28 @@ import torch.nn.functional as F
 from model.encoder import masked_token_mean
 from model.image_recon import denormalize_image, image_reconstruction_mse
 
+# 文本 decoder 的 [B,L,V] logits 是评测显存峰值来源：L=1024、V≈126k 时单样本约 0.5GB，
+# 64 个样本一次性物化约 33GB，24GB 卡直接 OOM。评测只需要 argmax，按 token 数预算分块即可。
+_TEXT_DECODE_LOGIT_BUDGET = 2 << 30  # 单次前向允许的 logits 字节预算（2GiB）
+
+
+@torch.no_grad()
+def text_decode_argmax(model, z, valid=None):
+    """分块跑文本 decoder 并取 argmax。
+
+    逐样本计算彼此独立，分块不改变结果；块大小由 ``L·V·4`` 的字节预算反推，
+    因此 L=1024（0.3b/1b）与 L=4096（3b/7b）都不会因批量评测而爆显存。
+    """
+    vocab = int(model.text_decoder.head.out_features)
+    per_seq = max(1, int(z.size(1)) * vocab * 4)
+    chunk = max(1, min(int(z.size(0)), _TEXT_DECODE_LOGIT_BUDGET // per_seq))
+    outs = []
+    for start in range(0, z.size(0), chunk):
+        zc = z[start:start + chunk]
+        vc = None if valid is None else valid[start:start + chunk]
+        outs.append(model.text_decoder(zc, valid=vc).argmax(-1))
+    return torch.cat(outs, dim=0)
+
 
 @torch.no_grad()
 def _encode_pair(model, img, txt, pad_id):
@@ -48,11 +70,11 @@ def evaluate(model, images, caption_ids, captions, tokenizer, device, num=16, pa
     t2i = (sim.argmax(dim=0) == labels).float().mean().item()
 
     img_self = model.image_decoder(img_z, valid=valid_i)
-    txt_self = model.text_decoder(txt_z, valid=valid_t).argmax(-1)
+    txt_self = text_decode_argmax(model, txt_z, valid=valid_t)
     img_cross_z = model.img_from_txt(img_z, txt_z, q_valid=valid_i, source_valid=valid_t)
     img_cross = model.image_decoder(img_cross_z, valid=valid_i)
     txt_cross_z = model.txt_from_img(txt_z, img_z, q_valid=valid_t, source_valid=valid_i)
-    txt_cross = model.text_decoder(txt_cross_z, valid=valid_t).argmax(-1)
+    txt_cross = text_decode_argmax(model, txt_cross_z, valid=valid_t)
 
     print(f"\n=== 跨模态 token 集合检索（{k} 对；未经集合匹配训练）===")
     print(f"  图像→文本 top-1 = {i2t*100:.1f}% | 文本→图像 top-1 = {t2i*100:.1f}%")
@@ -105,7 +127,7 @@ def evaluate_real(model, gen, tokenizer, pad_id, device, num=16):
     t2i = (sim.argmax(dim=0) == labels).float().mean().item()
 
     txt_cross_z = model.txt_from_img(txt_z, img_z, q_valid=valid_t, source_valid=valid_i)
-    txt_cross = model.text_decoder(txt_cross_z, valid=valid_t).argmax(-1)
+    txt_cross = text_decode_argmax(model, txt_cross_z, valid=valid_t)
     print(f"\n=== 真实数据跨模态 token 集合检索（{len(imgs)} 对）===")
     print(f"  图像→文本 top-1 = {i2t*100:.1f}% | 文本→图像 top-1 = {t2i*100:.1f}%")
     print("=== 图像→文本解码样例（真值 / 预测）===")

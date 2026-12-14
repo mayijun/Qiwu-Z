@@ -119,7 +119,7 @@ class _IdentityStage(torch.nn.Module):
 	def forward(self,x,valid=None,**kw):return x
 def _stack(rows):return torch.stack([A.float().cpu()for A in rows],dim=0)
 def main(argv=None):
-	p=argparse.ArgumentParser(description=__doc__);p.add_argument('ckpt');p.add_argument('manifest');p.add_argument('--split',choices=['eval','train'],default='eval');p.add_argument('--samples',type=int,default=512);p.add_argument('--skip',type=int,default=0);p.add_argument('--seed',type=int,default=123);p.add_argument('--shuffle-buffer',type=int,default=0);p.add_argument('--ridge-lambdas',default='1e-3,1e-2,1e-1,1,10,100,1000,10000');p.add_argument('--sample-pooling',choices=['mean','model','teacher','global','pred'],default='mean',help='mean=token masked mean；model=ckpt 内样本级池化；teacher=冻结教师 pooler 的 token 权重；global=固定 JL 投影的教师 pooler 全局 token（§2.2.30）；pred=干净内容池化经ckpt 内 teacher_global_predictor（§2.2.32）');p.add_argument('--global-proj-seed',type=int,default=20261211,help='global 模式的固定投影种子（与训练默认一致）');p.add_argument('--eval-pt',default=None,help='固定导出 eval 集（dev/export_eval_set.py）；提供时忽略 manifest 流');p.add_argument('--nonlinear',type=int,default=0,help='1=额外运行 RBF 核 ridge 信息上限探针与置换对照；默认 0 保持原线性报告');p.add_argument('--kernel-lambdas',default='0.001,0.01,0.1,1,10');p.add_argument('--kernel-gamma-factors',default='0.1,0.3,1,3,10');p.add_argument('--kernel-null-seeds',type=int,default=3);p.add_argument('--kernel-learning-sizes',default='64,128,192');p.add_argument('--kernel-permutation-seed',type=int,default=20261212);p.add_argument('--kernel-selection',choices=['r2','centered_margin'],default='r2');p.add_argument('--split-seeds',default='123');p.add_argument('--token-pools',default='mean');p.add_argument('--kernel-targets',default='self,cross');p.add_argument('--external-test-start',type=int,default=-1,help='>=0 时，索引 [start,n) 只作外部测试；train/val/内部 holdout 仅用前 start 条');p.add_argument('--layer-filter',default='',help='逗号分隔的 modality:depth:pool 白名单，空=全部');p.add_argument('--feature-dump',default=None,help='可选 .pt：保存教师特征、长度和全部 mean 池化，供离线分析');p.add_argument('--bypass-stages',default='',help='eval-only 旁路：text:frontend,image:frontend,core（core 为共享核心，两模态同时旁路）');p.add_argument('--output',required=True);args=p.parse_args(argv)
+	p=argparse.ArgumentParser(description=__doc__);p.add_argument('ckpt');p.add_argument('manifest');p.add_argument('--split',choices=['eval','train'],default='eval');p.add_argument('--samples',type=int,default=512);p.add_argument('--skip',type=int,default=0);p.add_argument('--seed',type=int,default=123);p.add_argument('--shuffle-buffer',type=int,default=0);p.add_argument('--ridge-lambdas',default='1e-3,1e-2,1e-1,1,10,100,1000,10000');p.add_argument('--sample-pooling',choices=['mean','model','teacher','global','pred'],default='mean',help='mean=token masked mean；model=ckpt 内样本级池化；teacher=冻结教师 pooler 的 token 权重；global=固定 JL 投影的教师 pooler 全局 token（§2.2.30）；pred=干净内容池化经ckpt 内 teacher_global_predictor（§2.2.32）');p.add_argument('--global-proj-seed',type=int,default=20261211,help='global 模式的固定投影种子（与训练默认一致）');p.add_argument('--eval-pt',default=None,help='固定导出 eval 集（dev/export_eval_set.py）；提供时忽略 manifest 流');p.add_argument('--nonlinear',type=int,default=0,help='1=额外运行 RBF 核 ridge 信息上限探针与置换对照；默认 0 保持原线性报告');p.add_argument('--kernel-lambdas',default='0.001,0.01,0.1,1,10');p.add_argument('--kernel-gamma-factors',default='0.1,0.3,1,3,10');p.add_argument('--kernel-null-seeds',type=int,default=3);p.add_argument('--kernel-learning-sizes',default='64,128,192');p.add_argument('--kernel-permutation-seed',type=int,default=20261212);p.add_argument('--kernel-selection',choices=['r2','centered_margin'],default='r2');p.add_argument('--split-seeds',default='123');p.add_argument('--token-pools',default='mean');p.add_argument('--kernel-targets',default='self,cross');p.add_argument('--external-test-start',type=int,default=-1,help='>=0 时，索引 [start,n) 只作外部测试；train/val/内部 holdout 仅用前 start 条');p.add_argument('--layer-filter',default='',help='逗号分隔的 modality:depth:pool 白名单，空=全部');p.add_argument('--feature-dump',default=None,help='可选 .pt：保存教师特征、长度和全部 mean 池化，供离线分析');p.add_argument('--native-position-compare',action='store_true',help='额外保存 valid/no-mask 原生塔及 MLP 的物理末位与 valid-mean，隔离 mask、池化位置和层变换');p.add_argument('--online-text-native-no-mask',action='store_true',help='仅诊断：本次在线文本编码器原生塔使用 attention_mask=None；下游 valid 不变（C57 非 pad 不变性）');p.add_argument('--bypass-stages',default='',help='eval-only 旁路：text:frontend,image:frontend,core（core 为共享核心，两模态同时旁路）');p.add_argument('--output',required=True);args=p.parse_args(argv)
 	if not torch.cuda.is_available():raise SystemExit('该探针需要 CUDA（checkpoint 按 bf16 加载）')
 	torch.backends.cuda.matmul.allow_tf32=False;device=torch.device('cuda');model,cfg,tokenizer=load_checkpoint(args.ckpt,device);model.eval();pad_id=tokenizer.pad_id;pool_module=getattr(model,'sample_pool',None)
 	if args.sample_pooling=='model':
@@ -129,6 +129,9 @@ def main(argv=None):
 		r=getattr(getattr(getattr(model.image_online,'patch_embed',None),'vision',None),'vision_model',None)
 		if r is None or not hasattr(r,'head'):raise SystemExit('--sample-pooling teacher 需要 SigLIP 图像 attention pooler')
 	O,S=model.image_online,model.text_online;s={'image':'siglip2','text':'siglip2_text'}
+	if args.online_text_native_no_mask:
+		if getattr(getattr(S,'patch_embed',None),'text',None) is None:raise SystemExit('--online-text-native-no-mask 需要 SigLIP 文本前端')
+		S.patch_embed.native_no_mask=True
 	for(name,enc)in(('image',O),('text',S)):
 		if getattr(enc,'frontend_name','')!=s[name]:raise SystemExit(f"{name} 编码器前端不是 {s[name]}（实际 {enc.frontend_name!r}），该 checkpoint 没有可用的冻结 SigLIP teacher。")
 	bypass={v.strip()for v in str(args.bypass_stages).split(',')if v.strip()}
@@ -172,7 +175,7 @@ def main(argv=None):
 	pools=[p.strip() for p in str(args.token_pools).split(',') if p.strip()]
 	if any(p not in POOLS for p in pools):
 		raise SystemExit(f'--token-pools 只支持 {POOLS}')
-	rows={f"{m}:{d}:{p}":[]for m in MODALITIES for d in DEPTHS for p in pools};c={f"{m}:{d}":[]for m in MODALITIES for d in DEPTHS};J={'image':[],'text':[],'text_nomask':[]};TR={'image':[],'text':[]};U=None;w=0;text_lengths=[]
+	rows={f"{m}:{d}:{p}":[]for m in MODALITIES for d in DEPTHS for p in pools};c={f"{m}:{d}":[]for m in MODALITIES for d in DEPTHS};J={'image':[],'text':[],'text_nomask':[]};TR={'image':[],'text':[]};U=None;w=0;text_lengths=[];position_rows={f'{kind}_{pool}':[] for kind in ('native_valid','native_nomask','proj_valid','proj_nomask') for pool in ('last','mean')}
 	slot_rows={'image':[],'text':[]};pool=getattr(model,'sample_pool',None)
 	slot_ready=bool(args.feature_dump and pool is not None and hasattr(pool,'num_queries'))
 	with torch.no_grad(),torch.autocast('cuda',dtype=torch.bfloat16):
@@ -188,9 +191,33 @@ def main(argv=None):
 				_dt=pool.query.dtype
 				slot_rows['image'].append(pool(AE.to(dtype=_dt),y,return_slots=True)[0].float().cpu())
 				slot_rows['text'].append(pool(AF.to(dtype=_dt),K,return_slots=True)[0].float().cpu())
-			_valid_teacher_text=C.get('teacher_text')
-			with torch.no_grad():NM=S.patch_embed.text(input_ids=ids,attention_mask=None).pooler_output.detach()
-			C['teacher_text']=_valid_teacher_text
+			_online_teacher_text=C.get('teacher_text')
+			_online_teacher_tokens=C.get('teacher_text_tokens')
+			if args.native_position_compare:
+				# Both mask protocols use the same IDs and physical positions. The
+				# outer patch_embed hook does not fire for direct tower calls, so
+				# apply proj explicitly to the SAME hidden states used for readout.
+				with torch.no_grad():
+					_nm_output=S.patch_embed.text(input_ids=ids,attention_mask=None)
+					_nm_tokens=_nm_output.last_hidden_state.detach()
+					_nm_proj=S.patch_embed.proj(_nm_tokens).detach()
+					_valid_output=S.patch_embed.text(input_ids=ids,attention_mask=K.long())
+					_valid_tokens=_valid_output.last_hidden_state.detach()
+					_valid_proj=S.patch_embed.proj(_valid_tokens).detach()
+					NM=_nm_output.pooler_output.detach()
+				for _kind,_tokens,_proj in (('nomask',_nm_tokens,_nm_proj),('valid',_valid_tokens,_valid_proj)):
+					position_rows[f'native_{_kind}_last'].append(_tokens[0,-1].float().cpu())
+					position_rows[f'native_{_kind}_mean'].append(masked_token_mean(_tokens,K)[0].float().cpu())
+					position_rows[f'proj_{_kind}_last'].append(_proj[0,-1].float().cpu())
+					position_rows[f'proj_{_kind}_mean'].append(masked_token_mean(_proj,K)[0].float().cpu())
+			else:
+				with torch.no_grad():NM=S.patch_embed.text(input_ids=ids,attention_mask=None).pooler_output.detach()
+			# C's teacher_text was captured during the online encoder forward;
+			# the explicit position comparisons above must not overwrite it with
+			# a second no-mask/valid tower call.
+			C['teacher_text']=_online_teacher_text
+			if _online_teacher_tokens is None:C.pop('teacher_text_tokens',None)
+			else:C['teacher_text_tokens']=_online_teacher_tokens
 			if'teacher_image'not in C or'teacher_text'not in C:raise RuntimeError('未捕获到 SigLIP teacher pooler 输出；请检查前端类型')
 			z=e=None
 			if args.sample_pooling=='teacher':z=C.get('teacher_attn_image');idx=(K.sum(dim=1)-1).clamp_min(0);e=torch.zeros_like(K,dtype=torch.float32);e.scatter_(1,idx.unsqueeze(1),1.)
@@ -229,6 +256,8 @@ def main(argv=None):
 			for d in DEPTHS:
 				key=f'{m}:{d}:mean'
 				if key in rows:dump[f'{m}_{d}_mean']=_stack(rows[key])
+		for key,values in position_rows.items():
+			if values:dump[key]=_stack(values)
 		if slot_rows['image']:
 			dump['image_slots']=torch.stack(slot_rows['image'],dim=0)
 			dump['text_slots']=torch.stack(slot_rows['text'],dim=0)

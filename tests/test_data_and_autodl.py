@@ -164,7 +164,7 @@ class RobotDefaultTests(unittest.TestCase):
         self.assertEqual(DEFAULTS.max_grad_norm, 1.0)
 class AutoDLArgumentTests(unittest.TestCase):
     def _args(self, grad_accum=None, grad_checkpoint=None):
-        return type('Args', (), {'preset': 'tiny', 'image_size': None, 'data': 'real', 'data_config': '', 'optim': 'adamw', 'batch_size': 2, 'steps': 1, 'flow_steps': 0, 'save': '', 'save_dtype': 'bf16', 'eval_samples': 0, 'logdir': '', 'lr': None, 'seed': None, 'psi_h_ac_buffer': None, 'score': None, 'score_dsm_weight': None, 'score_anchor_weight': None, 'score_sigma_min': None, 'score_sigma_max': None, 'score_anchor_sigma': None, 'score_anchor_start': None, 'escape_loss_weight': None, 'escape_loss_tau': None, 'attn_layers': None, 'depth': None, 'patch_size': 16, 'text_max_len': 64, 'tokenizer': None, 'text_frontend': None, 'siglip2_text_model': None, 'freeze_text_tower': None, 'image_frontend': 'siglip2', 'siglip2_model': None, 'freeze_vision': None, 'freeze_frontend_txt': None, 'freeze_frontend_img': None, 'train_native_connector_txt': True, 'train_native_connector_img': False, 'native_pool_text_last_nomask': True, 'native_text_no_mask': True, 'cross_txt_q_adapter': 'lif', 'cross_txt_q_adapter_ratio': 0.25, 'cross_txt_q_adapter_beta': 0.9, 'cross_txt_q_adapter_threshold': 0.5, 'cross_txt_q_adapter_steps': 4, 'cross_txt_q_adapter_gamma': 1.0, 'spectral_reg': None, 'higher_order_weight': None, 'token_mpr_weight': None, 'token_mpr_r_cap': None, 'token_mpr_eps': None, 'token_anchor_weight': None, 'token_center_anchor_weight': None, 'token_center_anchor_min_energy': None, 'token_center_pr_weight': None, 'token_center_pr_r_cap': None, 'token_center_pr_energy_low': None, 'token_center_pr_energy_high': None, 'token_center_pr_eps': None, 'token_c9_weight': None, 'token_c9_r_cap': None, 'token_c9_eta': None, 'token_c9_r99_fraction': None, 'token_c9_min_anchor_energy': None, 'token_c9_energy_low': None, 'token_c9_energy_high': None, 'token_c9_eps': None, 'token_c10_weight': None, 'token_c10_alpha': None, 'token_c10_r_cap': None, 'token_c10_eps': None, 'token_mid_cos_weight': None, 'token_mid_cos_block': None, 'token_direct_ctx_weight': None, 'token_ctx_recon_weight': None, 'token_center_cos_weight': None, 'token_center_cos_img_weight': None, 'token_frontend_center_cos_weight': None, 'token_frontend_center_cos_img_weight': None, 'token_c17_weight': None, 'token_c17_img_weight': None, 'token_c17_rho': None, 'token_c17_r_cap': None, 'token_c17_eps': None, 'ssm_token_center': None, 'cross_mask_weight': None, 'cross_pred_loss': 'l1', 'token_frontend_center_anchor_weight': 0.1, 'token_frontend_center_anchor_img_weight': 0.0, 'stat_pred_weight': 100.0, 'stat_pred_img_weight': 0.0, 'stat_pred_rank': 8, 'stat_pred_hidden_ratio': 0.5, 'stat_pred_seed': 7901, 'stat_pred_hidden_dim': 0, 'pac_new_lr_scale': None, 'spectral_smallbatch_mode': None, 'higher_order_target_mode': None, 'higher_order_joint_gate': None, 'resume': '', 'save_every': 0, 'grad_accum': grad_accum, 'grad_checkpoint': grad_checkpoint})()
+        return type('Args', (), {'preset': 'tiny', 'image_size': None, 'data': 'real', 'data_config': '', 'optim': 'adamw', 'batch_size': 2, 'steps': 1, 'flow_steps': 0, 'save': '', 'save_dtype': 'bf16', 'eval_samples': 0, 'logdir': '', 'lr': None, 'seed': None, 'psi_h_ac_buffer': None, 'score': None, 'score_dsm_weight': None, 'score_anchor_weight': None, 'score_sigma_min': None, 'score_sigma_max': None, 'score_anchor_sigma': None, 'score_anchor_start': None, 'escape_loss_weight': None, 'escape_loss_tau': None, 'attn_layers': None, 'depth': None, 'patch_size': 16, 'text_max_len': 64, 'tokenizer': None, 'text_frontend': None, 'siglip2_text_model': None, 'freeze_text_tower': None, 'image_frontend': 'siglip2', 'siglip2_model': None, 'freeze_vision': None, 'freeze_frontend_txt': None, 'freeze_frontend_img': None, 'train_native_connector_txt': True, 'train_native_connector_img': False, 'native_pool_text_last_nomask': True, 'native_text_no_mask': True, 'cross_txt_q_adapter': 'lif', 'cross_txt_q_adapter_ratio': 0.25, 'cross_txt_q_adapter_beta': 0.9, 'cross_txt_q_adapter_threshold': 0.5, 'cross_txt_q_adapter_steps': 4, 'cross_txt_q_adapter_gamma': 1.0, 'spectral_reg': None, 'higher_order_weight': None, 'token_mpr_weight': None, 'token_mpr_r_cap': None, 'token_mpr_eps': None, 'token_anchor_weight': None, 'token_center_anchor_weight': None, 'token_center_anchor_min_energy': None, 'token_center_pr_weight': None, 'token_center_pr_r_cap': None, 'token_center_pr_energy_low': None, 'token_center_pr_energy_high': None, 'token_center_pr_eps': None, 'token_c9_weight': None, 'token_c9_r_cap': None, 'token_c9_eta': None, 'token_c9_r99_fraction': None, 'token_c9_min_anchor_energy': None, 'token_c9_energy_low': None, 'token_c9_energy_high': None, 'token_c9_eps': None, 'token_c10_weight': None, 'token_c10_alpha': None, 'token_c10_r_cap': None, 'token_c10_eps': None, 'token_mid_cos_weight': None, 'token_mid_cos_block': None, 'token_direct_ctx_weight': None, 'token_ctx_recon_weight': None, 'token_center_cos_weight': None, 'token_center_cos_img_weight': None, 'token_frontend_center_cos_weight': None, 'token_frontend_center_cos_img_weight': None, 'token_c17_weight': None, 'token_c17_img_weight': None, 'token_c17_rho': None, 'token_c17_r_cap': None, 'token_c17_eps': None, 'ssm_token_center': None, 'cross_mask_weight': None, 'cross_pred_loss': 'l1', 'token_frontend_center_anchor_weight': 0.1, 'token_frontend_center_anchor_img_weight': 0.0, 'stat_pred_weight': 100.0, 'stat_pred_img_weight': 0.0, 'stat_pred_rank': 8, 'stat_pred_hidden_ratio': 0.5, 'stat_pred_seed': 7901, 'stat_pred_hidden_dim': 0, 'pac_new_lr_scale': None, 'spectral_smallbatch_mode': None, 'higher_order_target_mode': None, 'higher_order_joint_gate': None, 'resume': '', 'save_every': 0, 'grad_accum': grad_accum, 'grad_checkpoint': grad_checkpoint, 'freeze_text_decoder': None, 'cross_text_gen_point': 'predictor'})()
     def test_grad_accum_default_and_explicit_one_are_forwarded(self):
         for value, expected in ((None, 4), (1, 1), (3, 3)):
             with self.subTest(value=value):
@@ -190,6 +190,47 @@ class AutoDLArgumentTests(unittest.TestCase):
                     self.assertNotIn('--grad-checkpoint', argv)
                 else:
                     self.assertEqual(argv[argv.index('--grad-checkpoint') + 1], expected)
+    def test_freeze_text_decoder_three_state_forwarding(self):
+        for value, expected in ((None, None), (False, 'False'), (True, 'True')):
+            with self.subTest(value=value):
+                argv = []
+                with patch('scripts.train_on_AutoDL._bnb_ok', return_value=False), patch('sys.argv', ['old']):
+                    args = self._args()
+                    args.freeze_text_decoder = value
+                    def capture():
+                        import sys; argv.extend(sys.argv)
+                    with patch('training.train.main', side_effect=capture):
+                        run_train(args, Path('m.json'), Path('c.pt'), Path('logs'))
+                if expected is None:
+                    self.assertNotIn('--freeze-text-decoder', argv)
+                else:
+                    self.assertEqual(argv[argv.index('--freeze-text-decoder') + 1], expected)
+
+    def test_cp_normalization_overrides_are_forwarded(self):
+        argv = []
+        with patch('scripts.train_on_AutoDL._bnb_ok', return_value=False), patch('sys.argv', ['old']):
+            args = self._args()
+            args.cross_pred_normalization = 'layered'
+            args.cross_pred_source_norm = 'mean'
+            args.cross_pred_target_norm = 'mean'
+            args.cross_pred_row_weight = 'instance'
+            args.cross_pred_missing = 'renormalize'
+            args.cross_pred_pair_scale = 2.0
+            args.cross_pred_target_weights = '{"image":1,"text":1}'
+            def capture():
+                import sys; argv.extend(sys.argv)
+            with patch('training.train.main', side_effect=capture):
+                run_train(args, Path('m.json'), Path('c.pt'), Path('logs'))
+        for flag, value in (
+                ('--cross-pred-normalization', 'layered'),
+                ('--cross-pred-source-norm', 'mean'),
+                ('--cross-pred-target-norm', 'mean'),
+                ('--cross-pred-row-weight', 'instance'),
+                ('--cross-pred-missing', 'renormalize'),
+                ('--cross-pred-pair-scale', '2.0'),
+                ('--cross-pred-target-weights', '{"image":1,"text":1}')):
+            self.assertEqual(argv[argv.index(flag) + 1], value)
+
     def test_vision_frontend_overrides_are_forwarded(self):
         argv = []
         with patch('scripts.train_on_AutoDL._bnb_ok', return_value=False), patch('sys.argv', ['old']):
@@ -198,7 +239,7 @@ class AutoDLArgumentTests(unittest.TestCase):
                 import sys; argv.extend(sys.argv)
             with patch('training.train.main', side_effect=capture):
                 run_train(args, Path('m.json'), Path('c.pt'), Path('logs'))
-        for flag, value in (('--patch-size', '16'), ('--text-max-len', '64'), ('--image-frontend', 'siglip2'), ('--train-native-connector-txt', 'True'), ('--train-native-connector-img', 'False'), ('--native-pool-text-last-nomask', 'True'), ('--native-text-no-mask', 'True'), ('--cross-txt-q-adapter', 'lif'), ('--cross-txt-q-adapter-ratio', '0.25'), ('--cross-txt-q-adapter-beta', '0.9'), ('--cross-txt-q-adapter-threshold', '0.5'), ('--cross-txt-q-adapter-steps', '4'), ('--cross-txt-q-adapter-gamma', '1.0'), ('--cross-pred-loss', 'l1'), ('--token-frontend-center-anchor-weight', '0.1'), ('--token-frontend-center-anchor-img-weight', '0.0'), ('--stat-pred-weight', '100.0'), ('--stat-pred-img-weight', '0.0'), ('--stat-pred-rank', '8'), ('--stat-pred-hidden-ratio', '0.5')):
+        for flag, value in (('--cross-text-gen-point', 'predictor'), ('--patch-size', '16'), ('--text-max-len', '64'), ('--image-frontend', 'siglip2'), ('--train-native-connector-txt', 'True'), ('--train-native-connector-img', 'False'), ('--native-pool-text-last-nomask', 'True'), ('--native-text-no-mask', 'True'), ('--cross-txt-q-adapter', 'lif'), ('--cross-txt-q-adapter-ratio', '0.25'), ('--cross-txt-q-adapter-beta', '0.9'), ('--cross-txt-q-adapter-threshold', '0.5'), ('--cross-txt-q-adapter-steps', '4'), ('--cross-txt-q-adapter-gamma', '1.0'), ('--cross-pred-loss', 'l1'), ('--token-frontend-center-anchor-weight', '0.1'), ('--token-frontend-center-anchor-img-weight', '0.0'), ('--stat-pred-weight', '100.0'), ('--stat-pred-img-weight', '0.0'), ('--stat-pred-rank', '8'), ('--stat-pred-hidden-ratio', '0.5')):
             self.assertEqual(argv[argv.index(flag) + 1], value)
 class TrainingCLIArgumentTests(unittest.TestCase):
     def test_c8_c9_loss_options_are_registered(self):

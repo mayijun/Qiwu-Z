@@ -136,6 +136,8 @@ def main(argv=None):
     p.add_argument("manifest")
     p.add_argument("--split", default="eval")
     p.add_argument("--samples", type=int, default=512)
+    p.add_argument("--skip", type=int, default=0,
+                   help="固定 eval 数组/eval 流的起始行偏移；默认 0")
     p.add_argument("--seed", type=int, default=123)
     p.add_argument("--eval-pt", default=None,
                    help="固定导出 eval 集（dev/export_eval_set.py）；提供时忽略 manifest 流")
@@ -163,6 +165,8 @@ def main(argv=None):
             manifest[args.split], tokenizer, pad_id, cfg.text_len, cfg.image_size,
             seed=args.seed, shuffle_buffer=0, include_source=False, augment=False)
         n_total = int(args.samples)
+        for _ in range(max(args.skip, 0)):
+            next(stream)
         images = text_ids = captions = None
 
     captured = {}
@@ -181,11 +185,13 @@ def main(argv=None):
 
     g_i, g_t, c_i, c_t, words = [], [], [], [], []
     with torch.no_grad():
-        for idx in range(min(int(args.samples), n_total)):
+        start = max(args.skip, 0)
+        for offset in range(min(int(args.samples), n_total - start)):
             if stream is not None:
                 d, ids = next(stream)
                 cap = None
             else:
+                idx = start + offset
                 d = images[idx].float() / 255.0
                 ids = text_ids[idx].long()
                 cap = captions[idx] if idx < len(captions) else None

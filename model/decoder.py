@@ -55,11 +55,17 @@ class TextDecoder(nn.Module):
         self.head = nn.Linear(dim, vocab_size)
         nn.init.trunc_normal_(self.pos_embed, std=0.02)
 
-    def forward(self, z, return_logits=True, valid=None, position_ids=None):
+    def forward(self, z, return_logits=True, valid=None, position_ids=None,
+                source=None, source_valid=None, source_position_id=None):
         """文本位置/有效位接口；``valid`` 只应用于文本源自 Z。
 
         图像→文本等跨模态调用不要把目标文本 mask 传给图像源：目标查询—源 Z
         的 cross-attention 属于 Architecture M4，当前等长 baseline 仍保持原路径。
+
+        ``source``（DEV §2.2.90 / C331，opt-in）非空时，把源 token 序列接到输入
+        序列尾部，让 decoder 的自注意力直接按内容检索每个源 token，而不是只读
+        reader 汇聚出的消息。源 token 共用位置槽 ``source_position_id``（默认
+        最后一个位置），不引入新参数；返回仍只覆盖前 ``z.size(1)`` 个位置。
         """
         L = z.size(1)
         if position_ids is None:
@@ -68,5 +74,30 @@ class TextDecoder(nn.Module):
             else:
                 position_ids = torch.arange(L, device=z.device).unsqueeze(0).expand(z.size(0), -1)
         pos = torch.nn.functional.embedding(position_ids.long(), self.pos_embed[0])
-        h = self.decoder(z + pos, valid=valid)
+        if source is None:
+            h = self.decoder(z + pos, valid=valid)
+            return self.head(h) if return_logits else h
+        if source.ndim != 3 or source.size(0) != z.size(0) or source.size(2) != z.size(2):
+            raise ValueError(
+                f"decoder source 形状 {tuple(source.shape)} 与 z {tuple(z.shape)} 不兼容")
+        if source.size(1) == 0:
+            h = self.decoder(z + pos, valid=valid)
+            return self.head(h) if return_logits else h
+        Ls = source.size(1)
+        slot = (self.pos_embed.size(1) - 1) if source_position_id is None else int(source_position_id)
+        if not 0 <= slot < self.pos_embed.size(1):
+            raise ValueError(
+                f"source_position_id={slot} 超出 pos_embed 范围 [0,{self.pos_embed.size(1)})")
+        src_ids = torch.full((z.size(0), Ls), slot, device=z.device, dtype=torch.long)
+        src_in = source + torch.nn.functional.embedding(src_ids, self.pos_embed[0])
+        cat = torch.cat([z + pos, src_in], dim=1)
+        if valid is None and source_valid is None:
+            cat_valid = None
+        else:
+            text_valid = (torch.ones((z.size(0), L), dtype=torch.bool, device=z.device)
+                          if valid is None else valid.to(torch.bool))
+            src_valid = (torch.ones((z.size(0), Ls), dtype=torch.bool, device=z.device)
+                         if source_valid is None else source_valid.to(torch.bool))
+            cat_valid = torch.cat([text_valid, src_valid], dim=1)
+        h = self.decoder(cat, valid=cat_valid)[:, :L]
         return self.head(h) if return_logits else h

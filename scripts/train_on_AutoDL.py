@@ -748,6 +748,7 @@ def run_train(args, manifest_path, ckpt, logdir):
         ("--text-head-norm-momentum", getattr(args, "text_head_norm_momentum", None)),
         ("--text-head-residual-scale", getattr(args, "text_head_residual_scale", None)),
         ("--text-head-lowrank-rank", getattr(args, "text_head_lowrank_rank", None)),
+        ("--text-head-dense-residual", getattr(args, "text_head_dense_residual", None)),
         ("--text-head-jl-seed", getattr(args, "text_head_jl_seed", None)),
         ("--freeze-text-head", getattr(args, "freeze_text_head", None)),
         ("--text-head-polar-retract", getattr(args, "text_head_polar_retract", None)),
@@ -762,6 +763,13 @@ def run_train(args, manifest_path, ckpt, logdir):
         ("--jepa-loss-kind", getattr(args, "jepa_loss_kind", None)),
         ("--cross-pred-query-mode", getattr(args, "cross_pred_query_mode", None)),
         ("--cross-pred-loss", getattr(args, "cross_pred_loss", None)),
+        ("--cross-pred-normalization", getattr(args, "cross_pred_normalization", None)),
+        ("--cross-pred-source-norm", getattr(args, "cross_pred_source_norm", None)),
+        ("--cross-pred-target-norm", getattr(args, "cross_pred_target_norm", None)),
+        ("--cross-pred-row-weight", getattr(args, "cross_pred_row_weight", None)),
+        ("--cross-pred-missing", getattr(args, "cross_pred_missing", None)),
+        ("--cross-pred-pair-scale", getattr(args, "cross_pred_pair_scale", None)),
+        ("--cross-pred-target-weights", getattr(args, "cross_pred_target_weights", None)),
         ("--stat-pred-weight", getattr(args, "stat_pred_weight", None)),
         ("--stat-pred-img-weight", getattr(args, "stat_pred_img_weight", None)),
         ("--stat-pred-rank", getattr(args, "stat_pred_rank", None)),
@@ -817,6 +825,9 @@ def run_train(args, manifest_path, ckpt, logdir):
         ("--token-c17-eps", getattr(args, "token_c17_eps", None)),
         ("--ssm-token-center", getattr(args, "ssm_token_center", None)),
         ("--ssm-scan-residual-scale", getattr(args, "ssm_scan_residual_scale", None)),
+        ("--ssm-readout", getattr(args, "ssm_readout", None)),
+        ("--ssm-readout-init-std", getattr(args, "ssm_readout_init_std", None)),
+        ("--ssm-readout-lr-scale", getattr(args, "ssm_readout_lr_scale", None)),
         ("--text-embedding-init", getattr(args, "text_embedding_init", None)),
         ("--text-embedding-init-path", getattr(args, "text_embedding_init_path", None)),
         ("--text-embedding-projection", getattr(args, "text_embedding_projection", None)),
@@ -837,6 +848,8 @@ def run_train(args, manifest_path, ckpt, logdir):
         ("--cross-text-content-only-ce", getattr(args, "cross_text_content_only_ce", None)),
         ("--cross-text-decoder-valid", getattr(args, "cross_text_decoder_valid", None)),
         ("--cross-text-decoder-grad-block", getattr(args, "cross_text_decoder_grad_block", None)),
+        ("--freeze-text-decoder", getattr(args, "freeze_text_decoder", None)),
+        ("--cross-text-gen-point", getattr(args, "cross_text_gen_point", None)),
         ("--image-recon-reduction", getattr(args, "image_recon_reduction", None)),
         ("--rgb-normalization", getattr(args, "rgb_normalization", None)),
         ("--rgb-stats-file", getattr(args, "rgb_stats_file", None)),
@@ -880,8 +893,16 @@ def run_train(args, manifest_path, ckpt, logdir):
         ("--paired-hsic-min-pairs", getattr(args, "paired_hsic_min_pairs", None)),
         ("--paired-contrast-weight", getattr(args, "paired_contrast_weight", None)),
         ("--caption-bow-weight", getattr(args, "caption_bow_weight", None)),
+        ("--shared-concept-weight", getattr(args, "shared_concept_weight", None)),
+        ("--shared-concept-lexicon", getattr(args, "shared_concept_lexicon", None)),
+        ("--shared-concept-anchor-ckpt", getattr(args, "shared_concept_anchor_ckpt", None)),
+        ("--shared-concept-tau", getattr(args, "shared_concept_tau", None)),
+        ("--shared-concept-image-weight", getattr(args, "shared_concept_image_weight", None)),
+        ("--shared-concept-text-weight", getattr(args, "shared_concept_text_weight", None)),
+        ("--shared-concept-min-rows", getattr(args, "shared_concept_min_rows", None)),
         ("--paired-contrast-temperature", getattr(args, "paired_contrast_temperature", None)),
         ("--paired-contrast-warmup-steps", getattr(args, "paired_contrast_warmup_steps", None)),
+        ("--paired-contrast-source", getattr(args, "paired_contrast_source", None)),
         ("--teacher-cross-gram-weight", getattr(args, "teacher_cross_gram_weight", None)),
         ("--teacher-cross-gram-min-pairs", getattr(args, "teacher_cross_gram_min_pairs", None)),
         ("--teacher-cross-gram-eps", getattr(args, "teacher_cross_gram_eps", None)),
@@ -908,6 +929,9 @@ def run_train(args, manifest_path, ckpt, logdir):
         ("--sample-pool-slot-temperature", getattr(args, "sample_pool_slot_temperature", None)),
         ("--sample-pool-slot-center", getattr(args, "sample_pool_slot_center", None)),
         ("--sample-pool-slot-var-weight", getattr(args, "sample_pool_slot_var_weight", None)),
+        ("--asv-verifier-weight", getattr(args, "asv_verifier_weight", None)),
+        ("--asv-verifier-margin", getattr(args, "asv_verifier_margin", None)),
+        ("--asv-verifier-eps", getattr(args, "asv_verifier_eps", None)),
         ("--sample-contrast-key-source", getattr(args, "sample_contrast_key_source", None)),
         ("--sample-contrast-queue-size", getattr(args, "sample_contrast_queue_size", None)),
         ("--sample-contrast-min-queue", getattr(args, "sample_contrast_min_queue", None)),
@@ -1027,6 +1051,7 @@ def parse_args():
     p.add_argument("--text-head-norm-momentum", type=float, default=None)
     p.add_argument("--text-head-residual-scale", type=float, default=None)
     p.add_argument("--text-head-lowrank-rank", type=int, default=None)
+    p.add_argument("--text-head-dense-residual", type=lambda s: s.lower() in ("1", "true", "yes"), default=None)
     p.add_argument("--text-head-jl-seed", type=int, default=None)
     p.add_argument("--freeze-text-head", type=lambda s: s.lower() in ("1", "true", "yes"), default=None)
     p.add_argument("--text-head-polar-retract", type=lambda s: s.lower() in ("1", "true", "yes"), default=None)
@@ -1115,6 +1140,13 @@ def parse_args():
                    default=None)
     p.add_argument("--cross-pred-query-mode", choices=["legacy", "ctx", "alternate"], default=None)
     p.add_argument("--cross-pred-loss", choices=["cosine", "l1"], default=None)
+    p.add_argument("--cross-pred-normalization", choices=["legacy", "layered"], default=None)
+    p.add_argument("--cross-pred-source-norm", choices=["mean", "sum"], default=None)
+    p.add_argument("--cross-pred-target-norm", choices=["mean", "sum"], default=None)
+    p.add_argument("--cross-pred-row-weight", choices=["instance", "token"], default=None)
+    p.add_argument("--cross-pred-missing", choices=["renormalize", "fixed_k", "legacy_target_only"], default=None)
+    p.add_argument("--cross-pred-pair-scale", type=float, default=None)
+    p.add_argument("--cross-pred-target-weights", type=str, default=None)
     p.add_argument("--stat-pred-weight", type=float, default=None)
     p.add_argument("--stat-pred-img-weight", type=float, default=None)
     p.add_argument("--stat-pred-rank", type=int, default=None)
@@ -1158,6 +1190,11 @@ def parse_args():
                    help="C47：跨模态文本 decoder 接收目标 valid；默认关闭")
     p.add_argument("--cross-text-decoder-grad-block", type=float, default=None,
                    help="C117：1=跨模态文本CE不更新decoder参数，0=旧行为")
+    p.add_argument("--freeze-text-decoder",
+                   type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
+                   help="C291：1=冻结全部text_decoder参数更新，但保留reader/encoder输入梯度；不传=ckpt/config")
+    p.add_argument("--cross-text-gen-point", choices=["reader", "predictor"], default=None,
+                   help="C302：predictor=CE 与 cross-pred 共用同一 predictor 输出；不传=ckpt/config")
     p.add_argument("--image-recon-reduction", choices=["pixel_mean", "patch_sum_mean"], default=None)
     p.add_argument("--rgb-normalization", choices=["none", "fixed"], default=None)
     p.add_argument("--rgb-stats-file", default=None)
@@ -1238,6 +1275,9 @@ def parse_args():
     p.add_argument("--token-c17-eps", type=float, default=None)
     p.add_argument("--ssm-token-center", type=float, default=None)
     p.add_argument("--ssm-scan-residual-scale", type=float, default=None)
+    p.add_argument("--ssm-readout", choices=["state", "cd_rms"], default=None)
+    p.add_argument("--ssm-readout-init-std", type=float, default=None)
+    p.add_argument("--ssm-readout-lr-scale", type=float, default=None)
     p.add_argument("--text-embedding-init", choices=["random", "llada_pca"], default=None)
     p.add_argument("--text-embedding-init-path", type=str, default=None)
     p.add_argument("--text-embedding-projection", choices=["random_orthogonal", "prefix"], default=None)
@@ -1246,8 +1286,16 @@ def parse_args():
     p.add_argument("--paired-hsic-min-pairs", type=int, default=None)
     p.add_argument("--paired-contrast-weight", type=float, default=None)
     p.add_argument("--caption-bow-weight", type=float, default=None)
+    p.add_argument("--shared-concept-weight", type=float, default=None)
+    p.add_argument("--shared-concept-lexicon", default=None)
+    p.add_argument("--shared-concept-anchor-ckpt", default=None)
+    p.add_argument("--shared-concept-tau", type=float, default=None)
+    p.add_argument("--shared-concept-image-weight", type=float, default=None)
+    p.add_argument("--shared-concept-text-weight", type=float, default=None)
+    p.add_argument("--shared-concept-min-rows", type=int, default=None)
     p.add_argument("--paired-contrast-temperature", type=float, default=None)
     p.add_argument("--paired-contrast-warmup-steps", type=int, default=None)
+    p.add_argument("--paired-contrast-source", choices=["final", "head"], default=None)
     p.add_argument("--teacher-cross-gram-weight", type=float, default=None)
     p.add_argument("--teacher-cross-gram-min-pairs", type=int, default=None)
     p.add_argument("--teacher-cross-gram-eps", type=float, default=None)
@@ -1258,6 +1306,10 @@ def parse_args():
     p.add_argument("--teacher-memory-min-size", type=int, default=None)
     p.add_argument("--teacher-memory-min-energy", type=float, default=None)
     p.add_argument("--teacher-memory-eps", type=float, default=None)
+    p.add_argument("--asv-verifier-weight", type=float, default=None,
+                   help="ASV-D 最小 masked-view 验证器权重，默认 0")
+    p.add_argument("--asv-verifier-margin", type=float, default=None)
+    p.add_argument("--asv-verifier-eps", type=float, default=None)
     p.add_argument("--sample-contrast-weight", type=float, default=None)
     p.add_argument("--sample-contrast-loss", choices=["infonce", "siglip"], default=None)
     p.add_argument("--sample-contrast-proj-dim", type=int, default=None)

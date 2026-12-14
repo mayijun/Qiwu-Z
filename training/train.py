@@ -14,8 +14,10 @@ import json
 import math
 import os
 import random
+import sys
 import time
 from collections import deque
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -36,6 +38,7 @@ from data_prepare.synthetic import CharTokenizer, build_dataset, synthetic_batch
 from evaluation.health import assert_health, collect_health_stats
 from evaluation.metrics import evaluate, evaluate_real
 from model import PRESETS, MultimodalJEPA, build_config
+from model.encoder import SSMBranchReadout
 from model.config import (
     config_from_checkpoint, validate_cross_modal_config, validate_tokenizer_frontend)
 from model.representation import update_target
@@ -162,6 +165,34 @@ def build_param_groups(model, lr):
     pool_ids = {id(p) for p in pool_params}
     if pool_ids:
         rest = [p for p in rest if id(p) not in pool_ids]
+    readout_scale = float(getattr(cfg, "ssm_readout_lr_scale", 1.0))
+    readout_params = []
+    if readout_scale != 1.0:
+        # 只选 SSM 分支读出，不能按名称误伤 PsiLayer.readout 等其他模块。
+        readout_param_ids = {
+            id(p)
+            for module in model.modules()
+            if isinstance(module, SSMBranchReadout)
+            for p in module.parameters() if p.requires_grad
+        }
+        readout_params = [p for p in model.parameters()
+                          if id(p) in readout_param_ids]
+    readout_ids = {id(p) for p in readout_params}
+    readout_by_source = {name: [] for name in
+                         ("anchor", "new", "new_decoder", "shared")}
+    if readout_ids:
+        groups_before_readout = [anchor_params, new_params, new_dec_params, rest]
+        source_ids = [anchor_ids, new_ids, new_dec_ids]
+        for params in groups_before_readout:
+            params[:] = [p for p in params if id(p) not in readout_ids]
+        for p in readout_params:
+            pid = id(p)
+            source = "shared"
+            for name, ids in zip(("anchor", "new", "new_decoder"), source_ids):
+                if pid in ids:
+                    source = name
+                    break
+            readout_by_source[source].append(p)
     groups = [
         {"name": "anchor", "params": anchor_params, "lr": lr, "base_lr": lr},
         {"name": "new", "params": new_params, "lr": lr * cfg.pac_new_lr_scale,
@@ -174,6 +205,14 @@ def build_param_groups(model, lr):
         _pool_scale = float(getattr(cfg, "sample_pool_lr_scale", 10.0))
         groups.append({"name": "sample_pool", "params": pool_params,
                        "lr": lr * _pool_scale, "base_lr": lr * _pool_scale})
+    for source, params in readout_by_source.items():
+        if not params:
+            continue
+        base_lr = lr * readout_scale
+        if source in ("new", "new_decoder"):
+            base_lr *= float(cfg.pac_new_lr_scale)
+        groups.append({"name": f"readout_{source}", "params": params,
+                       "lr": base_lr, "base_lr": base_lr})
     return groups
 
 
@@ -185,7 +224,8 @@ def apply_pac_schedule(optimizer, step, total_steps, cfg):
     z_scale = cfg.pac_z_lr_scale if 0.5 <= t < 0.9 else 1.0
     for g in optimizer.param_groups:
         name = g.get("name", "")
-        g["lr"] = g["base_lr"] * (z_scale if name == "shared" else 1.0)
+        g["lr"] = g["base_lr"] * (
+            z_scale if name in ("shared", "readout_shared") else 1.0)
 
 
 def freeze_teacher_key_query_head(model):
@@ -503,6 +543,9 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
         StationarityTracker(cfg.curriculum_stationary_window)
         if getattr(cfg, "curriculum_dynamic_gating", False) else None
     )
+    if bool(getattr(cfg, "freeze_text_decoder", False)):
+        for p in model.text_decoder.parameters():
+            p.requires_grad_(False)
     if optimizer is None:
         optimizer = make_optimizer(model, lr, optim)
     next_micro_step = int(start_step * grad_accum if start_micro_step is None
@@ -510,6 +553,15 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
     if next_micro_step < 0:
         raise ValueError("start_micro_step 必须为非负整数")
     raw.global_micro_step = next_micro_step
+    # DEV §2.2.101 / C351：训练侧配对记忆读出头（默认关闭；不进入损失）
+    word_bank = None
+    if bool(getattr(cfg, "word_readout_bank", False)):
+        from model.word_readout_bank import WordReadoutBank
+        _wb_ids = tuple(getattr(cfg, "shared_concept_lexicon_ids", ()) or ())
+        word_bank = WordReadoutBank(
+            int(cfg.dim), len(_wb_ids),
+            capacity=int(getattr(cfg, "word_readout_bank_capacity", 1024)),
+        ).to(device)
 
     def _as_float_values(mapping):
         """把 CUDA 标量合并取回；Evidence 仅输出有效数值，不把 None 送进 stack。"""
@@ -871,6 +923,26 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
             if max_grad_norm > 0 or writer is not None else None
         )
         optimizer.step()
+        # DEV §2.2.101 / C351：optimizer step 之后把本 step 的配对样本写入 FIFO，
+        # 并按 cadence 闭式重拟合。读出头不进入损失 ⇒ 无梯度、Z 不变。
+        if word_bank is not None:
+            _wb_pending = getattr(raw, "_word_bank_pending", None)
+            if _wb_pending:
+                for _wb_z, _wb_y, _wb_a in _wb_pending:
+                    if bool(_wb_a.any()):
+                        word_bank.add(_wb_z[_wb_a], _wb_y[_wb_a])
+                raw._word_bank_pending = None
+                if int(word_bank.size) > 0 and step % int(
+                        getattr(cfg, "word_readout_bank_refit_every", 25)) == 0:
+                    _wb_info = word_bank.fit()
+                    stats["word_bank_rows"] = int(word_bank.size)
+                    stats["word_bank_lambda"] = float(_wb_info["lambda"])
+                    stats["word_bank_val_macro"] = float(_wb_info["val_macro"])
+                    if rank == 0:
+                        print(f"word_bank step={step} rows={_wb_info['rows']} "
+                              f"classes={_wb_info['classes']} "
+                              f"lambda={_wb_info['lambda']:g} "
+                              f"val_macro={_wb_info['val_macro']:.4f}", flush=True)
         polar_stats = raw.retract_text_head_polar()
         if polar_stats and full_diagnostics:
             stats.update({f"text_head_polar_{k}": v for k, v in polar_stats.items()})
@@ -880,6 +952,16 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
         raw.commit_cross_pred_pool_queue()
         raw.commit_frozen_bank_queue()
         raw.commit_teacher_memory()
+        raw.commit_residual_queue()
+        raw.commit_cross_spectrum()
+        _cmb_info = raw.commit_cross_modal_bridge(step)
+        if _cmb_info and full_diagnostics:
+            for _k, _v in _cmb_info.items():
+                if isinstance(_v, bool):
+                    stats[f"cross_modal_bridge_{_k}"] = int(_v)
+                elif isinstance(_v, (int, float)):
+                    stats[f"cross_modal_bridge_{_k}"] = float(_v)
+        raw.commit_source_donor()
         raw.commit_sequence_mean_memory(step)
         if writer is not None and getattr(raw, "sequence_mean_memory", None) is not None \
                 and raw.sequence_mean_memory.enabled and full_diagnostics:
@@ -1071,6 +1153,16 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
         if writer is not None:
             writer.add_scalar("train/ckpt_time_ms", (time.time() - t_ckpt) * 1000.0, step)
             writer.add_scalar("train/step_wall_ms", (time.time() - t_step_wall) * 1000.0, step)
+    if word_bank is not None and rank == 0:
+        _wb_out = os.environ.get("JEPA_WORD_BANK_OUT", "")
+        if _wb_out:
+            torch.save({"weight": word_bank.weight.detach().cpu(),
+                        "mu": word_bank.mu.detach().cpu(),
+                        "sd": word_bank.sd.detach().cpu(),
+                        "size": int(word_bank.size),
+                        "fit_count": int(word_bank.fit_count)}, _wb_out)
+            print(f"[word_bank] saved {_wb_out} rows={int(word_bank.size)}",
+                  flush=True)
     return model
 
 
@@ -1157,6 +1249,75 @@ def _cast_floating(obj, dtype):
     return obj
 
 
+def cast_optimizer_state_for_save(optimizer_state, dtype):
+    """Cast optimizer floating tensors while keeping integer step exact.
+
+    qmap/absmax are also cast for compact bf16 archives; resume must restore the
+    complete optimizer state to fp32 before bitsandbytes loads it.  This helper
+    does not change quantization indices (uint8) or param-group metadata.
+    """
+    if optimizer_state is None or dtype != torch.bfloat16:
+        return _cast_floating(optimizer_state, dtype) if optimizer_state is not None else None
+    return {
+        "state": {
+            pid: {
+                name: (val if name == "step" else _cast_floating(val, dtype))
+                for name, val in pstate.items()
+            }
+            for pid, pstate in optimizer_state["state"].items()
+        },
+        "param_groups": optimizer_state["param_groups"],
+    }
+
+
+def apply_init_config_overrides(base_cfg, init_blob, explicit_dests):
+    """Init-from 新实验可选继承 init ckpt 的模型 cfg。
+
+    只有命令行显式出现的模型字段覆盖继承值；preset/当前新建配置的其他新
+    默认值不得混入严格单变量对照。训练编排参数不属于 MJEPAConfig，仍由
+    本次 args 控制。旧 ckpt 字段迁移统一走 config_from_checkpoint。
+    """
+    if init_blob is None:
+        raise ValueError("--init-config-from=init 需要 --init-from")
+    inherited = config_from_checkpoint(init_blob["cfg"])
+    for field in dataclasses.fields(base_cfg):
+        if field.name in explicit_dests:
+            setattr(inherited, field.name, getattr(base_cfg, field.name))
+    return inherited
+
+
+def explicit_cli_dests(argv, parser):
+    """Return argparse destinations explicitly present in long options.
+
+    不能用 parse 后的非 None 值判断：store_true/store_false 等默认值也可能
+    非 None。仅扫描原始 argv 的长选项；短选项没有对应的模型 cfg 覆盖项。
+    """
+    # 该函数只做解析，不给调用方的同名局部变量赋值。
+    option_actions = {}
+    for action in parser._actions:
+        for option in action.option_strings:
+            option_actions[option] = action.dest
+    found = set()
+    for token in argv:
+        if not token.startswith("--"):
+            continue
+        option = token.split("=", 1)[0]
+        dest = option_actions.get(option)
+        if dest is not None:
+            found.add(dest)
+    return found
+
+
+def apply_ssm_readout_resume_guard(cfg, requested):
+    """C282：SSM 读出是结构开关，resume 只能沿用；切换用 init-from。"""
+    current = str(getattr(cfg, "ssm_readout", "state"))
+    if requested is not None and requested != current:
+        raise ValueError(
+            f"resume 不允许切换 ssm_readout（{current!r} → {requested!r}）；"
+            "请用 --init-from 开始新实验")
+    return current
+
+
 def apply_relation_norm_resume_guard(cfg, requested):
     """结构开关在 resume 时只能沿用；换结构必须使用 init-from 新实验。"""
     current = str(getattr(cfg, "relation_norm_position", "pre"))
@@ -1224,6 +1385,25 @@ def apply_c111_resume_overrides(cfg, args):
         cfg.grad_checkpoint = bool(args.grad_checkpoint)
     if getattr(args, "cross_text_decoder_grad_block", None) is not None:
         cfg.cross_text_decoder_grad_block = float(args.cross_text_decoder_grad_block)
+    if getattr(args, "freeze_text_decoder", None) is not None:
+        cfg.freeze_text_decoder = bool(args.freeze_text_decoder)
+    elif not hasattr(cfg, "freeze_text_decoder"):
+        cfg.freeze_text_decoder = False
+    if getattr(args, "cross_text_gen_point", None) is not None:
+        cfg.cross_text_gen_point = str(args.cross_text_gen_point)
+    elif not hasattr(cfg, "cross_text_gen_point"):
+        cfg.cross_text_gen_point = "reader"
+    # DEV §2.2.95 / C344：读出项是纯无损形状开关，旧 ckpt 可显式开启/关闭。
+    for name in ("source_word_readout_weight", "source_word_readout_tau",
+                 "source_word_readout_chunk", "source_word_readout_recompute",
+                 "source_word_readout_detach_source",
+                 "source_word_readout_init",
+                 "source_word_readout_freeze",
+                 "word_readout_bank", "word_readout_bank_capacity",
+                 "word_readout_bank_refit_every"):
+        value = getattr(args, name, None)
+        if value is not None:
+            setattr(cfg, name, value)
     for name in ("token_frontend_center_anchor_weight",
                  "token_frontend_center_anchor_img_weight"):
         value = getattr(args, name, None)
@@ -1338,18 +1518,10 @@ def save_checkpoint(path, model, cfg, vocab_size, tokenizer_meta=None, save_dtyp
             torch.bfloat16)
         state.update(native_mean_state)
         if optimizer_state is not None:
-            # moments（row_var/col_var）降 bf16，load_state_dict 会按 param dtype 自动 cast 回 fp32；
-            # step 保持 fp32，避免步数 >256 后 bf16 无法精确表示整数导致的精度损失。
-            optimizer_state = {
-                "state": {
-                    pid: {
-                        name: (val if name == "step" else _cast_floating(val, torch.bfloat16))
-                        for name, val in pstate.items()
-                    }
-                    for pid, pstate in optimizer_state["state"].items()
-                },
-                "param_groups": optimizer_state["param_groups"],
-            }
+            # moments（含量化 qmap/absmax）降 bf16；step 保持 fp32。resume 会把
+            # 整个 optimizer state 转回 fp32 后再交给 bitsandbytes。
+            optimizer_state = cast_optimizer_state_for_save(
+                optimizer_state, torch.bfloat16)
         if flow_optimizer_state is not None:
             flow_optimizer_state = _cast_floating(flow_optimizer_state, torch.bfloat16)
             # 与主 optimizer 相同：step 不降到 bf16。
@@ -1472,6 +1644,9 @@ def main():
                         help="C195：固定 JL 残差分支权重；0 关闭（默认）")
     parser.add_argument("--text-head-lowrank-rank", type=int, default=None,
                         help="C195b：P + U Vᵀ 可训练低秩残差 rank；0 关闭（默认）")
+    parser.add_argument("--text-head-dense-residual", type=lambda s: s.lower() in ("1", "true", "yes"),
+                        default=None,
+                        help="C304：冻结 JL 基 + 稠密零初始化残差 W=base+delta（行空间可学习）；默认关闭")
     parser.add_argument("--text-head-jl-seed", type=int, default=None,
                         help="C195：固定 JL 残差/固定头种子；默认 20261211")
     parser.add_argument("--freeze-text-head", type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
@@ -1511,8 +1686,39 @@ def main():
                         help="C52：dense 跨模态 CE 排除 tokenizer 特殊/句界 ID；默认关闭")
     parser.add_argument("--cross-text-decoder-valid", type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
                         help="C47：跨模态文本 decoder 接收目标 valid（内容位置/pad 隔离）；默认关闭")
+    parser.add_argument("--cross-text-source-access", choices=["off", "append"], default=None,
+                        help="DEV §2.2.90 / C331：源 token 直连文本 decoder（append=接到输入尾部，默认 off）")
+    parser.add_argument("--source-word-readout-weight", type=float, default=None,
+                        help="DEV §2.2.95 / C344：源 token→文本 head 行的 logsumexp 加性读出权重（默认 0=关闭）")
+    parser.add_argument("--source-word-readout-tau", type=float, default=None,
+                        help="读出温度；tau→0 退化为 max_j cos(P s_j, w_k)")
+    parser.add_argument("--source-word-readout-chunk", type=int, default=None,
+                        help="[B,chunk,V] 中间张量分块大小（默认 64）")
+    parser.add_argument("--source-word-readout-recompute",
+                        type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
+                        help="1=逐分块 checkpoint（默认，反向激活 O(chunk·V)）；0=直接保存 O(S·V)")
+    parser.add_argument("--source-word-readout-detach-source",
+                        type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
+                        help="1=读出项 source 侧 stop-gradient（只改 logits 的对照臂）")
+    parser.add_argument("--source-word-readout-init", default=None,
+                        help="caption-bag 自监督预热的 P 文件（dev/fit_source_word_readout.py 产物；空=恒等初始化）")
+    parser.add_argument("--source-word-readout-freeze",
+                        type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
+                        help="1=冻结预热的 P（只训练图像路径）")
+    parser.add_argument("--word-readout-bank",
+                        type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
+                        help="DEV §2.2.101 / C351：训练侧配对记忆读出头（默认关闭；不进入损失）")
+    parser.add_argument("--word-readout-bank-capacity", type=int, default=None,
+                        help="FIFO 容量（默认 1024）")
+    parser.add_argument("--word-readout-bank-refit-every", type=int, default=None,
+                        help="每 N 个 optimizer step 闭式重拟合一次（默认 25）")
     parser.add_argument("--cross-text-decoder-grad-block", type=float, default=None,
                         help="C117：0=旧行为，1=跨模态文本CE不更新decoder参数；自重建不受影响")
+    parser.add_argument("--freeze-text-decoder",
+                        type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
+                        help="C291：冻结全部 text_decoder 参数更新，保留输入到reader/encoder的梯度")
+    parser.add_argument("--cross-text-gen-point", choices=["reader", "predictor"], default=None,
+                        help="C302：I→T CE 读取 reader（旧行为）或共享 predictor 的同一 latent 节点")
     parser.add_argument("--cross-cf-weight", type=float, default=None,
                         help="other-source 反事实 CE 排序权重；other 分支 detach，默认 0")
     parser.add_argument("--cross-cf-margin", type=float, default=None)
@@ -1583,6 +1789,17 @@ def main():
                         help="C70：legacy 旧行为；ctx 第二次掩码上下文+实际 replaced 目标；alternate 与全 mask query 互补交替")
     parser.add_argument("--cross-pred-loss", choices=["cosine", "l1"], default=None,
                         help="C75：cross-prediction 距离（默认 cosine）；l1=token 等权、坐标平均，不改目标集合")
+    parser.add_argument("--cross-pred-normalization", choices=["legacy", "layered"], default=None,
+                        help="DEV §2.2.72：legacy 旧路径；layered 多边 source/target/行归一化")
+    parser.add_argument("--cross-pred-source-norm", choices=["mean", "sum"], default=None)
+    parser.add_argument("--cross-pred-target-norm", choices=["mean", "sum"], default=None)
+    parser.add_argument("--cross-pred-row-weight", choices=["instance", "token"], default=None)
+    parser.add_argument("--cross-pred-missing",
+                        choices=["renormalize", "fixed_k", "legacy_target_only"], default=None)
+    parser.add_argument("--cross-pred-pair-scale", type=float, default=None,
+                        help="layered 最外层尺度；K=3 默认 2 对齐旧 K=2 总常数损失")
+    parser.add_argument("--cross-pred-target-weights", type=str, default=None,
+                        help='JSON 对象，如 {"image":1,"text":1}；空=全部 1')
     parser.add_argument("--cross-weight", type=float, default=None,
                         help="图像/文本跨模态重建基础权重（默认 None→cfg=0.5；文本未单独覆盖时两者相同）")
     parser.add_argument("--cross-txt-weight", type=float, default=None,
@@ -1625,6 +1842,12 @@ def main():
                         help="C253 margin 间隔，默认 0.1")
     parser.add_argument("--region-phrase-margin-max-groups", type=int, default=None,
                         help="C253 每图最多 phrase group 数，默认 8")
+    parser.add_argument("--asv-verifier-weight", type=float, default=None,
+                        help="ASV-D 最小 masked-view 验证器权重，默认 0；不是语义硬负例")
+    parser.add_argument("--asv-verifier-margin", type=float, default=None,
+                        help="ASV-D 验证器 hinge margin，默认 0.1")
+    parser.add_argument("--asv-verifier-eps", type=float, default=None,
+                        help="ASV-D 余弦/非空行数值阈值，默认 1e-6")
     parser.add_argument("--cross-pred-center-weight", type=float, default=None,
                         help="序列内中心化 cross-prediction 辅助权重，默认 0")
     parser.add_argument("--cross-pred-center-eps", type=float, default=None,
@@ -1712,8 +1935,90 @@ def main():
                         help="当前 step paired masked-mean 对称对比损失；G<2 为 0（默认 0）")
     parser.add_argument("--paired-contrast-temperature", type=float, default=None)
     parser.add_argument("--paired-contrast-warmup-steps", type=int, default=None)
+    parser.add_argument("--paired-contrast-source", choices=["final", "head"], default=None,
+                        help="辅助 InfoNCE 作用点：final=共同 Z（默认），head=shared core 前 head 输出")
     parser.add_argument("--caption-bow-weight", type=float, default=None,
                         help="§2.2.41 共享 pooled Z 内容 token 袋 BCE；默认 0")
+    parser.add_argument("--shared-concept-weight", type=float, default=None,
+                        help="§2.2.80 文本锚定概念分类器；默认 0")
+    parser.add_argument("--shared-concept-lexicon", default=None,
+                        help="概念词表 JSON：{\"ids\": [...]} 或 id 列表；权重>0 时必须提供")
+    parser.add_argument("--shared-concept-anchor-ckpt", default=None,
+                        help="可选：冻结文本锚 W 的 .pt（--save-anchor-w 输出）")
+    parser.add_argument("--shared-concept-tau", type=float, default=None,
+                        help="概念余弦 logits 温度；默认 0.07")
+    parser.add_argument("--shared-concept-image-weight", type=float, default=None,
+                        help="图像侧概念 CE 权重；默认 1")
+    parser.add_argument("--shared-concept-text-weight", type=float, default=None,
+                        help="文本侧锚 CE 权重；默认 1")
+    parser.add_argument("--shared-concept-min-rows", type=int, default=None,
+                        help="少于此有效行数时旁路；默认 1")
+    parser.add_argument("--shared-concept-class-prior", default=None,
+                        help="§2.2.81：训练流 gold 类先验 JSON（{prior:[...],ids:[...]}）")
+    parser.add_argument("--shared-concept-class-balance", type=float, default=None,
+                        help="§2.2.81：类平衡指数 β；0=等权（默认）")
+    parser.add_argument("--shared-concept-class-balance-cap", type=float, default=None,
+                        help="§2.2.81：权重上截断（0=不截断；C317 用 1）")
+    parser.add_argument("--shared-concept-logit-bias", default=None,
+                        help="§2.2.82：固定 p0h 参考类均值偏置 JSON（{bias,ids,tau}）")
+    parser.add_argument("--shared-concept-logit-bias-ema", type=float, default=None,
+                        help="§2.2.89：跨 step EMA 追踪类均值 logit；0=关闭（默认）")
+    parser.add_argument("--shared-concept-multi-positive", action="store_true", default=None,
+                        help="§2.2.83：同句所有词表词作为均匀正例（默认关闭）")
+    parser.add_argument("--residual-queue-weight", type=float, default=None,
+                        help="§2.2.84：per-class EMA 残差队列 InfoNCE；默认 0")
+    parser.add_argument("--residual-queue-capacity", type=int, default=None,
+                        help="§2.2.84：残差 FIFO 队列容量 K；默认 256")
+    parser.add_argument("--residual-queue-beta", type=float, default=None,
+                        help="§2.2.84：per-class EMA 速率 β；默认 0.05")
+    parser.add_argument("--residual-queue-tau", type=float, default=None,
+                        help="§2.2.84：残差余弦温度 τ；默认 0.07")
+    parser.add_argument("--residual-queue-uniformity-weight", type=float, default=None,
+                        help="§2.2.84：队列均匀性塌缩障碍权重；默认 0.1")
+    parser.add_argument("--residual-vicreg-weight", type=float, default=None,
+                        help="§2.2.85：残差 VICReg（对齐+方差+协方差）；默认 0")
+    parser.add_argument("--cross-spectrum-weight", type=float, default=None,
+                        help="§2.2.93：白化跨模态谱目标 1-J/d；默认 0（关闭）")
+    parser.add_argument("--cross-spectrum-beta", type=float, default=None,
+                        help="§2.2.93：跨 step 协方差 EMA 速率 β；默认 0.05")
+    parser.add_argument("--cross-spectrum-eps-rel", type=float, default=None,
+                        help="§2.2.93：白化相对谱下限（隐式秩截断）；默认 1e-2")
+    parser.add_argument("--cross-spectrum-min-rows", type=int, default=None,
+                        help="§2.2.93：协方差记忆就绪所需最小提交次数；默认 4")
+    parser.add_argument("--cross-modal-bridge-enabled", type=int, default=None,
+                        help="§2.2.101：启用无标签正交跨模态桥记忆；默认 0")
+    parser.add_argument("--cross-modal-bridge-beta", type=float, default=None,
+                        help="§2.2.101：矩记忆 EMA 速率；0=纯累积平均（默认）")
+    parser.add_argument("--cross-modal-bridge-min-rows", type=int, default=None,
+                        help="§2.2.101：桥就绪所需最小行数；默认 256")
+    parser.add_argument("--cross-modal-bridge-solve-every", type=int, default=None,
+                        help="§2.2.101：每多少个 optimizer step 刷新旋转 R；默认 25")
+    parser.add_argument("--cross-modal-bridge-readout", type=int, default=None,
+                        help="§2.2.101：把桥接进 shared_concept 图像侧读出；默认 0")
+    parser.add_argument("--shared-concept-center", type=int, default=None,
+                        help="§2.2.101：shared_concept 读出先减运行均值；默认 0")
+    parser.add_argument("--residual-vicreg-capacity", type=int, default=None,
+                        help="§2.2.85：残差 FIFO 队列容量；默认 256")
+    parser.add_argument("--residual-vicreg-beta", type=float, default=None,
+                        help="§2.2.85：per-class EMA 速率 β；默认 0.05")
+    parser.add_argument("--residual-vicreg-align-weight", type=float, default=None,
+                        help="§2.2.85：对齐项权重；默认 0.1")
+    parser.add_argument("--residual-vicreg-var-weight", type=float, default=None,
+                        help="§2.2.85：方差铰链权重；默认 1.0")
+    parser.add_argument("--residual-vicreg-var-target", type=float, default=None,
+                        help="§2.2.85：每维 std 下限 γ；默认 0.21（C315 exp100）")
+    parser.add_argument("--residual-vicreg-cov-weight", type=float, default=None,
+                        help="§2.2.85：协方差去相关权重；默认 0.04")
+    parser.add_argument("--residual-vicreg-eps", type=float, default=None,
+                        help="§2.2.85：std/cos 平滑 eps；默认 1e-6")
+    parser.add_argument("--cross-txt-query-residual-scale", type=float, default=None,
+                        help="§2.2.86：txt_from_img query 残差比例；默认 1（0=只用 source attention）")
+    parser.add_argument("--source-swap-margin-weight", type=float, default=None,
+                        help="§2.2.86：源交换重建 margin；默认 0")
+    parser.add_argument("--source-swap-margin-m", type=float, default=None,
+                        help="§2.2.86：margin 目标间隔；默认 0.2")
+    parser.add_argument("--source-swap-margin-capacity", type=int, default=None,
+                        help="§2.2.86：donor bank 容量；默认 64")
     parser.add_argument("--teacher-cross-gram-weight", type=float, default=None,
                         help="教师 Gram 锚定跨模态对齐；G=1 旁路（默认 0）")
     parser.add_argument("--teacher-cross-gram-min-pairs", type=int, default=None)
@@ -1998,6 +2303,12 @@ def main():
                         help="C12：SSM norm1 前逐序列 token 共模插值 λ∈[0,1]；默认 None→cfg=0 旧路径")
     parser.add_argument("--ssm-scan-residual-scale", type=float, default=None,
                         help="C195c：SSM 扫描分支残差缩放 α∈[0,1]；默认 None→cfg=1.0 旧行为")
+    parser.add_argument("--ssm-readout", choices=["state", "cd_rms"], default=None,
+                        help="C282：state=旧状态直出；cd_rms=C/D/RMS 读出。结构开关，resume 必须沿用")
+    parser.add_argument("--ssm-readout-init-std", type=float, default=None,
+                        help="C307：cd_rms 的 D/gamma 初始化标准差；默认 0=C288 零初始化，C 仍恒等")
+    parser.add_argument("--ssm-readout-lr-scale", type=float, default=None,
+                        help="C307：全部可训练 SSM readout 参数的独立 LR 倍率；默认 1=留在原参数组")
     # 平稳性门控多阶段课程（§3.4.2；默认开启，传 0 退回旧行为）
     parser.add_argument("--curriculum-enabled", type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
                         help="平稳性门控多阶段课程（默认开启；传 0 关闭，退回旧行为）")
@@ -2046,6 +2357,19 @@ def main():
     parser.add_argument("--adapt-gate-gamma", type=float, default=None, help="Δ_m 系数 γ（默认 1.0）")
     parser.add_argument("--adapt-gate-space", choices=["token", "h", "psi"], default=None,
                         help="def/Δ 取自哪个空间的 M̄（默认 token，估计最干净）")
+    # —— URGC 统一重建–生成课程（DEV §2.2.75；默认关闭，逐字等价旧行为）——
+    parser.add_argument("--unified-gen-curriculum",
+                        type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
+                        help="开启统一重建–生成课程权重调度：w_cross 按步数先开，w_gen 需 source gate 或回退上界（默认 False=不改变任何损失权重）")
+    parser.add_argument("--gen-ramp-start", type=float, default=None,
+                        help="跨模态权重开始上升的归一化步数（默认 0.55，T1 打开）")
+    parser.add_argument("--gen-ramp-end", type=float, default=None,
+                        help="跨模态权重达 1 的归一化步数（默认 0.85）；<=start 时直接置 1")
+    parser.add_argument("--source-gate-max-frac", type=float, default=None,
+                        help="源依赖门回退上界（默认 0.9）：t≥此值强制开放生成，只影响 w_gen 调度")
+    parser.add_argument("--source-gate-value",
+                        type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
+                        help="读入 dev/eval_source_gate.py 的 decision.source_gate（只读评测结果，不参与反传；默认 False）")
     # 以下编排默认值均集中在 model/config.py（default=None → parse 后回填；training/train_config.py 为兼容 re-export）
     parser.add_argument("--flow-stage-steps", type=int, default=None)  # >0 时主训练后进入 Flow 阶段（§4.2(e)）
     parser.add_argument("--dataset-size", type=int, default=None)
@@ -2057,6 +2381,9 @@ def main():
     parser.add_argument("--resume", type=str, default=None)  # 从 checkpoint 续训：恢复 cfg/权重/优化器/步数/rng
     parser.add_argument("--init-from", type=str, default=None,
                         help="只加载模型权重作为新运行初始化；不恢复 optimizer/step/memory/RNG")
+    parser.add_argument("--init-config-from", choices=["preset", "init"], default="preset",
+                        help="preset=新 run 使用 preset/当前默认 cfg；init=继承 --init-from 的模型 cfg，"
+                             "仅显式 CLI 覆盖（严格单变量续训对照）；不影响 resume")
     parser.add_argument("--ledger", type=str, default=None)  # 数据台账 SQLite 路径（空=关闭）
     # TensorBoard：事件写入 --logdir（空字符串关闭）；默认见 model/config.py；AutoDL 用 /root/tf-logs
     parser.add_argument("--logdir", type=str, default=None)
@@ -2086,7 +2413,9 @@ def main():
     parser.add_argument("--prefetch", type=int, default=None,
                         help="真实数据后台预取样本数（有界队列；0=关闭；仅在训练/评估流独立时启用）")
     parser.add_argument("--hf-endpoint", type=str, default=None)
-    args = parser.parse_args()
+    argv = sys.argv[1:]
+    args = parser.parse_args(argv)
+    cli_explicit_dests = explicit_cli_dests(argv, parser)
 
     # 训练编排默认值集中在 model/config.py（单一事实源；training/train_config.py 为兼容 re-export）；argparse 一律 default=None，
     # 此处 None 回填 DEFAULTS，避免 train.py 与入口脚本各自维护默认导致漂移。
@@ -2127,6 +2456,43 @@ def main():
         if not isinstance(rgb_stats, dict):
             raise ValueError("--rgb-stats-file 必须包含 JSON object")
     args._rgb_stats = rgb_stats
+    _scon_ids: tuple[int, ...] = ()
+    _scon_prior: tuple[float, ...] = ()
+    _scon_bias: tuple[float, ...] = ()
+    _scon_path = getattr(args, "shared_concept_lexicon", None)
+    if _scon_path:
+        _scon_data = json.loads(Path(_scon_path).read_text(encoding="utf-8"))
+        if isinstance(_scon_data, dict):
+            _scon_data = _scon_data.get("ids", [])
+        _scon_ids = tuple(int(x) for x in _scon_data)
+    _scon_prior_path = getattr(args, "shared_concept_class_prior", None)
+    if _scon_prior_path:
+        _prior_blob = json.loads(Path(_scon_prior_path).read_text(encoding="utf-8"))
+        if isinstance(_prior_blob, dict):
+            _prior_ids = _prior_blob.get("ids")
+            if _prior_ids is not None and tuple(int(x) for x in _prior_ids) != _scon_ids:
+                raise ValueError(
+                    "--shared-concept-class-prior ids 与 --shared-concept-lexicon 不一致")
+            _prior_blob = _prior_blob.get("prior", [])
+        _scon_prior = tuple(float(x) for x in _prior_blob)
+        if abs(sum(_scon_prior) - 1.0) > 1e-3:
+            raise ValueError("--shared-concept-class-prior 必须先归一化到和=1")
+    _scon_bias_path = getattr(args, "shared_concept_logit_bias", None)
+    if _scon_bias_path:
+        _bias_blob = json.loads(Path(_scon_bias_path).read_text(encoding="utf-8"))
+        if isinstance(_bias_blob, dict):
+            _bias_ids = _bias_blob.get("ids")
+            if _bias_ids is not None and tuple(int(x) for x in _bias_ids) != _scon_ids:
+                raise ValueError(
+                    "--shared-concept-logit-bias ids 与 --shared-concept-lexicon 不一致")
+            _bias_blob = _bias_blob.get("bias", [])
+        _scon_bias = tuple(float(x) for x in _bias_blob)
+        if not _scon_bias:
+            raise ValueError("--shared-concept-logit-bias 为空")
+    if (float(getattr(args, "shared_concept_weight", 0.0) or 0.0) > 0.0
+            and len(_scon_ids) < 2):
+        raise ValueError(
+            "--shared-concept-weight>0 需要 --shared-concept-lexicon 提供 >=2 个 ids")
     cfg = build_config(
         args.preset,
         image_size=image_size,
@@ -2160,6 +2526,7 @@ def main():
         text_head_norm_momentum=args.text_head_norm_momentum,
         text_head_residual_scale=args.text_head_residual_scale,
         text_head_lowrank_rank=args.text_head_lowrank_rank,
+        text_head_dense_residual=args.text_head_dense_residual,
         text_head_jl_seed=args.text_head_jl_seed,
         freeze_text_head=args.freeze_text_head,
         text_head_polar_retract=args.text_head_polar_retract,
@@ -2204,7 +2571,56 @@ def main():
         paired_contrast_weight=args.paired_contrast_weight,
         paired_contrast_temperature=args.paired_contrast_temperature,
         paired_contrast_warmup_steps=args.paired_contrast_warmup_steps,
+        paired_contrast_source=args.paired_contrast_source,
         caption_bow_weight=args.caption_bow_weight,
+        shared_concept_weight=args.shared_concept_weight,
+        shared_concept_lexicon_ids=_scon_ids,
+        shared_concept_anchor_ckpt=args.shared_concept_anchor_ckpt,
+        shared_concept_tau=args.shared_concept_tau,
+        shared_concept_image_weight=args.shared_concept_image_weight,
+        shared_concept_text_weight=args.shared_concept_text_weight,
+        shared_concept_min_rows=args.shared_concept_min_rows,
+        shared_concept_class_prior=_scon_prior,
+        shared_concept_class_balance=args.shared_concept_class_balance,
+        shared_concept_class_balance_cap=args.shared_concept_class_balance_cap,
+        shared_concept_logit_bias=_scon_bias,
+        shared_concept_logit_bias_ema=(
+            float(args.shared_concept_logit_bias_ema)
+            if getattr(args, "shared_concept_logit_bias_ema", None) is not None else 0.0),
+        shared_concept_multi_positive=args.shared_concept_multi_positive,
+        residual_queue_weight=args.residual_queue_weight,
+        residual_queue_capacity=args.residual_queue_capacity,
+        residual_queue_beta=args.residual_queue_beta,
+        residual_queue_tau=args.residual_queue_tau,
+        residual_queue_uniformity_weight=args.residual_queue_uniformity_weight,
+        residual_vicreg_weight=args.residual_vicreg_weight,
+        cross_spectrum_weight=args.cross_spectrum_weight,
+        cross_spectrum_beta=args.cross_spectrum_beta,
+        cross_spectrum_eps_rel=args.cross_spectrum_eps_rel,
+        cross_spectrum_min_rows=args.cross_spectrum_min_rows,
+        cross_modal_bridge_enabled=(
+            None if args.cross_modal_bridge_enabled is None
+            else bool(args.cross_modal_bridge_enabled)),
+        cross_modal_bridge_beta=args.cross_modal_bridge_beta,
+        cross_modal_bridge_min_rows=args.cross_modal_bridge_min_rows,
+        cross_modal_bridge_solve_every=args.cross_modal_bridge_solve_every,
+        cross_modal_bridge_readout=(
+            None if args.cross_modal_bridge_readout is None
+            else bool(args.cross_modal_bridge_readout)),
+        shared_concept_center=(
+            None if args.shared_concept_center is None
+            else bool(args.shared_concept_center)),
+        residual_vicreg_capacity=args.residual_vicreg_capacity,
+        residual_vicreg_beta=args.residual_vicreg_beta,
+        residual_vicreg_align_weight=args.residual_vicreg_align_weight,
+        residual_vicreg_var_weight=args.residual_vicreg_var_weight,
+        residual_vicreg_var_target=args.residual_vicreg_var_target,
+        residual_vicreg_cov_weight=args.residual_vicreg_cov_weight,
+        residual_vicreg_eps=args.residual_vicreg_eps,
+        cross_txt_query_residual_scale=args.cross_txt_query_residual_scale,
+        source_swap_margin_weight=args.source_swap_margin_weight,
+        source_swap_margin_m=args.source_swap_margin_m,
+        source_swap_margin_capacity=args.source_swap_margin_capacity,
         teacher_cross_gram_weight=args.teacher_cross_gram_weight,
         teacher_cross_gram_min_pairs=args.teacher_cross_gram_min_pairs,
         teacher_cross_gram_eps=args.teacher_cross_gram_eps,
@@ -2381,16 +2797,29 @@ def main():
         token_c17_eps=args.token_c17_eps,
         ssm_token_center=args.ssm_token_center,
         ssm_scan_residual_scale=args.ssm_scan_residual_scale,
+        ssm_readout=args.ssm_readout,
+        ssm_readout_init_std=args.ssm_readout_init_std,
+        ssm_readout_lr_scale=args.ssm_readout_lr_scale,
         gram_max_tokens=args.gram_max_tokens,
         cross_mask=args.cross_mask,
         cross_mask_weight=args.cross_mask_weight,
         cross_pred_query_mode=args.cross_pred_query_mode,
         cross_pred_loss=args.cross_pred_loss,
+        cross_pred_normalization=args.cross_pred_normalization,
+        cross_pred_source_norm=args.cross_pred_source_norm,
+        cross_pred_target_norm=args.cross_pred_target_norm,
+        cross_pred_row_weight=args.cross_pred_row_weight,
+        cross_pred_missing=args.cross_pred_missing,
+        cross_pred_pair_scale=args.cross_pred_pair_scale,
+        cross_pred_target_weights=args.cross_pred_target_weights,
         region_jepa_weight=args.region_jepa_weight,
         region_jepa_max_groups=args.region_jepa_max_groups,
         region_phrase_margin_weight=args.region_phrase_margin_weight,
         region_phrase_margin=args.region_phrase_margin,
         region_phrase_margin_max_groups=args.region_phrase_margin_max_groups,
+        asv_verifier_weight=args.asv_verifier_weight,
+        asv_verifier_margin=args.asv_verifier_margin,
+        asv_verifier_eps=args.asv_verifier_eps,
         stat_pred_weight=args.stat_pred_weight,
         stat_pred_img_weight=args.stat_pred_img_weight,
         stat_pred_rank=args.stat_pred_rank,
@@ -2398,6 +2827,17 @@ def main():
         stat_pred_seed=args.stat_pred_seed,
         stat_pred_hidden_dim=args.stat_pred_hidden_dim,
         cross_text_all_mask_query=args.cross_text_all_mask_query,
+        cross_text_source_access=args.cross_text_source_access,
+        source_word_readout_weight=args.source_word_readout_weight,
+        source_word_readout_tau=args.source_word_readout_tau,
+        source_word_readout_chunk=args.source_word_readout_chunk,
+        source_word_readout_recompute=args.source_word_readout_recompute,
+        source_word_readout_detach_source=args.source_word_readout_detach_source,
+        source_word_readout_init=args.source_word_readout_init,
+        source_word_readout_freeze=args.source_word_readout_freeze,
+        word_readout_bank=args.word_readout_bank,
+        word_readout_bank_capacity=args.word_readout_bank_capacity,
+        word_readout_bank_refit_every=args.word_readout_bank_refit_every,
         good_view_enabled=args.good_view_enabled,
         good_view_data=args.good_view_data,
         good_view_target=args.good_view_target,
@@ -2407,6 +2847,8 @@ def main():
         cross_text_content_only_ce=args.cross_text_content_only_ce,
         cross_text_decoder_valid=args.cross_text_decoder_valid,
         cross_text_decoder_grad_block=args.cross_text_decoder_grad_block,
+        freeze_text_decoder=args.freeze_text_decoder,
+        cross_text_gen_point=getattr(args, "cross_text_gen_point", None),
         cross_cf_weight=args.cross_cf_weight,
         cross_cf_margin=args.cross_cf_margin,
         cross_cf_other_detach=args.cross_cf_other_detach,
@@ -2534,7 +2976,18 @@ def main():
         adapt_gate_beta=args.adapt_gate_beta,
         adapt_gate_gamma=args.adapt_gate_gamma,
         adapt_gate_space=args.adapt_gate_space,
+        unified_gen_curriculum=args.unified_gen_curriculum,
+        gen_ramp_start=args.gen_ramp_start,
+        gen_ramp_end=args.gen_ramp_end,
+        source_gate_max_frac=args.source_gate_max_frac,
+        source_gate_value=args.source_gate_value,
     )
+    if args.init_config_from == "init" and resume_blob is None:
+        if init_blob is None:
+            raise ValueError("--init-config-from=init 需要 --init-from")
+        cfg = apply_init_config_overrides(cfg, init_blob, cli_explicit_dests)
+        # config_from_checkpoint 只迁移缺失字段；这里继承的是已迁移 cfg，
+        # 不会把当前新建配置的 InfoNCE=1/crossattn 默认带回来。
     if resume_blob is not None:
         # resume：cfg 以 checkpoint 为准，忽略本次 CLI 覆盖项（保证权重形状一致）。
         # 初始化来源是一次性操作元数据，不应在 resume 时重新触发外部 PCA 加载。
@@ -2543,12 +2996,22 @@ def main():
         # 统一由 config_from_checkpoint 完成，推理/诊断共用同一入口。
         cfg = config_from_checkpoint(resume_blob["cfg"])
         apply_relation_norm_resume_guard(cfg, args.relation_norm_position)
+        apply_ssm_readout_resume_guard(cfg, args.ssm_readout)
         cfg = apply_modality_update_resume_guard(cfg, args)
         cfg = apply_c70_resume_query_mode(cfg, args.cross_pred_query_mode)
         if args.cross_pred_loss is not None:
             if args.cross_pred_loss not in ("cosine", "l1"):
                 raise ValueError("cross_pred_loss 只支持 cosine|l1")
             cfg.cross_pred_loss = args.cross_pred_loss
+        # 纯损失归一化选项不改变模型结构，resume 可显式覆盖；未传时沿用 ckpt。
+        for _cp_field in (
+                "cross_pred_normalization", "cross_pred_source_norm",
+                "cross_pred_target_norm", "cross_pred_row_weight",
+                "cross_pred_missing", "cross_pred_pair_scale",
+                "cross_pred_target_weights"):
+            _cp_value = getattr(args, _cp_field, None)
+            if _cp_value is not None:
+                setattr(cfg, _cp_field, _cp_value)
         cfg = apply_c111_resume_overrides(cfg, args)
         if args.image_flow_sample_steps is not None:
             cfg.image_flow_sample_steps = args.image_flow_sample_steps
@@ -2603,6 +3066,17 @@ def main():
             cfg.adapt_gate_gamma = float(args.adapt_gate_gamma)
         if args.adapt_gate_space is not None:
             cfg.adapt_gate_space = args.adapt_gate_space
+        # URGC 统一重建–生成课程（DEV §2.2.75）：纯损失权重标量/布尔，不影响权重形状，resume 对照可开
+        if args.unified_gen_curriculum is not None:
+            cfg.unified_gen_curriculum = bool(args.unified_gen_curriculum)
+        if args.gen_ramp_start is not None:
+            cfg.gen_ramp_start = float(args.gen_ramp_start)
+        if args.gen_ramp_end is not None:
+            cfg.gen_ramp_end = float(args.gen_ramp_end)
+        if args.source_gate_max_frac is not None:
+            cfg.source_gate_max_frac = float(args.source_gate_max_frac)
+        if args.source_gate_value is not None:
+            cfg.source_gate_value = bool(args.source_gate_value)
         # resume 不重新执行一次性嵌入初始化，也不要求原 PCA 文件仍存在。
         cfg.text_embedding_init = "random"
         cfg.text_embedding_init_path = ""
@@ -2613,7 +3087,7 @@ def main():
     # fresh 未显式传时 auto = CUDA 且 backbone∈{mamba,hybrid}。ssm_spec_weight 是纯损失标量，resume 可覆盖。
     if args.ssm_selective is not None:
         cfg.ssm_selective = bool(args.ssm_selective)
-    elif resume_blob is None:
+    elif resume_blob is None and args.init_config_from == "preset":
         cfg.ssm_selective = bool(device.type == "cuda" and cfg.backbone in ("mamba", "hybrid"))
     if args.ssm_spec_weight is not None:
         cfg.ssm_spec_weight = float(args.ssm_spec_weight)
@@ -2623,6 +3097,24 @@ def main():
     if args.ssm_scan_residual_scale is not None:
         cfg.ssm_scan_residual_scale = float(args.ssm_scan_residual_scale)
     assert 0.0 <= float(cfg.ssm_scan_residual_scale) <= 1.0
+    if resume_blob is not None:
+        apply_ssm_readout_resume_guard(cfg, args.ssm_readout)
+    if args.ssm_readout is not None:
+        cfg.ssm_readout = args.ssm_readout
+    if args.ssm_readout_init_std is not None:
+        cfg.ssm_readout_init_std = float(args.ssm_readout_init_std)
+    if args.ssm_readout_lr_scale is not None:
+        cfg.ssm_readout_lr_scale = float(args.ssm_readout_lr_scale)
+    if (not math.isfinite(float(cfg.ssm_readout_init_std))
+            or float(cfg.ssm_readout_init_std) < 0.0):
+        raise ValueError("ssm_readout_init_std 必须为有限非负数")
+    if (not math.isfinite(float(cfg.ssm_readout_lr_scale))
+            or float(cfg.ssm_readout_lr_scale) <= 0.0):
+        raise ValueError("ssm_readout_lr_scale 必须为有限正数")
+    # shared_concept_lexicon_ids 没有同名 CLI dest（路径是 --shared-concept-lexicon），
+    # init-config/resume 合并后必须显式写回，否则 init-from p0h 的旧 cfg 会清空它。
+    if _scon_ids:
+        cfg.shared_concept_lexicon_ids = tuple(int(x) for x in _scon_ids)
     assert cfg.width % cfg.heads == 0, f"前端宽度 ({cfg.width}) 必须能被 heads ({cfg.heads}) 整除"
     assert cfg.dim % cfg.heads == 0, f"Z/核心宽度 ({cfg.dim}) 必须能被 heads ({cfg.heads}) 整除"
     assert cfg.image_size % cfg.vision_patch == 0, "image_size 必须能被前端 patch 边长整除"
@@ -2755,6 +3247,13 @@ def main():
         cfg.text_special_token_ids = tuple(sorted(special_ids))
     if float(getattr(cfg, "caption_bow_weight", 0.0) or 0.0) > 0.0:
         cfg.caption_bow_vocab_size = int(vocab_size)
+    if _scon_ids:
+        if max(_scon_ids) >= int(vocab_size) or min(_scon_ids) < 0:
+            raise ValueError(
+                "shared_concept_lexicon_ids 超出 tokenizer vocab_size")
+        if int(pad_id) in _scon_ids or int(mask_id) in _scon_ids:
+            raise ValueError(
+                "shared_concept_lexicon_ids 不能包含 pad/mask token")
     validate_cross_modal_config(cfg)
     validate_tokenizer_frontend(cfg, tokenizer)
     use_good_data = bool(getattr(cfg, "good_view_data", None)) if getattr(
@@ -2787,6 +3286,11 @@ def main():
         if float(getattr(cfg, "caption_bow_weight", 0.0) or 0.0) > 0.0:
             cfg.caption_bow_vocab_size = int(vocab_size)
     validate_cross_modal_config(cfg)
+    if rank == 0 and os.environ.get("JEPA_DUMP_EFFECTIVE_CONFIG"):
+        config_dump = Path(os.environ["JEPA_DUMP_EFFECTIVE_CONFIG"])
+        config_dump.parent.mkdir(parents=True, exist_ok=True)
+        config_dump.write_text(json.dumps(dataclasses.asdict(cfg), indent=2, sort_keys=True) + "\n")
+        print(f"effective cfg dumped: {config_dump}")
     model = MultimodalJEPA(cfg, vocab_size).to(device)
     raw = _unwrap(model)
     if cfg.text_frontend == "siglip2_text":
@@ -2885,6 +3389,16 @@ def main():
         raise ValueError("C127 sequence-mean FIFO 首版仅支持 world_size=1；"
                          "请关闭 distributed 或 pooled_mean_pr_memory_capacity")
     validate_distributed_scope(cfg, world_size)
+    if bool(getattr(cfg, "freeze_text_decoder", False)):
+        # Do not remove parameters from optimizer param groups: preserving the
+        # group/order lets old optimizer state restore.  train() excludes them
+        # from active/clipped params and grad=None skips AdamW state/weight decay.
+        for p in raw.text_decoder.parameters():
+            p.requires_grad_(False)
+        if rank == 0:
+            n_frozen = sum(p.numel() for p in raw.text_decoder.parameters())
+            print(f"C291 freeze_text_decoder: {n_frozen} decoder parameters frozen; "
+                  "reader/encoder input-gradient path retained")
 
     # —— torch.compile 训练热路径（不改变数学，仅算子融合加速）——
     # 默认取 cfg.compile（config 默认 True，CUDA 生产开）；CPU 设备守卫自动关，

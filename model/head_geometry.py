@@ -5,6 +5,8 @@ All modules here are opt-in through ``MJEPAConfig``:
     standardization of the text-head input H;
   * ``text_head_residual_scale>0``: fixed row-orthonormal JL residual branch
     added to the trainable linear head;
+  * ``text_head_dense_residual=True``: frozen JL base plus a dense, zero-init
+    residual ``W = base + delta`` (row space learnable; C304);
   * ``freeze_text_head``: freeze the text head's weight/bias (used with a
     checkpoint whose head matrix is a fixed JL map).
 
@@ -150,5 +152,65 @@ class LowRankJLHead(nn.Module):
         # Old checkpoints store a dense head.weight; the JL base is rebuilt
         # from the seed, so this key is intentionally ignored.
         state_dict.pop(prefix + "weight", None)
+        super()._load_from_state_dict(state_dict, prefix, local_metadata, strict,
+                                      missing_keys, unexpected_keys, error_msgs)
+
+
+class DenseResidualHead(nn.Module):
+    """C304: frozen JL base plus a dense, zero-initialized residual.
+
+    ``W = base + delta``.  ``delta`` is dense and starts at zero, so the forward
+    map equals the current ``LowRankJLHead`` at ``v=0``; unlike a rank-``r``
+    residual it does not confine ``row(W)`` to a neighbourhood of the base.
+    The JL base stays a non-persistent buffer and only acts as the initialization
+    prior; see math/dev.md §2.2.78.  Default off (opt-in through config).
+
+    The row-space and rank claims are finite linear-algebra statements proved in
+    ``lean-math/LeanMath/Encoder/HeadRowSpace.lean``; this module does not claim
+    training benefit, identity recovery or GPU speed.
+    """
+
+    def __init__(self, out_dim: int, in_dim: int, seed: int, bias: bool = True):
+        super().__init__()
+        if out_dim <= 0 or in_dim <= 0:
+            raise ValueError("invalid head shape")
+        self.out_dim = int(out_dim)
+        self.in_dim = int(in_dim)
+        self.register_buffer("base", jl_matrix(out_dim, in_dim, seed), persistent=False)
+        self.delta = nn.Parameter(torch.zeros(out_dim, in_dim))
+        self.bias = nn.Parameter(torch.zeros(out_dim)) if bias else None
+
+    def forward(self, h: torch.Tensor) -> torch.Tensor:
+        hf = h.float()
+        base = self.base.to(device=h.device, dtype=torch.float32)
+        delta = self.delta.to(device=h.device, dtype=torch.float32)
+        out = (hf @ (base + delta).t()).to(dtype=h.dtype)
+        if self.bias is not None:
+            out = out + self.bias
+        return out
+
+    def _migrate_delta(self, state_dict, prefix):
+        """Map legacy head keys onto ``delta`` without changing the map.
+
+        ``LowRankJLHead`` stores ``W = base + u vᵀ`` and a legacy dense head
+        stores ``W = weight``; both are converted to ``delta = W - base``.
+        """
+        if prefix + "delta" in state_dict:
+            state_dict.pop(prefix + "u", None)
+            state_dict.pop(prefix + "v", None)
+            state_dict.pop(prefix + "weight", None)
+            return
+        u = state_dict.pop(prefix + "u", None)
+        v = state_dict.pop(prefix + "v", None)
+        weight = state_dict.pop(prefix + "weight", None)
+        base = self.base
+        if u is not None and v is not None:
+            state_dict[prefix + "delta"] = (u @ v.t()).to(base.dtype)
+        elif weight is not None:
+            state_dict[prefix + "delta"] = (weight.to(base.dtype) - base)
+
+    def _load_from_state_dict(self, state_dict, prefix, local_metadata, strict,
+                              missing_keys, unexpected_keys, error_msgs):
+        self._migrate_delta(state_dict, prefix)
         super()._load_from_state_dict(state_dict, prefix, local_metadata, strict,
                                       missing_keys, unexpected_keys, error_msgs)

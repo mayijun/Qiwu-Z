@@ -11,6 +11,7 @@ import LeanMath.InfoTheory.Numeric
 import LeanMath.InfoTheory.Lossy
 import LeanMath.InfoTheory.DataProcessing
 import LeanMath.InfoTheory.ConditionalDPI
+import LeanMath.InfoTheory.ReconInformationGap
 
 -- 反塌缩：二阶族
 import LeanMath.AntiCollapse.SecondOrder.AntiCollapse
@@ -54,6 +55,8 @@ import LeanMath.AntiCollapse.SecondOrder.UncenteredSpectral
 import LeanMath.AntiCollapse.SecondOrder.SampleQueueReg
 import LeanMath.AntiCollapse.SecondOrder.ConditionalMemory
 import LeanMath.AntiCollapse.SecondOrder.TokenVarianceFloor
+import LeanMath.AntiCollapse.SecondOrder.TokenFIFOCovariance
+import LeanMath.AntiCollapse.SecondOrder.SADLTextSupply
 
 -- 反塌缩：谱势族推广
 import LeanMath.AntiCollapse.Spectral.SpectralAntiCollapse
@@ -108,6 +111,7 @@ import LeanMath.Encoder.TeacherMemoryDistill
 import LeanMath.Encoder.IsometricProjection
 import LeanMath.Encoder.HeadGeometry
 import LeanMath.Encoder.SSMScanScale
+import LeanMath.Encoder.SSMReadout
 import LeanMath.Encoder.JepaTarget
 import LeanMath.Encoder.LinearSourceReader
 import LeanMath.Encoder.LinearContrastHead
@@ -118,9 +122,36 @@ import LeanMath.Encoder.TeacherKeyContrast
 import LeanMath.Encoder.PairedKeyAlignment
 import LeanMath.Encoder.FrozenReadout
 import LeanMath.Encoder.CrossPredResidual
+import LeanMath.Encoder.ResidualSurprise
 import LeanMath.Encoder.TeacherMarginPrecision
 import LeanMath.Encoder.SharedSlotAlignment
 import LeanMath.Encoder.RegionPhraseMargin
+import LeanMath.Encoder.CommonModeRegionMargin
+import LeanMath.Encoder.DiscriminativeCloze
+import LeanMath.Encoder.TokenClozeReadout
+import LeanMath.Encoder.ReadoutLogitPath
+import LeanMath.Encoder.BagFloorReadout
+import LeanMath.Encoder.CenteredTokenReadout
+import LeanMath.Encoder.ProjectionBank
+import LeanMath.Encoder.FrozenConceptAnchor
+import LeanMath.Encoder.FrozenAnchorCandidate
+import LeanMath.Encoder.AnchorBiasEma
+import LeanMath.Encoder.SemanticMetricDiscipline
+import LeanMath.Encoder.WhitenedCrossSpectrum
+import LeanMath.Encoder.OrthogonalBridge
+import LeanMath.Encoder.ReadoutBias
+import LeanMath.Encoder.TokenAnchorResidual
+import LeanMath.Encoder.SoftTokenAnchor
+import LeanMath.Encoder.ReadoutRowInvariance
+import LeanMath.Encoder.ClassPriorDrift
+import LeanMath.Encoder.ReferenceLogitAnchoring
+import LeanMath.Encoder.MultiPositiveConcept
+import LeanMath.Encoder.ResidualQueueContrastive
+import LeanMath.Encoder.ResidualVICReg
+import LeanMath.Encoder.SourceSwapMargin
+import LeanMath.Encoder.SourceAccess
+import LeanMath.Encoder.ReadoutDistill
+import LeanMath.Encoder.PairedRidgeBridge
 import LeanMath.Encoder.ASVDCore
 import LeanMath.Encoder.EmaCosineSchedule
 import LeanMath.Encoder.LossWeightScaling
@@ -136,6 +167,7 @@ import LeanMath.Encoder.ZeroAttentionUtility
 import LeanMath.Encoder.NativePoolerDistill
 import LeanMath.Encoder.NativePoolerResidual
 import LeanMath.Encoder.MultiSourceRanking
+import LeanMath.Encoder.MultiModalPairNormalization
 import LeanMath.Encoder.CrossDecoderGradProjection
 import LeanMath.Encoder.TangentSpectralFrechet
 import LeanMath.Encoder.LorentzConeTransport
@@ -153,6 +185,9 @@ import LeanMath.Encoder.ContextReconstruction
 import LeanMath.Encoder.SSMTokenCentering
 import LeanMath.Encoder.CenteredPrediction
 import LeanMath.Encoder.TextTowerFrontend
+import LeanMath.Encoder.TextDecoderFreeze
+import LeanMath.Encoder.HeadRowSpace
+import LeanMath.Encoder.HeadSpectrum
 import LeanMath.Encoder.UniversalZCore
 
 -- 阶段二·对齐与推理 / 算子谱系
@@ -163,6 +198,8 @@ import LeanMath.Reasoning.Affine
 import LeanMath.Reasoning.Contractive
 import LeanMath.Reasoning.FixedPoint
 import LeanMath.Reasoning.Semigroup
+import LeanMath.Reasoning.IdempotentAlignment
+import LeanMath.Reasoning.ReconAlignmentScope
 import LeanMath.Reasoning.SharedZAlgebra
 import LeanMath.Reasoning.LoopedZReasoner
 import LeanMath.Reasoning.DiscreteOperator
@@ -174,10 +211,20 @@ import LeanMath.Reasoning.SelectiveScanSpectral
 import LeanMath.Reasoning.Curriculum
 import LeanMath.Reasoning.CurriculumGating
 import LeanMath.Reasoning.CurriculumDynamicGating
+import LeanMath.Reasoning.UnifiedReconGen
 import LeanMath.Reasoning.StreamingFeedback
 import LeanMath.Reasoning.ActionFeedbackCore
 
 -- 阶段三·解码 / 生成
 import LeanMath.Decoder.ImageReconReduction
 import LeanMath.Decoder.ImageConditionalFlow
+import LeanMath.Decoder.CrossModalGeneration
+import LeanMath.Decoder.SamePointGeneration
+import LeanMath.Decoder.SourceConditionedResidual
+import LeanMath.Decoder.VerifierSearchedGeneration
+import LeanMath.Decoder.SelectionAmplification
+import LeanMath.Decoder.ConditionPathEncoding
 import LeanMath.Decoder.Retraction
+
+-- 读出接口 / 记忆 bank
+import LeanMath.Readout.WordReadoutBank

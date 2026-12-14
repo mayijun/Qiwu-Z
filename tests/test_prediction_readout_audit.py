@@ -5,6 +5,7 @@ import torch
 from dev.audit_prediction_readout import (
     directional_rows, fit_affine, predict, retrieval, split_rows,
 )
+from dev.eval_direct_pair_ridge import truncated_affine
 
 
 class PredictionReadoutDirectionTests(unittest.TestCase):
@@ -44,6 +45,17 @@ class PredictionReadoutDirectionTests(unittest.TestCase):
         w, b = fit_affine(x[:3], y[:3], 1e-8)
         pred = predict(x[3:], (w, b))
         self.assertAlmostEqual(float(pred), 201.0, places=3)
+
+    def test_svd_truncation_preserves_intercept_and_rank(self):
+        w = torch.diag(torch.tensor([4.0, 2.0, 1.0]))
+        b = torch.tensor([0.5, -1.0, 2.0])
+        wr, br = truncated_affine((w, b), 1)
+        self.assertTrue(torch.equal(br, b))
+        self.assertEqual(int(torch.linalg.matrix_rank(wr)), 1)
+        self.assertAlmostEqual(float(wr[0, 0]), 4.0, places=5)
+        self.assertEqual(float(wr[1, 1]), 0.0)
+        full, _ = truncated_affine((w, b), 99)
+        self.assertTrue(torch.allclose(full, w, atol=1e-5))
 
 
 if __name__ == "__main__":

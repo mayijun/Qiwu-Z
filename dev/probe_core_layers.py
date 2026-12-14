@@ -80,6 +80,8 @@ def main(argv=None) -> int:
     ap.add_argument("--output", required=True)
     ap.add_argument("--head", choices=["control", "jl"], default="jl")
     ap.add_argument("--samples", type=int, default=128)
+    ap.add_argument("--skip", type=int, default=0,
+                    help="eval 流起始跳过的样本数；默认 0")
     ap.add_argument("--seed", type=int, default=123)
     ap.add_argument("--step", type=int, default=None)
     ap.add_argument("--total-steps", type=int, default=None)
@@ -144,6 +146,8 @@ def main(argv=None) -> int:
                            cfg.image_size, seed=args.seed, shuffle_buffer=0,
                            include_source=True, augment=False)
     pad_id = tok.pad_id
+    for _ in range(max(args.skip, 0)):
+        next(gen)
     input_dtype = next(enc.parameters()).dtype
     layer_rows: dict[str, list[torch.Tensor]] = {}
     layer_seq: dict[str, list[torch.Tensor]] = {}

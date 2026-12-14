@@ -62,5 +62,27 @@ class EvaluationTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             i2t, t2i = evaluate(model, images, ids, ['a'], Tok(), torch.device('cpu'), num=1, pad_id=0)
         self.assertIsNone(i2t); self.assertIsNone(t2i)
+class ChunkedTextDecodeTests(unittest.TestCase):
+    def _model(self):
+        cfg = build_config('tiny', dim=16, hidden_dim=16, depth=1, heads=4, image_size=16, patch_size=8, flow_heads=2, psi_enabled=False, cross_mask=False, anchor_frozen=False)
+        model = MultimodalJEPA(cfg, 11); model.eval(); return cfg, model
+    def test_chunked_argmax_matches_full_batch(self):
+        import evaluation.metrics as metrics
+        cfg, model = self._model()
+        z = torch.randn(5, 4, cfg.dim); valid = torch.ones(5, 4)
+        with torch.no_grad():
+            full = model.text_decoder(z, valid=valid).argmax(-1)
+        old = metrics._TEXT_DECODE_LOGIT_BUDGET
+        try:
+            metrics._TEXT_DECODE_LOGIT_BUDGET = 4 * 11 * 4  # 预算只够 1 条序列
+            chunked = metrics.text_decode_argmax(model, z, valid=valid)
+        finally:
+            metrics._TEXT_DECODE_LOGIT_BUDGET = old
+        self.assertTrue(torch.equal(full, chunked))
+    def test_valid_none_path_keeps_shape(self):
+        from evaluation.metrics import text_decode_argmax
+        cfg, model = self._model()
+        out = text_decode_argmax(model, torch.randn(3, 4, cfg.dim))
+        self.assertEqual(tuple(out.shape), (3, 4))
 if __name__ == '__main__':
     unittest.main()

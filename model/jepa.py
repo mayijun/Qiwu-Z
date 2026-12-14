@@ -74,6 +74,8 @@ class MultimodalJEPA(nn.Module):
             ssm_delta_max=cfg.ssm_delta_max, ssm_spec_gamma=cfg.ssm_spec_gamma,
             ssm_token_center=getattr(cfg, "ssm_token_center", 0.0),
             ssm_scan_residual_scale=getattr(cfg, "ssm_scan_residual_scale", 1.0),
+            ssm_readout=getattr(cfg, "ssm_readout", "state"),
+            ssm_readout_init_std=getattr(cfg, "ssm_readout_init_std", 0.0),
         )
         # —— 共享主干（§2.8 共享 E）：图文复用同一条 trunk，薄接口每模态一份 ——
         if cfg.share_trunk:
@@ -117,6 +119,7 @@ class MultimodalJEPA(nn.Module):
             text_head_norm_momentum=cfg.text_head_norm_momentum,
             text_head_residual_scale=cfg.text_head_residual_scale,
             text_head_lowrank_rank=cfg.text_head_lowrank_rank,
+            text_head_dense_residual=cfg.text_head_dense_residual,
             text_head_jl_seed=cfg.text_head_jl_seed,
             grad_checkpoint=cfg.grad_checkpoint, shared_encoder=self.shared_online,
             **ssm_kw,
@@ -185,6 +188,7 @@ class MultimodalJEPA(nn.Module):
             text_head_norm_momentum=cfg.text_head_norm_momentum,
             text_head_residual_scale=cfg.text_head_residual_scale,
             text_head_lowrank_rank=cfg.text_head_lowrank_rank,
+            text_head_dense_residual=cfg.text_head_dense_residual,
             text_head_jl_seed=cfg.text_head_jl_seed,
             grad_checkpoint=cfg.grad_checkpoint, shared_encoder=self.shared_target,
             **ssm_kw,
@@ -237,6 +241,12 @@ class MultimodalJEPA(nn.Module):
             for p in self.text_online.head.parameters():
                 p.requires_grad_(False)
                 self._c18_frozen_param_ids.add(id(p))
+
+        # C304：稠密残差头没有 head.weight，极坐标回拉只支持普通 2D Linear。
+        if bool(getattr(cfg, "text_head_dense_residual", False)) and bool(
+                getattr(cfg, "text_head_polar_retract", False)):
+            raise ValueError(
+                "text_head_dense_residual 与 text_head_polar_retract 不能同时使用")
 
         # 目标编码器（含 share_trunk 时的共享目标主干）全部冻结：只被 EMA 更新、仅在
         # no_grad 下前向。冻结 shared_target 还避免 DDP 因「requires_grad 但无梯度」报错。
@@ -451,6 +461,155 @@ class MultimodalJEPA(nn.Module):
             # auxiliary head; control/BoW then share downstream initialization.
             with torch.random.fork_rng():
                 self.caption_bow_head = nn.Linear(cfg.dim, _bow_vocab, bias=True)
+        # DEV §2.2.80：文本锚定在线概念头；只在显式启用时创建。
+        self.shared_concept_head = None
+        _sc_w = float(getattr(cfg, "shared_concept_weight", 0.0) or 0.0)
+        _sc_ids = tuple(int(x) for x in
+                        (getattr(cfg, "shared_concept_lexicon_ids", ()) or ()))
+        if _sc_w > 0.0:
+            if len(_sc_ids) < 2:
+                raise ValueError(
+                    "shared_concept_weight>0 需要至少两个 lexicon ids")
+            with torch.random.fork_rng():
+                self.shared_concept_head = nn.Linear(
+                    cfg.dim, len(_sc_ids), bias=False)
+            self.register_buffer(
+                "shared_concept_lexicon_ids",
+                torch.tensor(_sc_ids, dtype=torch.long), persistent=True)
+            # C315：可选冻结文本锚。文件由 dev/eval_concept_anchor_features.py
+            # 的 --save-anchor-w 生成；只在显式给出路径时加载并冻结。
+            _sc_anchor = str(getattr(cfg, "shared_concept_anchor_ckpt", "") or "")
+            if _sc_anchor:
+                _blob = torch.load(_sc_anchor, map_location="cpu", weights_only=False)
+                _w = _blob["weight"] if isinstance(_blob, dict) else _blob
+                _ids = tuple(int(x) for x in (_blob.get("ids", ()) if isinstance(_blob, dict) else ()))
+                _tau = float(_blob.get("tau", cfg.shared_concept_tau)) if isinstance(_blob, dict) else float(cfg.shared_concept_tau)
+                if _ids and _ids != _sc_ids:
+                    raise ValueError("shared_concept_anchor_ckpt ids 与 lexicon ids 不一致")
+                if tuple(_w.shape) != (len(_sc_ids), cfg.dim):
+                    raise ValueError(
+                        f"shared_concept_anchor weight 形状 {tuple(_w.shape)} != "
+                        f"({len(_sc_ids)},{cfg.dim})")
+                if abs(_tau - float(cfg.shared_concept_tau)) > 1e-8:
+                    raise ValueError("shared_concept_anchor tau 与 cfg.shared_concept_tau 不一致")
+                with torch.no_grad():
+                    self.shared_concept_head.weight.copy_(
+                        _w.to(dtype=self.shared_concept_head.weight.dtype))
+                self.shared_concept_head.weight.requires_grad_(False)
+            # DEV §2.2.89 / C331：跨 step EMA 类均值 logit 记忆。纯统计 buffer，
+            # 不参与随机初始化；初值取固定偏置（若有），否则零并由首个 batch 初始化。
+            _sc_bias_init = tuple(float(x) for x in
+                                  (getattr(cfg, "shared_concept_logit_bias", ()) or ()))
+            _sc_bias0 = (torch.tensor(_sc_bias_init, dtype=torch.float32)
+                         if _sc_bias_init else torch.zeros(len(_sc_ids), dtype=torch.float32))
+            if _sc_bias0.numel() != len(_sc_ids):
+                raise ValueError(
+                    "shared_concept_logit_bias 长度必须等于 lexicon ids 长度")
+            self.register_buffer("shared_concept_bias_ema", _sc_bias0, persistent=True)
+            self.register_buffer(
+                "shared_concept_bias_ema_ready",
+                torch.tensor([bool(_sc_bias_init)], dtype=torch.bool), persistent=True)
+        # DEV §2.2.95 / C344：源 token → 文本 head 行的加性读出投影。
+        # 只在显式权重>0 时创建；恒等初始化、fork_rng 保持其余初始化流不变。
+        self.source_word_readout_proj = None
+        if float(getattr(cfg, "source_word_readout_weight", 0.0) or 0.0) > 0.0:
+            from .source_word_readout import SourceWordReadout
+            with torch.random.fork_rng():
+                self.source_word_readout_proj = SourceWordReadout(cfg.dim)
+            _swr_init = str(getattr(cfg, "source_word_readout_init", "") or "")
+            if _swr_init:
+                _blob = torch.load(_swr_init, map_location="cpu", weights_only=False)
+                _w = _blob["weight"] if isinstance(_blob, dict) else _blob
+                if tuple(_w.shape) != (cfg.dim, cfg.dim):
+                    raise ValueError(
+                        f"source_word_readout_init 形状 {tuple(_w.shape)} != "
+                        f"({cfg.dim},{cfg.dim})")
+                with torch.no_grad():
+                    self.source_word_readout_proj.proj.weight.copy_(
+                        _w.to(dtype=self.source_word_readout_proj.proj.weight.dtype))
+                if bool(getattr(cfg, "source_word_readout_freeze", False)):
+                    self.source_word_readout_proj.proj.weight.requires_grad_(False)
+        # DEV §2.2.84 / C323：per-class EMA 残差 + FIFO 双队列 InfoNCE（默认关闭）。
+        # 纯记忆状态，无随机初始化，不消耗 RNG 流；只在显式权重>0 时创建。
+        self.residual_queue = None
+        _rq_w = float(getattr(cfg, "residual_queue_weight", 0.0) or 0.0)
+        if _rq_w > 0.0:
+            _rq_ids = tuple(int(x) for x in
+                            (getattr(cfg, "shared_concept_lexicon_ids", ()) or ()))
+            if len(_rq_ids) < 2:
+                raise ValueError(
+                    "residual_queue_weight>0 需要 shared_concept_lexicon_ids"
+                    " 提供 >=2 个 gold 词类")
+            from .residual_queue import ResidualQueueInfoNCE
+            self.residual_queue = ResidualQueueInfoNCE(
+                cfg.dim, len(_rq_ids),
+                capacity=int(getattr(cfg, "residual_queue_capacity", 256)),
+                beta=float(getattr(cfg, "residual_queue_beta", 0.05)),
+                tau=float(getattr(cfg, "residual_queue_tau", 0.07)),
+                uniformity_weight=float(
+                    getattr(cfg, "residual_queue_uniformity_weight", 0.1)),
+                lexicon_ids=_rq_ids)
+        self._residual_queue_pending = []
+        # DEV §2.2.93 / C341：白化跨模态谱目标 + 跨 step 协方差记忆（默认关闭）。
+        # 纯统计记忆，无可训练参数、不消耗 RNG 流。
+        self.cross_spectrum = None
+        _cs_w = float(getattr(cfg, "cross_spectrum_weight", 0.0) or 0.0)
+        if _cs_w > 0.0:
+            from .cross_spectrum import CrossSpectrumMemory
+            self.cross_spectrum = CrossSpectrumMemory(
+                cfg.dim,
+                beta=float(getattr(cfg, "cross_spectrum_beta", 0.05)),
+                eps_rel=float(getattr(cfg, "cross_spectrum_eps_rel", 1e-2)),
+                min_rows=int(getattr(cfg, "cross_spectrum_min_rows", 4)))
+        self._cross_spectrum_pending = []
+        # DEV §2.2.101：无标签正交跨模态桥（默认关闭）。纯统计记忆
+        # （mu/Sigma + 正交 R），无可训练参数、不消耗 RNG 流；B=1 可估。
+        self.cross_modal_bridge = None
+        if bool(getattr(cfg, "cross_modal_bridge_enabled", False)):
+            from .cross_modal_bridge import CrossModalBridge
+            self.cross_modal_bridge = CrossModalBridge(
+                cfg.dim,
+                beta=float(getattr(cfg, "cross_modal_bridge_beta", 0.0)),
+                min_rows=int(getattr(cfg, "cross_modal_bridge_min_rows", 256)),
+                solve_every=int(getattr(
+                    cfg, "cross_modal_bridge_solve_every", 25)))
+        self._cross_modal_bridge_pending = []
+        self.last_cross_modal_bridge_info = {}
+        # DEV §2.2.85 / C324：残差 VICReg（对齐 + 类内方差铰链 + 协方差）。默认关闭。
+        self.residual_vicreg = None
+        _rv_w = float(getattr(cfg, "residual_vicreg_weight", 0.0) or 0.0)
+        if _rv_w > 0.0:
+            _rv_ids = tuple(int(x) for x in
+                            (getattr(cfg, "shared_concept_lexicon_ids", ()) or ()))
+            if len(_rv_ids) < 2:
+                raise ValueError(
+                    "residual_vicreg_weight>0 需要 shared_concept_lexicon_ids"
+                    " 提供 >=2 个 gold 词类")
+            from .residual_queue import ResidualQueueVICReg
+            self.residual_vicreg = ResidualQueueVICReg(
+                cfg.dim, len(_rv_ids),
+                capacity=int(getattr(cfg, "residual_vicreg_capacity", 256)),
+                beta=float(getattr(cfg, "residual_vicreg_beta", 0.05)),
+                align_weight=float(getattr(
+                    cfg, "residual_vicreg_align_weight", 0.1)),
+                var_weight=float(getattr(
+                    cfg, "residual_vicreg_var_weight", 1.0)),
+                var_target=float(getattr(
+                    cfg, "residual_vicreg_var_target", 0.21)),
+                cov_weight=float(getattr(
+                    cfg, "residual_vicreg_cov_weight", 0.04)),
+                eps=float(getattr(cfg, "residual_vicreg_eps", 1e-6)),
+                lexicon_ids=_rv_ids)
+        self._residual_vicreg_pending = []
+        # DEV §2.2.86 / C325：源交换重建 margin 的 donor 记忆（默认关闭）。
+        self.source_donor_bank = None
+        _sm_w = float(getattr(cfg, "source_swap_margin_weight", 0.0) or 0.0)
+        if _sm_w > 0.0:
+            from .source_margin import SourceDonorBank
+            self.source_donor_bank = SourceDonorBank(
+                int(getattr(cfg, "source_swap_margin_capacity", 64)),
+                int(cfg.n_patches), int(cfg.dim))
+        self._source_donor_pending = []
         # §2.2.28 item 6：样本级读出也可能只由 C42/C43 稠密教师蒸馏驱动（无对比），
         # 所以 attention pool 的存在条件不能只绑 sample_contrast。
         if self.sample_pool is None:
@@ -469,6 +628,7 @@ class MultimodalJEPA(nn.Module):
         self._sample_pending = {"image": [], "text": []}
         self._sample_step_rows = {"image": [], "text": []}
         self._teacher_memory_pending = []
+        self._residual_queue_pending = []
         # 目标 query 读取源共同 Z；图像/文本各有一个模态专用 reader。
         dec_heads = _decoder_heads(cfg.dim)
         self.img_from_txt = CrossModalReader(
@@ -491,7 +651,9 @@ class MultimodalJEPA(nn.Module):
                 q_adapter_threshold=cfg.cross_txt_q_adapter_threshold,
                 q_adapter_steps=cfg.cross_txt_q_adapter_steps,
                 q_adapter_gamma=cfg.cross_txt_q_adapter_gamma,
-                norm_position=getattr(cfg, "relation_norm_position", "pre"))
+                norm_position=getattr(cfg, "relation_norm_position", "pre"),
+                query_residual_scale=float(getattr(
+                    cfg, "cross_txt_query_residual_scale", 1.0)))
         elif _txt_reader == "linear":
             # 诊断用线性 reader（§2.2.25）：源信息只经 masked mean + 一次线性映射。
             self.txt_from_img = LinearSourceReader(
@@ -818,6 +980,9 @@ class MultimodalJEPA(nn.Module):
             "g_image": [], "g_text": [], "q_image": [], "q_text": []}
         self._frozen_bank_pending = {"image": [], "text": []}
         self._teacher_memory_pending = []
+        self._residual_queue_pending = []
+        self._residual_vicreg_pending = []
+        self._source_donor_pending = []
         self._cross_cf_prev_image = None
         self._cross_ms_images = []
         self._pooled_mean_pr_rows = {"image": [], "text": []}
@@ -1000,6 +1165,65 @@ class MultimodalJEPA(nn.Module):
                 torch.cat([r[3] for r in rows], dim=0))
         self._teacher_memory_pending = []
 
+    def commit_residual_queue(self):
+        """optimizer step 后提交本 step 的配对行到残差记忆（NCE / VICReg）。
+
+        与 ``commit_teacher_memory`` 同一时序：损失只读历史队列，当前 step 的
+        行在参数更新后才入队，因此负例/统计永远不含当前正例本身。
+        """
+        for name, module_attr, pending_attr in (
+                ("residual_queue", "residual_queue", "_residual_queue_pending"),
+                ("residual_vicreg", "residual_vicreg", "_residual_vicreg_pending")):
+            module = getattr(self, module_attr, None)
+            rows = getattr(self, pending_attr, [])
+            setattr(self, pending_attr, [])
+            if module is None or not rows:
+                continue
+            module.commit(
+                torch.cat([r[0] for r in rows], dim=0),
+                torch.cat([r[1] for r in rows], dim=0),
+                torch.cat([r[2] for r in rows], dim=0))
+
+    def commit_cross_spectrum(self):
+        """optimizer step 后把本 step 的配对 pooled Z 写进跨 step 协方差记忆。"""
+        module = getattr(self, "cross_spectrum", None)
+        rows = getattr(self, "_cross_spectrum_pending", [])
+        self._cross_spectrum_pending = []
+        if module is None or not rows:
+            return 0
+        return module.commit(torch.cat([r[0] for r in rows], dim=0),
+                             torch.cat([r[1] for r in rows], dim=0))
+
+    def commit_cross_modal_bridge(self, step):
+        """optimizer step 后把本 step 的配对 pooled Z 写进桥记忆，并按周期刷新 R。
+
+        返回诊断 dict（未启用时为空）。`step` 是全局 optimizer step，用于
+        `solve_every` 周期；写入与求解都在 `no_grad` 下完成，不改梯度路径。
+        """
+        module = getattr(self, "cross_modal_bridge", None)
+        rows = getattr(self, "_cross_modal_bridge_pending", [])
+        self._cross_modal_bridge_pending = []
+        info = {}
+        if module is None:
+            return info
+        if rows:
+            module.observe(torch.cat([r[0] for r in rows], dim=0),
+                           torch.cat([r[1] for r in rows], dim=0))
+        if module.should_solve(step):
+            info = module.solve()
+        self.last_cross_modal_bridge_info = dict(info)
+        return info
+
+    def commit_source_donor(self):
+        """optimizer step 后把本 step 的图像 token Z 写入 donor bank。"""
+        bank = getattr(self, "source_donor_bank", None)
+        rows = self._source_donor_pending
+        self._source_donor_pending = []
+        if bank is None or not rows:
+            return
+        bank.enqueue(torch.cat([r[0] for r in rows], dim=0),
+                     torch.cat([r[1] for r in rows], dim=0))
+
     def commit_sequence_mean_memory(self, step):
         """Commit this optimizer step's detached means after a successful update."""
         if not self.sequence_mean_memory.enabled:
@@ -1088,7 +1312,8 @@ class MultimodalJEPA(nn.Module):
                               region_meta=region_meta,
                               joint_window_recorder=joint_window_recorder,
                               good_view_img=good_view_img,
-                              good_view_txt=good_view_txt)
+                              good_view_txt=good_view_txt,
+                              source_gate=bool(getattr(self.cfg, "source_gate_value", False)))
 
     def _forward_flow(self, img, txt, pad_id=None):
         """Flow 阶段：冻结 online 条件与目标分布，只训练速度场。"""
@@ -1261,6 +1486,104 @@ class MultimodalJEPA(nn.Module):
                 for k, v in normalized.items())
             if _bow_mismatch:
                 _drop_prefixes.append("caption_bow_head.")
+        if getattr(self, "shared_concept_head", None) is None:
+            _drop_prefixes.append("shared_concept_head.")
+            _drop_prefixes.append("shared_concept_lexicon_ids")
+        else:
+            _cur_sc = prefixed_module_keys(
+                self.shared_concept_head, "shared_concept_head.")
+            _sc_shapes = {
+                k: tuple(v.shape)
+                for k, v in self.shared_concept_head.state_dict().items()}
+            _sc_mismatch = any(
+                k.startswith("shared_concept_head.") and (
+                    k not in _cur_sc
+                    or k[len("shared_concept_head."):] not in _sc_shapes
+                    or tuple(v.shape) != _sc_shapes[k[len("shared_concept_head."):]])
+                for k, v in normalized.items())
+            _ckpt_lex = normalized.get("shared_concept_lexicon_ids")
+            if _ckpt_lex is not None and tuple(_ckpt_lex.shape) != tuple(
+                    self.shared_concept_lexicon_ids.shape):
+                _sc_mismatch = True
+            if _sc_mismatch:
+                _drop_prefixes.extend(("shared_concept_head.",
+                                       "shared_concept_lexicon_ids"))
+        if getattr(self, "source_word_readout_proj", None) is None:
+            _drop_prefixes.append("source_word_readout_proj.")
+        else:
+            _cur_swr = prefixed_module_keys(
+                self.source_word_readout_proj, "source_word_readout_proj.")
+            _swr_shapes = {
+                k: tuple(v.shape)
+                for k, v in self.source_word_readout_proj.state_dict().items()}
+            _swr_mismatch = any(
+                k.startswith("source_word_readout_proj.") and (
+                    k not in _cur_swr
+                    or k[len("source_word_readout_proj."):] not in _swr_shapes
+                    or tuple(v.shape) != _swr_shapes[k[len("source_word_readout_proj."):]])
+                for k, v in normalized.items())
+            if _swr_mismatch:
+                _drop_prefixes.append("source_word_readout_proj.")
+        if getattr(self, "residual_queue", None) is None:
+            _drop_prefixes.append("residual_queue.")
+        else:
+            _cur_rq = prefixed_module_keys(self.residual_queue, "residual_queue.")
+            _rq_shapes = {
+                k: tuple(v.shape)
+                for k, v in self.residual_queue.state_dict().items()}
+            _rq_mismatch = any(
+                k.startswith("residual_queue.") and (
+                    k not in _cur_rq
+                    or k[len("residual_queue."):] not in _rq_shapes
+                    or tuple(v.shape) != _rq_shapes[k[len("residual_queue."):]])
+                for k, v in normalized.items())
+            _ckpt_rq_ids = normalized.get("residual_queue.lexicon_ids")
+            if (_ckpt_rq_ids is not None
+                    and not torch.equal(
+                        _ckpt_rq_ids.detach().to(device="cpu", dtype=torch.long),
+                        self.residual_queue.lexicon_ids.detach().cpu())):
+                # 同一容量但词表映射不同：类均值/队列语义不对应，整块重建。
+                _rq_mismatch = True
+            if _rq_mismatch:
+                _drop_prefixes.append("residual_queue.")
+        if getattr(self, "residual_vicreg", None) is None:
+            _drop_prefixes.append("residual_vicreg.")
+        else:
+            _cur_rv = prefixed_module_keys(
+                self.residual_vicreg, "residual_vicreg.")
+            _rv_shapes = {
+                k: tuple(v.shape)
+                for k, v in self.residual_vicreg.state_dict().items()}
+            _rv_mismatch = any(
+                k.startswith("residual_vicreg.") and (
+                    k not in _cur_rv
+                    or k[len("residual_vicreg."):] not in _rv_shapes
+                    or tuple(v.shape) != _rv_shapes[k[len("residual_vicreg."):]])
+                for k, v in normalized.items())
+            _ckpt_rv_ids = normalized.get("residual_vicreg.lexicon_ids")
+            if (_ckpt_rv_ids is not None
+                    and not torch.equal(
+                        _ckpt_rv_ids.detach().to(device="cpu", dtype=torch.long),
+                        self.residual_vicreg.lexicon_ids.detach().cpu())):
+                _rv_mismatch = True
+            if _rv_mismatch:
+                _drop_prefixes.append("residual_vicreg.")
+        if getattr(self, "source_donor_bank", None) is None:
+            _drop_prefixes.append("source_donor_bank.")
+        else:
+            _cur_sb = prefixed_module_keys(
+                self.source_donor_bank, "source_donor_bank.")
+            _sb_shapes = {
+                k: tuple(v.shape)
+                for k, v in self.source_donor_bank.state_dict().items()}
+            _sb_mismatch = any(
+                k.startswith("source_donor_bank.") and (
+                    k not in _cur_sb
+                    or k[len("source_donor_bank."):] not in _sb_shapes
+                    or tuple(v.shape) != _sb_shapes[k[len("source_donor_bank."):]])
+                for k, v in normalized.items())
+            if _sb_mismatch:
+                _drop_prefixes.append("source_donor_bank.")
         if getattr(self, "sample_pool", None) is None:
             _drop_prefixes.append("sample_pool.")
         else:
@@ -1339,6 +1662,38 @@ class MultimodalJEPA(nn.Module):
                     normalized[sigma_key] = value.clone()
             self._sigma_embed_migrated_from_time = True
         result = self.load_state_dict(normalized, strict=False)
+        if str(getattr(self.cfg, "ssm_readout", "state")) == "cd_rms":
+            # 旧 ckpt 只有 online readout 缺失时，load 后各分支会各自保留构造时
+            # 的随机 D/gamma。非零 init_std 下必须显式从对应 online 分支复制，
+            # 否则 EMA target/冻结 anchor 与 online 的初始读出不一致。
+            branch_source = {
+                "shared_target.": "shared_online.",
+                "image_target.": "image_online.",
+                "text_target.": "text_online.",
+                "anchor_image.": "image_online.",
+                "anchor_text.": "text_online.",
+            }
+            named_params = dict(self.named_parameters(remove_duplicate=False))
+            with torch.no_grad():
+                for key in result.missing_keys:
+                    if ".readout." not in key:
+                        continue
+                    if self.cfg.share_trunk and key.startswith((
+                            "image_target.core.", "text_target.core.",
+                            "anchor_text.core.")):
+                        # 这些是保存时有意省略的别名；shared_target / anchor_image
+                        # 的唯一键已负责恢复，不能用 online 覆盖已加载的 EMA/anchor。
+                        continue
+                    source_prefix = next((src for prefix, src in branch_source.items()
+                                          if key.startswith(prefix)), None)
+                    if source_prefix is None:
+                        continue
+                    source_key = source_prefix + key[len(key.split(".", 1)[0]) + 1:]
+                    target_param = named_params.get(key)
+                    source_param = named_params.get(source_key)
+                    if (target_param is not None and source_param is not None
+                            and target_param.shape == source_param.shape):
+                        target_param.copy_(source_param)
         allowed_missing = ("image_target.", "text_target.", "shared_target.",
                            "anchor_image.", "anchor_text.",
                            "cross_pool_distill.",
@@ -1365,6 +1720,22 @@ class MultimodalJEPA(nn.Module):
                                 "frozen_bank_queue_image.", "frozen_bank_queue_text.")
         if getattr(self, "caption_bow_head", None) is not None:
             allowed_missing += ("caption_bow_head.",)
+        if getattr(self, "source_word_readout_proj", None) is not None:
+            allowed_missing += ("source_word_readout_proj.",)
+        if getattr(self, "shared_concept_head", None) is not None:
+            allowed_missing += ("shared_concept_head.",
+                                "shared_concept_lexicon_ids",
+                                # C331 新统计 buffer：旧 ckpt 从固定偏置/首个 batch
+                                # 初始化（buffer 自带 ready 标记），不伪造历史。
+                                "shared_concept_bias_ema",
+                                "shared_concept_bias_ema_ready")
+        if getattr(self, "residual_queue", None) is not None:
+            # 新记忆状态：旧 ckpt 从空队列/零均值开始，不伪造历史。
+            allowed_missing += ("residual_queue.",)
+        if getattr(self, "residual_vicreg", None) is not None:
+            allowed_missing += ("residual_vicreg.",)
+        if getattr(self, "source_donor_bank", None) is not None:
+            allowed_missing += ("source_donor_bank.",)
         # C79 新模块只在权重>0时创建；旧 ckpt 缺少这些键时使用当前固定初始化。
         if (float(getattr(self.cfg, "stat_pred_weight", 0.0) or 0.0) > 0.0
                 or float(getattr(self.cfg, "stat_pred_img_weight", 0.0) or 0.0) > 0.0):
@@ -1434,6 +1805,10 @@ class MultimodalJEPA(nn.Module):
                 > 0.0):
             # 队列是运行状态；旧 ckpt 缺少时从空队列开始。
             allowed_missing += ("teacher_global_pred_queue.",)
+        if (getattr(self, "cross_modal_bridge", None) is not None):
+            # §2.2.101 桥是运行状态（矩记忆 + 旋转）；旧 ckpt 缺少时从
+            # rotation=I、矩为 0 开始，前 min_rows 行内 apply 为恒等。
+            allowed_missing += ("cross_modal_bridge.",)
         if (getattr(self, "cross_pred_pool_queue_image", None) is not None
                 and float(getattr(self.cfg, "cross_pred_pool_residual_weight", 0.0) or 0.0)
                 > 0.0):
@@ -1448,7 +1823,24 @@ class MultimodalJEPA(nn.Module):
             # C229: old checkpoints predate this separate teacher statistic.
             allowed_missing += ("cpd_text_nomask_teacher_mean",
                                 "cpd_text_nomask_mean_initialized")
-        missing = [k for k in result.missing_keys if not k.startswith(allowed_missing)]
+        if getattr(self, "shared_concept_bias_ema", None) is not None:
+            # C331: optional cross-step EMA class-mean logit buffers. p0h and
+            # earlier checkpoints predate them; __init__ already initializes the
+            # bias from cfg.shared_concept_logit_bias (or zeros) and ready=False.
+            # Missing buffers therefore keep the configured initialization.
+            allowed_missing += ("shared_concept_bias_ema",
+                                "shared_concept_bias_ema_ready")
+        def _allowed_new_ssm_readout(key):
+            # C282：旧 ckpt 没有 cd_rms 的 c_proj/d/gamma；它们使用零门控初始化。
+            # 仅当前结构确实为 cd_rms 时放行，不能吞掉其他缺失张量。
+            return (str(getattr(self.cfg, "ssm_readout", "state")) == "cd_rms"
+                    and ".readout." in key
+                    and key.endswith(("readout.c_proj.weight", "readout.c_proj.bias",
+                                      "readout.d", "readout.gamma")))
+
+        missing = [k for k in result.missing_keys
+                   if not k.startswith(allowed_missing)
+                   and not _allowed_new_ssm_readout(k)]
         unexpected = list(result.unexpected_keys)
         if missing or unexpected:
             details = []

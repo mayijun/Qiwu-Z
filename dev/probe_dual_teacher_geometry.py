@@ -91,7 +91,7 @@ def mean_caption_teacher(captions, image_rows, caption_index, *,
 
 
 def fit_maps(arrays, train, val, test, target_name, sources, lambdas,
-             *, refit_trainval=False):
+             *, refit_trainval=False, extra_evaluation=None):
     maps = {}
     y = arrays[target_name].double()
     fit_rows = torch.cat([train, val]) if refit_trainval else train
@@ -129,11 +129,65 @@ def fit_maps(arrays, train, val, test, target_name, sources, lambdas,
         center = probe.y_stats["mean"].cpu()
         self_metrics = retrieval_metrics(
             (pred - center) @ (true - center).t())
+        def r2_for(rows):
+            pred_rows = (probe.predict(x[rows], best)
+                         * probe.y_stats["std"].cpu()
+                         + probe.y_stats["mean"].cpu())
+            true_rows = y[rows]
+            return {
+                "n": int(rows.numel()),
+                "r2_raw": float(1.0 - (pred_rows - true_rows).square().sum() /
+                                true_rows.square().sum().clamp_min(1e-12)),
+                "r2_centered_about_rows": float(
+                    1.0 - (pred_rows - true_rows).square().sum() /
+                    (true_rows - true_rows.mean(0)).square().sum().clamp_min(1e-12)),
+            }
+
+        fit_stats = {
+            "fit": r2_for(fit_rows),
+            "train_original": r2_for(train),
+            "val": r2_for(val),
+            "internal_holdout": r2_for(test),
+        }
+        if extra_evaluation is not None:
+            for label, (x_extra, y_extra) in extra_evaluation.items():
+                # External arrays have their own rows but the SAME source and
+                # target dimensions.  The probe/scaler/coefficients stay fixed.
+                if source not in x_extra:
+                    fit_stats[label] = {
+                        "available": False,
+                        "reason": f"external archive lacks {source}",
+                    }
+                    continue
+                xe = x_extra[source].double()
+                pred_extra = (probe.predict(xe, best)
+                              * probe.y_stats["std"].cpu()
+                              + probe.y_stats["mean"].cpu())
+                true_extra = y_extra.double()
+                center_extra = probe.y_stats["mean"].cpu()
+                self_extra = retrieval_metrics(
+                    (pred_extra - center_extra)
+                    @ (true_extra - center_extra).t())
+                fit_stats[label] = {
+                    "n": int(xe.size(0)),
+                    "r2_raw": float(1.0 - (pred_extra - true_extra).square().sum() /
+                                    true_extra.square().sum().clamp_min(1e-12)),
+                    "r2_centered_about_rows": float(
+                        1.0 - (pred_extra - true_extra).square().sum() /
+                        (true_extra - true_extra.mean(0)).square().sum().clamp_min(1e-12)),
+                    "self_vs_true_centered_dot": {
+                        "i2t_top1": self_extra["i2t"]["top1_count"],
+                        "t2i_top1": self_extra["t2i"]["top1_count"],
+                        "i2t_mrr": self_extra["i2t"]["mrr"],
+                        "t2i_mrr": self_extra["t2i"]["mrr"],
+                    },
+                }
         maps[source] = {
             "pred": pred,
             "true": true,
             "center": center,
             "self_vs_true": self_metrics,
+            "row_fit_stats": fit_stats,
             "selected": {k: v for k, v in best.items()
                          if k not in ("coef", "alpha", "score")},
             "lambda_selected_on_train_only": selection["lambda"],
@@ -409,6 +463,12 @@ def main(argv=None):
                    help="add oracle substitutions, residual pairing and self-correct strata")
     p.add_argument("--refit-trainval", action="store_true",
                    help="secondary sensitivity: refit standardization/coef on train+val with original selected lambda")
+    p.add_argument("--external-student",
+                   help="optional second feature archive scored with the fixed train-fit maps; no selection/refit")
+    p.add_argument("--external-teacher",
+                   help="teacher archive for --external-student; rows must align with that student")
+    p.add_argument("--skip-direct-z", action="store_true",
+                   help="skip raw direct-Z pairs (needed when comparing different widths across modalities)")
     args = p.parse_args(argv)
 
     arrays, meta = load_feature_archive(args.student_npz)
@@ -449,6 +509,23 @@ def main(argv=None):
         arrays["teacher_text"] = teachers["teacher_text_nomask"]
     if "image" in args.targets.split(","):
         arrays["teacher_image"] = teachers["teacher_image"]
+    external = None
+    if args.external_student or args.external_teacher:
+        if not (args.external_student and args.external_teacher):
+            raise ValueError("--external-student and --external-teacher must be given together")
+        external_arrays, external_meta = load_feature_archive(args.external_student)
+        external_teachers, external_tmeta = load_feature_archive(args.external_teacher)
+        if int(external_meta["n"]) != int(external_tmeta["n"]):
+            raise ValueError("external student/teacher row count mismatch")
+        external_arrays["teacher_text"] = external_teachers["teacher_text_nomask"]
+        external_arrays["teacher_image"] = external_teachers["teacher_image"]
+        external = {"fixed_eval512": external_arrays}
+        report_external = {
+            "student_meta": external_meta, "teacher_meta": external_tmeta,
+            "selection": "none; fixed train4096 probe, scaler, lambda and coefficients",
+        }
+    else:
+        report_external = None
     train, val, test = deterministic_split(n, seed=args.seed)
     lambdas = [float(x) for x in args.lambdas.split(",")]
     sources_i = [x.strip() for x in args.image_sources.split(",") if x.strip()]
@@ -464,10 +541,11 @@ def main(argv=None):
         "row_offset": row_offset,
         "student_meta": meta,
         "teacher_meta": tmeta,
+        "external_evaluation": report_external,
         "split": {"train": train.tolist(), "val": val.tolist(),
                   "holdout": test.tolist()},
         "targets": {},
-        "direct_z_holdout": direct_z_baseline(
+        "direct_z_holdout": None if args.skip_direct_z else direct_z_baseline(
             arrays, train, test,
             source_pairs=[(si, st) for si in sources_i for st in sources_t]),
         "boundary": "Independent finite ridge predictions; not model heads, "
@@ -479,9 +557,14 @@ def main(argv=None):
     if "image" in selected_targets:
         target_specs.append(("teacher_image", sources_i, sources_t))
     for target, ti, tt in target_specs:
+        extra = None if external is None else {
+            label: (archive, archive[target])
+            for label, archive in external.items()
+        }
         maps = fit_maps(arrays, train, val, test, target,
                         sorted(set(ti + tt)), lambdas,
-                        refit_trainval=args.refit_trainval)
+                        refit_trainval=args.refit_trainval,
+                        extra_evaluation=extra)
         target_out = {"maps": {}, "pairs": {}}
         for source, result in maps.items():
             target_out["maps"][source] = {

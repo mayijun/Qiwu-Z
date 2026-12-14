@@ -1,0 +1,8 @@
+Traceback (most recent call last):
+  File "/home/simon-ma/JEPA/dev/audit_semantic_label_ceiling.py", line 207, in <module>
+    sys.exit(main())
+             ~~~~^^
+  File "/home/simon-ma/JEPA/dev/audit_semantic_label_ceiling.py", line 189, in main
+    xkey, ykey = pair.split(">")
+    ^^^^^^^^^^
+ValueError: not enough values to unpack (expected 2, got 1)

@@ -2179,7 +2179,7 @@ Z_{\text{sample}}=[\,g;\ z_{\text{content}}\,],
 - \(g\) 不参与 JEPA 预测/掩码重建（防泄漏）；因此 JEPA 目标不会把 \(g\) 的信息压回内容 token。若未来要让 encoder 学习使用 \(g\)，必须使用*掩码输入*的教师 pooler 作为可见上下文（不做全图池化），这是另一个需要推导与 Lean 的机制。
 - JL 失真、教师自身 3.7%/3.3%（512）与 14.6%/10.7%（103）都是上限；零样本实测 8.7%/3.9% 是当前事实，不外推到其他数据/模型。
 - 文本教师是末位 token 的线性 head，依赖 right-pad 协议；换 padding/长度需重新验证。
-- 不证明 \(g\) 与内容 token 的语义一致性，也不证明 decoder 使用 \(g\) 后的重建质量。
+- 不证明 \(g\) 与内容 token 的语义一致性，也不证明 decoder 使用 \(g\) 后的重建质量。C254（p0h、128 对、content-masked query、fp32 CE）进一步显示：把图像 \(g\) 作为唯一或追加 source token 时，content+other-g − content+own-g 为 −0.000176 nats，配对 95% CI [−0.000538,+0.000145]；追加 own-g 相对 content 为 +0.000445 nats [+0.000165,+0.000771]，g-only own/other 也跨 0。故**bank/检索空间的 g 有效不等于当前 reader/decoder 会按样本使用 g**；该阴性只覆盖直接 source 拼接，不排除其他可学习桥接、训练后 reader 或不同协议。详见 [C254](../experiments/2026-12-13_c254-teacher-g-source-counterfactual/README.md)。
 
 **4. 实现与门禁。** `teacher_global_token`（默认 False）；开启要求 SigLIP 双塔冻结、\(d\le D\)，创建 `teacher_global_proj` 固定 buffer（种子 `teacher_global_token_seed=20261211`，随 state_dict 保存，旧 ckpt 允许缺失）。样本级对比在开启时用 \((g^I,g^T)\) 取代 pooled Z；诊断输出 `teacher_global_norm_*` 与 `teacher_global_pair_cos`。单测覆盖 buffer 行正交/不训练、前向统计、B=1 与 ckpt 恢复。探针新增 `--sample-pooling global`，直接测零样本与训练后检索。验收：global 读出的 holdout 直接检索与 head-space 检索必须显著高于 1%；当前零样本已通过（8.7%/3.9%）。
 

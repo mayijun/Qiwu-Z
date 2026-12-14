@@ -7,8 +7,9 @@ be null for rows that only occur as a duplicate; callers should propagate those
 duplicate groups before invoking this tool.
 
 The output NPZ contains one row per ``(image_row, caption_index)`` with clean
-online final-Z masked means and frozen teacher text pooler features.  It does
-not train or modify weights and does not infer image identity from captions.
+online embed/frontend/head/final masked means and frozen teacher text pooler
+features.  It does not train or modify weights and does not infer image identity
+from captions.
 """
 from __future__ import annotations
 
@@ -52,12 +53,25 @@ def main(argv=None):
 
     captured = {}
 
-    def hook(_module, _inputs, output):
+    def teacher_hook(_module, _inputs, output):
         captured["teacher"] = output.pooler_output.detach()
 
-    tower = model.text_online.patch_embed.text
-    handle = tower.register_forward_hook(hook)
-    row_ids, caption_ids, captions, finals, teachers = [], [], [], [], []
+    def layer_hook(name):
+        def hook(_module, _inputs, output):
+            if not torch.is_tensor(output):
+                raise RuntimeError(f"{name} output is not a tensor")
+            captured[name] = output.detach()
+        return hook
+
+    encoder = model.text_online
+    handles = [encoder.patch_embed.text.register_forward_hook(teacher_hook)]
+    handles.extend([
+        encoder.patch_embed.register_forward_hook(layer_hook("embed")),
+        encoder.frontend.register_forward_hook(layer_hook("frontend")),
+        encoder.head.register_forward_hook(layer_hook("head")),
+    ])
+    row_ids, caption_ids, captions, teachers = [], [], [], []
+    layer_rows = {name: [] for name in ("embed", "frontend", "head", "final")}
     try:
         for start in range(0, len(items), int(args.batch_size)):
             batch = items[start:start + int(args.batch_size)]
@@ -67,23 +81,25 @@ def main(argv=None):
             ]), dtype=torch.long, device=device)
             captured.clear()
             with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
-                z, valid = model.text_online(ids, pad_id=pad_id)
+                z, valid = encoder(ids, pad_id=pad_id)
             if "teacher" not in captured:
                 raise RuntimeError("未捕获文本 teacher pooler")
-            pooled = masked_token_mean(z.float(), valid)
-            finals.append(pooled.cpu())
+            for name, tensor in (("final", z), *((k, captured[k]) for k in ("embed", "frontend", "head"))):
+                layer_rows[name].append(masked_token_mean(tensor.float(), valid).cpu())
             teachers.append(captured["teacher"].float().cpu())
             row_ids.extend(row for row, _, _ in batch)
             caption_ids.extend(index for _, index, _ in batch)
             captions.extend(caption for _, _, caption in batch)
     finally:
-        handle.remove()
+        for handle in handles:
+            handle.remove()
 
     payload = {
         "image_row": np.asarray(row_ids, dtype=np.int64),
         "caption_index": np.asarray(caption_ids, dtype=np.int64),
         "caption": np.asarray(captions),
-        "text_final_mean": torch.cat(finals).numpy(),
+        **{f"text_{name}_mean": torch.cat(rows).numpy()
+           for name, rows in layer_rows.items()},
         "teacher_text": torch.cat(teachers).numpy(),
         "ckpt": np.asarray(args.ckpt),
     }
@@ -92,7 +108,8 @@ def main(argv=None):
     np.savez_compressed(out, **payload)
     print(json.dumps({"output": str(out), "captions": len(items),
                       "image_rows": len(set(row_ids)),
-                      "text_final_dim": payload["text_final_mean"].shape[1],
+                      "text_dims": {name: payload[f"text_{name}_mean"].shape[1]
+                                    for name in layer_rows},
                       "teacher_dim": payload["teacher_text"].shape[1]}, ensure_ascii=False))
 
 

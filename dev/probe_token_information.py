@@ -194,6 +194,19 @@ def extract_features(args):
     return archive
 
 
+def probe_target_rows(arrays, target_space):
+    """Return image/text target rows without confusing source and target."""
+    if target_space == "teacher":
+        return arrays["teacher_image"], arrays["teacher_text"]
+    if target_space != "student_pool":
+        raise ValueError(f"unknown target space: {target_space}")
+    image_pool = masked_token_summaries(
+        arrays["image_tokens"], arrays["image_valid"], kinds=("mean",))["mean"]
+    text_pool = masked_token_summaries(
+        arrays["text_tokens"], arrays["text_valid"], kinds=("mean",))["mean"]
+    return image_pool, text_pool
+
+
 def _null_targets(y_train, y_val, *, seeds, seed):
     gen = torch.Generator(device="cpu").manual_seed(int(seed))
     n_tr = int(y_train.size(0))
@@ -412,6 +425,11 @@ def main(argv=None):
                    help="final and/or head (shared-core input), comma-separated")
     p.add_argument("--source-modalities", default="image,text",
                    help="comma-separated subset for focused replication/control runs")
+    p.add_argument("--directions", default="self,cross",
+                   help="comma-separated target directions; ASV pairing gate uses cross")
+    p.add_argument("--target-space", default="teacher", choices=("teacher", "student_pool"),
+                   help="cross/self target coordinates: frozen teacher pooler or "
+                        "same-archive masked student pooled Z")
     p.add_argument("--shuffle-token-positions", type=int, default=0,
                    help="1: independently shuffle valid token positions per row before fitting")
     p.add_argument("--shuffle-seed", type=int, default=20261212)
@@ -450,7 +468,15 @@ def main(argv=None):
     n = int(a["teacher_image"].size(0))
     train, val, test = deterministic_split(n, seed=args.seed)
     splits = {"train": train, "val": val, "holdout": test}
-    ti, tt = a["teacher_image"], a["teacher_text"]
+    ti, tt = probe_target_rows(a, args.target_space)
+    directions = [x.strip() for x in str(args.directions).split(",") if x.strip()]
+    unknown_directions = sorted(set(directions) - {"self", "cross"})
+    if not directions or unknown_directions:
+        raise SystemExit("--directions 只接受 self,cross 的非空子集")
+    if args.target_space == "student_pool" and args.run_attention:
+        raise SystemExit("--target-space student_pool 目前只支持 --run-attention 0")
+    if args.run_attention and set(directions) != {"self", "cross"}:
+        raise SystemExit("attention 目前要求 --directions self,cross；可设置 --run-attention 0")
     out = Path(args.output)
 
     report = {
@@ -468,6 +494,8 @@ def main(argv=None):
                 "holdout": [int(v) for v in test.tolist()],
             },
             "split_seed": args.seed,
+            "target_space": args.target_space,
+            "directions": directions,
             "fit": "probe only; x/y standardization and ridge on train; val R² selection",
             "holdout": "true paired targets, no refit on train+val",
             "null": "permuted train+val targets with repeated val selection; true holdout targets",
@@ -522,16 +550,26 @@ def main(argv=None):
                 for kind in [x.strip() for x in args.rbf_kinds.split(",") if x.strip()]:
                     if only is not None and kind not in only:
                         continue
-                    if kind not in summaries:
-                        raise SystemExit(f"unknown rbf kind {kind}; available={sorted(summaries)}")
-                    x = summaries[kind]
-                    for direction, target in (
+                    base_kind = kind[:-len("_linear")] if kind.endswith("_linear") else kind
+                    if base_kind not in summaries:
+                        raise SystemExit(
+                            f"unknown rbf kind {kind}; available={sorted(summaries)} "
+                            "plus <summary>_linear aliases")
+                    x = summaries[base_kind]
+                    direction_targets = (
                         ("self", ti if source == "image" else tt),
                         ("cross", tt if source == "image" else ti),
-                    ):
-                        # Flatten is a high-dimensional position-preserving linear
-                        # ridge, not an RBF summary.  Length is also linear.
-                        probe_kind = "linear" if kind in ("length", "flatten") else "rbf"
+                    )
+                    for direction, target in direction_targets:
+                        if direction not in directions:
+                            continue
+                        # Flatten and explicit *_linear aliases use linear ridge;
+                        # bare mean/std/max retain their historical RBF behavior.
+                        probe_kind = (
+                            "linear"
+                            if kind in ("length", "flatten") or kind.endswith("_linear")
+                            else "rbf"
+                        )
                         level_prefix = "" if level == "final" else f"{level}_"
                         name = f"{source}_{level_prefix}{direction}_{kind}"
                         args.probe_kind = probe_kind

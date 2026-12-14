@@ -477,6 +477,70 @@ class SmallBatchDiagnosticsTests(unittest.TestCase):
         self.assertGreaterEqual(linked['score'], 0.0); self.assertLessEqual(linked['score'], 1.0)
         self.assertGreater(linked['score'], linked['permuted_score_mean'] + 0.15)
         self.assertLess(abs(independent['score'] - independent['permuted_score_mean']), 0.15)
+    def test_supply_row_moments_match_direct_centered_covariance(self):
+        from dev.common.supply import RowMoments
+        g = torch.Generator().manual_seed(282)
+        h = torch.randn(31, 9, generator=g, dtype=torch.float64) + 1000.0
+        z = torch.randn(31, 5, generator=g, dtype=torch.float64) - 1000.0
+        acc = RowMoments(9, 5)
+        for start, end in ((0, 1), (1, 5), (5, 12), (12, 31)):
+            acc.update(h[start:end], z[start:end])
+        m = acc.moments()
+        hc, zc = h - h.mean(0), z - z.mean(0)
+        self.assertEqual(m['n'], 31)
+        self.assertTrue(torch.allclose(m['CH'], hc.t() @ hc, atol=1e-7, rtol=1e-9))
+        self.assertTrue(torch.allclose(m['CZ'], zc.t() @ zc, atol=1e-7, rtol=1e-9))
+        self.assertTrue(torch.allclose(m['CHZ'], hc.t() @ zc, atol=1e-7, rtol=1e-9))
+        # B=1 blocks have zero within-block covariance but nonzero between-block
+        # mean-difference terms; these must survive Chan merging.
+        single = RowMoments(5, 5)
+        for i in range(6):
+            single.update(z[i:i + 1], z[i:i + 1])
+        sm = single.moments()
+        z6 = z[:6]
+        z6c = z6 - z6.mean(0)
+        self.assertTrue(torch.allclose(sm['CZ'], z6c.t() @ z6c, atol=1e-9))
+
+    def test_supply_regularizer_readouts_match_production_moments(self):
+        from dev.common.supply import regularizer_readouts
+        from model.cumulative_memory import aggregate, spectral_from_moments, var_from_moments
+        g = torch.Generator().manual_seed(283)
+        x = (torch.randn(37, 13, generator=g) * 0.4 + 0.7)
+        n, _mu, C, _m3, _m4 = aggregate(x)
+        readout = regularizer_readouts(float(n), C)
+        self.assertAlmostEqual(
+            readout['gauss_D'], float(spectral_from_moments(n, C, 'gauss')), places=5)
+        self.assertAlmostEqual(
+            readout['escape_D'], float(var_from_moments(n, C)), places=5)
+
+    def test_supply_audit_fexc_matches_float64_reference(self):
+        from dev.audit_supply_gradient import fexc_rows, q_from_rows
+        from dev.common.supply import excitation_from_moments, regularizer_readouts
+        g = torch.Generator().manual_seed(284)
+        h = torch.randn(80, 256, generator=g) * 0.3 + 0.1
+        score, _ = fexc_rows(h)
+        hd = h.double()
+        mu = hd.mean(0)
+        C = (hd - mu).t() @ (hd - mu)
+        ref = excitation_from_moments(80.0, mu, C)
+        self.assertAlmostEqual(float(score), ref['score'], places=5)
+        q, _ = q_from_rows(h)
+        reg = regularizer_readouts(80.0, C)
+        self.assertAlmostEqual(
+            q, (reg['qreg_escape'] * ref['score']) ** 0.5, places=5)
+
+    def test_supply_audit_pairing_and_scale_invariance(self):
+        from dev.audit_supply_gradient import fexc_rows, q_from_rows
+        g = torch.Generator().manual_seed(285)
+        h = torch.randn(64, 128, generator=g) * 0.5 + 0.2
+        perm = torch.randperm(64, generator=g)
+        q0, _ = q_from_rows(h)
+        q1, _ = q_from_rows(h[perm])
+        self.assertAlmostEqual(q0, q1, places=6)
+        k0, _ = fexc_rows(h)
+        k1, _ = fexc_rows(h * 3.0)
+        self.assertAlmostEqual(float(k0), float(k1), places=5)
+
     def test_eval_does_not_publish_stale_history_sequence_evidence(self):
         cfg = build_config('tiny', dim=16, hidden_dim=16, depth=1, heads=4, image_size=8, patch_size=8, text_max_len=4, flow_heads=2, flow_depth=1, psi_enabled=False, anchor_frozen=False, cross_mask=False, flow_enabled=False, score_enabled=False, token_spectral_weight=0.0, escape_loss_weight=0.0, higher_order_weight=0.0, gram_anchor_weight=0.0)
         model = MultimodalJEPA(cfg, 11); img = torch.randn(1, 3, 8, 8); txt = torch.tensor([[1, 2, 3, 4]]); model.train(); model(img, txt, pad_id=0, mask_id=10)
@@ -848,6 +912,143 @@ class PairedContrastiveTests(unittest.TestCase):
         train(model, lambda: (torch.randn(1, 3, 8, 8), torch.tensor([[1, 2, 3, 4]])), pad_id=0, mask_id=10, device=torch.device('cpu'), steps=1, lr=0.0001, optim='adamw', writer=writer, max_grad_norm=1.0, grad_accum=1, diag_every=1, schedule_steps=1)
         self.assertEqual(writer.scalars['train/paired_contrast', 1], 0.0); self.assertEqual(writer.scalars['train/paired_contrast_g', 1], 1.0)
         self.assertEqual(writer.scalars['train/paired_contrast_valid', 1], 0.0); self.assertTrue(torch.isfinite(torch.tensor(writer.scalars['train/loss', 1])))
+
+    def test_head_source_reaches_both_heads_without_new_parameters(self):
+        cfg = build_config('tiny', dim=16, hidden_dim=24, depth=1, heads=4,
+                           image_size=8, patch_size=8, text_max_len=4,
+                           flow_heads=2, flow_depth=1, psi_enabled=False,
+                           anchor_frozen=False, cross_mask=False,
+                           flow_enabled=False, score_enabled=False,
+                           token_spectral_weight=0.0, escape_loss_weight=0.0,
+                           higher_order_weight=0.0, gram_anchor_weight=0.0,
+                           curriculum_enabled=False, pac_enabled=False,
+                           sample_contrast_weight=0.0,
+                           paired_contrast_weight=1.0,
+                           paired_contrast_warmup_steps=0,
+                           paired_contrast_source='head')
+        model = MultimodalJEPA(cfg, 32)
+        before = {n: p.detach().clone() for n, p in model.named_parameters()
+                  if 'frontend' in n and p.requires_grad}
+        first = (torch.randn(1, 3, 8, 8), torch.tensor([[1, 2, 3, 4]]))
+        second = (torch.randn(1, 3, 8, 8), torch.tensor([[2, 3, 4, 5]]))
+        for img, ids in (first, second):
+            loss, parts, _stats = model(
+                img, ids, pad_id=0, mask_id=10, step=1, total_steps=1,
+                diagnostics=False)
+            # Isolate the auxiliary objective from the other losses in a second
+            # forward is unnecessary for checking finite graph connectivity:
+            # clear grads, then backward only the unweighted PC part.
+            model.zero_grad(set_to_none=True)
+            parts['paired_contrast'].backward()
+        grad_i = [p.grad for n, p in model.image_online.head.named_parameters()
+                  if p.requires_grad and p.grad is not None]
+        grad_t = [p.grad for n, p in model.text_online.head.named_parameters()
+                  if p.requires_grad and p.grad is not None]
+        self.assertTrue(grad_i and grad_t)
+        self.assertTrue(all(torch.isfinite(g).all() for g in grad_i + grad_t))
+        self.assertTrue(any(g.abs().sum() > 0 for g in grad_i))
+        self.assertTrue(any(g.abs().sum() > 0 for g in grad_t))
+        # No projection/head/state module was introduced by selecting the layer.
+        self.assertEqual(set(before), {
+            n for n, p in model.named_parameters()
+            if 'frontend' in n and p.requires_grad})
+
+    def test_head_pc_remains_trainable_when_frontends_frozen(self):
+        cfg = build_config('tiny', dim=16, hidden_dim=24, depth=1, heads=4,
+                           image_size=8, patch_size=8, text_max_len=4,
+                           flow_heads=2, flow_depth=1, psi_enabled=False,
+                           anchor_frozen=False, cross_mask=False,
+                           flow_enabled=False, score_enabled=False,
+                           token_spectral_weight=0.0, escape_loss_weight=0.0,
+                           higher_order_weight=0.0, gram_anchor_weight=0.0,
+                           curriculum_enabled=False, pac_enabled=False,
+                           sample_contrast_weight=0.0,
+                           freeze_frontend_img=True, freeze_frontend_txt=True,
+                           paired_contrast_weight=1.0,
+                           paired_contrast_warmup_steps=0,
+                           paired_contrast_source='head')
+        model = MultimodalJEPA(cfg, 32)
+        for img, ids in (
+            (torch.randn(1, 3, 8, 8), torch.tensor([[1, 2, 3, 4]])),
+            (torch.randn(1, 3, 8, 8), torch.tensor([[2, 3, 4, 5]])),
+        ):
+            model.zero_grad(set_to_none=True)
+            _loss, parts, _stats = model(
+                img, ids, pad_id=0, mask_id=10, step=1, total_steps=1,
+                diagnostics=False)
+            parts['paired_contrast'].backward()
+        for encoder in (model.image_online, model.text_online):
+            self.assertTrue(all(p.grad is None for p in encoder.frontend.parameters()))
+            self.assertTrue(any(
+                p.grad is not None and p.grad.abs().sum() > 0
+                for p in encoder.head.parameters() if p.requires_grad))
+        # The auxiliary loss is upstream of the core, so it must not produce a
+        # direct core gradient.  Core changes can only come from the base losses
+        # or indirectly through updated head parameters in later steps.
+        cores = [m.core for m in (model.image_online, model.text_online)]
+        if model.shared_online is not None:
+            cores.append(model.shared_online)
+        self.assertTrue(all(
+            p.grad is None for core in cores for p in core.parameters()))
+
+    def test_head_B1_g4_update_and_checkpoint_cfg(self):
+        from training.train import train, save_checkpoint
+        from model.config import config_from_checkpoint
+        cfg = build_config('tiny', dim=16, hidden_dim=24, depth=1, heads=4,
+                           image_size=8, patch_size=8, text_max_len=4,
+                           flow_heads=2, flow_depth=1, psi_enabled=False,
+                           anchor_frozen=False, cross_mask=False,
+                           flow_enabled=False, score_enabled=False,
+                           token_spectral_weight=0.0, escape_loss_weight=0.0,
+                           higher_order_weight=0.0, gram_anchor_weight=0.0,
+                           curriculum_enabled=False, pac_enabled=False,
+                           sample_contrast_weight=0.0,
+                           paired_contrast_weight=0.05,
+                           paired_contrast_warmup_steps=0,
+                           paired_contrast_source='head')
+        model = MultimodalJEPA(cfg, 32)
+        samples = iter([
+            (torch.randn(1, 3, 8, 8), torch.tensor([[1, 2, 3, 4]])),
+            (torch.randn(1, 3, 8, 8), torch.tensor([[2, 3, 4, 5]])),
+            (torch.randn(1, 3, 8, 8), torch.tensor([[3, 4, 5, 6]])),
+            (torch.randn(1, 3, 8, 8), torch.tensor([[4, 5, 6, 7]]))])
+        writer = RecordingWriter()
+        train(model, lambda: next(samples), pad_id=0, mask_id=10,
+              device=torch.device('cpu'), steps=1, lr=0.0001, optim='adamw',
+              writer=writer, max_grad_norm=1.0, grad_accum=4, diag_every=1,
+              schedule_steps=1)
+        self.assertEqual(writer.scalars['train/paired_contrast_g', 1], 4.0)
+        self.assertEqual(writer.scalars['train/paired_contrast_valid', 1], 1.0)
+        self.assertGreater(float(writer.scalars['train/paired_contrast', 1]), 0.0)
+        self.assertTrue(torch.isfinite(torch.tensor(writer.scalars['train/loss', 1])))
+        # The next optimizer step, not save_checkpoint, clears the previous
+        # temporary window; checkpoint state never serializes these rows.
+        self.assertEqual(len(model._paired_contrast_rows), 4)
+        model._reset_ac_buffer()
+        self.assertEqual(model._paired_contrast_rows, [])
+        with tempfile.TemporaryDirectory() as td:
+            path = f'{td}/pc_head.pt'
+            save_checkpoint(path, model, cfg, 32, save_dtype='fp32', step=1)
+            blob = torch.load(path, map_location='cpu', weights_only=False)
+            self.assertEqual(blob['cfg']['paired_contrast_source'], 'head')
+            restored_cfg = config_from_checkpoint(blob['cfg'])
+            self.assertEqual(restored_cfg.paired_contrast_source, 'head')
+            restored = MultimodalJEPA(restored_cfg, 32)
+            restored.load_state_dict_for_restore(blob['model'])
+            restored.memory_bank.load_state_dict(blob['memory_bank'])
+            self.assertEqual(restored._paired_contrast_rows, [])
+
+    def test_paired_contrast_source_validation_and_old_cfg_default(self):
+        from model.config import config_from_checkpoint
+        base = build_config('tiny').__dict__
+        old = dict(base)
+        old.pop('paired_contrast_source', None)
+        self.assertEqual(config_from_checkpoint(old).paired_contrast_source, 'final')
+        with self.assertRaisesRegex(ValueError, '只支持 final'):
+            build_config('tiny', paired_contrast_source='early')
+        with self.assertRaisesRegex(ValueError, '需要 paired_contrast_weight>0'):
+            build_config('tiny', paired_contrast_source='head',
+                         paired_contrast_weight=0.0)
 class LossContributionTests(unittest.TestCase):
     def test_detached_weighted_contributions_reconcile_with_total(self):
         from training.losses import pac_anchor_prob

@@ -204,8 +204,13 @@ GPU 算力有限是本仓库的硬约束。所有模型架构设计方案（结�
 
 > 维护节奏：`dev/` 只增不减是反模式。每次模型结构或 cfg 发生变化后，应巡检 `dev/`，把因变化而失效的脚本按上述规则改造或删除，保持 `dev/` 始终是一套可对任意当前模型执行的通用工具箱。
 
-## 远程 AutoDL 当前实例入口
+## 远程 AutoDL 主机入口与实验租约
 
-- 当前实例的 SSH 主机、端口、用户、密钥路径、远程仓库和数据目录只维护在本地 `.env.autodl`；公开字段模板是 `.env.autodl.example`。该私密文件已被 `.gitignore` 忽略，不得提交或复制到 README、数学文档、测试、日志、提交信息及其他跟踪文件。
-- Agent 需要 SSH / SCP / rsync / 远程训练或诊断时，先读取并在 shell 中 `source .env.autodl`（不要把真实值回显到对话或日志），再使用 `SSH_HOST`、`SSH_PORT`、`SSH_USER`、`SSH_KEY`、`REMOTE_REPO`、`REMOTE_PYTHON`、`TB_LOGS_DIR` 等变量。文件缺失时，从模板创建并请用户提供当前 AutoDL 控制台入口，不得直接沿用历史 spec、会话记录或记忆中的旧连接串。
-- 更换租用实例后只更新 `.env.autodl`；历史记录里的主机和端口可能已经失效。具体 run 名、日志名和 checkpoint 名仍是任务参数，不固化为当前实例入口的默认值。远程 GPU 型号、磁盘容量、数据挂载和训练进程状态必须以当次实测为准，不能沿用旧机器事实。
+- 主机档案（SSH 主机、端口、用户、密钥路径）只维护在本地 `.env.autodl`，公开模板是 `.env.autodl.example`；远程仓库与数据目录等公共字段也从该文件读取。该私密文件已被 `.gitignore` 忽略，不得提交或复制到 README、数学文档、测试、日志、提交信息及其他跟踪文件。
+- **不设默认主机**：需要 SSH / SCP / rsync / 远程训练或诊断时，先 `source .env.autodl`（不要把真实值回显到对话或日志），再**显式**执行 `jepa_use_autodl <profile>` 选择实例（`jepa_autodl_profiles` 可列出档案）。未选择时 `SSH_HOST` / `SSH_PORT` / `SSH_USER` / `SSH_KEY` 保持未定义，任何远程命令都应按配置错误处理，不得猜测、不得回退到历史 spec / 会话记录 / 记忆里的旧连接串，也不得擅自给某台机器设默认值。文件缺失时，从模板创建并请用户提供当前 AutoDL 控制台入口。
+- 多机并行必须先登记占用，再开跑，跑完立即释放：
+  1. `python dev/autodl_lease.py list` — 看哪台空闲、哪个实验正在哪台跑；
+  2. `python dev/autodl_lease.py acquire --host <profile> --experiment <slug> --run <run 名> --log <远程日志目录>` — 一台主机同时只允许一条 active 租约，被占用会失败并报出占用方，不要绕过；
+  3. 实验结束（含失败、中止）执行 `python dev/autodl_lease.py release --id <lease id>`（或 `--experiment <slug>`）释放主机。
+  租约带 TTL（默认 12h），过期记为 stale 不再占机但保留历史；租约表在 `.gitignore` 覆盖的 `.trae/autodl/registry.json`，不得写进报告或提交。未登记租约就开始远程训练视为违规。
+- 新增或更换实例只更新 `.env.autodl` 档案（必要时同步模板与 `jepa_autodl_profiles`）；历史记录里的主机和端口可能已经失效。具体 run 名、日志名和 checkpoint 名仍是任务参数，不固化为实例入口的默认值。远程 GPU 型号、磁盘容量、数据挂载和训练进程状态必须以当次实测为准，不能沿用旧机器事实。

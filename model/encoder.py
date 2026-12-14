@@ -14,7 +14,8 @@ from torch.utils.checkpoint import checkpoint
 
 from .psco import associative_scan
 from .scan import get_mamba_selective_scan
-from .head_geometry import JLResidualHead, LowRankJLHead, RunningTokenStandardizer
+from .head_geometry import (
+    DenseResidualHead, JLResidualHead, LowRankJLHead, RunningTokenStandardizer)
 
 log = logging.getLogger(__name__)
 
@@ -123,6 +124,53 @@ class SelfAttention(nn.Module):
         return self.out(y)
 
 
+class SSMBranchReadout(nn.Module):
+    """SSM 状态/局部输入的分支读出（C282，DEV §2.2.67）。
+
+    ``state`` 不创建参数并逐字返回扫描状态，保持旧路径。``cd_rms`` 计算
+    ``c*s + d*u + gamma*RMS(s)``；c=2*sigmoid(c_proj(h))、c_proj=0、d=0、
+    gamma=0 时精确得到旧输出 s。c∈(0,2) 是光滑门，不在初始点截断梯度。
+    RMS 只沿特征维归一化，不使用跨 token/样本统计。
+    """
+
+    def __init__(self, dim, kind="state", rms_eps=1e-6, init_std=0.0):
+        super().__init__()
+        if kind not in ("state", "cd_rms"):
+            raise ValueError("ssm_readout 只支持 state|cd_rms")
+        self.kind = kind
+        self.rms_eps = float(rms_eps)
+        if kind == "cd_rms":
+            # 零初始化层不应消耗全局 RNG：否则 state/cd_rms 两臂后续模块初始化
+            # 以及训练 mask/data 随机流会错位，破坏单变量配对。fork_rng 只隔离
+            # CPU 构造随机数；随后仍显式置零。
+            with torch.random.fork_rng(devices=[]):
+                self.c_proj = nn.Linear(dim, dim)
+            nn.init.zeros_(self.c_proj.weight)
+            nn.init.zeros_(self.c_proj.bias)
+            if init_std > 0:
+                # 同样在隔离 RNG 中抽样，避免改变其他模块/数据的随机流。
+                # 先构造普通张量再包装 Parameter，不能对 leaf Parameter 原地 normal_。
+                with torch.random.fork_rng(devices=[]):
+                    d_init = torch.empty(dim).normal_(0.0, init_std)
+                    gamma_init = torch.empty(dim).normal_(0.0, init_std)
+            else:
+                d_init = torch.zeros(dim)
+                gamma_init = torch.zeros(dim)
+            self.d = nn.Parameter(d_init)
+            self.gamma = nn.Parameter(gamma_init)
+
+    def forward(self, state, local_input, normed_input):
+        if self.kind == "state":
+            return state
+        c = 2.0 * torch.sigmoid(self.c_proj(normed_input))
+        # fp32 均方避免 bf16 下平方和溢出/精度退化；再转回状态 dtype。
+        state_f = state.float()
+        inv_rms = torch.rsqrt(
+            state_f.square().mean(dim=-1, keepdim=True) + self.rms_eps)
+        rms_state = (state_f * inv_rms).to(dtype=state.dtype)
+        return c * state + self.d * local_input + self.gamma * rms_state
+
+
 class TransformerBlock(nn.Module):
     """注意力块；默认 Pre-LN，C169 可选残差相加后的 Post-LN。"""
 
@@ -179,7 +227,8 @@ class SSMBlock(nn.Module):
     """
 
     def __init__(self, dim, mlp_ratio=4.0, delta=0.05, gamma=0.10, residual_scale=1.0,
-                 token_center=0.0, scan_residual_scale=1.0):
+                 token_center=0.0, scan_residual_scale=1.0, ssm_readout="state",
+                 ssm_readout_init_std=0.0):
         super().__init__()
         self.delta = delta
         self.gamma = gamma
@@ -189,6 +238,8 @@ class SSMBlock(nn.Module):
             raise ValueError("ssm_scan_residual_scale 必须在 [0,1] 内")
         self.norm1 = nn.LayerNorm(dim)
         self.in_proj = nn.Linear(dim, dim * 2, bias=False)  # -> (a_raw, b)
+        self.readout = SSMBranchReadout(
+            dim, ssm_readout, init_std=ssm_readout_init_std)
         self.norm2 = nn.LayerNorm(dim)
         hidden = int(dim * mlp_ratio)
         self.mlp = nn.Sequential(nn.Linear(dim, hidden), nn.GELU(), nn.Linear(hidden, dim))
@@ -197,11 +248,16 @@ class SSMBlock(nn.Module):
 
     def forward(self, x, valid=None):
         h = center_ssm_norm_input(x, valid, self.token_center)
-        x = x + self.scan_residual_scale * self._scan(self.norm1(h), valid=valid)
+        hn = self.norm1(h)
+        need_local = self.readout.kind == "cd_rms"
+        scanned = self._scan(hn, valid=valid, return_input=need_local)
+        state, local_input = scanned if need_local else (scanned, None)
+        y = self.readout(state, local_input, hn)
+        x = x + self.scan_residual_scale * y
         x = x + self.mlp(self.norm2(x))
         return x
 
-    def _scan(self, h, valid=None):
+    def _scan(self, h, valid=None, return_input=False):
         ab = self.in_proj(h)  # [B, L, 2d]
         a_raw, b = ab.chunk(2, dim=-1)
         a = self.delta + (1.0 - self.gamma - self.delta) * torch.sigmoid(a_raw)
@@ -214,7 +270,8 @@ class SSMBlock(nn.Module):
         a_seq = a.transpose(0, 1).contiguous()
         b_seq = b.transpose(0, 1).contiguous()
         _, b_pref, _ = associative_scan(a_seq, b_seq)
-        return b_pref.transpose(0, 1)  # 零初始状态：输出即累计状态轨迹
+        state = b_pref.transpose(0, 1)  # 零初始状态：输出即累计状态轨迹
+        return (state, b) if return_input else state
 
 
 # 进程级缓存：每个 CUDA device 上 mamba 选择性扫描自检是否通过（首次使用时与 torch 参考对比一次）。
@@ -223,15 +280,20 @@ _MAMBA_SELF_TEST: dict[str, bool] = {}
 
 def _make_ssm_block(dim, mlp_ratio, residual_scale, ssm_selective,
                     delta_min, delta_max, spec_gamma, token_center=0.0,
-                    scan_residual_scale=1.0):
+                    scan_residual_scale=1.0, ssm_readout="state",
+                    ssm_readout_init_std=0.0):
     """按 ssm_selective 选择 SSM 块：True→SelectiveSSMBlock（§3.7.4），False→SSMBlock（旧行为）。"""
     if ssm_selective:
         return SelectiveSSMBlock(dim, mlp_ratio, delta_min=delta_min, delta_max=delta_max,
                                  spec_gamma=spec_gamma, residual_scale=residual_scale,
                                  token_center=token_center,
-                                 scan_residual_scale=scan_residual_scale)
+                                 scan_residual_scale=scan_residual_scale,
+                                 ssm_readout=ssm_readout,
+                                 ssm_readout_init_std=ssm_readout_init_std)
     return SSMBlock(dim, mlp_ratio, residual_scale=residual_scale,
-                    token_center=token_center, scan_residual_scale=scan_residual_scale)
+                    token_center=token_center, scan_residual_scale=scan_residual_scale,
+                    ssm_readout=ssm_readout,
+                    ssm_readout_init_std=ssm_readout_init_std)
 
 
 class SelectiveSSMBlock(nn.Module):
@@ -250,7 +312,8 @@ class SelectiveSSMBlock(nn.Module):
 
     def __init__(self, dim, mlp_ratio=4.0, delta_min=0.001, delta_max=1.0,
                  spec_gamma=0.05, residual_scale=1.0, token_center=0.0,
-                 scan_residual_scale=1.0):
+                 scan_residual_scale=1.0, ssm_readout="state",
+                 ssm_readout_init_std=0.0):
         super().__init__()
         self.dim = dim
         self.token_center = float(token_center)
@@ -263,6 +326,8 @@ class SelectiveSSMBlock(nn.Module):
         self.norm1 = nn.LayerNorm(dim)
         self.in_proj = nn.Linear(dim, dim * 2, bias=False)  # -> (Δ_raw, u)，与 SSMBlock 同参数量
         self.A_log = nn.Parameter(torch.zeros(dim))         # A=-exp(A_log)，init A=-1 → Ā=exp(-Δ)∈(0,1)
+        self.readout = SSMBranchReadout(
+            dim, ssm_readout, init_std=ssm_readout_init_std)
         self.norm2 = nn.LayerNorm(dim)
         hidden = int(dim * mlp_ratio)
         self.mlp = nn.Sequential(nn.Linear(dim, hidden), nn.GELU(), nn.Linear(hidden, dim))
@@ -272,11 +337,16 @@ class SelectiveSSMBlock(nn.Module):
 
     def forward(self, x, valid=None):
         h = center_ssm_norm_input(x, valid, self.token_center)
-        x = x + self.scan_residual_scale * self._scan(self.norm1(h), valid=valid)
+        hn = self.norm1(h)
+        need_local = self.readout.kind == "cd_rms"
+        scanned = self._scan(hn, valid=valid, return_input=need_local)
+        state, local_input = scanned if need_local else (scanned, None)
+        y = self.readout(state, local_input, hn)
+        x = x + self.scan_residual_scale * y
         x = x + self.mlp(self.norm2(x))
         return x
 
-    def _scan(self, h, valid=None):
+    def _scan(self, h, valid=None, return_input=False):
         B, L, d = h.shape
         delta_raw, u = self.in_proj(h).chunk(2, dim=-1)                 # [B,L,d]
         delta = F.softplus(delta_raw).clamp(self.delta_min, self.delta_max)  # Δ>0
@@ -298,7 +368,12 @@ class SelectiveSSMBlock(nn.Module):
             delta = torch.where(keep, delta, torch.zeros_like(delta))
             abar = torch.where(keep, abar, torch.ones_like(abar))
             u = u * keep.to(u.dtype)
-        return self._dispatch_scan(u, delta, A, abar)
+        state = self._dispatch_scan(u, delta, A, abar)
+        if not return_input:
+            return state
+        # D 旁路使用 delta*u，与离散化注入状态的局部量同单位；pad 位已清零。
+        local_input = delta * u
+        return state, local_input
 
     def _dispatch_scan(self, u, delta, A, abar):
         device = abar.device
@@ -354,12 +429,13 @@ class MambaEncoder(nn.Module):
 
     def __init__(self, dim, depth, mlp_ratio=4.0, grad_checkpoint=False, residual_scale=1.0,
                  ssm_selective=False, ssm_delta_min=0.001, ssm_delta_max=1.0, ssm_spec_gamma=0.05,
-                 token_center=0.0, scan_residual_scale=1.0):
+                 token_center=0.0, scan_residual_scale=1.0, ssm_readout="state",
+                 ssm_readout_init_std=0.0):
         super().__init__()
         self.blocks = nn.ModuleList([
             _make_ssm_block(dim, mlp_ratio, residual_scale, ssm_selective,
                             ssm_delta_min, ssm_delta_max, ssm_spec_gamma, token_center,
-                            scan_residual_scale)
+                            scan_residual_scale, ssm_readout, ssm_readout_init_std)
             for _ in range(depth)
         ])
         self.norm = nn.LayerNorm(dim)
@@ -380,7 +456,8 @@ class HybridEncoder(nn.Module):
     def __init__(self, dim, heads, depth, mlp_ratio=4.0, attn_layers=2, grad_checkpoint=False,
                  residual_scale=1.0, ssm_selective=False, ssm_delta_min=0.001,
                  ssm_delta_max=1.0, ssm_spec_gamma=0.05, token_center=0.0,
-                 attn_norm_position="pre", scan_residual_scale=1.0):
+                 attn_norm_position="pre", scan_residual_scale=1.0, ssm_readout="state",
+                 ssm_readout_init_std=0.0):
         super().__init__()
         attn_layers = max(0, min(attn_layers, depth))
         blocks = [TransformerBlock(dim, heads, mlp_ratio, residual_scale,
@@ -388,7 +465,7 @@ class HybridEncoder(nn.Module):
                   for _ in range(attn_layers)]
         blocks += [_make_ssm_block(dim, mlp_ratio, residual_scale, ssm_selective,
                                    ssm_delta_min, ssm_delta_max, ssm_spec_gamma, token_center,
-                                   scan_residual_scale)
+                                   scan_residual_scale, ssm_readout, ssm_readout_init_std)
                    for _ in range(attn_layers, depth)]
         self.blocks = nn.ModuleList(blocks)
         self.norm = nn.LayerNorm(dim)
@@ -403,7 +480,8 @@ class HybridEncoder(nn.Module):
 def build_backbone(backbone, dim, heads, depth, mlp_ratio=4.0, attn_layers=2, grad_checkpoint=False,
                    ssm_selective=False, ssm_delta_min=0.001, ssm_delta_max=1.0, ssm_spec_gamma=0.05,
                    ssm_token_center=0.0, attn_norm_position="pre",
-                   ssm_scan_residual_scale=1.0):
+                   ssm_scan_residual_scale=1.0, ssm_readout="state",
+                   ssm_readout_init_std=0.0):
     """按 §2.2.5 的主干选型返回序列编码器（transformer / mamba / hybrid）。
 
     ssm_selective=True 时 mamba/hybrid 的 SSM 层用 SelectiveSSMBlock（§3.7.4 真选择性扫描，
@@ -415,7 +493,9 @@ def build_backbone(backbone, dim, heads, depth, mlp_ratio=4.0, attn_layers=2, gr
     ssm_kw = dict(ssm_selective=ssm_selective, ssm_delta_min=ssm_delta_min,
                   ssm_delta_max=ssm_delta_max, ssm_spec_gamma=ssm_spec_gamma,
                   token_center=ssm_token_center,
-                  scan_residual_scale=ssm_scan_residual_scale)
+                  scan_residual_scale=ssm_scan_residual_scale,
+                  ssm_readout=ssm_readout,
+                  ssm_readout_init_std=ssm_readout_init_std)
     if backbone == "mamba":
         return MambaEncoder(dim, depth, mlp_ratio, grad_checkpoint, residual_scale, **ssm_kw)
     if backbone == "hybrid":
@@ -507,7 +587,9 @@ class SigLIP2Frontend(nn.Module):
                 vision_cls = SiglipVisionModel
             else:
                 raise ValueError(f"不支持的 SigLIP 视觉 checkpoint 类型: {model_type!r}")
-            self.vision = vision_cls.from_pretrained(model_name)
+            # transformers v5 在装有 `kernels` 包时默认走 hub kernel（需联网/信任校验）；
+            # 训练不应依赖网络，且 kernel 只是融合激活、数值等价，故显式关闭。
+            self.vision = vision_cls.from_pretrained(model_name, use_kernels=False)
         self.freeze = freeze
         if freeze:
             self.vision.eval()
@@ -604,8 +686,8 @@ class ImageEncoder(nn.Module):
                  freeze_vision=True, grad_checkpoint=False, shared_encoder=None,
                  ssm_selective=False, ssm_delta_min=0.001,
                  ssm_delta_max=1.0, ssm_spec_gamma=0.05, ssm_token_center=0.0,
-                 ssm_scan_residual_scale=1.0,
-                 shared_vision=None, frontend_depth=None, core_depth=0, core_attn_layers=1,
+                 ssm_scan_residual_scale=1.0, ssm_readout="state",
+                 ssm_readout_init_std=0.0, shared_vision=None, frontend_depth=None, core_depth=0, core_attn_layers=1,
                  core_norm_position="pre"):
         super().__init__()
         hidden_dim = hidden_dim or dim
@@ -635,6 +717,8 @@ class ImageEncoder(nn.Module):
             ssm_delta_max=ssm_delta_max, ssm_spec_gamma=ssm_spec_gamma,
             ssm_token_center=ssm_token_center,
             ssm_scan_residual_scale=ssm_scan_residual_scale,
+            ssm_readout=ssm_readout,
+            ssm_readout_init_std=ssm_readout_init_std,
         )
         self.frontend = build_backbone(
             backbone, hidden_dim, heads, frontend_depth or depth, mlp_ratio,
@@ -682,7 +766,7 @@ class SigLIPTextFrontend(nn.Module):
             self.text = shared_text
         else:
             from transformers import AutoModel
-            full = AutoModel.from_pretrained(model_name)
+            full = AutoModel.from_pretrained(model_name, use_kernels=False)
             self.text = full.text_model
         self.freeze = freeze
         if freeze:
@@ -737,14 +821,14 @@ class TextEncoder(nn.Module):
                  embed_factor=0, grad_checkpoint=False, shared_encoder=None,
                  ssm_selective=False, ssm_delta_min=0.001,
                  ssm_delta_max=1.0, ssm_spec_gamma=0.05, ssm_token_center=0.0,
-                 ssm_scan_residual_scale=1.0,
-                 frontend_depth=None, core_depth=0, core_attn_layers=1,
+                 ssm_scan_residual_scale=1.0, ssm_readout="state",
+                 ssm_readout_init_std=0.0, frontend_depth=None, core_depth=0, core_attn_layers=1,
                  text_frontend="patch", siglip2_text_model="google/siglip2-base-patch16-224",
                  freeze_text_tower=True, shared_text_tower=None,
                  native_text_no_mask=False, core_norm_position="pre",
                  text_head_input_norm="none", text_head_norm_momentum=0.01,
                  text_head_residual_scale=0.0, text_head_jl_seed=20261211,
-                 text_head_lowrank_rank=0):
+                 text_head_lowrank_rank=0, text_head_dense_residual=False):
         super().__init__()
         hidden_dim = hidden_dim or dim
         self.frontend_name = text_frontend
@@ -774,6 +858,8 @@ class TextEncoder(nn.Module):
             ssm_delta_max=ssm_delta_max, ssm_spec_gamma=ssm_spec_gamma,
             ssm_token_center=ssm_token_center,
             ssm_scan_residual_scale=ssm_scan_residual_scale,
+            ssm_readout=ssm_readout,
+            ssm_readout_init_std=ssm_readout_init_std,
         )
         self.frontend = build_backbone(
             backbone, hidden_dim, heads, frontend_depth or depth, mlp_ratio,
@@ -786,7 +872,12 @@ class TextEncoder(nn.Module):
             if text_head_input_norm == "running_std" else None
         )
         if hidden_dim != dim:
-            if int(text_head_lowrank_rank) > 0:
+            if bool(text_head_dense_residual):
+                if float(text_head_residual_scale) != 0.0:
+                    raise ValueError(
+                        "text_head_dense_residual 与 text_head_residual_scale 不能同时启用")
+                self.head = DenseResidualHead(dim, hidden_dim, int(text_head_jl_seed))
+            elif int(text_head_lowrank_rank) > 0:
                 self.head = LowRankJLHead(
                     dim, hidden_dim, int(text_head_jl_seed), int(text_head_lowrank_rank))
             elif float(text_head_residual_scale) != 0.0:
