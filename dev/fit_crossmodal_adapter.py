@@ -49,6 +49,9 @@ def parse_args(argv=None):
     p.add_argument("--min-positives", type=int, default=5)
     p.add_argument("--null-reps", type=int, default=5)
     p.add_argument("--seed", type=int, default=2026)
+    p.add_argument("--score-text-probe", action="store_true",
+                   help="额外用同 λ 的文本监督探针 W_T 给 image→text 映射评分；"
+                        "避免弱冻结锚自身的低文本 AP 给跨模态映射设置循环上限")
     p.add_argument("--out", required=True)
     return p.parse_args(argv)
 
@@ -123,11 +126,14 @@ def main(argv=None):
         "image_probe": {}, "text_probe": {}, "cross_map": {}, "null_cross_map": {},
     }
     lams = [float(v) for v in args.lambdas.split(",") if v.strip()]
+    text_heads = {}
     if args.fit_captions:
         P_f, _ = labels_for(args.fit_captions, xi.size(0), lex_ids, tok, pad, tlen)
         for lam in lams:
             for tag, Xf, Xe in (("image_probe", xi, ei), ("text_probe", xt, et)):
                 W, mu_f, _ = ridge(Xf, P_f, lam)
+                if tag == "text_probe":
+                    text_heads[lam] = (W, mu_f)
                 # 主口径：与拟合相同的 train 中心；eval 中心只作敏感性。
                 s = (Xe[act] - mu_f) @ W
                 ap, per = macro_ap(s, P_e[act], keep)
@@ -150,6 +156,27 @@ def main(argv=None):
         ap_ec, _ = macro_ap(F.normalize(mapped_ec, dim=1) @ wn.t(), P_e[act], keep)
         out["cross_map"][f"{lam:g}"] = {
             "ap_macro": ap, "ap_eval_center": ap_ec, "per_word": per}
+        if args.score_text_probe:
+            if lam not in text_heads:
+                raise SystemExit("--score-text-probe 需要 --fit-captions 且 λ 与文本探针一致")
+            wt, _mu_t = text_heads[lam]
+            ap_wt, per_wt = macro_ap(mapped @ wt, P_e[act], keep)
+            ap_wt_ec, _ = macro_ap(mapped_ec @ wt, P_e[act], keep)
+            null_wt = []
+            for _ in range(int(args.null_reps)):
+                p = torch.randperm(xi.size(0), generator=g)
+                wn, mxn, _ = ridge(xi[p], xt, lam)
+                zn = (ei[act] - mxn) @ wn
+                null_wt.append(macro_ap(zn @ wt, P_e[act], keep)[0])
+            out["cross_map"][f"{lam:g}"].update({
+                "ap_text_probe": ap_wt,
+                "ap_text_probe_eval_center": ap_wt_ec,
+                "per_word_text_probe": per_wt,
+                "null_text_probe_mean": float(np.mean(null_wt)) if null_wt else None,
+                "null_text_probe_values": null_wt,
+            })
+            print(f"cross_map   λ={lam:<6g} text-probe AP {ap_wt:.4f} "
+                  f"null {np.mean(null_wt) if null_wt else float('nan'):.4f}")
         # null：打乱拟合行的图文对应后重拟合；仍用各自 fit 中心。
         vals = []
         for _ in range(int(args.null_reps)):

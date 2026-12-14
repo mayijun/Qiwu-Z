@@ -228,12 +228,13 @@ GPU 算力有限是本仓库的硬约束。所有模型架构设计方案（结�
 - **不设默认主机**：需要 SSH / SCP / rsync / 远程训练或诊断时，先 `source .env.autodl`（不要把真实值回显到对话或日志），再**显式**执行 `jepa_use_autodl <profile>` 选择实例（`jepa_autodl_profiles` 可列出档案）。未选择时 `SSH_HOST` / `SSH_PORT` / `SSH_USER` / `SSH_KEY` 保持未定义，任何远程命令都应按配置错误处理，不得猜测、不得回退到历史 spec / 会话记录 / 记忆里的旧连接串，也不得擅自给某台机器设默认值。文件缺失时，从模板创建并请用户提供当前 AutoDL 控制台入口。
 - 多机并行必须先登记占用，再开跑，跑完立即释放：
   1. `python dev/autodl_lease.py list` — 看哪台空闲、哪个实验正在哪台跑、租约健康状态（`active` / `overdue` / `owner_lost` / `abandoned`）；
-  2. `python dev/autodl_lease.py acquire --host <profile> --experiment <slug> --run <run 名> --log <远程日志目录> --eta-hours <预估小时>` — 一台主机同时只允许一条 active 租约，**必须给 ETA**，TTL 默认 = ETA + 1h；被占用会失败并报出占用方、ETA 与心跳年龄，不要绕过；
-  3. 实验期间必须保持心跳：优先用 `run` 包装器（`python dev/autodl_lease.py run ... -- <包装命令>`，自动周期心跳并在子进程退出后按远端实况结算），或在每次轮询时 `renew --id <lease id>`；心跳超过 30min 未续记为 `owner_lost`；
-  4. 实验结束（含失败、中止）执行 `python dev/autodl_lease.py release --id <lease id>`（或 `--experiment <slug>`）释放主机。
-- **禁止无限等待**：看到主机被占时不得默认「实验一定还在跑」。超过 ETA、心跳过期或 TTL 过期后，先 `python dev/autodl_lease.py verify --id <lease id>`（或 `verify --host <profile>`）；它以远端 GPU 计算进程和非系统 python 任务为证据：
+  2. `python dev/autodl_lease.py acquire --host <profile|any> --experiment <slug> --run <run 名> --log <远程日志目录> --eta-hours <预估小时>` — 一台主机同时只允许一条 active 租约，**必须给 ETA**，TTL 默认 = ETA + 1h；`--host any` 自动挑第一台空闲机；同一 `experiment` 在别的主机仍 active 时默认拒绝（确需并行加 `--parallel`）。失败带可判别退出码：`10` 占用 / `11` 预约释放 / `12` 不可达 / `13` 待二次 idle 探测 / `14` 同名实验跨机；
+  3. 实验期间必须保持心跳：优先用 `run` 包装器（`python dev/autodl_lease.py run ... -- <包装命令>`，自动周期心跳并在子进程退出后按远端实况结算），或在每次轮询时 `renew --id <lease id>`；心跳只作用于 `run` 托管租约——手工 `acquire` 的 `manual` 租约本来就没有心跳，按 ETA/TTL 判定，不会被「30min 没续租」误判。
+  4. 同一实验修正 run / log / note / ETA 用 `amend --id <lease id>`，不要 `release` 再 `acquire`（那会产生多条看似不同的记录）。
+  5. 实验结束（含失败、中止）执行 `python dev/autodl_lease.py release --id <lease id>`（或 `--experiment <slug>`）释放主机。
+- **禁止无限等待**：看到主机被占时不得默认「实验一定还在跑」。超过 ETA、心跳过期或 TTL 过期后，先 `python dev/autodl_lease.py verify --id <lease id>`（或 `verify --host <profile>`）；它以远端 GPU 计算进程、非系统 python 任务和产物最近写入为证据：
   - 远端 busy → 实验仍在跑，继续等待或换机；
-  - 远端 idle 且该租约已 `owner_lost` / `abandoned`、距上次 idle 观测 ≥5min → 自动回收（`released_reason=reaped_idle`），`acquire` 可直接接管并记录 `taken_over_from`；`overdue` 但心跳新鲜说明 owner 还在续租，只能催促 release / renew，不能抢机；
+  - 远端 idle 且该租约已 `owner_lost` / `abandoned`，或 `manual` 租约已 `overdue`，距上次 idle 观测 ≥5min → 自动回收（`released_reason=reaped_idle`），`acquire` 可直接接管并记录 `taken_over_from`；`run` 租约 `overdue` 但心跳新鲜说明 owner 还在续租，只能催促 release / renew，不能抢机；
   - 远端 unreachable → 永不自动回收，先 `drain-check` 核验或换机。
   租约表在 `.gitignore` 覆盖的 `.trae/autodl/registry.json`，不得写进报告或提交。未登记租约就开始远程训练视为违规。
 - **预约释放（关机 / 退役实例）**：某台主机要关机或释放时，必须先登记「预约释放」，而不是只靠口头约定或临时占位：

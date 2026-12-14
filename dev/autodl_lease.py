@@ -7,15 +7,19 @@
 不进版本库、不写进报告）。
 
 用法：
-    # —— 登记 / 续租 / 释放 ——
+    # —— 登记 / 改写 / 续租 / 释放 ——
     python dev/autodl_lease.py list
     python dev/autodl_lease.py acquire --host westb4090 --experiment c301-align-smoke \
         --run jepa_0.3b_c301 --log /root/tf-logs/jepa --eta-hours 1.5
+    python dev/autodl_lease.py acquire --host any --experiment c301-align-smoke ...  # 自动择机
+    python dev/autodl_lease.py amend --id L0003 --run new_run_name --eta-hours 1.0  # 改字段不换 id
     python dev/autodl_lease.py renew --id L0003                # 心跳（实验仍在跑）
     python dev/autodl_lease.py renew --id L0003 --eta-hours 2.5 # 心跳 + 顺延 ETA
     python dev/autodl_lease.py release --id L0003 [--reason "..."]
     python dev/autodl_lease.py status --id L0003
     python dev/autodl_lease.py list --all --json
+    python dev/autodl_lease.py stats [--json] [--days 7]
+    python dev/autodl_lease.py prune --keep-days 14 --dry-run
 
     # —— 存活核验（以远端进程为证据，可自动回收孤儿租约）——
     python dev/autodl_lease.py verify --id L0003
@@ -38,19 +42,26 @@
 约定：
 - 一台主机同一时间只允许一条 active 租约（单卡即单实验）。`acquire` 遇到占用直接失败并报出
   占用方；确认对方已死可用 `release --id` 清掉，不要凭猜测换机。
+  同一 `--experiment` 在别的机器上仍 active 时默认拒绝（避免同名实验双开烧两张卡），
+  确需并行加 `--parallel`。
+- 租约分 `mode`：`run` 由 `run` 包装器托管、有周期心跳；`manual` 是对话里手工
+  acquire/release，**没有心跳**（历史记录全部属于这一类）。心跳失联规则只作用于
+  `run` 租约，manual 租约以 ETA 为生命周期依据，不会被「30min 没续租」误判。
 - `acquire` 必须给 `--eta-hours`（预估完成时间）。租约 TTL 默认 = ETA + 1h，不再固定 12h；
   显式 `--ttl-hours` 时不得早于 ETA。ETA 只是「该来看一眼」的触发点，不是释放依据：
   实验超时并不等于结束。
 - 健康状态由 `list` 离线展示（不联网）：
     active     租约有效、ETA 未过、心跳新鲜；
     overdue    超过 ETA，触发核验，但不自动判定结束；
-    owner_lost 心跳超过 30min 未续（owner 进程可能已死）；
+    owner_lost `run` 租约心跳超过 30min 未续，或托管进程已退出（manual 租约不适用）；
     abandoned  超过 TTL，不再阻塞 acquire，但 acquire 会先探测远端避免双开。
-- `renew` / `run` 续心跳；孤儿租约的最终判据是 `verify` 的远端证据（GPU 计算进程 /
-  非系统 python 任务）。仅当租约 owner_lost（心跳超过 30min 未续）或 abandoned（超 TTL）时，
-  两次 idle 观测间隔 ≥ grace（默认 5min）才自动回收，写 `released_reason=reaped_idle`
-  与探测证据；overdue 但心跳新鲜说明 owner 还在续租，不得仅凭超 ETA 抢机；
-  `unreachable`（关机 / 网络抖动）永不自动回收。
+- `renew` / `run` 续心跳，**同时把 TTL 滑动到「现在 + 1h」**：只要 owner 还活着，
+  租约就一直阻塞；TTL 只用来淘汰「没人续租也没人释放」的孤儿。
+- 孤儿租约的最终判据是 `verify` 的远端证据（GPU 计算进程 / 非系统 python 任务 /
+  最近产物写入）。`owner_lost`、`abandoned`，以及 **manual 租约的 `overdue`**，
+  在两次 idle 观测间隔 ≥ grace（默认 5min）后才自动回收，写
+  `released_reason=reaped_idle` 与探测证据；`overdue` 但心跳新鲜（`run` 租约）说明
+  owner 还在续租，不得仅凭超 ETA 抢机；`unreachable`（关机 / 网络抖动）永不自动回收。
 - 实验结束（含失败、中止）必须 release / 由 run 结算，只登记 `released_at`，不删除历史。
 - **预约释放**：主机一旦被 `reserve-release` 标记，`acquire` 一律拒绝（不论是否空闲），
   并在 `list` 顶部给出警示。其他 Agent 必须先迁移产物、让在跑实验自然结束，不得
@@ -70,6 +81,7 @@ import signal
 import subprocess
 import sys
 import threading
+from collections import Counter, defaultdict
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -80,13 +92,21 @@ DEFAULT_HEARTBEAT_STALE_HOURS = 0.5
 DEFAULT_REAP_GRACE_MINUTES = 5.0
 DEFAULT_PROBE_TIMEOUT = 30
 DEFAULT_HEARTBEAT_INTERVAL = 60  # run 包装器本地续心跳的秒数
+DEFAULT_RECENT_WRITE_MINUTES = 10  # 产物在此窗口内有写入即视为在跑（防误回收）
+# acquire 失败时用区分退出码，便于 shell 里 `|| 试下一台`
+EXIT_BUSY, EXIT_RESERVED, EXIT_UNREACHABLE, EXIT_NEED_PROBE, EXIT_DUPLICATE = 10, 11, 12, 13, 14
 HOST_RE = re.compile(r"^\s*export\s+AUTODL_([A-Za-z0-9]+)_HOST=(.+?)\s*$")
 PROFILE_RE = re.compile(r"^\s*export\s+AUTODL_([A-Za-z0-9]+)_(HOST|PORT|USER|KEY)=(.*?)\s*$")
 ACTIVE, OVERDUE, OWNER_LOST, ABANDONED, RELEASED = (
     "active", "overdue", "owner_lost", "abandoned", "released")
 SUSPECT = (OVERDUE, OWNER_LOST, ABANDONED)
-REAPABLE = (OWNER_LOST, ABANDONED)
 RESERVED = "reserved_release"
+
+
+def _die(code, msg):
+    """失败退到 stderr，并带可判别的退出码。"""
+    print(msg, file=sys.stderr)
+    sys.exit(code)
 
 
 def _now():
@@ -178,8 +198,17 @@ def _heartbeat_age(lease, t):
     return None if hb is None else (t - hb).total_seconds()
 
 
+def _is_managed(lease):
+    """run 托管租约才有心跳；历史记录与手工租约一律按 manual 处理。"""
+    return (lease.get("mode") or "manual") == "run"
+
+
 def lease_health(lease, t):
-    """展示 / 核验语义：区分超时、owner 失联与彻底过期，供其他 Agent 判断该等还是该查。"""
+    """展示 / 核验语义：区分超时、owner 失联与彻底过期，供其他 Agent 判断该等还是该查。
+
+    心跳失联只对 `run` 托管租约成立：manual 租约在对话里 acquire，根本不会 renew，
+    若也按 30min 判 owner_lost，会把大量仍在跑的实验误标成失联。
+    """
     if lease.get("released_at"):
         return RELEASED
     exp = _parse_ts(lease.get("expires_at"))
@@ -187,13 +216,25 @@ def lease_health(lease, t):
         return ABANDONED
     if lease.get("owner_exited_at"):
         return OWNER_LOST
-    hb_age = _heartbeat_age(lease, t)
-    if hb_age is not None and hb_age > DEFAULT_HEARTBEAT_STALE_HOURS * 3600:
-        return OWNER_LOST
+    if _is_managed(lease):
+        hb_age = _heartbeat_age(lease, t)
+        if hb_age is not None and hb_age > DEFAULT_HEARTBEAT_STALE_HOURS * 3600:
+            return OWNER_LOST
     eta = _parse_ts(lease.get("expected_done_at"))
     if eta is not None and t > eta:
         return OVERDUE
     return ACTIVE
+
+
+def lease_reapable(lease, health):
+    """哪些健康状态允许在两次 idle 观测后自动回收。
+
+    manual 租约没有心跳，过 ETA 后唯一的判据就是远端证据，因此把它的 overdue 也算进来；
+    `run` 租约过 ETA 但心跳新鲜时，owner 显然还活着，不能抢机。
+    """
+    if health in (OWNER_LOST, ABANDONED):
+        return True
+    return health == OVERDUE and not _is_managed(lease)
 
 
 def _reservation(reg, host):
@@ -296,7 +337,12 @@ def _probe_remote(profile, log_path, timeout):
             info["latest_file"] = path.strip()
             if head.replace(".", "", 1).isdigit() and now_epoch:
                 info["latest_file_age_min"] = round((now_epoch - float(head)) / 60.0, 1)
-    info["verdict"] = "busy" if (info["compute_apps"] or info["py_procs"]) else "idle"
+    # 产物仍在写 = 实验仍在跑：容器里的辅助 python 进程会让 py_procs 偏大，
+    # 而刚跑完的 run 可能已经没有计算进程但日志还在刷，两者都要看。
+    recent_write = (info["latest_file_age_min"] is not None
+                    and info["latest_file_age_min"] <= DEFAULT_RECENT_WRITE_MINUTES)
+    info["recent_write"] = bool(recent_write)
+    info["verdict"] = "busy" if (info["compute_apps"] or info["py_procs"] or recent_write) else "idle"
     return info
 
 
@@ -310,6 +356,8 @@ def _probe_note(probe):
     age = probe.get("latest_file_age_min")
     if age is not None:
         text += f" 最近写入={age}m ago"
+    if probe.get("recent_write"):
+        text += "（视为在跑）"
     return text
 
 
@@ -339,6 +387,15 @@ def _settle_probe(reg, lease, probe, grace_minutes, allow_reap=True):
     return "idle_pending", idle_min
 
 
+def _duration_min(lease, t):
+    """租约已持续（未释放按当下算）的分钟数。"""
+    s = _parse_ts(lease.get("started_at"))
+    if s is None:
+        return None
+    e = _parse_ts(lease.get("released_at")) or t
+    return max((e - s).total_seconds() / 60.0, 0.0)
+
+
 def cmd_list(reg, args):
     hosts = parse_hosts(args.env)
     t = _now()
@@ -351,7 +408,10 @@ def cmd_list(reg, args):
             "next_id": reg.data["next_id"],
             "hosts": hosts,
             "reservations": reservations,
-            "leases": [dict(x, state=lease_health(x, t), blocking=lease_state(x, t) == ACTIVE)
+            "leases": [dict(x, state=lease_health(x, t), blocking=lease_state(x, t) == ACTIVE,
+                            mode=x.get("mode") or "manual",
+                            legacy="eta_hours" not in x,
+                            duration_min=round(_duration_min(x, t) or 0.0, 1))
                        for x in rows],
         }, ensure_ascii=False, indent=2))
         return
@@ -362,7 +422,7 @@ def cmd_list(reg, args):
         print(_reservation_banner(host, res))
         print()
     print(f"{'host':<12} {'state':<12} {'lease':<7} {'experiment':<24} {'run':<20} "
-          f"{'eta':>7} {'hb':>6} {'started':<20}  log")
+          f"{'eta':>7} {'hb':>6} {'dur':>6} {'started':<20}  log")
     known = list(hosts)
     for name in sorted({x["host"] for x in rows} - set(known)):
         known.append(name)
@@ -371,17 +431,21 @@ def cmd_list(reg, args):
         if not live:
             state = RESERVED if name in reservations else "free"
             print(f"{name:<12} {state:<12} {'-':<7} {'-':<24} {'-':<20} "
-                  f"{'-':>7} {'-':>6} {'-':<20}  -")
+                  f"{'-':>7} {'-':>6} {'-':>6} {'-':<20}  -")
             continue
         for lease in live:
             health = lease_health(lease, t)
             eta_ts = _parse_ts(lease.get("expected_done_at"))
             eta_cell = "-" if not eta_ts else f"{(eta_ts - t).total_seconds() / 3600:+.1f}h"
-            hb_cell = _age_str(_heartbeat_age(lease, t))
+            hb_cell = "-" if lease.get("released_at") else _age_str(_heartbeat_age(lease, t))
+            dur_cell = _age_str((_duration_min(lease, t) or 0.0) * 60.0)
+            tail = ""
+            if args.all:
+                tail = f"  reason={lease.get('released_reason') or '-'}"
             print(f"{name:<12} {health:<12} {lease['id']:<7} "
                   f"{lease.get('experiment') or '-':<24} {lease.get('run') or '-':<20} "
-                  f"{eta_cell:>7} {hb_cell:>6} {lease.get('started_at') or '-':<20}  "
-                  f"{lease.get('log') or '-'}")
+                  f"{eta_cell:>7} {hb_cell:>6} {dur_cell:>6} {lease.get('started_at') or '-':<20}  "
+                  f"{lease.get('log') or '-'}{tail}")
     suspects = [x for x in rows if lease_health(x, t) in SUSPECT]
     if suspects:
         print()
@@ -400,9 +464,10 @@ def cmd_list(reg, args):
             print(f"   → python dev/autodl_lease.py verify --id {lease['id']}"
                   f"   # 远端 idle 且间隔 ≥ grace 会自动回收")
     if not args.all:
-        print("\n（active=在跑；overdue=超过 ETA 需核验；owner_lost=心跳超 30min 未续；"
-              "abandoned=超 TTL 不再占机。verify 以远端进程为证据；仅 owner_lost / abandoned "
-              "在 idle 两次后自动回收，overdue 需 owner renew 或心跳过期；unreachable 不自动回收。"
+        print("\n（active=在跑；overdue=超过 ETA 需核验；owner_lost=托管租约心跳超 30min 未续；"
+              "abandoned=超 TTL 不再占机。manual 租约没有心跳，只按 ETA/TTL 判定。"
+              "verify 以远端进程 + 产物写入为证据；owner_lost / abandoned，以及 manual 的 overdue，"
+              "在 idle 两次后自动回收；run 租约 overdue 但心跳新鲜时不得抢机；unreachable 不自动回收。"
               "--all 查看已释放历史）")
 
 
@@ -410,9 +475,10 @@ def _block_message(host, lease, t, others):
     health = lease_health(lease, t)
     eta_ts = _parse_ts(lease.get("expected_done_at"))
     eta = "-" if not eta_ts else f"{eta_ts.isoformat(timespec='minutes')}（{(eta_ts - t).total_seconds() / 3600:+.1f}h）"
+    mode = lease.get("mode") or "manual"
     return (
-        f"主机 {host} 已被 {lease['id']} 占用（{health}）：experiment={lease.get('experiment')} "
-        f"run={lease.get('run') or '-'}\n"
+        f"主机 {host} 已被 {lease['id']} 占用（{health}, mode={mode}）："
+        f"experiment={lease.get('experiment')} run={lease.get('run') or '-'}\n"
         f"  started={lease.get('started_at')} eta={eta} "
         f"hb={_age_str(_heartbeat_age(lease, t))} log={lease.get('log') or '-'}\n"
         f"  若确认实验已结束：`python dev/autodl_lease.py release --id {lease['id']}`；\n"
@@ -422,24 +488,86 @@ def _block_message(host, lease, t, others):
     )
 
 
-def _acquire_impl(reg, args):
-    """校验并写入一条新租约；可疑旧租约先做远端核验，idle 达标则回收后接管。"""
+def _git_rev():
+    """记录占机时的代码版本（短 sha + dirty），弥补 note 常年为空导致的可复现性缺口。"""
+    try:
+        sha = subprocess.run(["git", "-C", str(REPO), "rev-parse", "--short", "HEAD"],
+                             capture_output=True, text=True, timeout=5)
+        if sha.returncode != 0:
+            return ""
+        dirty = subprocess.run(["git", "-C", str(REPO), "status", "--porcelain"],
+                               capture_output=True, text=True, timeout=5).stdout.strip()
+        return sha.stdout.strip() + ("+dirty" if dirty else "")
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def _pick_host(reg, hosts, t):
+    """--host any：按 .env 顺序返回第一台既没预约释放、也没有阻塞租约的主机。"""
+    free, status = [], []
+    for name in hosts:
+        res = _reservation(reg, name)
+        if res:
+            status.append(f"{name}: reserved_release（{res.get('reason') or '-'}）")
+            continue
+        active = [x for x in reg.data["leases"]
+                  if x["host"] == name and lease_state(x, t) == ACTIVE]
+        if active:
+            lease = active[0]
+            status.append(f"{name}: {lease['id']} {lease_health(lease, t)} "
+                          f"{lease.get('experiment') or '-'}")
+            continue
+        free.append(name)
+    if not free:
+        _die(EXIT_BUSY, "没有空闲主机，全部被占用 / 预约：\n  " + "\n  ".join(status))
+    return free[0]
+
+
+def _log_hint(experiment, log):
+    """log 与 experiment 编号不一致时提醒，避免 verify 拿错目录做证据。"""
+    ids = re.findall(r"c\d{3}", (experiment or "").lower())
+    if not ids or not log:
+        return ""
+    if any(i in log.lower() for i in ids):
+        return ""
+    return (f"提示：--log={log} 与 experiment={experiment} 的编号不一致，"
+            f"verify 会用该目录的最近写入判断是否在跑。")
+
+
+def _median_lease_minutes(reg, host, t, limit=20):
+    """该主机最近若干条已释放租约的时长中位数，用于校准 --eta-hours。"""
+    done = [x for x in reg.data["leases"] if x["host"] == host and x.get("released_at")]
+    done.sort(key=lambda x: x.get("started_at") or "", reverse=True)
+    durs = sorted(d for d in (_duration_min(x, t) for x in done[:limit]) if d)
+    return (len(durs), durs[len(durs) // 2]) if durs else (0, None)
+
+
+def _acquire_impl(reg, args, mode="manual"):
+    """校验并写入一条新租约；可疑旧租约先做远端核验，idle 达标则回收后接管。
+
+    mode=run 表示由 `run` 包装器托管（会有周期心跳），manual 表示对话里手工占机。
+    """
     hosts = parse_hosts(args.env)
     t = _now()
-    host = args.host.lower()
     if not hosts:
-        sys.exit(f"未在 {args.env} 找到任何实例档案（AUTODL_<PROFILE>_HOST），请先配置 .env.autodl")
-    if host not in hosts:
-        sys.exit(f"未知主机档案 '{args.host}'；可选：{', '.join(hosts)}")
+        _die(2, f"未在 {args.env} 找到任何实例档案（AUTODL_<PROFILE>_HOST），请先配置 .env.autodl")
+    if args.host.lower() == "any":
+        host = _pick_host(reg, hosts, t)
+        print(f"--host any 选中 {host}")
+    else:
+        host = args.host.lower()
+        if host not in hosts:
+            _die(2, f"未知主机档案 '{args.host}'；可选：{', '.join(hosts)}")
     if args.eta_hours <= 0:
-        sys.exit("--eta-hours 必须为正数（预估完成时间）")
+        _die(2, "--eta-hours 必须为正数（预估完成时间）")
     ttl = args.ttl_hours if args.ttl_hours is not None else args.eta_hours + DEFAULT_ETA_SLACK_HOURS
     if ttl < args.eta_hours:
-        sys.exit(f"--ttl-hours={ttl:g} 早于 --eta-hours={args.eta_hours:g}，TTL 不得短于 ETA")
+        _die(2, f"--ttl-hours={ttl:g} 早于 --eta-hours={args.eta_hours:g}，TTL 不得短于 ETA")
     others = ", ".join(h for h in hosts if h != host and not _reservation(reg, h)) or "（无其他可用档案）"
     res = _reservation(reg, host)
     if res:
-        sys.exit(
+        _die(
+            EXIT_RESERVED,
             f"主机 {host} 已预约释放，禁止启动新实验。\n"
             f"  预约人={res.get('by') or 'unknown'} at={res.get('created_at') or '-'} "
             f"reason={res.get('reason') or '-'} deadline={res.get('deadline') or '-'}\n"
@@ -449,41 +577,61 @@ def _acquire_impl(reg, args):
             f"  不得 release / cancel-release 别人的预约；确需取消由预约人执行，"
             f"或用 `--force` 并在 note 中说明原因。"
         )
+    dup = [x for x in reg.data["leases"]
+           if x["host"] != host and x.get("experiment") == args.experiment
+           and lease_state(x, t) != RELEASED]
+    if dup and not getattr(args, "parallel", False):
+        first = dup[0]
+        _die(
+            EXIT_DUPLICATE,
+            f"experiment={args.experiment} 已在 {first['host']} 有未释放租约 {first['id']}"
+            f"（{lease_health(first, t)}）。同一实验跨机并行默认拒绝，避免白烧两张卡：\n"
+            f"  {first['id']} {first['host']} run={first.get('run') or '-'} "
+            f"eta={first.get('expected_done_at') or '-'}\n"
+            f"  先 `release --id {first['id']}`，或用不同 --experiment 区分臂；"
+            f"确需并行加 `--parallel`。"
+        )
+    hint = _log_hint(args.experiment, args.log or "")
+    if hint:
+        print(hint, file=sys.stderr)
     profiles = parse_profiles(args.env)
     taken_over = []
     for lease in [x for x in reg.data["leases"] if x["host"] == host and lease_state(x, t) != RELEASED]:
         health = lease_health(lease, t)
         if health == ACTIVE:
-            sys.exit(_block_message(host, lease, t, others))
+            _die(EXIT_BUSY, _block_message(host, lease, t, others))
         profile = profiles.get(host)
         if not profile:
-            sys.exit(f"租约 {lease['id']} 处于 {health}，但 .env.autodl 缺少主机档案 {host}，"
-                     f"无法核验远端；请先补档案或人工 release --id {lease['id']}")
+            _die(2, f"租约 {lease['id']} 处于 {health}，但 .env.autodl 缺少主机档案 {host}，"
+                    f"无法核验远端；请先补档案或人工 release --id {lease['id']}")
         probe = _probe_remote(profile, lease.get("log") or "", args.probe_timeout)
-        # 只有 owner 已失联（心跳过期 / 超 TTL）才允许自动回收；overdue 但心跳新鲜时
-        # 说明 owner 还在续租，不能仅凭超 ETA 抢机。
-        reap_ok = health in REAPABLE
+        # 只有 owner 已失联（托管租约心跳过期 / 超 TTL）或 manual 租约超 ETA 才允许自动回收；
+        # 托管租约 overdue 但心跳新鲜时说明 owner 还在续租，不能仅凭超 ETA 抢机。
+        reap_ok = lease_reapable(lease, health)
         outcome, idle_min = _settle_probe(reg, lease, probe, args.grace_minutes,
                                           allow_reap=reap_ok)
         if outcome == "busy":
-            sys.exit(f"主机 {host} 的旧租约 {lease['id']}（{health}）远端仍有进程，拒绝接管以免双开：\n"
-                     f"  {_probe_note(probe)}\n"
-                     f"  等其自然结束，或确认归属后人工处理："
-                     f"`python dev/autodl_lease.py verify --id {lease['id']}`")
+            _die(EXIT_BUSY, f"主机 {host} 的旧租约 {lease['id']}（{health}）远端仍在跑，"
+                            f"拒绝接管以免双开：\n  {_probe_note(probe)}\n"
+                            f"  等其自然结束，或确认归属后人工处理："
+                            f"`python dev/autodl_lease.py verify --id {lease['id']}`")
         if outcome == "unreachable":
-            sys.exit(f"主机 {host} 的旧租约 {lease['id']}（{health}）远端不可达，"
-                     f"无法证明实验已结束，不自动回收：\n  {_probe_note(probe)}\n"
-                     f"  先 `python dev/autodl_lease.py drain-check --host {host}` 核验，或换机：{others}")
+            _die(EXIT_UNREACHABLE,
+                 f"主机 {host} 的旧租约 {lease['id']}（{health}）远端不可达，"
+                 f"无法证明实验已结束，不自动回收：\n  {_probe_note(probe)}\n"
+                 f"  先 `python dev/autodl_lease.py drain-check --host {host}` 核验，或换机：{others}")
         if outcome == "idle_pending":
             if not reap_ok:
-                sys.exit(f"旧租约 {lease['id']}（{health}）远端 idle，但心跳仍新鲜"
-                         f"（owner 可能还在跑），不自动回收：\n  {_probe_note(probe)}\n"
-                         f"  等 owner `release` 或 `renew --eta-hours` 顺延；"
-                         f"心跳过期（30min）后 acquire / verify 会自动回收。")
+                _die(EXIT_NEED_PROBE,
+                     f"旧租约 {lease['id']}（{health}）远端 idle，但托管心跳仍新鲜"
+                     f"（owner 可能还在跑），不自动回收：\n  {_probe_note(probe)}\n"
+                     f"  等 owner `release` 或 `renew --eta-hours` 顺延；"
+                     f"心跳过期（30min）后 acquire / verify 会自动回收。")
             wait = max(args.grace_minutes - (idle_min or 0.0), 0.0)
-            sys.exit(f"旧租约 {lease['id']}（{health}）已首次观测到远端 idle（{_probe_note(probe)}）。\n"
-                     f"  为防误杀，需间隔 ≥{args.grace_minutes:g}min 的第二次 idle 才自动回收；"
-                     f"约 {wait:.0f} 分钟后重跑 acquire，或先 `verify --id {lease['id']}`。")
+            _die(EXIT_NEED_PROBE,
+                 f"旧租约 {lease['id']}（{health}）已首次观测到远端 idle（{_probe_note(probe)}）。\n"
+                 f"  为防误杀，需间隔 ≥{args.grace_minutes:g}min 的第二次 idle 才自动回收；"
+                 f"约 {wait:.0f} 分钟后重跑 acquire，或先 `verify --id {lease['id']}`。")
         print(f"已自动回收孤儿租约 {lease['id']}（远端 idle ≥{args.grace_minutes:g}min，"
               f"{_probe_note(probe)}）")
         taken_over.append(lease["id"])
@@ -497,6 +645,9 @@ def _acquire_impl(reg, args):
         "run": args.run or "",
         "log": args.log or "",
         "note": args.note or "",
+        "mode": mode,
+        "code_rev": _git_rev(),
+        "acquired_by": _session_id(),
         "started_at": _iso(t),
         "eta_hours": args.eta_hours,
         "expected_done_at": _iso(t + dt.timedelta(hours=args.eta_hours)),
@@ -517,15 +668,20 @@ def _acquire_impl(reg, args):
 
 
 def cmd_acquire(reg, args):
-    lease = _acquire_impl(reg, args)
+    lease = _acquire_impl(reg, args, mode="manual")
     print(f"已占用 {lease['host']}：{lease['id']} experiment={lease['experiment']} "
-          f"run={lease['run'] or '-'}")
+          f"run={lease['run'] or '-'} code={lease.get('code_rev') or '-'}")
     print(f"  ETA={lease['expected_done_at']}（{lease['eta_hours']:g}h） "
           f"TTL={lease['expires_at']}（{lease['ttl_hours']:g}h）")
     if lease["taken_over_from"]:
         print(f"  接管自：{', '.join(lease['taken_over_from'])}")
-    print(f"提醒：实验期间用 `renew --id {lease['id']}` 续心跳（或用 run 包装器）；"
-          f"结束（含失败/中止）执行 `release --id {lease['id']}`。")
+    n, med = _median_lease_minutes(reg, lease["host"], _now())
+    if med is not None:
+        print(f"  参考：{lease['host']} 最近 {n} 条已释放租约中位时长 {med:.0f}min"
+              f"（本次 ETA {lease['eta_hours']:g}h；ETA 只是「该来看一眼」的触发点）。")
+    print(f"提醒：manual 租约没有心跳，只按 ETA/TTL 判定；实验期间可 `amend --id {lease['id']}` "
+          f"改 run/log，结束（含失败/中止）执行 `release --id {lease['id']}`。"
+          f"长跑或无人值守建议改用 run 包装器（自动心跳）。")
 
 
 def _select(reg, args, t):
@@ -565,6 +721,19 @@ def cmd_release(reg, args):
               f"`python dev/autodl_lease.py cancel-release --host {lease['host']}`。")
 
 
+def _slide_ttl(lease, t, min_hours=None):
+    """心跳即「我还活着」：把 TTL 至少顺延到 现在 + slack，活着的租约才不会失去占机语义。"""
+    want = t + dt.timedelta(hours=(DEFAULT_ETA_SLACK_HOURS if min_hours is None else min_hours))
+    cur = _parse_ts(lease.get("expires_at"))
+    if cur is not None and cur >= want:
+        return False
+    lease["expires_at"] = _iso(want)
+    started = _parse_ts(lease.get("started_at"))
+    if started:
+        lease["ttl_hours"] = round((want - started).total_seconds() / 3600.0, 2)
+    return True
+
+
 def cmd_renew(reg, args):
     t = _now()
     lease = _select(reg, args, t)[0]
@@ -574,17 +743,13 @@ def cmd_renew(reg, args):
         return
     lease["heartbeat_at"] = _iso(t)
     lease["renew_count"] = int(lease.get("renew_count") or 0) + 1
+    _slide_ttl(lease, t)
     if args.eta_hours is not None:
         if args.eta_hours <= 0:
-            sys.exit("--eta-hours 必须为正数")
+            _die(2, "--eta-hours 必须为正数")
         lease["eta_hours"] = args.eta_hours
         lease["expected_done_at"] = _iso(t + dt.timedelta(hours=args.eta_hours))
-        min_ttl_hours = (args.eta_hours + DEFAULT_ETA_SLACK_HOURS)
-        cur_exp = _parse_ts(lease.get("expires_at"))
-        want_exp = t + dt.timedelta(hours=min_ttl_hours)
-        if cur_exp is None or cur_exp < want_exp:
-            lease["ttl_hours"] = min_ttl_hours
-            lease["expires_at"] = _iso(want_exp)
+        _slide_ttl(lease, t, args.eta_hours + DEFAULT_ETA_SLACK_HOURS)
     if args.note:
         lease["note"] = args.note
     reg.save()
@@ -592,6 +757,9 @@ def cmd_renew(reg, args):
     eta_text = "-" if not eta_ts else f"{lease['expected_done_at']}（{(eta_ts - t).total_seconds() / 3600:+.1f}h）"
     print(f"已续心跳 {lease['id']}：hb={lease['heartbeat_at']} renew_count={lease['renew_count']} "
           f"eta={eta_text} ttl_until={lease.get('expires_at') or '-'}")
+    if not _is_managed(lease):
+        print("提示：这条是 manual 租约（本来就没有心跳语义），如需长跑托管请用 run 包装器；"
+              "ETA 过期后远端 idle 两次会被自动回收，仍在跑就用 --eta-hours 顺延。")
     if args.eta_hours is None and eta_ts is not None and t > eta_ts:
         print(f"⚠ 已超过 ETA；实验若仍在跑，请用 `renew --id {lease['id']} --eta-hours <小时>` 顺延，"
               f"否则尽快 release。")
@@ -604,6 +772,140 @@ def cmd_status(reg, args):
         hb_age = _heartbeat_age(lease, t)
         view["heartbeat_age_minutes"] = None if hb_age is None else round(hb_age / 60.0, 1)
         print(json.dumps(view, ensure_ascii=False, indent=2))
+
+
+def cmd_amend(reg, args):
+    """改 run / log / note / ETA 而不换租约 id：同一实验的修正不该产生多条记录。"""
+    t = _now()
+    if not (args.run or args.log or args.note or args.eta_hours is not None):
+        _die(2, "amend 至少改一项：--run / --log / --note / --eta-hours")
+    lease = _select(reg, args, t)[0]
+    if lease.get("released_at"):
+        _die(2, f"{lease['id']} 已于 {lease['released_at']} 释放，无法 amend；请重新 acquire")
+    changes = []
+    if args.run:
+        changes.append(f"run: {lease.get('run') or '-'} -> {args.run}")
+        lease["run"] = args.run
+    if args.log:
+        hint = _log_hint(lease.get("experiment"), args.log)
+        if hint:
+            print(hint, file=sys.stderr)
+        changes.append(f"log: {lease.get('log') or '-'} -> {args.log}")
+        lease["log"] = args.log
+    if args.note:
+        changes.append(f"note: {lease.get('note') or '-'} -> {args.note}")
+        lease["note"] = args.note
+    if args.eta_hours is not None:
+        if args.eta_hours <= 0:
+            _die(2, "--eta-hours 必须为正数")
+        lease["eta_hours"] = args.eta_hours
+        lease["expected_done_at"] = _iso(t + dt.timedelta(hours=args.eta_hours))
+        _slide_ttl(lease, t, args.eta_hours + DEFAULT_ETA_SLACK_HOURS)
+        changes.append(f"eta: {lease['expected_done_at']}（{args.eta_hours:g}h）")
+    lease["heartbeat_at"] = _iso(t)
+    lease["amended_at"] = _iso(t)
+    lease["amend_count"] = int(lease.get("amend_count") or 0) + 1
+    reg.save()
+    print(f"已改写 {lease['id']}（{lease['host']} {lease.get('experiment')}）：")
+    for change in changes:
+        print("  " + change)
+    print(f"  id 不变，TTL 顺延到 {lease.get('expires_at')}，历史仍是一条记录。")
+
+
+def cmd_stats(reg, args):
+    """按主机汇总租约使用情况：占机时长、中位时长、短租约、回收次数、ETA 偏差。"""
+    t = _now()
+    rows = list(reg.data["leases"])
+    if args.days:
+        cutoff = t - dt.timedelta(days=args.days)
+        rows = [x for x in rows if (_parse_ts(x.get("started_at")) or t) >= cutoff]
+    hosts = parse_hosts(args.env)
+    names = sorted({x["host"] for x in rows} | set(hosts))
+    per = {}
+    for name in names:
+        live = [x for x in rows if x["host"] == name]
+        done = [x for x in live if x.get("released_at")]
+        durs = sorted(d for d in (_duration_min(x, t) for x in done) if d is not None)
+        per[name] = {
+            "leases": len(live),
+            "released": len(done),
+            "unreleased": len(live) - len(done),
+            "busy_hours": round(sum(durs) / 60.0, 1),
+            "median_min": round(durs[len(durs) // 2], 1) if durs else None,
+            "under_60s": sum(1 for d in durs if d < 1.0),
+            "reaped_idle": sum(1 for x in done if x.get("released_reason") == "reaped_idle"),
+            "legacy": sum(1 for x in live if "eta_hours" not in x),
+        }
+    reasons = Counter(x.get("released_reason") or ("<none>" if x.get("released_at") else "unreleased")
+                      for x in rows)
+    by_exp = defaultdict(list)
+    for x in rows:
+        by_exp[x.get("experiment") or ""].append(x)
+    rechurn = 0
+    for items in by_exp.values():
+        items.sort(key=lambda x: x.get("started_at") or "")
+        for prev, nxt in zip(items, items[1:]):
+            end, start = _parse_ts(prev.get("released_at")), _parse_ts(nxt.get("started_at"))
+            if end and start and 0 <= (start - end).total_seconds() < 120:
+                rechurn += 1
+    ratios = sorted(_duration_min(x, t) / (float(x["eta_hours"]) * 60.0)
+                    for x in rows
+                    if x.get("released_at") and x.get("eta_hours") and _duration_min(x, t) is not None)
+    eta = {"samples": len(ratios),
+           "median_actual_over_eta": round(ratios[len(ratios) // 2], 3) if ratios else None}
+    pending = []
+    for x in rows:
+        if x.get("released_at"):
+            continue
+        pending.append({"id": x["id"], "host": x["host"], "experiment": x.get("experiment"),
+                        "age_min": round(_duration_min(x, t) or 0.0, 1),
+                        "mode": x.get("mode") or "manual", "health": lease_health(x, t)})
+    report = {"window_days": args.days, "total_leases": len(rows), "hosts": per,
+              "release_reasons": dict(reasons), "rechurn_within_2min": rechurn,
+              "eta_actual_over_eta": eta, "unreleased": pending}
+    if args.json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return
+    scope = f"最近 {args.days:g} 天" if args.days else "全部时间"
+    print(f"租约统计（{scope}，共 {len(rows)} 条）\n")
+    print(f"{'host':<12} {'leases':>6} {'busy_h':>7} {'median':>7} {'<60s':>5} "
+          f"{'reaped':>6} {'legacy':>6}  unreleased")
+    for name in names:
+        s = per[name]
+        med = "-" if s["median_min"] is None else f"{s['median_min']:.0f}m"
+        print(f"{name:<12} {s['leases']:>6} {s['busy_hours']:>7.1f} {med:>7} "
+              f"{s['under_60s']:>5} {s['reaped_idle']:>6} {s['legacy']:>6}  {s['unreleased']}")
+    print(f"\n释放原因：{dict(reasons)}")
+    print(f"同一 experiment 释放后 <2min 重开（可作为 amend 的替代对象）：{rechurn} 次")
+    if eta["median_actual_over_eta"] is not None:
+        print(f"ETA 校准：{eta['samples']} 条带 ETA 的租约，实际时长 / 声明 ETA 中位 = "
+              f"{eta['median_actual_over_eta']:.2f}（<1 说明 ETA 系统性高估）")
+    if pending:
+        print("\n未释放：")
+        for p in pending:
+            print(f"  {p['id']} {p['host']:<12} {p['mode']:<7} {p['health']:<11} "
+                  f"age={p['age_min']:.0f}m  {p['experiment'] or '-'}")
+
+
+def cmd_prune(reg, args):
+    """清理很旧的已释放记录，避免 --all 变成噪声；默认只报告不写。"""
+    t = _now()
+    cutoff = t - dt.timedelta(days=args.keep_days)
+    keep, drop = [], []
+    for x in reg.data["leases"]:
+        rel = _parse_ts(x.get("released_at"))
+        (drop if rel and rel < cutoff else keep).append(x)
+    if not drop:
+        print(f"没有早于 {cutoff.isoformat(timespec='minutes')} 的已释放记录")
+        return
+    print(f"可删除 {len(drop)} 条已释放记录（{drop[0]['id']}..{drop[-1]['id']}，"
+          f"释放早于 {cutoff.isoformat(timespec='minutes')}），保留 {len(keep)} 条")
+    if args.dry_run:
+        print("dry-run：未写入；去掉 --dry-run 才真正删除。")
+        return
+    reg.data["leases"] = keep
+    reg.save()
+    print("已写入。next_id 不回退，新租约继续用新编号。")
 
 
 def cmd_verify(reg, args):
@@ -630,14 +932,14 @@ def cmd_verify(reg, args):
             print(f"   [skip] .env.autodl 缺少主机档案 {lease['host']}，无法探测")
             continue
         probe = _probe_remote(profile, lease.get("log") or "", args.timeout)
-        # 只有 owner 已失联（心跳过期 / 超 TTL）才允许自动回收：心跳新鲜的 active 只记录，
-        # overdue 也不能仅凭超 ETA 判死，避免误杀还在续租的实验。
-        reap_ok = (not args.no_reap) and health in REAPABLE
+        # 只有 owner 已失联（托管租约心跳过期 / 超 TTL，或 manual 租约超 ETA）才允许自动回收：
+        # 托管租约心跳新鲜的 active 只记录，避免误杀还在续租的实验。
+        reap_ok = (not args.no_reap) and lease_reapable(lease, health)
         outcome, idle_min = _settle_probe(reg, lease, probe, args.grace_minutes,
                                           allow_reap=reap_ok)
         print(f"   探测：{_probe_note(probe)}")
         if outcome == "busy":
-            print("   结论：RUNNING —— 远端仍有计算进程，租约保留，勿接管。")
+            print("   结论：RUNNING —— 远端仍在跑（计算进程 / 产物写入），租约保留，勿接管。")
         elif outcome == "unreachable":
             print("   结论：UNREACHABLE —— 不自动回收；确认已关机可人工 release。")
         elif outcome == "idle_pending":
@@ -645,7 +947,7 @@ def cmd_verify(reg, args):
             if reap_ok:
                 print(f"   结论：IDLE —— 首次观测，{wait:.0f} 分钟后再次 verify / acquire 将自动回收。")
             else:
-                print(f"   结论：IDLE —— 但租约心跳仍新鲜（{health}），只记录不回收；"
+                print(f"   结论：IDLE —— 但托管租约心跳仍新鲜（{health}），只记录不回收；"
                       f"待 owner_lost / abandoned 后才按规则自动回收。")
         else:
             print(f"   结论：REAPED —— 远端 idle ≥{args.grace_minutes:g}min，"
@@ -669,7 +971,7 @@ def cmd_run(args):
     心跳线程与结算各自短锁写入。
     """
     with Registry(args.registry) as reg:
-        lease = _acquire_impl(reg, args)
+        lease = _acquire_impl(reg, args, mode="run")
     lease_id = lease["id"]
     print(f"已占用 {lease['host']}：{lease_id} experiment={lease['experiment']} "
           f"ETA={lease['expected_done_at']} TTL={lease['expires_at']}")
@@ -683,8 +985,10 @@ def cmd_run(args):
                 with Registry(args.registry) as r:
                     for x in r.data["leases"]:
                         if x["id"] == lease_id and not x.get("released_at"):
-                            x["heartbeat_at"] = _iso(_now())
+                            now = _now()
+                            x["heartbeat_at"] = _iso(now)
                             x["renew_count"] = int(x.get("renew_count") or 0) + 1
+                            _slide_ttl(x, now)  # 活着就持续阻塞，别让 TTL 先到期变 abandoned
                             r.save()
                             break
             except Exception as exc:  # 心跳失败不拖垮实验
@@ -918,7 +1222,8 @@ def cmd_drain_archive(reg, args):
 
 def _add_acquire_args(parser, eta_required=True):
     """acquire / run 共用的占机参数。"""
-    parser.add_argument("--host", required=True, help="主机档案名（见 jepa_autodl_profiles / .env.autodl）")
+    parser.add_argument("--host", required=True,
+                        help="主机档案名（见 jepa_autodl_profiles / .env.autodl）；`any` = 自动挑第一台空闲机")
     parser.add_argument("--experiment", required=True, help="实验 slug（与 experiments/ 目录或报告编号一致）")
     parser.add_argument("--run", default="", help="具体 run 名（远程日志 / checkpoint 名）")
     parser.add_argument("--log", default="", help="远程日志目录，便于定位证据")
@@ -927,6 +1232,8 @@ def _add_acquire_args(parser, eta_required=True):
                         help="预估完成时间（小时，从现在计）；TTL 默认 = ETA + 1h")
     parser.add_argument("--ttl-hours", type=float, default=None,
                         help="租约有效期；默认 ETA + 1h，且不得短于 ETA")
+    parser.add_argument("--parallel", action="store_true",
+                        help="允许同一 experiment 在其他主机上并行（默认拒绝，避免双开烧卡）")
     parser.add_argument("--grace-minutes", type=float, default=DEFAULT_REAP_GRACE_MINUTES,
                         help=f"两次 idle 观测的最小间隔（默认 {DEFAULT_REAP_GRACE_MINUTES:g}min），达标自动回收")
     parser.add_argument("--probe-timeout", type=int, default=DEFAULT_PROBE_TIMEOUT,
@@ -967,6 +1274,25 @@ def build_parser():
     ps.add_argument("--id", default="", help="租约 id")
     ps.add_argument("--experiment", default="", help="按实验 slug 查询")
     ps.set_defaults(func=cmd_status)
+
+    pm = sub.add_parser("amend", help="改 run / log / note / ETA，不换租约 id")
+    pm.add_argument("--id", default="", help="租约 id")
+    pm.add_argument("--experiment", default="", help="按实验 slug 定位租约")
+    pm.add_argument("--run", default="", help="新的 run 名")
+    pm.add_argument("--log", default="", help="新的远程日志目录")
+    pm.add_argument("--note", default="", help="新的备注")
+    pm.add_argument("--eta-hours", type=float, default=None, help="顺延后的预估完成时间（小时，从现在计）")
+    pm.set_defaults(func=cmd_amend)
+
+    pt = sub.add_parser("stats", help="按主机汇总租约使用情况（离线）")
+    pt.add_argument("--json", action="store_true", help="机器可读输出")
+    pt.add_argument("--days", type=float, default=0, help="只统计最近 N 天（默认 0 = 全部）")
+    pt.set_defaults(func=cmd_stats)
+
+    pp = sub.add_parser("prune", help="清理很旧的已释放记录（默认 dry-run 式报告）")
+    pp.add_argument("--keep-days", type=float, required=True, help="保留最近 N 天的记录")
+    pp.add_argument("--dry-run", action="store_true", help="只报告将删除多少条，不写入")
+    pp.set_defaults(func=cmd_prune)
 
     pv = sub.add_parser("verify", help="探测远端进程，核验租约并按规则自动回收")
     pv.add_argument("--id", default="", help="租约 id")

@@ -21,6 +21,8 @@ import Mathlib
 
 open scoped BigOperators
 
+open MeasureTheory
+
 namespace FiberTolerance
 
 variable {E : Type*} [NormedAddCommGroup E]
@@ -111,5 +113,123 @@ theorem hingeWithPull_ge_pull {τ lam : ℝ} (hτ : 0 ≤ τ) (hlam : 0 ≤ lam)
     lam * dist x y ≤ hingeWithPull τ lam x y := by
   unfold hingeWithPull
   linarith [le_max_left (0 : ℝ) (dist x y - τ)]
+
+/-! ## 3. 读出扰动下的判定稳定性（一致率的离散内核）
+
+P3.14：一致率 = "扰动后 argmax 不变"的概率。这里给出与读出是否线性无关的内核：
+只要每个 logit 的变动不超过原 margin 的一半，原 argmax 就不会翻转。 -/
+
+/-- 若原 logits 在 `i` 上领先其余至少 `m`，而扰动后每个 logit 变动不超过 `m/2`，
+则 `i` 仍严格领先其余所有类别。 -/
+theorem argmax_stable_of_margin {ι : Type*} (ℓ ℓ' : ι → ℝ) (i : ι) (m : ℝ)
+    (hi : ∀ j, j ≠ i → ℓ j + m ≤ ℓ i)
+    (hpert : ∀ j, |ℓ' j - ℓ j| < m / 2) :
+    ∀ j, j ≠ i → ℓ' j < ℓ' i := by
+  intro j hj
+  have h1 : ℓ' j < ℓ j + m / 2 := by
+    have := (abs_lt.mp (hpert j)).2
+    linarith
+  have h2 : ℓ i - m / 2 < ℓ' i := by
+    have := (abs_lt.mp (hpert i)).1
+    linarith
+  have h3 : ℓ j + m ≤ ℓ i := hi j hj
+  linarith
+
+/-! ## 4. P3.14(a) 积分形式的链式不等式
+
+对路径 `γ` 与读出 `Φ`，核心估计是
+
+    ‖Φ (γ 1) - Φ (γ 0)‖
+      ≤ ∫ t in 0..1, ‖DΦ(γ t) (γ' t)‖
+      ≤ L * ∫ t in 0..1, ‖γ' t‖.
+
+这里不假设 `DΦ` 为常数，也不假设路径为直线。最后一个不等式要求
+`‖DΦ(γ t)‖ ≤ L`；若进一步取 `γ t = z + t • δ`，则 `∫ ‖γ'‖ = ‖δ‖`，
+才得到 `‖Φ(z + δ) - Φ z‖ ≤ L * ‖δ‖`。 -/
+
+section IntegralChain
+
+variable [NormedSpace ℝ E]
+variable {F : Type*} [NormedAddCommGroup F] [NormedSpace ℝ F] [CompleteSpace F]
+
+/-- 微积分基本定理 + Bochner 积分三角不等式：端点位移不超过导数范数积分。 -/
+theorem norm_sub_le_integral_norm_deriv
+    (f : ℝ → F) (f' : ℝ → F)
+    (hcont : ContinuousOn f (Set.Icc 0 1))
+    (hderiv : ∀ t ∈ Set.Ioo (0 : ℝ) 1, HasDerivAt f (f' t) t)
+    (hint : IntervalIntegrable f' volume 0 1) :
+    ‖f 1 - f 0‖ ≤ ∫ t in (0 : ℝ)..1, ‖f' t‖ := by
+  have hftc : ∫ t in (0 : ℝ)..1, f' t = f 1 - f 0 :=
+    intervalIntegral.integral_eq_sub_of_hasDerivAt_of_le zero_le_one hcont hderiv hint
+  rw [← hftc]
+  exact intervalIntegral.norm_integral_le_integral_norm zero_le_one
+
+/-- 逐点使用算子范数的次乘性，把读出速度积分压到 `L` 乘路径速度积分。 -/
+theorem integral_readout_speed_le
+    (J : ℝ → E →L[ℝ] F) (v : ℝ → E) (L : ℝ)
+    (hint : IntervalIntegrable (fun t => J t (v t)) volume 0 1)
+    (hvNorm : IntervalIntegrable (fun t => ‖v t‖) volume 0 1)
+    (hJ : ∀ t ∈ Set.Icc (0 : ℝ) 1, ‖J t‖ ≤ L) :
+    ∫ t in (0 : ℝ)..1, ‖J t (v t)‖ ≤ L * ∫ t in (0 : ℝ)..1, ‖v t‖ := by
+  have hLint : IntervalIntegrable (fun t => L * ‖v t‖) volume 0 1 := hvNorm.const_mul L
+  calc
+    ∫ t in (0 : ℝ)..1, ‖J t (v t)‖ ≤ ∫ t in (0 : ℝ)..1, L * ‖v t‖ := by
+      apply intervalIntegral.integral_mono_on zero_le_one hint.norm hLint
+      intro t ht
+      exact (J t).le_opNorm (v t) |>.trans
+        (mul_le_mul_of_nonneg_right (hJ t ht) (norm_nonneg (v t)))
+    _ = L * ∫ t in (0 : ℝ)..1, ‖v t‖ := by
+      rw [intervalIntegral.integral_const_mul]
+
+/-- 任意 `C¹` 路径上的两段链式估计；`f' t = J t (v t)` 由实际链式法则提供。 -/
+theorem norm_sub_le_mul_integral_norm_velocity
+    (f : ℝ → F) (J : ℝ → E →L[ℝ] F) (v : ℝ → E) (L : ℝ)
+    (hcont : ContinuousOn f (Set.Icc 0 1))
+    (hderiv : ∀ t ∈ Set.Ioo (0 : ℝ) 1, HasDerivAt f (J t (v t)) t)
+    (hint : IntervalIntegrable (fun t => J t (v t)) volume 0 1)
+    (hvNorm : IntervalIntegrable (fun t => ‖v t‖) volume 0 1)
+    (hJ : ∀ t ∈ Set.Icc (0 : ℝ) 1, ‖J t‖ ≤ L) :
+    ‖f 1 - f 0‖ ≤ L * ∫ t in (0 : ℝ)..1, ‖v t‖ := by
+  calc
+    ‖f 1 - f 0‖ ≤ ∫ t in (0 : ℝ)..1, ‖J t (v t)‖ :=
+      norm_sub_le_integral_norm_deriv f (fun t => J t (v t)) hcont hderiv hint
+    _ ≤ L * ∫ t in (0 : ℝ)..1, ‖v t‖ :=
+      integral_readout_speed_le J v L hint hvNorm hJ
+
+/-- 直线 `γ t = z + t • δ` 的导数恒为 `δ`。 -/
+theorem hasDerivAt_straightLine (z δ : E) (t : ℝ) :
+    HasDerivAt (fun s : ℝ => z + s • δ) δ t := by
+  have hid : HasDerivAt (fun s : ℝ => s) (1 : ℝ) t := hasDerivAt_id' t
+  simpa using (hid.smul_const δ).const_add z
+
+/-- 单位参数区间上，恒定速度 `δ` 的路径长度恰为 `‖δ‖`。 -/
+theorem straightLine_speed_integral (δ : E) :
+    ∫ _t in (0 : ℝ)..1, ‖δ‖ = ‖δ‖ := by
+  simp
+
+/-- 非线性读出沿直线段的端点估计：若线段上 `‖DΦ‖ ≤ L`，则
+`‖Φ(z + δ) - Φ z‖ ≤ L * ‖δ‖`。 -/
+theorem straight_readout_bound
+    (Φ : E → F) (J : E → E →L[ℝ] F) (z δ : E) (L : ℝ)
+    (hcont : ContinuousOn (fun t : ℝ => Φ (z + t • δ)) (Set.Icc 0 1))
+    (hΦ : ∀ t ∈ Set.Ioo (0 : ℝ) 1,
+      HasFDerivAt Φ (J (z + t • δ)) (z + t • δ))
+    (hint : IntervalIntegrable (fun t => J (z + t • δ) δ) volume 0 1)
+    (hJ : ∀ t ∈ Set.Icc (0 : ℝ) 1, ‖J (z + t • δ)‖ ≤ L) :
+    ‖Φ (z + δ) - Φ z‖ ≤ L * ‖δ‖ := by
+  have hderiv : ∀ t ∈ Set.Ioo (0 : ℝ) 1,
+      HasDerivAt (fun s : ℝ => Φ (z + s • δ)) (J (z + t • δ) δ) t := by
+    intro t ht
+    exact (hΦ t ht).comp_hasDerivAt t (hasDerivAt_straightLine z δ t)
+  have hvNorm : IntervalIntegrable (fun _t : ℝ => ‖δ‖) volume 0 1 :=
+    continuousOn_const.intervalIntegrable_of_Icc zero_le_one
+  have h := norm_sub_le_mul_integral_norm_velocity
+    (fun t : ℝ => Φ (z + t • δ))
+    (fun t => J (z + t • δ))
+    (fun _t => δ) L hcont hderiv hint hvNorm hJ
+  rw [straightLine_speed_integral] at h
+  simpa using h
+
+end IntegralChain
 
 end FiberTolerance

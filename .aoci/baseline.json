@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-23T03:17:17Z",
-  "updated_at": "2026-12-13T11:06:32Z",
+  "updated_at": "2026-12-14T09:03:32Z",
   "files": {
     ".env.autodl.example": {
       "role": "index",
@@ -59,9 +59,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "a3c2a278f1b2388d00eb625fb259ece2f24cb366df8835695c578336fe8dcc9e",
-      "size": 206592,
-      "normalized_sha256": "a3c2a278f1b2388d00eb625fb259ece2f24cb366df8835695c578336fe8dcc9e"
+      "sha256": "617c1cee2b4fa73b26ecb9bb3cd56d12e6d98cd83d332aaac9f3f29a2f8328fe",
+      "size": 207025,
+      "normalized_sha256": "617c1cee2b4fa73b26ecb9bb3cd56d12e6d98cd83d332aaac9f3f29a2f8328fe"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -2739,15 +2739,15 @@
     },
     "math/dev.md": {
       "role": "index",
-      "sha256": "f866072b64a8c3177a091151d9b25ec691aac62013683bb26963d359df208e61",
-      "size": 1325018,
-      "normalized_sha256": "f866072b64a8c3177a091151d9b25ec691aac62013683bb26963d359df208e61"
+      "sha256": "f7b5f819aff24d702f684d4dc1bb21dffec8119a0a5377d9cebcd03ebbdc49cc",
+      "size": 1972172,
+      "normalized_sha256": "f7b5f819aff24d702f684d4dc1bb21dffec8119a0a5377d9cebcd03ebbdc49cc"
     },
     "math/section-index.md": {
       "role": "index",
-      "sha256": "dd7dbead879f9deb314f31c5964af95476d9a49c944d7c86a0e0376101fb0c57",
-      "size": 152334,
-      "normalized_sha256": "dd7dbead879f9deb314f31c5964af95476d9a49c944d7c86a0e0376101fb0c57"
+      "sha256": "bd30bc94b1557c30bd5865ed08912c01a3b0dbb50067b62c0856e28f9e262ed3",
+      "size": 243326,
+      "normalized_sha256": "bd30bc94b1557c30bd5865ed08912c01a3b0dbb50067b62c0856e28f9e262ed3"
     },
     "model/__init__.py": {
       "role": "index",
