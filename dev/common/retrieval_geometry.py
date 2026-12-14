@@ -15,6 +15,8 @@ from __future__ import annotations
 import torch
 import torch.nn.functional as F
 
+from dev.common.memguard import guard_matrix
+
 
 def deterministic_split(n, seed=123, train_frac=0.6, val_frac=0.2):
     """Random permutation split with at least one train and one val row."""
@@ -39,6 +41,8 @@ def normalize_rows(x):
 
 
 def cosine_scores(image_rows, text_rows):
+    guard_matrix(image_rows.size(0), text_rows.size(0), 8,
+                 "cosine_scores 的 [N,M] float64 余弦矩阵")
     return normalize_rows(image_rows) @ normalize_rows(text_rows).t()
 
 
@@ -117,6 +121,7 @@ def csls_scores(scores, k=10):
         raise ValueError("csls k must be positive")
     r_query = s.topk(k, dim=1).values.mean(dim=1)
     r_gallery = s.topk(k, dim=0).values.mean(dim=0)
+    guard_matrix(n, n, 4, "csls_scores 校正后的 [N,N] float32 矩阵")
     corrected = 2.0 * s - r_query[:, None] - r_gallery[None, :]
     return corrected, {"k": k, "transductive": True}
 
@@ -222,6 +227,7 @@ def energy_diagnostics(rows):
     frob_sq = float((cov * cov).sum())
     rank99 = int((eigvals.cumsum(0) < 0.99 * trace).sum().item() + 1)
     xn = F.normalize(x.float(), dim=1)
+    guard_matrix(n, n, 4, "energy_diagnostics 的 [N,N] float32 余弦矩阵")
     sim = xn @ xn.t()
     offdiag = (sim.sum() - sim.diag().sum()) / max(n * (n - 1), 1)
     return {
@@ -248,6 +254,7 @@ def pairing_permutation_null(scores, *, permutations=200, seed=123):
     """
     s = scores.float().cpu()
     n = int(s.size(0))
+    guard_matrix(n, n, 4, "pairing_permutation_null 每次置换的 [N,N] 拷贝")
     gen = torch.Generator(device="cpu").manual_seed(int(seed))
     top1, mrr = [], []
     for _ in range(int(permutations)):

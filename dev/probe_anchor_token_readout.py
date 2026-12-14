@@ -38,8 +38,8 @@ def parse_args(argv=None):
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--ckpt", required=True)
     p.add_argument("--eval-pt", required=True, help="固定 eval 集（含图像与文本 ids）")
-    p.add_argument("--lexicon", required=True)
-    p.add_argument("--anchor", required=True, help="冻结锚 {weight,ids,tau}，其行作候选")
+    p.add_argument("--lexicon", help="词表；普通读出模式必需，geometry-only 可省略")
+    p.add_argument("--anchor", help="冻结锚 {weight,ids,tau}；普通读出模式必需")
     p.add_argument("--output", required=True)
     p.add_argument("--holdout", type=int, default=432)
     p.add_argument("--seed", type=int, default=123)
@@ -51,6 +51,9 @@ def parse_args(argv=None):
     p.add_argument("--prd-rows", type=int, default=256,
                    help="计算 token PR/d 时抽取的 active 行数（SVD 成本控制）")
     p.add_argument("--limit-rows", type=int, default=0, help=">0 时只取前 N 行（冒烟）")
+    p.add_argument("--geometry-only", action="store_true",
+                   help="只导出并计算固定 eval 的有效图像 token 几何，不训练词读出头；"
+                        "用于 ckpt 清理前补齐 token PR/rms")
     p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     return p.parse_args(argv)
 
@@ -74,6 +77,16 @@ def macro_micro(pred: torch.Tensor, gold: torch.Tensor, cols: torch.Tensor) -> d
 def pr_over_d(x: torch.Tensor) -> float:
     xc = x.float() - x.float().mean(0, keepdim=True)
     lam = torch.linalg.svdvals(xc).pow(2)
+    if float(lam.sum()) <= 0:
+        return 0.0
+    return float(lam.sum().pow(2) / lam.pow(2).sum() / x.size(1))
+
+
+def pr_over_d_via_gram(x: torch.Tensor) -> float:
+    """All-row PR without an n x d SVD truncation; eigenvalues of Xc^T Xc."""
+    xc = x.float() - x.float().mean(0, keepdim=True)
+    gram = xc.T @ xc
+    lam = torch.linalg.eigvalsh(gram.double()).clamp_min(0)
     if float(lam.sum()) <= 0:
         return 0.0
     return float(lam.sum().pow(2) / lam.pow(2).sum() / x.size(1))
@@ -109,17 +122,52 @@ def main(argv=None) -> int:
     cfg, tok, model = build_model(blob, device)
     model.eval()
 
-    lexicon = json.loads(Path(args.lexicon).read_text())
-    lex_ids = [int(v) for v in lexicon["ids"]]
-    ab = torch.load(args.anchor, map_location="cpu", weights_only=False)
-    rows_all = ab["weight"].float().to(device)
-    tau = float(ab.get("tau", 0.07))
-    if [int(v) for v in ab.get("ids", ())] and [int(v) for v in ab["ids"]] != lex_ids:
-        raise SystemExit("锚 ids 与词表不一致")
+    if not args.geometry_only and not (args.lexicon and args.anchor):
+        raise SystemExit("普通读出模式需要 --lexicon 与 --anchor；仅 --geometry-only 可省略")
+    lex_ids = []
+    rows_all = None
+    tau = 0.07
+    if args.lexicon:
+        lexicon = json.loads(Path(args.lexicon).read_text())
+        lex_ids = [int(v) for v in lexicon["ids"]]
+    if args.anchor:
+        ab = torch.load(args.anchor, map_location="cpu", weights_only=False)
+        rows_all = ab["weight"].float().to(device)
+        tau = float(ab.get("tau", 0.07))
+        if lex_ids and [int(v) for v in ab.get("ids", ())] and \
+                [int(v) for v in ab["ids"]] != lex_ids:
+            raise SystemExit("锚 ids 与词表不一致")
 
     src, valid, ids = cache_tokens(model, args.eval_pt, device, int(args.limit_rows))
     n = min(src.size(0), ids.size(0))
     src, valid, ids = src[:n], valid[:n], ids[:n]
+    if args.geometry_only:
+        # 与训练诊断同口径：把有效 token 行拼起来，先减整个 token 云的均值。
+        # 同时报告按行去均值，避免把跨图像均值差异误读成 token 秩。
+        valid_flat = valid.bool()
+        token_flat = src[valid_flat].float()
+        row_centered = torch.cat([
+            x[v] - x[v].mean(dim=0, keepdim=True)
+            for x, v in zip(src.float(), valid_flat) if bool(v.any())
+        ], dim=0)
+        out = {
+            "schema": "jepa_token_geometry/v1",
+            "mode": "geometry_only",
+            "ckpt": str(args.ckpt), "ckpt_sha256": _sha(args.ckpt),
+            "eval_pt": str(args.eval_pt), "rows": int(n),
+            "valid_tokens": int(token_flat.size(0)),
+            "token_pr_over_d": pr_over_d_via_gram(token_flat),
+            "row_centered_token_pr_over_d": pr_over_d_via_gram(row_centered),
+            "token_rms": float(token_flat.pow(2).mean().sqrt()),
+            "row_centered_rms": float(row_centered.pow(2).mean().sqrt()),
+            "boundary": "fixed-eval valid-token pooled over rows; PR is a "
+                        "finite-sample spectral diagnostic, not semantic alignment",
+        }
+        Path(args.output).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.output).write_text(
+            json.dumps(out, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+        print(json.dumps(out, indent=1))
+        return 0
     pad = int(getattr(tok, "pad_id", 0))
     _, gold, active = concept_labels(ids.to(device), ids.to(device) != pad,
                                      torch.tensor(lex_ids, device=device))

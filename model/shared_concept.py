@@ -200,6 +200,7 @@ def shared_concept_loss(
     tau: float = 0.07,
     image_weight: float = 1.0,
     text_weight: float = 1.0,
+    detach_text: bool = True,
     min_rows: int = 1,
     class_prior: torch.Tensor | None = None,
     class_balance: float = 0.0,
@@ -219,6 +220,10 @@ def shared_concept_loss(
     ``total`` 是已乘 ``image_weight/text_weight`` 的标量和；两路都只在
     有词表金标的行上计算。文本路的表示 detach，图像路的 ``W`` detach；
     因此文本路只更新 head，图像路只更新图像编码器。
+
+    ``detach_text=True``（默认）保持历史行为：文本路表示 detach，文本 CE 只更新 head。
+    ``detach_text=False`` 让文本 CE 的梯度进入文本 token（DEV §2.2.117 对称双侧锚 CE），
+    仅在 ``text_weight>0`` 时有意义；默认关闭，关闭时与旧路径逐位等价。
 
     ``class_prior``/``class_balance`` 启用 §2.2.81 的类平衡重加权：先验是
     训练流的 gold 类边缘，β>0 时逐行 CE 乘以 \(\omega_y\)（归一化到样本
@@ -326,6 +331,8 @@ def shared_concept_loss(
         "text_rows": 0,
         "gold_classes": int(torch.unique(gold[active]).numel()) if n_active else 0,
     }
+    if not bool(detach_text):
+        info["text_grad"] = 1.0
     if weights is not None:
         info["prior_classes"] = int((weights > 0).sum().item())
         info["prior_max"] = float(prior.max())
@@ -352,7 +359,7 @@ def shared_concept_loss(
         target = present.float()
         target = target / target.sum(dim=1, keepdim=True).clamp_min(1.0)
         if float(text_weight) > 0.0:
-            text_logits = _concept_logits(_txt_feat(True), weight, tau)
+            text_logits = _concept_logits(_txt_feat(bool(detach_text)), weight, tau)
             if bias is not None:
                 text_logits = text_logits - bias.view(1, -1)
             if bool(active_t.any()):
@@ -383,7 +390,7 @@ def shared_concept_loss(
         return total, loss_i, loss_t, info
 
     if float(text_weight) > 0.0:
-        text_logits = _concept_logits(_txt_feat(True), weight, tau)
+        text_logits = _concept_logits(_txt_feat(bool(detach_text)), weight, tau)
         if bias is not None:
             text_logits = text_logits - bias.view(1, -1)
         text_logits = text_logits.masked_fill(neg_mask, -1e4)

@@ -58,6 +58,15 @@ def _sha256(path: Path) -> str:
 
 
 def load_pair(path: Path, image_key: str, text_key: str):
+    if path.suffix.lower() == ".npz":
+        with np.load(path) as z:
+            if image_key not in z or text_key not in z:
+                raise SystemExit(f"{path}: 缺少 {image_key}/{text_key}；可用键={list(z.files)}")
+            image = torch.from_numpy(z[image_key]).float()
+            text = torch.from_numpy(z[text_key]).float()
+        if image.shape != text.shape:
+            raise SystemExit(f"{path}: image/text 形状不一致 {tuple(image.shape)} vs {tuple(text.shape)}")
+        return image, text, {}
     blob = torch.load(path, map_location="cpu", weights_only=False)
     if not isinstance(blob, dict) or image_key not in blob or text_key not in blob:
         raise SystemExit(f"{path}: 缺少 {image_key}/{text_key}；可用键={sorted(blob)}")

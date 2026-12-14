@@ -4271,6 +4271,8 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                     cfg, "shared_concept_image_weight", 1.0)),
                 text_weight=float(getattr(
                     cfg, "shared_concept_text_weight", 1.0)),
+                detach_text=not bool(getattr(
+                    cfg, "shared_concept_text_grad", False)),
                 min_rows=int(getattr(cfg, "shared_concept_min_rows", 1)),
                 class_prior=_scon_prior or None,
                 class_balance=float(getattr(

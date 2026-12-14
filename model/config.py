@@ -210,6 +210,13 @@ class MJEPAConfig:
     # linear=masked mean(source)+单线性映射的诊断瓶颈（§2.2.25）。
     # 仅替换 txt_from_img，不改 img_from_txt；默认保持旧路径与 checkpoint 行为。
     cross_txt_reader: str = "attention"
+    # DEV §2.2.121：attention reader 的带宽/锐化旋钮（默认关闭，逐位保持旧路径）。
+    # topk>0 时每个 query/head 只在得分最高的 topk 个有效 source 上归一化；
+    # temp 是 softmax 温度（<1 更锐，1 为旧行为）。二者只支持 attention。
+    cross_txt_attn_topk: int = 0
+    cross_txt_attn_temp: float = 1.0
+    # 可学习逐 head 温度：log_temp 初始 0（严格等价 temp=1），训练可选择锐化。
+    cross_txt_attn_temp_learnable: bool = False
     relation_field_k: int = 4
     relation_field_rank: int = 16
     relation_field_lambda: float = 1.0
@@ -300,6 +307,9 @@ class MJEPAConfig:
     shared_concept_tau: float = 0.07
     shared_concept_image_weight: float = 1.0
     shared_concept_text_weight: float = 1.0
+    # DEV §2.2.117：对称双侧锚 CE。False（默认）= 文本路 detach（历史行为）；
+    # True = 文本 CE 的梯度进入文本 token，需要 text_weight>0。
+    shared_concept_text_grad: bool = False
     shared_concept_min_rows: int = 1
     # DEV §2.2.81：类平衡重加权（C317）。class_prior 是训练流 gold 类边缘
     # π_c（长度 = lexicon，非负、和为 1），class_balance 是 β：
@@ -1199,6 +1209,15 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
     reader = str(getattr(cfg, "cross_txt_reader", "attention"))
     if reader not in ("attention", "relation_field", "linear"):
         raise ValueError("cross_txt_reader 只支持 attention|relation_field|linear")
+    _attn_topk = int(getattr(cfg, "cross_txt_attn_topk", 0) or 0)
+    _attn_temp = float(getattr(cfg, "cross_txt_attn_temp", 1.0))
+    if _attn_topk < 0:
+        raise ValueError("cross_txt_attn_topk 必须 >=0")
+    if not math.isfinite(_attn_temp) or _attn_temp <= 0.0:
+        raise ValueError("cross_txt_attn_temp 必须为正有限数")
+    if (_attn_topk > 0 or _attn_temp != 1.0
+            or bool(getattr(cfg, "cross_txt_attn_temp_learnable", False))) and reader != "attention":
+        raise ValueError("cross_txt_attn_topk/temp 只支持 cross_txt_reader=attention")
     q_adapter = str(getattr(cfg, "cross_txt_q_adapter", "none"))
     if q_adapter not in ("none", "lif", "gelu"):
         raise ValueError("cross_txt_q_adapter 只支持 none|lif|gelu")
@@ -1612,6 +1631,11 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
         _v = float(getattr(cfg, _name, 1.0) or 0.0)
         if not math.isfinite(_v) or _v < 0.0:
             raise ValueError(f"{_name} 必须为有限非负数")
+    if bool(getattr(cfg, "shared_concept_text_grad", False)) and \
+            float(getattr(cfg, "shared_concept_text_weight", 1.0) or 0.0) <= 0.0:
+        raise ValueError(
+            "shared_concept_text_grad=True 需要 shared_concept_text_weight>0"
+            "（否则文本 CE 不参与总损失，开关无效）")
     if float(getattr(cfg, "shared_concept_tau", 0.07) or 0.0) <= 0.0:
         raise ValueError("shared_concept_tau 必须 >0")
     if int(getattr(cfg, "shared_concept_min_rows", 1)) < 1:

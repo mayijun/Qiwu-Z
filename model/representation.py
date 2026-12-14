@@ -185,12 +185,25 @@ class CrossModalReader(nn.Module):
     def __init__(self, dim, heads, mlp_ratio=4.0, grad_checkpoint=False, depth=1,
                  q_adapter="none", q_adapter_ratio=0.25, q_adapter_beta=0.9,
                  q_adapter_threshold=0.5, q_adapter_steps=4, q_adapter_gamma=1.0,
-                 norm_position="pre", query_residual_scale=1.0):
+                 norm_position="pre", query_residual_scale=1.0,
+                 attn_topk=0, attn_temp=1.0, attn_temp_learnable=False):
         super().__init__()
         if norm_position not in ("pre", "post"):
             raise ValueError("norm_position 只支持 pre|post")
         if not 0.0 <= float(query_residual_scale) <= 1.0:
             raise ValueError("query_residual_scale 必须在 [0,1]")
+        if int(attn_topk) < 0:
+            raise ValueError("attn_topk 必须 >=0")
+        if not math.isfinite(float(attn_temp)) or float(attn_temp) <= 0.0:
+            raise ValueError("attn_temp 必须为正有限数")
+        self.attn_topk = int(attn_topk)
+        self.attn_temp = float(attn_temp)
+        self.attn_temp_learnable = bool(attn_temp_learnable)
+        if self.attn_temp_learnable:
+            # 逐 head log 温度，初始 0 => 严格等价 temp=1。
+            self.attn_log_temp = nn.Parameter(torch.zeros(heads))
+        else:
+            self.attn_log_temp = None
         self.query_residual_scale = float(query_residual_scale)
         self.norm_position = norm_position
         self.dim = dim
@@ -238,7 +251,32 @@ class CrossModalReader(nn.Module):
             safe = torch.where(has_source.unsqueeze(1), source_valid,
                                torch.ones_like(source_valid))
             key_mask = safe.unsqueeze(1).unsqueeze(1)
-        h = F.scaled_dot_product_attention(qv, kv, vv, attn_mask=key_mask)
+        if (self.attn_topk == 0 and self.attn_temp == 1.0
+                and self.attn_log_temp is None):
+            # 默认路径逐位保持旧行为（含 SDPA/FlashAttention）。
+            h = F.scaled_dot_product_attention(qv, kv, vv, attn_mask=key_mask)
+        else:
+            # DEV §2.2.121：温度缩放 + 可选 top-k 支撑。
+            scores = torch.matmul(qv, kv.transpose(-2, -1))
+            scores = scores / math.sqrt(float(self.head_dim))
+            if self.attn_log_temp is not None:
+                # 限幅避免温度指数爆炸/下溢；边界处梯度为零，属于稳定性保护。
+                temp = torch.exp(self.attn_log_temp.clamp(-4.0, 4.0)).view(
+                    1, self.heads, 1, 1)
+                scores = scores / temp
+            else:
+                scores = scores / self.attn_temp
+            if key_mask is not None:
+                scores = scores.masked_fill(~key_mask, float("-inf"))
+            if self.attn_topk > 0:
+                kk = min(int(self.attn_topk), Ls)
+                top = scores.topk(kk, dim=-1).indices
+                keep = torch.zeros_like(scores, dtype=torch.bool).scatter_(-1, top, True)
+                if key_mask is not None:
+                    keep = keep & key_mask
+                scores = scores.masked_fill(~keep, float("-inf"))
+            probs = torch.softmax(scores, dim=-1)
+            h = torch.matmul(probs, vv)
         h = h.transpose(1, 2).contiguous().view(B, Lq, d)
         h = self.out(h)
         if source_valid is not None:

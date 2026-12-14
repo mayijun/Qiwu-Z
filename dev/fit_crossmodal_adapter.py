@@ -123,7 +123,8 @@ def main(argv=None):
         },
         "direct": {"ap_macro": ap_direct, "per_word": per_direct},
         "text_anchor": {"ap_macro": ap_text},
-        "image_probe": {}, "text_probe": {}, "cross_map": {}, "null_cross_map": {},
+        "image_probe": {}, "text_probe": {}, "direct_image_to_text_probe": {},
+        "cross_map": {}, "null_cross_map": {},
     }
     lams = [float(v) for v in args.lambdas.split(",") if v.strip()]
     text_heads = {}
@@ -160,13 +161,18 @@ def main(argv=None):
             if lam not in text_heads:
                 raise SystemExit("--score-text-probe 需要 --fit-captions 且 λ 与文本探针一致")
             wt, _mu_t = text_heads[lam]
+            # A3 直接基线：不经过 image->text M，直接把图像坐标交给同一 WT。
+            direct_wt = (ei[act] - mu_x) @ wt
+            ap_direct_wt, _ = macro_ap(direct_wt, P_e[act], keep)
+            out["direct_image_to_text_probe"][f"{lam:g}"] = {"ap_macro": ap_direct_wt}
+            print(f"direct img->WT λ={lam:<6g} AP {ap_direct_wt:.4f}")
             ap_wt, per_wt = macro_ap(mapped @ wt, P_e[act], keep)
             ap_wt_ec, _ = macro_ap(mapped_ec @ wt, P_e[act], keep)
             null_wt = []
             for _ in range(int(args.null_reps)):
                 p = torch.randperm(xi.size(0), generator=g)
-                wn, mxn, _ = ridge(xi[p], xt, lam)
-                zn = (ei[act] - mxn) @ wn
+                Wn_null, mxn, _ = ridge(xi[p], xt, lam)
+                zn = (ei[act] - mxn) @ Wn_null
                 null_wt.append(macro_ap(zn @ wt, P_e[act], keep)[0])
             out["cross_map"][f"{lam:g}"].update({
                 "ap_text_probe": ap_wt,

@@ -97,10 +97,11 @@ def load_captions(path: str, index: int) -> list[str]:
     if raw.lstrip().startswith("{"):
         blob = json.loads(raw)
         rows = blob.get("rows")
-        if rows is None:
+        if not isinstance(rows, list):
+            # 某些导出用 rows 记录行数（整数），实际文本在 captions。
             caps = blob.get("captions")
             if caps is None:
-                raise SystemExit(f"{path} 缺少 rows/captions")
+                raise SystemExit(f"{path} 缺少 rows 列表/captions")
             return [c if isinstance(c, str) else c[int(index)] for c in caps]
         return [r["captions"][int(index)] for r in rows]
     return [json.loads(line)[int(index)]

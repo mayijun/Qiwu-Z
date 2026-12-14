@@ -694,7 +694,11 @@ class MultimodalJEPA(nn.Module):
                 q_adapter_gamma=cfg.cross_txt_q_adapter_gamma,
                 norm_position=getattr(cfg, "relation_norm_position", "pre"),
                 query_residual_scale=float(getattr(
-                    cfg, "cross_txt_query_residual_scale", 1.0)))
+                    cfg, "cross_txt_query_residual_scale", 1.0)),
+                attn_topk=int(getattr(cfg, "cross_txt_attn_topk", 0) or 0),
+                attn_temp=float(getattr(cfg, "cross_txt_attn_temp", 1.0)),
+                attn_temp_learnable=bool(getattr(
+                    cfg, "cross_txt_attn_temp_learnable", False)))
         elif _txt_reader == "linear":
             # 诊断用线性 reader（§2.2.25）：源信息只经 masked mean + 一次线性映射。
             self.txt_from_img = LinearSourceReader(

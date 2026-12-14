@@ -1,0 +1,25 @@
+import Mathlib
+
+#check Matrix.rank
+#check Matrix.rank_le_card_height
+#check Matrix.rank_le_card_width
+#check Matrix.rank_le_card
+#check Matrix.rank_eq_card
+#check Matrix.rank_diagonal
+#check Matrix.rank_one
+#check Matrix.rank_self
+#check LinearMap.rank_le
+#check LinearMap.rank_le_card
+#check Module.finrank_le_card
+#check Matrix.rank_le_of_injective
+#check Matrix.rank_transpose
+#check Matrix.rank_mul_le_left
+#check Matrix.rank_mul_le_right
+#check Fin.append
+#check Fin.addCases
+#check Sum.elim
+#check Fintype.card_sum
+#check Fintype.card_fin
+#check Fin.castAdd
+#check Fin.natAdd
+#check Fin.castLE

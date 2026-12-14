@@ -1746,6 +1746,13 @@ def main():
     parser.add_argument("--cross-zero-util-margin", type=float, default=None)
     parser.add_argument("--cross-txt-reader", choices=["attention", "relation_field", "linear"], default=None,
                         help="C28：文本 query 的图像源读取基元，默认 attention")
+    parser.add_argument("--cross-txt-attn-topk", type=int, default=None,
+                        help="DEV §2.2.121：attention reader 每个 query/head 的 top-k 支撑；0=全 softmax")
+    parser.add_argument("--cross-txt-attn-temp", type=float, default=None,
+                        help="DEV §2.2.121：attention reader 的 softmax 温度；1=旧行为")
+    parser.add_argument("--cross-txt-attn-temp-learnable",
+                        type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
+                        help="DEV §2.2.121：逐 head 可学习 log 温度；初始 0=旧行为")
     parser.add_argument("--relation-field-k", type=int, default=None)
     parser.add_argument("--relation-field-rank", type=int, default=None)
     parser.add_argument("--relation-field-lambda", type=float, default=None)
@@ -1972,6 +1979,9 @@ def main():
                         help="§2.2.82：固定 p0h 参考类均值偏置 JSON（{bias,ids,tau}）")
     parser.add_argument("--shared-concept-logit-bias-ema", type=float, default=None,
                         help="§2.2.89：跨 step EMA 追踪类均值 logit；0=关闭（默认）")
+    parser.add_argument("--shared-concept-text-grad", action="store_true",
+                        default=None,
+                        help="§2.2.117：文本 CE 梯度进入文本 token（对称双侧；默认关闭）")
     parser.add_argument("--shared-concept-multi-positive", action="store_true", default=None,
                         help="§2.2.83：同句所有词表词作为均匀正例（默认关闭）")
     parser.add_argument("--shared-concept-token-weight", type=float, default=None,
@@ -2624,6 +2634,7 @@ def main():
         shared_concept_tau=args.shared_concept_tau,
         shared_concept_image_weight=args.shared_concept_image_weight,
         shared_concept_text_weight=args.shared_concept_text_weight,
+        shared_concept_text_grad=bool(args.shared_concept_text_grad),
         shared_concept_min_rows=args.shared_concept_min_rows,
         shared_concept_class_prior=_scon_prior,
         shared_concept_class_balance=args.shared_concept_class_balance,
@@ -2928,6 +2939,9 @@ def main():
         cross_zero_util_weight=args.cross_zero_util_weight,
         cross_zero_util_margin=args.cross_zero_util_margin,
         cross_txt_reader=args.cross_txt_reader,
+        cross_txt_attn_topk=args.cross_txt_attn_topk,
+        cross_txt_attn_temp=args.cross_txt_attn_temp,
+        cross_txt_attn_temp_learnable=args.cross_txt_attn_temp_learnable,
         relation_field_k=args.relation_field_k,
         relation_field_rank=args.relation_field_rank,
         relation_field_lambda=args.relation_field_lambda,

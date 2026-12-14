@@ -19,6 +19,8 @@ import math
 
 import torch
 
+from dev.common.memguard import guard_matrix
+
 _TINY = 1e-12
 
 
@@ -410,6 +412,7 @@ def median_bandwidth(anchors):
     n = int(a.size(0))
     if n < 2:
         return 1.0
+    guard_matrix(n, n, 8, "median_bandwidth 的 [A,A] float64 距离矩阵")
     d = torch.cdist(a, a)
     off = d[~torch.eye(n, dtype=torch.bool)]
     val = float(off.median())
