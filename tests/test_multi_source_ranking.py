@@ -1,3 +1,4 @@
+"""多源候选排序（同一 query 下多个 source 的排序口径）不变量测试。"""
 import os; import tempfile; import unittest; import torch; from model.config import build_config, config_from_checkpoint; from model.jepa import MultimodalJEPA
 from training.losses import forward_losses, multi_source_ranking_loss
 def tiny_cfg(**overrides):

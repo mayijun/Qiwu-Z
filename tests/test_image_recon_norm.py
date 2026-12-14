@@ -1,3 +1,4 @@
+"""图像重建归一化口径（重建项归一化分母与有效 token）测试。"""
 import dataclasses; import tempfile; import unittest; from types import SimpleNamespace; import torch; import torch.nn.functional as F
 from model.config import build_config, config_from_checkpoint; from model.image_recon import denormalize_image, image_reconstruction_mse, normalize_image_target
 from model.jepa import MultimodalJEPA

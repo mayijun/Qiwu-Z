@@ -118,4 +118,32 @@ theorem stretch_cancels :
       diagMap 2 (1 / 2) (diagMap (1 / 2) 2 (1, 1)) = (1, 1) := by
   refine ⟨?_, ?_, ?_⟩ <;> simp [diagMap]
 
+/-! ## 5. 退火不创造容量：总量与日程无关（§4.1.11 P3.13）
+
+容差退火把"所需精度"从 `τ₀` 降到 `τ_T`。按 P3.13 的推导，每一档的容量需求是
+`r·log(τ_t/τ_{t+1})`，逐项相消后总量只取决于两端：**退火只改变需求的时序分布，
+不减少总容量**。这正是 P2.3 容量守恒在容差维度上的对应形式。 -/
+
+/-- 相邻档对数比望远镜相消：`Σ log(τ_t/τ_{t+1}) = log(τ₀/τ_n)`。 -/
+theorem log_ratio_telescopes (τ : ℕ → ℝ) (hpos : ∀ i, 0 < τ i) (n : ℕ) :
+    (Finset.range n).sum (fun i => Real.log (τ i / τ (i + 1))) = Real.log (τ 0 / τ n) := by
+  induction n with
+  | zero => simp [ne_of_gt (hpos 0)]
+  | succ k ih =>
+    rw [Finset.sum_range_succ, ih, ← Real.log_mul]
+    · congr 1
+      have h0 : τ 0 ≠ 0 := ne_of_gt (hpos 0)
+      have hk : τ k ≠ 0 := ne_of_gt (hpos k)
+      have hk1 : τ (k + 1) ≠ 0 := ne_of_gt (hpos (k + 1))
+      field_simp
+    · exact div_ne_zero (ne_of_gt (hpos 0)) (ne_of_gt (hpos k))
+    · exact div_ne_zero (ne_of_gt (hpos k)) (ne_of_gt (hpos (k + 1)))
+
+/-- 加上每步维数 `r`：`Σ r·log(τ_t/τ_{t+1}) = r·log(τ₀/τ_n)`，仍然只依赖两端。 -/
+theorem annealing_capacity_independent_of_schedule (τ : ℕ → ℝ) (hpos : ∀ i, 0 < τ i)
+    (r : ℝ) (n : ℕ) :
+    (Finset.range n).sum (fun i => r * Real.log (τ i / τ (i + 1)))
+      = r * Real.log (τ 0 / τ n) := by
+  rw [← Finset.mul_sum, log_ratio_telescopes τ hpos n]
+
 end CapacityBudget

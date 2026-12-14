@@ -1,3 +1,4 @@
+"""跨文本权重（§2.2.17）的目标有效性与权重口径测试。"""
 import copy; import unittest; import torch; from model.config import build_config, config_from_checkpoint; from model.jepa import MultimodalJEPA
 from training.losses import forward_losses
 def tiny_cfg(**overrides):

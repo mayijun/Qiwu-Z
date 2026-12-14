@@ -2057,19 +2057,6 @@ def main():
     parser.add_argument("--class-gram-eps", type=float, default=None)
     parser.add_argument("--class-gram-spectral-balance", type=float, default=None,
                         help="§2.2.109：目标 Gram 逆二阶谱加权的相对地板 ρ（0=平权，默认 0）")
-    parser.add_argument("--shape-width-weight", type=float, default=None,
-                        help="DEV §2.2.113：逐词角向宽度上限（默认 0）；"
-                             "需要 shared_concept_weight>0 与 --shape-width-anchor")
-    parser.add_argument("--shape-width-eps", type=float, default=None,
-                        help="§2.2.113：κ 上限的相对松弛 ε，默认 0.1")
-    parser.add_argument("--shape-width-eta", type=float, default=None,
-                        help="§2.2.113：逐词 EMA 速率下限；η_c=max(η,1/(N_c+1))，默认 0.05")
-    parser.add_argument("--shape-width-min-count", type=int, default=None,
-                        help="§2.2.113：进入惩罚的最少累计观测，默认 10")
-    parser.add_argument("--shape-width-delta", type=float, default=None,
-                        help="§2.2.113：1−R̄ 的数值地板，默认 1e-3")
-    parser.add_argument("--shape-width-anchor", type=str, default=None,
-                        help="§2.2.113：冻结自锚 JSON（ids 与 rbar0，p0h 流特征估计）")
     parser.add_argument("--cross-pool-distill-weight", type=float, default=None,
                         help="逐样本跨模态教师蒸馏；B=1 有定义（默认 0）")
     parser.add_argument("--cross-pool-distill-eps", type=float, default=None)
@@ -2699,12 +2686,6 @@ def main():
         class_gram_shrink=args.class_gram_shrink,
         class_gram_eps=args.class_gram_eps,
         class_gram_spectral_balance=args.class_gram_spectral_balance,
-        shape_width_weight=args.shape_width_weight,
-        shape_width_eps=args.shape_width_eps,
-        shape_width_eta=args.shape_width_eta,
-        shape_width_min_count=args.shape_width_min_count,
-        shape_width_delta=args.shape_width_delta,
-        shape_width_anchor=args.shape_width_anchor,
         cross_pool_distill_weight=args.cross_pool_distill_weight,
         cross_pool_distill_eps=args.cross_pool_distill_eps,
         teacher_memory_distill_weight=args.teacher_memory_distill_weight,

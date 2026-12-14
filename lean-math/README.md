@@ -28,7 +28,7 @@
 | `LeanMath/InfoTheory/DataProcessing.lean` | 式 (5) / 命题 12 边际版：**数据处理不等式** `I(X;f(Y))\le I(X;Y)$（有限确定信道，`data_processing_inequality`）；互信息非负 `I(X;Y)\ge0`、`I(X;Y)\le H(X)/H(Y)`、条件熵粗化 `H(X|Y)\le H(X|f(Y))`（$-x\log x$ 凹性 + Jensen）；纯代数，无测度论 |
 | `LeanMath/InfoTheory/ConditionalDPI.lean` | 命题 12 的有限字母表条件 DPI：直接假设 $I(X;C\mid Y,Z)=0$，即 $X\!\perp\!\!\!\perp C\mid(Y,Z)$，才得 $I(X;Y\mid Z,C)\le I(X;Y\mid Z)$（`conditional_data_processing_with_context` / `conditional_data_processing`）。**式 (51) 的 $X_m\perp X_{m'}\mid W$ 不自动桥接到这个前提**；XOR 仅为文件/README 注释中的反例，未形式化。严格收益、$L_{\mathrm{kept}}$ 缩短和连续 MI 均未证 |
 | `LeanMath/InfoTheory/ReconInformationGap.lean` | [DEV §3.20.8](../math/dev.md#sec-3.20.8) 的 E3/E5：`binaryEntropy` / `FanoBound` 定义与「`H(x\|q)=0` 时下界 `≤0` 且被 `I≥0` 支配」（`fanoBound_nonpos` / `fanoBound_one_nonpos` / `fano_bound_dominated_by_trivial`，含 `\|X\|=1` 端点与 `ε=0` 退化）；`indepBool` 与 `diagBool` 共享 `z` 边缘但互信息 `0` vs `log 2`（`anticollapse_cannot_see_alignment`），`marginal_loss_blind` 说明只依赖边缘的损失不可区分；二维 witness `pAlign` / `pMis`（`Z = Fin 4` 四个 `(±1,±1)` 方向）共享零均值与 `Cov(z) = I₂`（`cov_is_identity`），但交叉矩 `1` vs `0`、互信息 `log 2` vs `0`（`sameCov_differentAlignment`），`secondMoment_loss_blind` 说明只依赖二阶矩的损失不可区分；三阶（非协方差）witness `pAlignCube` / `pMisCube`（`cube`：8 顶点 `(±1,±1,±1)`，`y` 由三阶交互 `z₀z₁z₂` 的符号确定）证明两解 `Cov(z) = I₃`、全部交叉二阶矩为零，只有三阶交叉矩 `1` vs `0`、互信息 `log 2` vs `0`（`nonCovarianceAlignmentWitness`），故任何到二阶为止的对齐度量不可区分（`cube_second_order_blind`）；一般维度 `d = 3 + k` 用 `ZGen` / `pzGenK` / `bitGenK` 与 `zMomK` 分解（`zMomK_eq`）证同一矩结构（`generalMomentBlind`），一般 `k` 的互信息未展开。E3 witness `queryLeak_witness` 用 `pLeakAlign` / `pLeakIndep` 证同源 query 下 `H(X|Q)=0`、`I(Z;X|Q)=0`、`FanoBound 0 0 2=0`，边缘互信息 `log 2` vs `0`；不证完整 Fano（需条件熵链式 + `h_b` 凹性）、连续分布、一般 `k` 的互信息、四阶及以上矩或 `R(D)` 容量权衡 |
-| `LeanMath/InfoTheory/CapacityBudget.lean` | [DEV §4.1.10](../math/dev.md#sec-4.1.10) P2：容量守恒的代数与计数核心——`capacity`（`C = Σ log Lᵢ`）、每步 `≤ r log Lᵢ` ⇒ 总增熵 `≤ rC`、`(Σ inc)/r ≤ C`（「捷径不免费」）、把 `N` 步合成 1 步时 `log L₁ = C` 保持容量（`capacity_single_step`）、序列熵 `H ≤ T log\|α\|`（复用最大熵定理，AR 离散计量）、常速度分段 Euler 精确复现整条路径（`AR_T ⊆ Flow_T` 的构造一半）、`diagMap`/`stretch_cancels`（P2.8′ 反例：陡度可抵消）。**不证**：P2.2 的 `\|det J_F\| ≤ L^r`（Mathlib 无 SVD，`Matrix.det_le` 只给带 `r!` 的 Hadamard 界）、微分熵变量替换、P2.5 覆盖数下界、P2.4 Gronwall 因子 |
+| `LeanMath/InfoTheory/CapacityBudget.lean` | [DEV §4.1.10](../math/dev.md#sec-4.1.10) P2：容量守恒的代数与计数核心——`capacity`（`C = Σ log Lᵢ`）、每步 `≤ r log Lᵢ` ⇒ 总增熵 `≤ rC`、`(Σ inc)/r ≤ C`（「捷径不免费」）、把 `N` 步合成 1 步时 `log L₁ = C` 保持容量（`capacity_single_step`）、序列熵 `H ≤ T log\|α\|`（复用最大熵定理，AR 离散计量）、常速度分段 Euler 精确复现整条路径（`AR_T ⊆ Flow_T` 的构造一半）、`diagMap`/`stretch_cancels`（P2.8′ 反例：陡度可抵消）、`log_ratio_telescopes`/`annealing_capacity_independent_of_schedule`（§4.1.11 P3.13：τ 退火的总容量只依赖两端，与日程无关）。**不证**：P2.2 的 `\|det J_F\| ≤ L^r`（Mathlib 无 SVD，`Matrix.det_le` 只给带 `r!` 的 Hadamard 界）、微分熵变量替换、P2.5 覆盖数下界、P2.4 Gronwall 因子 |
 
 ### `LeanMath/AntiCollapse/SecondOrder/` — 二阶反塌缩族（§2.2.4 / §2.2.8 / §2.2.9）
 
@@ -179,6 +179,7 @@
 | `LeanMath/AntiCollapse/Spectral/WeakDirectionFloor.lean` | [DEV §2.2.16 C10](../math/dev.md#sec-2.2.16-c10)：单侧弱方向 h≥0/零集 λ≥α、h(0)=α、零谱导数 −2、达标区零导数、top1 不进入求和、N≤2 的 rmax 边界及固定基二次型方向导数；另证精确零弱坐标沿零切向的诱导表示路径导数为 0；不证明矩阵到有序特征值接口、特征向量旋转/重根次微分、真实 eigh/autograd、编码器 Jacobian 非零、参数梯度、DDP、收敛、训练或语义收益 |
 | `LeanMath/AntiCollapse/Spectral/MinimumParticipationRatio.lean` | [DEV §2.2.16 C5](../math/dev.md#sec-2.2.16-c5)：非负谱的 T²≤dS、S≤T²、整体正尺度不变、最小 PR 铰链零集 PR≥r、秩 1 在 r>1 时正值、r=1 不施压；不证明动态 r/零迹旁路、矩阵特征值转换、autograd、能量保持、训练收益或 grounding |
 | `LeanMath/AntiCollapse/Spectral/GroupedSpectralShape.lean` | [DEV §2.2.11.9 G6–G11](../math/dev.md#sec-2.2.11.9)：固定 `N>0,r>0` 下活跃/非活跃 PR 平方铰链沿任意 `W+tD` 的一维导数；`Hpr:(D/N)` 收缩公式；`r_goal≤min(d,ν)` 的容量算术与 `ν<2` 不可达推论；一般 `W=u uᵀ`（`N>0,u≠0`）的 `H u=uᵀH=0` 及任意 `a•u` 收缩，不要求铰链活跃；满维均匀非零谱 `W=wI`（`d>0,w≠0`）的 `H=0`，以及 `W=wP` 的均匀投影支撑收缩：一般接口要求 `frobW P=trW P`、`trW P≠0`、`P u=u`，对称幂等矩阵另由 `frobW_eq_trW_of_symm_idem` 自动满足迹关系，`Hpr_mulVec/vecMul_orthogonalProjection_eq_zero` 在 `Pᵀ=P,P²=P,Pu=u,u≠0` 下给出左右零收缩；`d=3` 显式秩 1 witness；正对角、sqrt+eps、未平方能量 hinge 的坐标导数。未证 `c=1/r` 折点、G2 整数恒等式、完整 Fréchet/PSD/eigh 接口、一般谱分解到投影的转换、真实 token/编码器参数 Jacobian、autograd、DDP、收敛或训练收益 |
+| `LeanMath/AntiCollapse/Spectral/FrameBlindness.lean` | [现行 §2.2.115](../math/active.md#sec-2.2.115)：谱泛函（只依赖特征多项式）在正交共轭下取值不变、零集不变、各向同性时逐元素不变，配二维见证说明配对分数可在同时刻改变。不证梯度恒零、训练动力学、共享 core 下 Q 的可达集、n<d 秩亏或 EMA 漂移；Frobenius 形式 gauss 只在 prose 归入谱泛函类 |
 | `LeanMath/Encoder/SharedZBoundary.lean` | [active §2.2.17](../math/active.md#sec-2.2.17)：相同共同 Z 与控制输入下解码不依赖 Z 前前端 hidden；逐位置 predictor 长度无关；逐 token PSCO 系数在 N 步扫描中固定；有限碰撞 witness 说明 Z 投影不要求单射。不证明信息无损、语义对齐、共享正迁移、PyTorch 计算图或训练收敛 |
 | `LeanMath/Encoder/BackboneArchitecture.lean` | §2.13：$L^2d$ 与 $Ld^2$ 的交叉/preset 代数、固定线性映射不能实现指定内容交换、局部层 reach 复合与深度下界；完整主干成本、attention 唯一性和深度经验最优未证 |
 | `LeanMath/Encoder/RelationField.lean` | [DEV §2.14](../math/dev.md#sec-2.14)：sigmoid 的 \([0,1]\) 与 \(1/4\)-Lipschitz、有限有效源集合的同步置换不变/query 等变/空集零消息、标量平均幅度界、阻尼非扩张与收缩因子、pair/参数计数及平均消息非单射 witness；不证明完整向量算子范数、真实 mask kernel、参数梯度非零、训练收敛、语义对应或 GPU 收益 |
@@ -228,6 +229,7 @@
 | `LeanMath/Decoder/AttentionReadoutBound.lean` | [DEV §3.26](../math/dev.md#sec-3.26)：逐 token 词槽读出的线性上界——非负且和为 1 的注意力权重下，池化 logit 不超过最大 token logit，因此软池化不会强于 max/top-k 逐 token 选择。仅覆盖线性词头；不证真实 token CE、非线性头、选择梯度、B=1/g=4、语义、泛化或训练收益 |
 | `LeanMath/Decoder/ImageReconReduction.lean` | [DEV §2.2.16 C120](../math/dev.md#sec-2.2.16-c120)：有限标量平方误差的 `pixelMse`/`patchSumMean` 归约、\(N=LP\) 时的 \(P\) 倍值与导数关系、固定非零仿射归一化导数。只覆盖有限代数；不证真实张量布局、训练集统计代表性、最佳尺度、Adam 均衡、源信息、语义、收敛或训练收益 |
 | `LeanMath/Decoder/Retraction.lean` | §4.1.7 黎曼流匹配 GPU 友好近似：retraction 公理与一阶一致、欧氏 retraction 退化特例、投影 retraction 幂等核心、低秩度量 `rank(JᵀJ) ≤ min(\|𝒱\|, d)` |
+| `LeanMath/Decoder/FiberTolerance.lean` | [DEV §4.1.11](../math/dev.md#sec-4.1.11) P3.11 纤维容差：`hinge τ x y = max 0 (dist x y - τ)` 的非负性、零集 = 闭球 `B(y,τ)`、`τ=0` 退化为点对点残差、对 `τ` 单调不增且不超过点对点、容差类直径 ≤ `2τ`、有限样本上经验损失为零 ⟺ 全部残差 ≤ `τ`。仅覆盖度量空间初等性质；不证 `τ` 与速率/比特数的定量关系、球内零梯度的可微形式化、`τ` 取值的经验判据 |
 | `LeanMath/Decoder/PullbackGeometry.lean` | [DEV §4.1.10](../math/dev.md#sec-4.1.10) P1.9：读出拉回形式 `⟪Ju,Jv⟫` 的双线性/对称/非负、在 `(ker J)ᗮ` 上正定、`ker J` 恰为 `G` 的根（纤维零长）、`J\|_V` 单射且 `dim (ker J)ᗮ = dim range J` ⇒ 双射、等距恒等式、`(ker J)ᗮ = range J.adjoint`；§5 常度量 ⇒ 平坦的代数部分：`koszulDefect` 恒零（平移不变度量）、线性读出的拉回度量平移不变、直线 `t ↦ p + t v` 满足退化测地线方程、指数映射 `v ↦ p + v` 为双射、等距把直线映成直线。仅覆盖有限维实内积代数与一阶结论；不证测地线方程解唯一性、`exp` 的整体微分同胚、`riemannianEDist p q = ‖q-p‖`、`z` 依赖 Jacobian 的分布曲率、非完整性/holonomy、`supp p_Z` 曲率，也不涉及训练收益 |
 
 ## 形式化结果 ↔ math.md 命题对照
@@ -1213,6 +1215,24 @@ $H(T)=I(T;Y)+H(T\mid Y)$——指向以下效率方向：
 4. **方向 A 的目标谱 $\bar\sigma$ 选取**：$\bar\sigma$ 取共享几何均值 / 中位数 / 健康模态锚点各有 trade-off，未形式化；A 只证「对齐到任意固定 $\bar\sigma$ 压缩两模态 Bures 距离」，不证哪个 $\bar\sigma$ 最优。
 
 形式化与未形式化的边界在 math.md §2.11.5 / §2.11.6 与 §1.0 对照表中如实标注（9 条定理为已证结论；收敛性 / 充分性 / 步长均标为设计断言），不把设计断言伪装成定理。
+
+### 39. 谱反塌缩族的标架盲区（§2.2.115，现行结论）
+
+`LeanMath/AntiCollapse/Spectral/FrameBlindness.lean`（命名空间 `FrameBlindness`，`import Mathlib`）回答一个结构性问题：**只依赖协方差谱的反塌缩项，能否约束两个模态云之间的相对标架？** 答案是不能（`lake build LeanMath` 18690 jobs、无 `sorry` / 无新增公理）：
+
+| 断言 | 定理 | math.md |
+|------|------|---------|
+| 谱泛函定义：取值只依赖特征多项式 | `SpectralFunctional` | §2.2.115(2) |
+| 辅助：$Q^\top Q=1\Rightarrow QQ^\top=1$（有限维方阵的 Dedekind 有限性） | `mul_transpose_eq_one` | §2.2.115(3) |
+| **正交共轭保持特征多项式**：$(Q^\top\Sigma Q).\operatorname{charpoly}=\Sigma.\operatorname{charpoly}$ | `charpoly_orthogonal_conj` | §2.2.115(3) |
+| **主定理**：任何谱泛函 $L(Q^\top\Sigma Q)=L(\Sigma)$ | `spectralFunctional_invariant` | §2.2.115(3) |
+| **零集推论**：健康判定在 $O(d)$ 下不变，$L(Q^\top\Sigma Q)=0\iff L(\Sigma)=0$ | `spectral_zero_iff_rotated` | §2.2.115(4) |
+| 具体实例：迹在正交共轭下不变 | `trace_orthogonal_conj` | §2.2.115(3) |
+| **各向同性更强**：$\Sigma=I$ 时协方差逐元素不变（不只是谱相同） | `isotropic_conj` | §2.2.115(5) |
+| **配对可变见证**：$z=w=(1,0)$、$Q$ 为 90° 旋转，$z\cdot w=1$ 而 $z\cdot(Qw)=0$ | `pairing_changes_under_frame` | §2.2.115(6) |
+| **未证边界**：梯度恒零（"值不变 ⇒ 沿 $O(d)$ 方向导数 0" 为 prose 推论）、训练动力学、共享 core 下 $Q$ 的可达集、$n<d$ 秩亏与 EMA 漂移；gauss 的 Frobenius 形式 $\|\Sigma-I\|_F^2=\operatorname{tr}((\Sigma-I)^2)$ 只在 prose 归入谱泛函类，未展开成 charpoly 的函数 | — | §2.2.115(10) |
+
+与既有结论的分工：`OrthogonalBridge` 的 O3/O4（§2.2.103）说"正交桥不增加线性可读信息"，`ClassGramMemory` 的 C3a/C3b（§2.2.109）说"Gram 匹配有 $O(d)$ 规范自由度"，§2.2.108 的 O6/O7 说"正交接口不改 RSA"——这些都针对单个接口或读出。本节把同一类不变性提升到**整个谱反塌缩族**，并用二维见证把"损失不变"与"配对已变"绑在同一个命题里。数据侧对应量由 `dev/probe_crossmodal_geometry.py` 给出（行级 CCA 谱 + 正交 Procrustes 残差 + 配对置换 null + 共模能量占比），它只是读数，不是对齐收益或互信息的证明。
 
 ## 复现
 

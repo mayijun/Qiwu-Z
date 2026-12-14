@@ -1,3 +1,4 @@
+"""vech 协方差统计预测（§2.2.16）的可预测性边界测试。"""
 import os; import tempfile; import unittest; from dataclasses import asdict; from unittest import mock; import torch
 from model.config import build_config, config_from_checkpoint; from model.jepa import MultimodalJEPA
 from model.stat_prediction import StatBlockPredictor, masked_stat_prediction_loss, projected_covariance_stats, sample_coordinate_mask

@@ -1,3 +1,4 @@
+"""cross-pred masked-L1（§2.2.16）的损失口径与梯度阻断测试。"""
 import os; import tempfile; import unittest; from dataclasses import asdict; from unittest import mock; import torch
 from model.config import build_config, config_from_checkpoint; from model.jepa import MultimodalJEPA; from training import losses as losses_mod
 from training.train import save_checkpoint, train

@@ -192,9 +192,11 @@
 | 解码读出与采样鲁棒性 | [§4.2](math/active.md#sec-4.2) |
 | 推理软投影及其流形边界 | [§4.1.7](math/active.md#sec-4.1.7) |
 | 黎曼直觉的两条可检验陈述：拉回度量在可见商恒零曲率（P1）、reflow/AR 的容量守恒（P2） | [§4.1.10](math/dev.md#sec-4.1.10) |
-| 对齐给的是商而非度量（P3）：曲率不可辨识、纤维一致性判据与集合值文本的率分配 | [§4.1.11](math/dev.md#sec-4.1.11) |
+| 对齐给的是商而非度量（P3）：曲率不可辨识、纤维一致性判据与集合值文本的率分配；含对齐形状与反塌缩的几何读法（P3.9） | [§4.1.11](math/dev.md#sec-4.1.11) |
 | 自反馈概念闭环（未完整实现） | [§5](math/dev.md#sec-5) |
 | 核谱势 / GSP / MMD 等开放反塌缩方向 | [§2.2.11](math/dev.md#sec-2.2.11)–[§2.2.13](math/dev.md#sec-2.2.13) |
+| 逐 token 跨模态对应怎么测：教师锚定软对应（SigLIP2 token 头 + 带 dustbin 非平衡 OT）+ 区域弱真值校准；否掉位置索引、学生空间 OT 与池化 CCA（DEV，口径 + 只读实现） | [§2.2.116](math/dev.md#sec-2.2.116)：P1–P6 准入判据、L0/L1/L2 三层、置换等变与全局规范不变、单侧旋转敏感、null 与预注册通过判据；`dev/probe_token_correspondence.py` 三阶段 + `--self-test` 8/8（CPU 1.5 s）。未跑真实校准，不改变默认路径 |
+| 谱反塌缩族的标架盲区：正交共轭下损失与零集不变、配对分数可变；健康判定不识别跨模态朝向（现行结论，Lean 已过；只读诊断入口） | [§2.2.115](math/active.md#sec-2.2.115)：`FrameBlindness.lean` 证 charpoly 正交不变、谱泛函不变、零集不变、各向同性逐元素不变与二维配对见证；`dev/probe_crossmodal_geometry.py` 给 CCA 谱 + 正交 Procrustes 残差 + 配对置换 null。只证代数边界，不证梯度/动力学/可达集/收益 |
 | CARO / Looped / 时间分层 / 液态等候选结构 | [§2.9](math/dev.md#sec-2.9)、[§2.10](math/dev.md#sec-2.10)、[§3.11](math/dev.md#sec-3.11)、[§3.16](math/dev.md#sec-3.16) |
 | 动态关系场 / 乘性门控关系神经元：置换与 mask、条件收缩、复杂度及 Lean 边界（DEV，未接入） | [§2.14](math/dev.md#sec-2.14) |
 | Good-view（多 caption + 图像 crop）的 nuisance 不变性、同视图零约束与采样零集（DEV，实现默认关闭） | [§3.18](math/dev.md#sec-3.18) |

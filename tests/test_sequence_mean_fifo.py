@@ -1,3 +1,4 @@
+"""序列均值 FIFO 目标（§2.2.16）的有效性标记与跨窗一致性测试。"""
 import os; import tempfile; import unittest; import torch; from model.config import build_config, config_from_checkpoint, validate_sequence_mean_memory_config
 from model.jepa import MultimodalJEPA; from model.sequence_mean_bank import SequenceMeanFIFO
 class SequenceMeanFIFOTests(unittest.TestCase):

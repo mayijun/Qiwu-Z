@@ -1,3 +1,4 @@
+"""解码器梯度阻断（stop-grad 边界与梯度路径）测试。"""
 import os; import tempfile; import unittest; from types import SimpleNamespace; import torch; from model.config import build_config, config_from_checkpoint
 from model.jepa import MultimodalJEPA; from training.losses import forward_losses, text_reconstruction_loss
 def tiny_cfg(**overrides):

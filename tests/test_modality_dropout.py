@@ -1,3 +1,4 @@
+"""模态 dropout 与 resume query 模式（`training.train`）的状态一致性测试。"""
 import os; import tempfile; import unittest; from unittest import mock; import torch; from model.config import build_config
 from model.jepa import MultimodalJEPA; from training import losses as losses_mod
 from training.train import apply_c70_resume_query_mode, resolve_resume_micro_step, save_checkpoint, train

@@ -4353,39 +4353,6 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
             stats["class_gram_mean_abs"] = float(class_gram_info["mean_abs"])
             if class_gram_info["rsa_proxy"] is not None:
                 stats["class_gram_rsa_proxy"] = float(class_gram_info["rsa_proxy"])
-    # —— DEV §2.2.113：逐词角向宽度上限（opt-in，默认关闭）——
-    shape_width = torch.zeros((), device=device)
-    shape_width_info = {"valid": False, "covered": 0, "touched": 0,
-                        "coverage": 0.0, "mean_rbar": 0.0, "mean_ratio": 0.0,
-                        "max_ratio": 0.0, "mean_penalty": 0.0}
-    _shw_w = float(getattr(cfg, "shape_width_weight", 0.0) or 0.0)
-    if _shw_w > 0.0 and model.training:
-        _shw_mod = getattr(model, "shape_width", None)
-        _shw_ids = getattr(model, "shared_concept_lexicon_ids", None)
-        if _shw_mod is None or _shw_ids is None:
-            raise RuntimeError(
-                "shape_width_weight>0 但模型缺少 shape_width/shared_concept 词表")
-        _shw_present, _, _ = concept_labels(txt, valid_t, _shw_ids)
-        _shw_pool = masked_token_mean(img_tokens, valid_i)
-        # 与读出同一中心化坐标：T1 只保证"原点随数据搬运"时不变，换原点等于
-        # 换度量，因此必须复用 shared_concept 的中心向量而不是自建均值。
-        _shw_bridge = getattr(model, "cross_modal_bridge", None)
-        if (_shw_bridge is not None
-                and bool(getattr(cfg, "cross_modal_bridge_readout", False))
-                and bool(getattr(cfg, "shared_concept_center", False))):
-            _shw_pool = _shw_pool - _shw_bridge.mu_x.view(1, -1).to(
-                device=_shw_pool.device, dtype=_shw_pool.dtype)
-        shape_width, shape_width_info = _shw_mod.loss(_shw_pool, _shw_present)
-        _shw_mod.observe(_shw_pool, _shw_present)
-        if full_diagnostics:
-            stats["shape_width_valid"] = int(bool(shape_width_info["valid"]))
-            stats["shape_width_covered"] = int(shape_width_info["covered"])
-            stats["shape_width_touched"] = int(shape_width_info["touched"])
-            stats["shape_width_coverage"] = float(shape_width_info["coverage"])
-            stats["shape_width_mean_rbar"] = float(shape_width_info["mean_rbar"])
-            stats["shape_width_mean_ratio"] = float(shape_width_info["mean_ratio"])
-            stats["shape_width_max_ratio"] = float(shape_width_info["max_ratio"])
-            stats["shape_width_mean_penalty"] = float(shape_width_info["mean_penalty"])
     # —— DEV §2.2.101 / C351：把 pooled 图像 Z 与词典金标暂存给训练侧 word_readout_bank ——
     if bool(getattr(cfg, "word_readout_bank", False)) and model.training:
         _wb_ids = tuple(getattr(cfg, "shared_concept_lexicon_ids", ()) or ())
@@ -5719,7 +5686,6 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         "teacher_memory_distill": _tmd_w * teacher_memory_distill,
         "teacher_cross_gram": _tcg_w * teacher_cross_gram,
         "class_gram": _cg_w * class_gram,
-        "shape_width": _shw_w * shape_width,
         "token_spectral": _token_spec_effective_w * token_spectral,
         "token_trace": _trace_w * token_trace,
         "token_trace_norm": _tn_w * token_trace_norm,
@@ -5891,7 +5857,6 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         + base["teacher_memory_distill"]
         + base["teacher_cross_gram"]
         + base["class_gram"]   # DEV §2.2.109：类均值 Gram 记忆目标，rank-local
-        + base["shape_width"]  # DEV §2.2.113：逐词角向宽度上限，rank-local
         + base["paired_hsic"]  # rank-local 配对统计，不乘 DDP world size
         + base["paired_contrast"]  # 同为 rank-local 窗口配对，不跨 rank 归并
         + base["caption_bow"]      # C209：B=1 有定义的多标签 BCE，不跨 rank 归并
@@ -5967,7 +5932,6 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         "caption_bow_txt": caption_bow_t.detach(),
         "shared_concept": shared_concept,
         "shared_concept_token": shared_concept_token,
-        "shape_width": shape_width,
         "shared_concept_token_mil": shared_concept_token_mil.detach(),
         "source_swap_margin": source_swap_loss.detach(),
         "shared_concept_img": shared_concept_i.detach(),
@@ -6544,7 +6508,6 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
             "teacher_memory_distill": 1.0,
             "teacher_cross_gram": 1.0,
             "class_gram": 1.0,  # rank-local，不跨 rank 归并
-            "shape_width": 1.0,  # rank-local 逐词统计，不跨 rank 归并
             "token_spectral": world, "token_trace": world,
             "token_trace_norm": world, "token_mpr": world, "token_corr": world,
             "token_within": world, "pooled_mean_pr": 1.0,

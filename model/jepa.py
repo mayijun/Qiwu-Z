@@ -1,7 +1,6 @@
 """模型组装：双在线/目标编码器 + 表征层（预测器） + 共享双解码器。"""
 
 import copy
-import json
 
 import torch
 import torch.nn as nn
@@ -19,32 +18,6 @@ from .sample_pool import build_sample_pool
 from .operator import PsiLayer
 from .flow import VelocityField, conditional_flow_loss, flow_loss
 from .cumulative_memory import CumulativeMemoryBank
-
-
-def _load_shape_width_anchor(path, ids):
-    r"""读取 DEV §2.2.113 的冻结逐词自锚 $\bar R^0$。
-
-    文件由通用导出工具在冻结参考特征上估计（`{"ids": [...], "rbar0": [...]}`，
-    或同字段的 `.pt`）。``ids`` 必须与 ``shared_concept_lexicon_ids`` 逐位一致：
-    行序错位会让某个词的宽度上限落到另一个词上，因此这里失败关闭而不是对齐。
-    """
-    if str(path).endswith(".json"):
-        with open(path, "r", encoding="utf-8") as handle:
-            blob = json.load(handle)
-    else:
-        blob = torch.load(path, map_location="cpu", weights_only=False)
-    if not isinstance(blob, dict):
-        raise ValueError("shape_width_anchor 必须是含 ids/rbar0 的字典")
-    rbar0 = blob.get("rbar0", blob.get("rbar"))
-    if rbar0 is None:
-        raise ValueError("shape_width_anchor 缺少 rbar0")
-    anchor_ids = tuple(int(x) for x in (blob.get("ids", ()) or ()))
-    if anchor_ids != tuple(int(x) for x in ids):
-        raise ValueError("shape_width_anchor ids 与 lexicon ids 不一致")
-    values = torch.as_tensor(rbar0, dtype=torch.float32).reshape(-1)
-    if values.numel() != len(anchor_ids):
-        raise ValueError("shape_width_anchor rbar0 长度必须等于 ids 长度")
-    return values
 
 
 def _decoder_heads(dim, head_dim=64):
@@ -564,26 +537,6 @@ class MultimodalJEPA(nn.Module):
                 spectral_balance=float(getattr(cfg, "class_gram_spectral_balance", 0.0)))
         # DEV §2.2.113：逐词角向宽度上限。只在显式权重>0 时创建；纯统计记忆，
         # 不参与随机初始化，记忆 [C,d] + 计数 + R̄ + 冻结自锚随 checkpoint 保存。
-        self.shape_width = None
-        _shw_w = float(getattr(cfg, "shape_width_weight", 0.0) or 0.0)
-        if _shw_w > 0.0:
-            if self.shared_concept_head is None:
-                raise ValueError(
-                    "shape_width_weight>0 需要 shared_concept_weight>0"
-                    "（逐词标签与中心化坐标来自 shared_concept 读出）")
-            _shw_anchor = str(getattr(cfg, "shape_width_anchor", "") or "")
-            if not _shw_anchor:
-                raise ValueError(
-                    "shape_width_weight>0 需要 shape_width_anchor"
-                    "（冻结 R̄⁰ 自锚文件，行序 = shared_concept lexicon）")
-            from model.shape_width_memory import ShapeWidthMemory
-            self.shape_width = ShapeWidthMemory(
-                len(_sc_ids), int(cfg.dim),
-                eps_rel=float(getattr(cfg, "shape_width_eps", 0.1)),
-                eta=float(getattr(cfg, "shape_width_eta", 0.05)),
-                min_count=int(getattr(cfg, "shape_width_min_count", 10)),
-                delta=float(getattr(cfg, "shape_width_delta", 1e-3)),
-                rbar0=_load_shape_width_anchor(_shw_anchor, _sc_ids))
         # DEV §2.2.95 / C344：源 token → 文本 head 行的加性读出投影。
         # 只在显式权重>0 时创建；恒等初始化、fork_rng 保持其余初始化流不变。
         self.source_word_readout_proj = None
@@ -1854,10 +1807,6 @@ class MultimodalJEPA(nn.Module):
         if getattr(self, "class_gram", None) is not None:
             # DEV §2.2.109：逐类 EMA 记忆是新运行状态，旧 ckpt 从零记忆开始。
             allowed_missing += ("class_gram.",)
-        if getattr(self, "shape_width", None) is not None:
-            # DEV §2.2.113：逐词宽度记忆同样是新运行状态，旧 ckpt 从零开始；
-            # 自锚 rbar0 来自文件，不从 ckpt 隐瞒。
-            allowed_missing += ("shape_width.",)
         if getattr(self, "source_donor_bank", None) is not None:
             allowed_missing += ("source_donor_bank.",)
         # C79 新模块只在权重>0时创建；旧 ckpt 缺少这些键时使用当前固定初始化。

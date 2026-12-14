@@ -1,3 +1,4 @@
+"""区域–短语 JEPA（§2.2.54）的目标构造与数据绑定测试。"""
 import tempfile; import unittest; from pathlib import Path; import torch
 from data_prepare.flickr_entities import bind_region_train_spec, box_patches, build_sample_metadata, flip_patch_indices, read_sentences, without_region_metadata
 from model.config import build_config, config_from_checkpoint; from model.jepa import MultimodalJEPA; from training.losses import region_target_jepa_loss

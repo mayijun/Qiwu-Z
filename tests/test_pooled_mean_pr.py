@@ -1,3 +1,4 @@
+"""池化均值参与率项（`training.losses.pooled_mean_pr_term`）的口径与反塌缩边界测试。"""
 import dataclasses; import os; import tempfile; import unittest; import torch; from model.config import build_config, config_from_checkpoint
 from model.jepa import MultimodalJEPA; from training.losses import pooled_mean_pr_term
 class PooledMeanPRFunctionTests(unittest.TestCase):

@@ -67,6 +67,7 @@ import LeanMath.AntiCollapse.Spectral.LowerSpectralPotential
 import LeanMath.AntiCollapse.Spectral.MinimumParticipationRatio
 import LeanMath.AntiCollapse.Spectral.GroupedSpectralShape
 import LeanMath.AntiCollapse.Spectral.WeakDirectionFloor
+import LeanMath.AntiCollapse.Spectral.FrameBlindness
 
 -- 反塌缩：核 / 全分布推广
 import LeanMath.AntiCollapse.Kernel.KernelFullDistribution
@@ -151,6 +152,7 @@ import LeanMath.Encoder.TokenAnchorResidual
 import LeanMath.Encoder.SoftTokenAnchor
 import LeanMath.Encoder.FixedReadoutDistill
 import LeanMath.Encoder.FixedReadoutCentered
+import LeanMath.Encoder.PooledSemanticTarget
 import LeanMath.Encoder.ReadoutRowInvariance
 import LeanMath.Encoder.ClassPriorDrift
 import LeanMath.Encoder.ReferenceLogitAnchoring
@@ -236,6 +238,7 @@ import LeanMath.Decoder.ConditionPathEncoding
 import LeanMath.Decoder.AttentionReadoutBound
 import LeanMath.Decoder.Retraction
 import LeanMath.Decoder.PullbackGeometry
+import LeanMath.Decoder.FiberTolerance
 
 -- 读出接口 / 记忆 bank
 import LeanMath.Readout.WordReadoutBank

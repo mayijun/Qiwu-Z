@@ -159,6 +159,7 @@
 | §2.2.10.4 谱高斯 Frobenius 重写：对称可对角化 $C$ 下 $(1/d)\sum_i(\lambda_i-1)^2=(1/d)\|C-I\|_F^2$；仅工程等价，不是训练动力学等价 | `SpectralAntiCollapse.mean_gaussSpectral_eq_frobenius` / `trace_sq_similarity` / `trace_sq_eq_sum_entries_sq` / `trace_sq_diagonal` | ✅ 已证（2026-12-04） |
 | §2.2.10.3 协方差口径与精确塌缩梯度：`sampleCovMatrix` 与总体协方差只差 $n/(n-1)$（$n>1$），样本协方差为 $I$ 时总体为 $(n-1)/n I$；$X$ 精确中心化到 0 时 $C(X+tV)=t^2C(V)$，故任意固定矩阵权重与 $C$ 的双有限和在 $t=0$ 的导数为 0 | `AntiCollapse/SecondOrder/AntiCollapseRedundancy.lean` : `sampleCovMatrix_eq_ratio_mul_population` / `populationCov_eq_scale_of_sampleCov_id` / `covMatrix_constant_add_smul_eq_sq` / `covMatrix_constant_path_hasDerivAt_zero` / `SpectralAntiCollapse.spectral_covariance_chain_has_zero_derivative_at_constant_batch` | ✅ 已证；不是完整特征值/编码器参数梯度，也不改变当前代码 |
 | §2.2.13 从二阶谱到全分布谱（核 Gram 谱势族）：把**同一个**谱势 $\rho$（`SpectralPotential`）从协方差谱搬到中心化核 Gram $K_c=(I-J)K(I-J)$ 的谱上，得 $L_\rho^k=\sum_i\rho(\lambda_i(K_c^k/n))$；线性核时机器验证恢复二阶非零谱/迹（完整谱损失相等另需处理零谱重数）——迹层面 $\operatorname{tr}(K_c^{\text{lin}})=n\cdot\operatorname{Var}$（一般 $n$），特征多项式层面 Sylvester `charpoly_mul_comm'` 给出 $A_cA_c^\top$ 与 $A_c^\top A_c$ 非零谱相同（一般 $d$）；现有 witness 只证明二阶归一化线性核迹相同、**未归一化** Gaussian 核迹不同；`witnessX6_Y_same_mean_variance` / `witness_normalized_gauss_trace_Y_lt_X6` 给出同 n=6 的归一化迹比较，但仍未计算具体合法 ρ 的谱损失，故“核谱势族严格强于二阶”**尚未由 Lean 证明**（MMD 的严格强弱另由 §2.2.12 支持）；谱势只依赖谱多重集（置换不变）；GPU 与 GSP 同路径（一次 matmul + 逐元素 op + 一次 eigvalsh），连续核保 $Z$ 连续 | `AntiCollapse/Kernel/KernelSpectralPotential.lean` : `kernelGram` / `centeredKernelGram` / `kernelGramTrace` / `kernelGramTrace_eq` / `linear_kernel_trace_eq_n_variance` / `linear_gram_covariance_charpoly_same_nonzero` / `kernelSpectralPenalty` / `kernelSpectralPenalty_permutation_invariant` / `witness_second_order_trace_equal` / `witness_gauss_trace_X` / `witness_gauss_trace_Y` / `exp_bound_for_trace` / `witness_gauss_trace_X_lt_Y` / `witness_kernel_spectral_trace_distinction` / `witnessX6_Y_same_mean_variance` / `witness_gauss_trace_Y_lt_X6` / `witness_normalized_gauss_trace_Y_lt_X6` / `witness_second_order_trace_X6_Y_equal` | ⚠️ 迹与 Sylvester 恒等式已证；“核谱势严格更强”未证 |
+| §2.2.115 谱反塌缩族的标架盲区：把"谱泛函"定义为只依赖特征多项式的 $L$；正交 $Q^\top Q=I$ 下 $Q^\top\Sigma Q$ 与 $\Sigma$ 特征多项式相同，故 $L(Q^\top\Sigma Q)=L(\Sigma)$、零集不变；$\Sigma=I$ 时协方差逐元素不变；二维见证（$z=w=(1,0)$、90° 旋转）给出 $z\cdot w=1$ 而 $z\cdot(Qw)=0$，即"损失不变"与"配对已变"可同时成立 | `AntiCollapse/Spectral/FrameBlindness.lean` : `SpectralFunctional` / `mul_transpose_eq_one` / `charpoly_orthogonal_conj` / `spectralFunctional_invariant` / `spectral_zero_iff_rotated` / `trace_orthogonal_conj` / `isotropic_conj` / `pairing_changes_under_frame` | ✅ 已证（2026-12-14，`lake build LeanMath` 18690 jobs、无 sorry）；不证梯度恒零、训练动力学或共享 core 下 $Q$ 的可达集；gauss 的 Frobenius 形式只在 prose 归入谱泛函类 |
 | §3.15 定理 A：无限 $Z$ 上有限像算子必非单射（Kind 1 瓶颈 = 量化，命题 1 的算子内推广） | `Reasoning/DiscreteOperator.lean` : `finite_image_noninjective_of_infinite` | ✅ 已证 |
 | §3.15 定理 B：有限模式开关复合封闭 + 含恒等 ⇒ 构成 $\Omega$ 子幺半群（式 30） | `Reasoning/DiscreteOperator.lean` : `comp_apply` / `comp_finite` / `idOp_finite` | ✅ 已证 |
 | §3.15 定理 C：分支单射 ⇒ 模式开关胞内不碰撞（无量化瓶颈） | `Reasoning/DiscreteOperator.lean` : `injective_on_cells` | ✅ 已证 |
@@ -2670,6 +2671,73 @@ C209 的预注册验收以独立 Flickr test 的外部概念 MAP、频率先验/
 **7. 证据更正与边界。** 旧稿曾引用 control 0.210→w1 0.155、文本 0.263→0.094 和去高频词大幅下降；复核发现对应 `val1024_test512.npz` 的前 1024 行并非 C209 两臂特征，而是 C206/C200 初始化特征，故这些数字及“独立 test 显著恶化”的表述全部撤回。它们只保留为 INVALID 审计文件，不进入裁决。当前结论是**没有可测泛化收益**，不是“已证明跨测试集一致退化”。该否定不覆盖其他人工概念/短语目标、词频校准、区域对应、接口-only 训练或其他初始化/权重；这些都需要新假设与独立门禁。
 
 <a id="math-L3710"></a>
+<a id="sec-2.2.115"></a>
+#### 2.2.115 谱反塌缩族的标架盲区：正交共轭不变与配对可变（诊断边界）
+
+> **状态（2026-12-14）：纯代数结论，Lean 已过（`FrameBlindness.lean`，`lake build LeanMath` 18690 jobs、无 sorry / 无新增公理）；只读探针 `dev/probe_crossmodal_geometry.py` 已落地并只做合成数据冒烟。本节不新增损失、不改默认路径，也不证明任何新目标有训练收益。**
+
+**1. 对象。** 令 $\Sigma_m=C_m/n_m$ 为模态 $m$ 的有效 token 经验协方差。现行反塌缩族写作
+
+\[
+L_{\text{anti}}(Z)=\sum_m\sum_i \rho\!\left(\lambda_i(\Sigma_m)\right),
+\]
+
+其中 $\rho$ 取 gauss $\rho(s)=(s-1)^2$、bures $\rho(s)=(\sqrt s-1)^2$、logdet $\rho(s)=-\log s$、logsq 等实例；GSP（§2.2.11）把零点集换成健康集，核谱势（§2.2.13）把 $\Sigma_m$ 换成中心化核 Gram。它们的共同点不是公式相似，而是**只依赖各 $\Sigma_m$ 的特征值重数**，即只依赖特征多项式这一等价类。
+
+**2. 定义（谱泛函）。** 称 $L:\mathbb R^{d\times d}\to\mathbb R$ 为谱泛函，若
+
+\[
+L(A)=L(B)\quad\text{只要}\quad \operatorname{charpoly}(A)=\operatorname{charpoly}(B).
+\]
+
+gauss 的 Frobenius 形式 $\|\Sigma-I\|_F^2=\operatorname{tr}\big((\Sigma-I)^2\big)$ 是对称多项式（故是特征多项式的函数），bures / logdet / logsq / GSP / 核谱势同理；这一点在本文档层面成立，Lean 只形式化了"因子经 charpoly"的抽象形式，没有把每个实例显式展开。
+
+**3. 命题 D1（正交共轭不变）。** 对任意 $Q\in O(d)$（即 $Q^\top Q=I$），
+
+\[
+(Q^\top\Sigma Q).\operatorname{charpoly}=\Sigma.\operatorname{charpoly},
+\qquad\text{从而}\qquad
+L(Q^\top\Sigma Q)=L(\Sigma).
+\]
+
+证明只用换序恒等式 $\operatorname{charpoly}(AB)=\operatorname{charpoly}(BA)$ 与 $QQ^\top=I$：$(Q^\top\Sigma Q)\sim(\Sigma Q)Q^\top=\Sigma(QQ^\top)=\Sigma$。Lean：`charpoly_orthogonal_conj`、`spectralFunctional_invariant`；迹的具体实例为 `trace_orthogonal_conj`。
+
+**4. 推论 D2（健康判定不识别标架）。** 零损失集在 $O(d)$ 下不变：
+
+\[
+L(Q^\top\Sigma Q)=0\iff L(\Sigma)=0 .
+\]
+
+即"$\Sigma\approx I$、谱势取零"这一健康判定对两个模态云之间的相对朝向完全没有信息量。Lean：`spectral_zero_iff_rotated`。
+
+**5. 命题 D3（各向同性更强）。** 若 $\Sigma=I$，则 $Q^\top I Q=I$ 逐元素成立，不只是谱相同；于是**任何**以 $\Sigma$ 为自变量的量（不限于谱泛函）在该云上都对 $Q$ 不可见。Lean：`isotropic_conj`。
+
+**6. 命题 D4（配对可变）。** 存在二维显式见证：$z=w=(1,0)$、$Q=\begin{pmatrix}0&-1\\1&0\end{pmatrix}$，则 $z\cdot w=1$ 而 $Qw=(0,1)$、$z\cdot(Qw)=0$。Lean：`pairing_changes_under_frame`。因此 D1/D2 的"不变"不是"什么都没变"，而是**损失逐点相等、配对几何已被改变**。
+
+**7. 架构含义。** 两条直接结论：
+
+- 任何只由谱反塌缩项组成的训练目标，在"两模态相对正交标架"这个方向上没有一阶信号。单个云块的形状健康（$\Sigma_m\approx I$、PR/能量达标）与跨模态对应在数学上正交，不是同一件事的强弱版本。
+- 不能通过调 `token_spectral_weight`、换 $\rho$、或换 GSP 健康集补上：换 $\rho$ 只改变 $L$ 在谱等价类上的取值，$O(d)$ 不变性由 charpoly 层保证，与 $\rho$ 无关。缺的约束对象是**交叉协方差/相对标架**，不是又一个谱函数。
+
+现有阴性结果（self 几何健康而 cross top-1 随机、$G=4$ Gram 目标可拟合而 held-out 探针不动、token 锚定 $\cos\approx0.82$ 而检索仍随机）与该边界一致，但本节不把它们归因为唯一原因；它们各自还有样本预算、教师 token 空间不对齐等独立解释。
+
+**8. 与既有结论的关系。** `OrthogonalBridge` 的 O3/O4（等距保范、线性读出集合不变，§2.2.103）、`ClassGramMemory` 的 C3a/C3b（Gram 匹配存在 $O(d)$ 规范自由度，§2.2.109）、§2.2.108 的 O6/O7（正交接口不改 RSA）都只针对某个接口或读出。本节把不变性提升到**整个反塌缩谱泛函族**，并给出与"配对分数可变"的联合见证；两者互补：前者说"接口不增加线性可读信息"，本节说"形状正则不约束相对标架"。
+
+**9. 诊断口径（不是新损失）。** `dev/probe_crossmodal_geometry.py` 只读两个行级 $[N,d]$ 特征，输出四组量：
+
+- CCA 谱：拟合流估 ridge-CCA，只读 held-out 流的 canonical correlation；top-1 高而其余近 0 ⇒ 共享子空间就是共模方向；
+- 正交 Procrustes 残差：单一 $W=UV^\top$ 在 held-out 上的归一化残差，$\approx1$ 即与 null 同量级；
+- 配对置换零假设：残差与 top-1 CCA 的 null 分位与 $p$ 值；
+- 共模能量占比：全局均值方向占总能量的比例。
+
+判读纪律：残差必须看幅度，$\approx1$ 时即使 $p$ 值小也不算对齐证据；CCA 与残差都必须配 null 与行来源（重复行会虚高 CCA）。token 级对应不在该入口内——token 集合没有天然对应关系，不假装逐 token CCA/Procrustes。
+
+**10. 诚实边界。** 只证代数不变性与一个二维见证，**不证**梯度恒零（"值不变 ⇒ 沿 $O(d)$ 方向导数 0" 是 prose 推论）、不证训练动力学、不证共享 core 下 $Q$ 的可达集、不证 n<d 秩亏估计与 EMA/跨 ckpt 漂移；也不证明任何跨模态新目标有收益——它只排除"继续加谱正则来换对齐"这一条路径。
+
+**11. 与其他构造的比较（为什么不直接换成 CCA/Procrustes 损失）。** 两者都是拟合目标而非约束：Procrustes 需要给定配对且对异常行敏感；CCA 需要估计 $d\times d$ 白化，$n<d$ 时不可辨识、ridge 强度直接决定"对齐"读数。在给出可辨识性与小 batch 命题之前把它们当训练目标，会重复 §2.2.19 / §2.2.20 的欠定失败。因此当前只作为测量，不作为训练项。
+
+**12. 代价与规模。** 本节无训练算子，不影响前向/反传与显存。探针只在 CPU 上做 $d\times d$ 的 eigh/SVD（$d\le1024$ 时秒级），不进入训练路径，tiny/small 与 0.3B+ 共用同一读数口径。
+
 <a id="sec-3.1"></a>
 ### 3.1 从共享性假设到硬对齐
 

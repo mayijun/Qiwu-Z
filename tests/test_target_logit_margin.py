@@ -1,3 +1,4 @@
+"""目标 logit 间隔损失（`training.losses.target_logit_source_margin_loss`）的数值与开关不变量测试。"""
 import os; import tempfile; import unittest; from unittest import mock; import torch; from model.config import build_config, config_from_checkpoint
 from model.jepa import MultimodalJEPA; from training.losses import forward_losses, target_logit_source_margin_loss
 def tiny_cfg(**overrides):

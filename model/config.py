@@ -394,17 +394,6 @@ class MJEPAConfig:
     class_gram_eps: float = 1e-6
     # §2.2.109 D6：目标 Gram 的逆二阶谱加权（0=平权旧行为；0.01=相对地板 ρ=1% λ_max）
     class_gram_spectral_balance: float = 0.0
-    # 逐词角向宽度上限（math/dev.md §2.2.113；默认关闭）。
-    # 在固定中心化坐标下逐词 EMA 记忆 pooled Z 与 R̄_c，按 (113.4)/(113.5′)
-    # 约束 R̄_c ≤ 1−(1−R̄⁰_c)/(1+ε)（等价于 κ_c ≤ (1+ε)κ⁰_c，T7）。自锚 R̄⁰
-    # 由 --shape-width-anchor 指向的冻结文件给出（p0h 流特征估计）；无锚的词
-    # 不惩罚并记录覆盖率。B=1 逐样本可估；不碰读出/桥/全局谱带。
-    shape_width_weight: float = 0.0
-    shape_width_eps: float = 0.1
-    shape_width_eta: float = 0.05
-    shape_width_min_count: int = 10
-    shape_width_delta: float = 1e-3
-    shape_width_anchor: str = ""
     # 逐样本跨模态教师蒸馏（math/active.md §2.2.20；默认关闭）。
     # image pooled Z -> 配对 teacher text、text pooled Z -> 配对 teacher image，
     # 两个无 bias 线性适配器 + 余弦损失；B=1 逐样本有定义，无队列/负样本。
