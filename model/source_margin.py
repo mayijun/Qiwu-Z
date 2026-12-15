@@ -104,3 +104,118 @@ def source_swap_margin(donor_ce, own_ce, m):
     donor CE 的唯一途径）。与 C111 `log(1+Σexp(CE_own-CE_other))` 同向。
     """
     return F.softplus(float(m) + own_ce - donor_ce)
+
+
+class SncDonorBank(nn.Module):
+    """DEV §2.2.149：SNC 的 donor 队列：detach 的图像 token Z + valid + 答案词 id。
+
+    与 ``SourceDonorBank`` 的差别只有三点：
+
+    1. 每行带一个答案词 id（-1 = 该行没有内容答案位），因此能挑出
+       「答案不同」（donor≠）与「答案相同、图不同」（donor=）两类对照；
+    2. buffer 全部 ``persistent=False``：donor 队列不进 ckpt，resume 后重新预热，
+       因此不改变任何旧 ckpt 的 ``state_dict`` 与恢复契约；
+    3. ``match`` 是**确定性**的（按 FIFO 槽位顺序取第一个满足条件的行），不消耗
+       训练 RNG，A/B 两臂的数据流与掩码逐位相同。
+    """
+
+    def __init__(self, capacity, tokens, dim):
+        super().__init__()
+        capacity, tokens, dim = int(capacity), int(tokens), int(dim)
+        if capacity < 2 or tokens < 1 or dim < 1:
+            raise ValueError("SncDonorBank 需要 capacity>=2、tokens/dim>=1")
+        self.capacity = capacity
+        self.tokens = tokens
+        self.dim = dim
+        self.register_buffer(
+            "rows", torch.zeros(capacity, tokens, dim), persistent=False)
+        self.register_buffer(
+            "valid", torch.zeros(capacity, tokens, dtype=torch.bool),
+            persistent=False)
+        self.register_buffer(
+            "answer", torch.full((capacity,), -1, dtype=torch.long),
+            persistent=False)
+        self.register_buffer("ptr", torch.zeros((), dtype=torch.long), persistent=False)
+        self.register_buffer("size", torch.zeros((), dtype=torch.long), persistent=False)
+
+    @torch.no_grad()
+    def enqueue(self, rows, valid, answers):
+        rows = rows.detach().float()
+        valid = valid.detach().to(torch.bool)
+        answers = answers.detach().to(torch.long)
+        if rows.ndim != 3 or rows.size(1) != self.tokens or rows.size(2) != self.dim:
+            raise ValueError(
+                f"SncDonorBank 行形状 {tuple(rows.shape)} != (?,{self.tokens},{self.dim})")
+        if answers.ndim != 1 or answers.numel() != rows.size(0):
+            raise ValueError("SncDonorBank answers 必须是 [B]")
+        n = int(rows.size(0))
+        if n <= 0:
+            return
+        if n >= self.capacity:
+            self.rows.copy_(rows[-self.capacity:].to(self.rows.device))
+            self.valid.copy_(valid[-self.capacity:].to(self.valid.device))
+            self.answer.copy_(answers[-self.capacity:].to(self.answer.device))
+            self.size.fill_(self.capacity)
+            self.ptr.zero_()
+            return
+        idx = (self.ptr + torch.arange(n, device=self.ptr.device)) % self.capacity
+        self.rows[idx] = rows.to(self.rows.device)
+        self.valid[idx] = valid.to(self.valid.device)
+        self.answer[idx] = answers.to(self.answer.device)
+        self.ptr.copy_((self.ptr + n) % self.capacity)
+        self.size.fill_(min(int(self.size.item()) + n, self.capacity))
+
+    @torch.no_grad()
+    def match(self, own_answers):
+        """为每行挑两个 donor；返回 ``(diff_z, diff_v, same_z, same_v, pair, diff_ans)``。
+
+        ``own_answers`` [B] long（-1 = 该行没有答案位）。``pair[b]`` 为 False 的行
+        不贡献损失（形状仍按 B 返回零行），调用方不需要额外分支。
+        """
+        own_answers = own_answers.detach().to(torch.long)
+        if own_answers.ndim != 1:
+            raise ValueError("SncDonorBank.match 需要 [B] 的 own_answers")
+        b = int(own_answers.numel())
+        n = int(self.size.item())
+        diff = self.rows.new_zeros(b, self.tokens, self.dim)
+        same = self.rows.new_zeros(b, self.tokens, self.dim)
+        diff_v = self.valid.new_zeros(b, self.tokens)
+        same_v = self.valid.new_zeros(b, self.tokens)
+        pair = self.valid.new_zeros(b, dtype=torch.bool)
+        diff_ans = torch.full((b,), -1, dtype=torch.long, device=own_answers.device)
+        if n <= 0:
+            return diff, diff_v, same, same_v, pair, diff_ans
+        answers = self.answer[:n].to(own_answers.device).tolist()
+        own = own_answers.tolist()
+        for i in range(b):
+            a = int(own[i])
+            if a < 0:
+                continue
+            d_slot = s_slot = -1
+            for j in range(n):
+                aj = answers[j]
+                if aj < 0:
+                    continue
+                if aj != a and d_slot < 0:
+                    d_slot = j
+                elif aj == a and s_slot < 0:
+                    s_slot = j
+                if d_slot >= 0 and s_slot >= 0:
+                    break
+            if d_slot < 0 or s_slot < 0:
+                continue
+            diff[i] = self.rows[d_slot].to(diff.device)
+            diff_v[i] = self.valid[d_slot].to(diff_v.device)
+            same[i] = self.rows[s_slot].to(same.device)
+            same_v[i] = self.valid[s_slot].to(same_v.device)
+            pair[i] = True
+            diff_ans[i] = int(answers[d_slot])
+        return diff, diff_v, same, same_v, pair, diff_ans
+
+    @torch.no_grad()
+    def reset(self):
+        self.rows.zero_()
+        self.valid.zero_()
+        self.answer.fill_(-1)
+        self.ptr.zero_()
+        self.size.zero_()

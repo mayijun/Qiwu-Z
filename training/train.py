@@ -10,6 +10,7 @@
 
 import argparse
 import dataclasses
+import hashlib
 import json
 import math
 import os
@@ -40,7 +41,8 @@ from evaluation.metrics import evaluate, evaluate_real
 from model import PRESETS, MultimodalJEPA, build_config
 from model.encoder import SSMBranchReadout
 from model.config import (
-    config_from_checkpoint, validate_cross_modal_config, validate_tokenizer_frontend)
+    config_from_checkpoint, content_word_ids_from_spec, snc_answer_ids_from_spec,
+    validate_cross_modal_config, validate_tokenizer_frontend)
 from model.representation import update_target
 from training.update_scope import (
     activate_update_scope, resolve_update_scope, scope_stats,
@@ -273,7 +275,7 @@ def ema_decay_at(step, total_steps, cfg):
     return mu0 + (mu1 - mu0) * w
 
 
-def build_optimizer(params, lr, optim):
+def build_optimizer(params, lr, optim, weight_decay=0.01):
     """按 §3.4 选优化器（省显存开关）：
 
     adamw8bit（默认，bitsandbytes，省 ~50%，CUDA-only，未装时自动降级 adamw）
@@ -284,19 +286,19 @@ def build_optimizer(params, lr, optim):
     if optim == "adamw8bit":
         try:
             import bitsandbytes as bnb
-            return bnb.optim.AdamW8bit(params, lr=lr)
+            return bnb.optim.AdamW8bit(params, lr=lr, weight_decay=weight_decay)
         except ImportError:
             print("[warn] bitsandbytes 未安装（CUDA-only），回退到 AdamW。装：uv sync --extra train-gpu")
         except RuntimeError as e:
             print(f"[warn] AdamW8bit 初始化失败（{e}），回退到 AdamW。")
-    return torch.optim.AdamW(params, lr=lr)
+    return torch.optim.AdamW(params, lr=lr, weight_decay=weight_decay)
 
 
-def make_optimizer(model, lr, optim):
+def make_optimizer(model, lr, optim, weight_decay=0.01):
     """重建优化器（含 PAC 参数分组），供 resume 恢复 optimizer 状态与 train() 复用。"""
     raw = _unwrap(model)
     params = build_param_groups(raw, lr) if raw.cfg.pac_enabled else raw.parameters()
-    return build_optimizer(params, lr, optim)
+    return build_optimizer(params, lr, optim, weight_decay=weight_decay)
 
 
 def _capture_rng():
@@ -729,6 +731,10 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
         cross_ce_tokens_step = 0
         cross_ce_active_microbatches = 0
         cross_ce_counted_microbatches = 0
+        ir_hit_step = 0
+        ir_rows_step = 0
+        ir_ce_hit_sum = 0.0
+        ir_own_sim_hit_sum = 0.0
         parts_sum = {}
         c8_energy_obs = {}
         c9_obs = {}
@@ -780,6 +786,7 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
             # 因此训练后的健康检查/评估可安全复用同一个 batch_fn。
             sources = getattr(batch_fn, "last_sources", None)
             region_meta = getattr(batch_fn, "last_regions", None)
+            image_paths = getattr(batch_fn, "last_image_paths", None)
             good_view = getattr(batch_fn, "last_good_view", None)
             use_good_target = bool(getattr(raw.cfg, "good_view_target", False))
             if use_good_target and good_view is None:
@@ -832,6 +839,7 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
                     joint_window_recorder=joint_recorder,
                     good_view_img=good_view_img,
                     good_view_txt=good_view_txt,
+                    image_keys=image_paths,
                 )
             if writer is not None:
                 micro_loss, parts, stats, micro_contrib = micro_outputs
@@ -841,6 +849,14 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
                 micro_loss, parts, stats = micro_outputs
             if "grad_trace" in stats:
                 grad_trace_records.append({"micro": micro_count, "losses": stats["grad_trace"]})
+            if "instance_retention_hit" in stats:
+                _ir_hits = int(stats["instance_retention_hit"])
+                _ir_rows = int(stats["instance_retention_rows"])
+                ir_hit_step += _ir_hits
+                ir_rows_step += _ir_rows
+                if _ir_hits > 0:
+                    ir_ce_hit_sum += float(stats["instance_retention_ce"]) * _ir_hits
+                    ir_own_sim_hit_sum += float(stats["instance_retention_own_sim"]) * _ir_hits
             micro_count += 1
             # 用本步目标质心更新平稳性追踪器（detach，不影响反传），供下一步门控。
             if tracker is not None:
@@ -890,6 +906,22 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
                 cross_ce_active_microbatches += int(ce_tokens > 0)
                 cross_ce_counted_microbatches += 1
         stats = stats_window
+        if ir_rows_step:
+            # stats_window otherwise keeps only the last microbatch; B=1/g=4
+            # coverage must be counted over all four rows, not inferred from 1.
+            if "instance_retention_hit" in stats:
+                stats["instance_retention_hit_last_microbatch"] = stats[
+                    "instance_retention_hit"]
+                stats["instance_retention_rows_last_microbatch"] = stats[
+                    "instance_retention_rows"]
+            stats["instance_retention_hit"] = ir_hit_step
+            stats["instance_retention_rows"] = ir_rows_step
+            stats["instance_retention_coverage"] = ir_hit_step / ir_rows_step
+            if ir_hit_step:
+                stats["instance_retention_ce_hit_weighted"] = (
+                    ir_ce_hit_sum / ir_hit_step)
+                stats["instance_retention_own_sim_hit_weighted"] = (
+                    ir_own_sim_hit_sum / ir_hit_step)
         if cross_ce_counted_microbatches:
             cross_ce_empty = (cross_ce_counted_microbatches
                               - cross_ce_active_microbatches)
@@ -1008,6 +1040,13 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
             if max_grad_norm > 0 or writer is not None else None
         )
         optimizer.step()
+        # DEV (10p) gauge fix：step 末用 FIFO 配对 pooled 行闭式重估图像侧帧。
+        if getattr(raw, "_gauge_rows", None) is not None:
+            if raw.maybe_update_gauge(step):
+                stats["gauge_frame_updated"] = 1.0
+                if rank == 0:
+                    # 帧更新是稀疏事件；必须直接进日志，否则无法从 train log 复核跟踪是否真的发生。
+                    print(f"[gauge] step={step} frame updated", flush=True)
         # DEV §2.2.101 / C351：optimizer step 之后把本 step 的配对样本写入 FIFO，
         # 并按 cadence 闭式重拟合。读出头不进入损失 ⇒ 无梯度、Z 不变。
         if word_bank is not None:
@@ -1054,6 +1093,7 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
                 elif isinstance(_v, (int, float)):
                     stats[f"cross_modal_bridge_{_k}"] = float(_v)
         raw.commit_source_donor()
+        raw.commit_snc_donor()
         raw.commit_sequence_mean_memory(step)
         if writer is not None and getattr(raw, "sequence_mean_memory", None) is not None \
                 and raw.sequence_mean_memory.enabled and full_diagnostics:
@@ -1637,6 +1677,16 @@ def save_checkpoint(path, model, cfg, vocab_size, tokenizer_meta=None, save_dtyp
             "rng_state": rng_state,
             "memory_bank": memory_bank_state,
             "sequence_mean_memory": sequence_mean_state,
+            # DEV (10p) gauge fix：帧是非持久属性，必须随 ckpt 保存，否则导出会用回 init 帧。
+            "image_gauge_frame": (
+                None if getattr(getattr(model, "module", model), "_gauge_R", None) is None
+                else getattr(model, "module", model)._gauge_R.detach().clone()),
+            # DEV §2.2.130 / C525：内容词辅助头 U 是 trainer 侧参数（不在 model
+            # state_dict），作为独立键存取，仅用于续训；推理不读该键。
+            "content_word_head": (
+                None if getattr(model, "content_word_head", None) is None
+                else {k: v.detach().cpu()
+                      for k, v in model.content_word_head.state_dict().items()}),
         },
         path,
     )
@@ -1724,6 +1774,13 @@ def main():
                         help="C18：冻结文本输入嵌入/位置/frontend（head 前）；默认 0")
     parser.add_argument("--freeze-frontend-img", type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
                         help="C18：冻结图像 patch 嵌入/位置/frontend（head 前）；默认 0")
+    parser.add_argument("--text-connector-adapter-rank", type=int, default=None,
+                        help="DEV §2.2.142 TCA：冻结文本 connector 上的低秩旁路秩；0=关闭")
+    parser.add_argument("--text-connector-adapter-scale", type=float, default=None,
+                        help="TCA 旁路缩放（rank>0 时生效）；默认 1.0")
+    parser.add_argument("--frontend-z-bypass-source", choices=["frontend", "tower"],
+                        default=None,
+                        help="零初始化 post-core 旁路的输入源；tower 需 siglip2_text")
     parser.add_argument("--train-native-connector-txt", type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
                         help="C53：冻结文本 frontend 时仅训练 SigLIP patch_embed.proj；默认 0")
     parser.add_argument("--train-native-connector-img", type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
@@ -1759,6 +1816,8 @@ def main():
                         help="单次前向 microbatch（默认见 model/config.py=1；资源、更新延迟与样本条件允许时可显式设为 2/4）")
     parser.add_argument("--lr", type=float, default=None)
     parser.add_argument("--optim", choices=["adamw", "adafactor", "adamw8bit"], default=None)
+    parser.add_argument("--weight-decay", type=float, default=None,
+                        help="AdamW 解耦权重衰减；默认见 model/config.py=0.01，消融可显式设 0")
     parser.add_argument("--max-grad-norm", type=float, default=None,
                         help="梯度裁剪阈值（0=不裁剪，仍记录 grad_norm 供诊断爆炸/消失；>0 时裁剪到该范数；默认见 model/config.py）")
     parser.add_argument("--grad-accum", type=int, default=None,
@@ -1838,6 +1897,25 @@ def main():
                         default=None,
                         help="C407：target-side minimal pair（同图像源换目标词），默认关闭")
     parser.add_argument("--minimal-pair-weight", type=float, default=None)
+    parser.add_argument("--content-word-head-enable", type=int, choices=[0, 1],
+                        default=None,
+                        help="DEV §2.2.130 / C525：reader 输出上的丢弃式内容词辅助头（默认关闭）")
+    parser.add_argument("--content-word-head-weight", type=float, default=None,
+                        help="L_cw = CE(U r_j, w_j) 的权重；0=不创建头、不加损失")
+    parser.add_argument("--content-word-head-ids", default=None,
+                        help="逗号或换行分隔的内容词 token id（升序建头，集合/顺序即类别契约）")
+    parser.add_argument("--snc-enable", type=int, choices=[0, 1], default=None,
+                        help="DEV §2.2.149：源必要内容对比 SNC（默认关闭）")
+    parser.add_argument("--snc-weight", type=float, default=None,
+                        help="L_SNC = relu(tau - Δ) + deadzone_eps(Δ_ctl) 的权重；0=不加损失")
+    parser.add_argument("--snc-tau", type=float, default=None,
+                        help="内容双差的目标 margin（nat，绑定部署温度；默认 0.5）")
+    parser.add_argument("--snc-eps", type=float, default=None,
+                        help="同答案 donor 控制项的 deadzone 半宽（nat；默认 0.05）")
+    parser.add_argument("--snc-answer-ids", default=None,
+                        help="逗号或换行分隔的答案词 token id（决定哪里有内容答案位）")
+    parser.add_argument("--snc-donor-capacity", type=int, default=None,
+                        help="SNC donor 队列容量（行；默认 64，不进 ckpt）")
     parser.add_argument("--minimal-pair-margin", type=float, default=None,
                         help="softplus(m - (CE_neg - CE_own)) 的 margin，单位 nats")
     parser.add_argument("--minimal-pair-lexicon", type=str, default=None,
@@ -1896,6 +1974,16 @@ def main():
                         help="闭式适配器重估间隔（新增行数；0=只拟合一次）")
     parser.add_argument("--native-pool-adapter-capacity", type=int, default=None,
                         help="闭式适配器 FIFO 容量（行）")
+    parser.add_argument("--native-pool-adapter-center", type=int, default=None,
+                        help="DEV §2.2.119(9l)：closed_form 下中心化拟合与余弦（0|1）")
+    parser.add_argument("--core-backbone", type=str, default=None,
+                        help="DEV §2.2.119(10r)：共享主干 core 独立主干（空=沿用 backbone）")
+    parser.add_argument("--core-norm-kind", type=str, default=None,
+                        help="DEV §2.2.119(10r)：core 归一化 layernorm|scalar_rms")
+    parser.add_argument("--core-ema-blocks", type=int, default=None,
+                        help="DEV §2.2.119(10r)：追加的标量门控 EMA 块数（0=不追加）")
+    parser.add_argument("--image-gauge-fix-position", type=str, default=None,
+                        help="DEV §2.2.119(10r)：帧位置 post_core|pre_core")
     parser.add_argument("--shared-subspace-distill-weight", type=float, default=None,
                         help="DEV §2.2.132 教师共享子空间非对称蒸馏权重（默认 0）")
     parser.add_argument("--shared-subspace-distill-k", type=int, default=None,
@@ -1976,6 +2064,8 @@ def main():
                         choices=["full", "image", "text", "shared", "cross", "decoder"],
                         default=None,
                         help="P0 最小 JEPA 阶梯阶段；默认 full（完整配方）")
+    parser.add_argument("--loss-scope", type=str, default=None,
+                        help="full（默认）| paired_only | 逗号分隔的损失键（如 recon,cross）")
     parser.add_argument("--ema-decay-schedule", choices=["constant", "cosine"],
                         default=None, help="§2.2.31 目标 EMA 的 cosine 调度，默认 constant")
     parser.add_argument("--ema-decay-start", type=float, default=None,
@@ -2018,7 +2108,8 @@ def main():
                         help="§2.2.50 FIFO 最少行数；默认 2")
     parser.add_argument("--cross-pred-pool-eps", type=float, default=None,
                         help="§2.2.50 目标残差范数门限；默认 1e-6")
-    parser.add_argument("--pac", type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
+    parser.add_argument("--pac", dest="pac_enabled",
+                        type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
                         help="覆盖 PAC 开关（默认开启；传 0 关闭）")
     parser.add_argument("--anchor-modality", choices=["image", "text"], default=None)
     # 二阶反塌缩统一为谱势（math.md §2.2.10.7，2026-12-03 精简）：--var-weight/--cov-weight/
@@ -2070,6 +2161,9 @@ def main():
     parser.add_argument("--pooled-mean-pr-side", default=None,
                         choices=["both", "image", "text"],
                         help="DEV §2.2.119.4(10f)：PR 守卫作用侧；默认 both")
+    parser.add_argument("--pooled-mean-pr-ema-beta", type=float, default=None,
+                        help="DEV (10s)：>0 时用跨 step EMA 二阶矩替代窗口谱；"
+                             "β=1 且 cap=G 与窗口版逐位相同；默认 0=旧路径")
     parser.add_argument("--token-pos-spectral-weight", type=float, default=None,
                         help="按内容位置跨 microbatch 中心化的 pooled 谱；ν=N-Q，默认 0")
     parser.add_argument("--token-within-pr-weight", type=float, default=None,
@@ -2174,6 +2268,23 @@ def main():
                         help="§2.2.101：每多少个 optimizer step 刷新旋转 R；默认 25")
     parser.add_argument("--cross-modal-bridge-readout", type=int, default=None,
                         help="§2.2.101：把桥接进 shared_concept 图像侧读出；默认 0")
+    parser.add_argument("--cross-modal-bridge-fifo-capacity", type=int, default=None,
+                        help="§2.2.140：精确配对行 FIFO 容量；0=关闭（用 EMA 累积矩），"
+                             ">0 时必须 >= min_rows")
+    parser.add_argument("--cross-modal-bridge-cca-k", type=int, default=None,
+                        help="§2.2.140：岭化 CCA 的 canonical 方向数；默认 0（不建）")
+    parser.add_argument("--cross-modal-bridge-cca-ridge", type=float, default=None,
+                        help="§2.2.140：CCA 相对岭系数；默认 0.1")
+    parser.add_argument("--itm-weight", type=float, default=None,
+                        help="§2.2.140.1：Z-only 图文匹配判别头权重；默认 0（不创建）")
+    parser.add_argument("--itm-pool-rows", type=int, default=None,
+                        help="§2.2.140.1：ITM 运行池容量（行）；默认 16")
+    parser.add_argument("--itm-max-age-microbatches", type=int, default=None,
+                        help="§2.2.140.1：池行最大 age（microbatch 计）；默认 16")
+    parser.add_argument("--itm-temperature", type=float, default=None,
+                        help="§2.2.140.1：打分温度；默认 1.0")
+    parser.add_argument("--itm-detach-features", type=int, default=None,
+                        help="§2.2.140.1：detach 共同 Z，只训 reader+头；默认 1")
     parser.add_argument("--shared-concept-center", type=int, default=None,
                         help="§2.2.101：shared_concept 读出先减运行均值；默认 0")
     parser.add_argument("--residual-vicreg-capacity", type=int, default=None,
@@ -2219,11 +2330,11 @@ def main():
     parser.add_argument("--instance-retention-tau", type=float, default=None,
                         help="实例保护的余弦温度，默认 0.07")
     parser.add_argument("--instance-retention-capacity", type=int, default=None,
-                        help="实例码本 FIFO 容量，默认 256")
+                        help="每个查询抽样的冻结负例数（不含正例），默认 256")
     parser.add_argument("--instance-retention-seed", type=int, default=None,
                         help="负例抽样的固定种子，默认 1234")
     parser.add_argument("--instance-retention-ckpt", type=str, default=None,
-                        help="dev/export_instance_quotient.py 导出的 jepa.instance_quotient/v1 制品")
+                        help="dev/build_instance_bank.py 导出的 jepa.instance_bank/v1 冻结制品")
     parser.add_argument("--cross-pool-distill-weight", type=float, default=None,
                         help="逐样本跨模态教师蒸馏；B=1 有定义（默认 0）")
     parser.add_argument("--cross-pool-distill-eps", type=float, default=None)
@@ -2244,6 +2355,18 @@ def main():
     parser.add_argument("--semantic-cone-mean-alpha", type=float, default=None,
                         help="锥的 masked-mean EMA 率（1=每个 optimizer step 直接用该 step "
                              "全部 microbatch 均值；默认 .1，过大滞后会自废 hinge）")
+    # DEV §2.2.119.4(10p) 图像侧 gauge fix（默认关）。
+    parser.add_argument("--image-gauge-fix", type=lambda v: str(v).lower() in ("1", "true", "yes"),
+                        default=None,
+                        help="图像侧正交规范固定：R=polar(XcᵀYc) 作用在图像 token Z；默认关")
+    parser.add_argument("--image-gauge-fix-init-frame", type=str, default=None,
+                        help="配对 npz（image_final_mean/text_final_mean），用于闭式估计 R0")
+    parser.add_argument("--image-gauge-fix-ramp-steps", type=int, default=None,
+                        help="前 N 步用 polar 插值 ramp 到 R0；0=直接全量")
+    parser.add_argument("--image-gauge-fix-track-every", type=int, default=None,
+                        help="每 N 步用 FIFO 配对行闭式重估帧；0=固定 init 帧（默认 0）")
+    parser.add_argument("--image-gauge-fix-track-rows", type=int, default=None,
+                        help="重估帧所需最少行数（默认 256）")
     # DEV §2.2.119.4(9c) 跨模态词原型对齐（WPA，默认关闭）
     parser.add_argument("--word-proto-weight-img", type=float, default=None,
                         help="图像样本对文本词原型的多正例 softmax 权重（0=关）")
@@ -2271,9 +2394,12 @@ def main():
     parser.add_argument("--sample-contrast-proj-dim", type=int, default=None)
     parser.add_argument("--sample-contrast-shared", type=int, choices=[0, 1],
                         default=None, help="1=image/text 共用同一投影 MLP")
-    parser.add_argument("--sample-contrast-head-kind", choices=["mlp", "linear"],
+    parser.add_argument("--sample-contrast-head-kind",
+                        choices=["mlp", "linear", "identity"],
                         default=None,
-                        help="linear=无 bias 单线性投影（§2.2.27）；默认 mlp")
+                        help="linear=无 bias 单线性投影（§2.2.27）；identity=无投影（需 "
+                             "--sample-contrast-proj-dim==dim，判别项直接落在 pooled Z 上，"
+                             "§2.2.137）；默认 mlp")
     parser.add_argument("--sample-pool-kind", choices=["mean", "attn", "crossattn"], default=None,
                         help="mean=masked mean；attn=单 query；crossattn=样本条件 latent cross-attention（新建默认）")
     parser.add_argument("--sample-pool-lr-scale", type=float, default=None,
@@ -2489,7 +2615,8 @@ def main():
     parser.add_argument("--token-c17-eps", type=float, default=None)
     parser.add_argument("--gram-max-tokens", type=int, default=None)         # Gram 采样上限（0=不采样；默认 4096 覆盖最大 N）
     # PSCO 状态依赖收缩算子（§3.7.3）
-    parser.add_argument("--psi", type=lambda s: s.lower() in ("1", "true", "yes"), default=None)
+    parser.add_argument("--psi", dest="psi_enabled",
+                        type=lambda s: s.lower() in ("1", "true", "yes"), default=None)
     parser.add_argument("--psi-transient-steps", type=int, default=None)
     parser.add_argument("--psi-scan-steps", type=int, default=None)
     parser.add_argument("--psi-delta", type=float, default=None)
@@ -2503,19 +2630,23 @@ def main():
     parser.add_argument("--psi-h-cov-weight", type=float, default=None)   # 防线 4：h 协方差去相关（防 h 低秩）
     # token IPR 仅保留只读健康诊断，不参与损失。
     parser.add_argument("--psi-nontriv-weight", type=float, default=None) # 防线 5：轨迹非平凡性惩罚
+    parser.add_argument("--psi-gen-weight", type=float, default=None)     # 生成项权重（旧 cfg 可能非零）
     parser.add_argument("--psi-nontriv-eps", type=float, default=None)    # 防线 5：首步位移下界阈值
-    parser.add_argument("--flow", type=lambda s: s.lower() in ("1", "true", "yes"), default=None)
+    parser.add_argument("--flow", dest="flow_enabled",
+                        type=lambda s: s.lower() in ("1", "true", "yes"), default=None)
     parser.add_argument("--flow-depth", type=int, default=None)
     parser.add_argument("--flow-loop-depth", type=int, default=None,
                         help="DEV §4.1.12：共享 flow block 的深度回环次数；1=旧路径")
     parser.add_argument("--flow-heads", type=int, default=None)
     parser.add_argument("--flow-steps", type=int, default=None)
     parser.add_argument("--flow-weight", type=float, default=None)
-    parser.add_argument("--flow-cond", type=lambda s: s.lower() in ("1", "true", "yes"), default=None)
+    parser.add_argument("--flow-cond", dest="flow_cond_enabled",
+                        type=lambda s: s.lower() in ("1", "true", "yes"), default=None)
     parser.add_argument("--flow-cond-weight", type=float, default=None)
     parser.add_argument("--flow-adaln", type=lambda s: s.lower() in ("1", "true", "yes"), default=None)
     # EBReg 反塌缩 score 场（§2.2.9 速度-分数对偶：复用 Flow 速度场主干 + score 头）
-    parser.add_argument("--score", type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
+    parser.add_argument("--score", dest="score_enabled",
+                        type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
                         help="EBReg 反塌缩 score 头（共享 Flow 速度场主干；默认开启，传 0 关闭）")
     parser.add_argument("--score-dsm-weight", type=float, default=None)      # DSM score 训练权重（训 score 头拟合 Z 的 score）
     parser.add_argument("--score-anchor-weight", type=float, default=None)   # score 锚权重（‖z+s‖² 推向 N(0,I)）
@@ -2627,6 +2758,10 @@ def main():
     parser.add_argument("--init-config-from", choices=["preset", "init"], default="preset",
                         help="preset=新 run 使用 preset/当前默认 cfg；init=继承 --init-from 的模型 cfg，"
                              "仅显式 CLI 覆盖（严格单变量续训对照）；不影响 resume")
+    parser.add_argument("--init-reinit-shared-core", action="store_true",
+                        help="DEV §2.2.119(10r)：换共享主干结构时丢弃 init-from 的 "
+                             "shared_online/shared_target/anchor core 权重并重新初始化，"
+                             "其余权重照常加载；init-from 会重新同步 target/anchor")
     parser.add_argument("--ledger", type=str, default=None)  # 数据台账 SQLite 路径（空=关闭）
     # TensorBoard：事件写入 --logdir（空字符串关闭）；默认见 model/config.py；AutoDL 用 /root/tf-logs
     parser.add_argument("--logdir", type=str, default=None)
@@ -2665,6 +2800,8 @@ def main():
     for _f in dataclasses.fields(DEFAULTS):
         if getattr(args, _f.name, None) is None:
             setattr(args, _f.name, _f.default)
+    if not math.isfinite(float(args.weight_decay)) or float(args.weight_decay) < 0.0:
+        parser.error("--weight-decay 必须是有限非负数")
 
     # —— 中档 manifest：多数据集加权混合 + 独立 eval 集（data_prepare.medium 生成）——
     data_cfg = None
@@ -2788,6 +2925,13 @@ def main():
         freeze_frontend_img=args.freeze_frontend_img,
         train_native_connector_txt=args.train_native_connector_txt,
         train_native_connector_img=args.train_native_connector_img,
+        text_connector_adapter_rank=(args.text_connector_adapter_rank or 0),
+        text_connector_adapter_scale=(
+            args.text_connector_adapter_scale
+            if args.text_connector_adapter_scale is not None else 1.0),
+        frontend_z_bypass_source=(
+            args.frontend_z_bypass_source
+            if args.frontend_z_bypass_source is not None else "frontend"),
         native_text_no_mask=args.native_text_no_mask,
         text_head_input_norm=args.text_head_input_norm,
         text_head_norm_momentum=args.text_head_norm_momentum,
@@ -2822,6 +2966,7 @@ def main():
         pooled_mean_pr_memory_capacity=args.pooled_mean_pr_memory_capacity,
         pooled_mean_pr_memory_max_age=args.pooled_mean_pr_memory_max_age,
         pooled_mean_pr_target_r=args.pooled_mean_pr_target_r,
+        pooled_mean_pr_ema_beta=args.pooled_mean_pr_ema_beta,
         pooled_mean_pr_side=args.pooled_mean_pr_side,
         token_pos_spectral_weight=args.token_pos_spectral_weight,
         token_within_pr_weight=args.token_within_pr_weight,
@@ -2889,6 +3034,16 @@ def main():
         cross_modal_bridge_readout=(
             None if args.cross_modal_bridge_readout is None
             else bool(args.cross_modal_bridge_readout)),
+        cross_modal_bridge_fifo_capacity=args.cross_modal_bridge_fifo_capacity,
+        cross_modal_bridge_cca_k=args.cross_modal_bridge_cca_k,
+        cross_modal_bridge_cca_ridge=args.cross_modal_bridge_cca_ridge,
+        itm_weight=args.itm_weight,
+        itm_pool_rows=args.itm_pool_rows,
+        itm_max_age_microbatches=args.itm_max_age_microbatches,
+        itm_temperature=args.itm_temperature,
+        itm_detach_features=(
+            None if args.itm_detach_features is None
+            else bool(args.itm_detach_features)),
         shared_concept_center=(
             None if args.shared_concept_center is None
             else bool(args.shared_concept_center)),
@@ -2928,6 +3083,11 @@ def main():
         semantic_cone_eps=args.semantic_cone_eps,
         semantic_cone_mean_alpha=args.semantic_cone_mean_alpha,
         semantic_cone_anchor_project=args.semantic_cone_anchor_project,
+        image_gauge_fix=args.image_gauge_fix,
+        image_gauge_fix_init_frame=args.image_gauge_fix_init_frame,
+        image_gauge_fix_ramp_steps=args.image_gauge_fix_ramp_steps,
+        image_gauge_fix_track_every=args.image_gauge_fix_track_every,
+        image_gauge_fix_track_rows=args.image_gauge_fix_track_rows,
         word_proto_weight_img=args.word_proto_weight_img,
         word_proto_weight_text=args.word_proto_weight_text,
         word_proto_tau=args.word_proto_tau,
@@ -3185,6 +3345,17 @@ def main():
         minimal_pair_delta_reference=(
             None if args.minimal_pair_delta_reference is None
             else bool(args.minimal_pair_delta_reference)),
+        content_word_head_enable=(
+            None if args.content_word_head_enable is None
+            else bool(args.content_word_head_enable)),
+        content_word_head_weight=args.content_word_head_weight,
+        content_word_head_ids=(args.content_word_head_ids or None),
+        snc_enable=(None if args.snc_enable is None else bool(args.snc_enable)),
+        snc_weight=args.snc_weight,
+        snc_tau=args.snc_tau,
+        snc_eps=args.snc_eps,
+        snc_answer_ids=(args.snc_answer_ids or None),
+        snc_donor_capacity=args.snc_donor_capacity,
         cross_txt_reader=args.cross_txt_reader,
         cross_txt_attn_topk=args.cross_txt_attn_topk,
         cross_txt_attn_temp=args.cross_txt_attn_temp,
@@ -3215,6 +3386,11 @@ def main():
         native_pool_adapter_warmup=args.native_pool_adapter_warmup,
         native_pool_adapter_refit=args.native_pool_adapter_refit,
         native_pool_adapter_capacity=args.native_pool_adapter_capacity,
+        native_pool_adapter_center=args.native_pool_adapter_center,
+        core_backbone=args.core_backbone,
+        core_norm_kind=args.core_norm_kind,
+        core_ema_blocks=args.core_ema_blocks,
+        image_gauge_fix_position=args.image_gauge_fix_position,
         shared_subspace_distill_weight=args.shared_subspace_distill_weight,
         shared_subspace_distill_k=args.shared_subspace_distill_k,
         shared_subspace_distill_fifo=args.shared_subspace_distill_fifo,
@@ -3249,8 +3425,10 @@ def main():
         rgb_stats_source=(str(rgb_stats.get("source", "")) if rgb_stats else ""),
         rgb_stats_sha256=(str(rgb_stats.get("sha256", "")) if rgb_stats else ""),
         jepa_weight=args.jepa_weight,
+        weight_decay=args.weight_decay,
         jepa_loss_kind=args.jepa_loss_kind,
         ladder_stage=args.ladder_stage,
+        loss_scope=args.loss_scope,
         ema_decay_schedule=args.ema_decay_schedule,
         ema_decay_start=args.ema_decay_start,
         ema_decay_end=args.ema_decay_end,
@@ -3260,9 +3438,9 @@ def main():
         cross_pred_pool_min_rows=args.cross_pred_pool_min_rows,
         cross_pred_pool_eps=args.cross_pred_pool_eps,
         cross_pred_center_eps=args.cross_pred_center_eps,
-        pac_enabled=args.pac,
+        pac_enabled=args.pac_enabled,
         anchor_modality=args.anchor_modality,
-        psi_enabled=args.psi,
+        psi_enabled=args.psi_enabled,
         psi_transient_steps=args.psi_transient_steps,
         psi_scan_steps=args.psi_scan_steps,
         psi_delta=args.psi_delta,
@@ -3277,19 +3455,20 @@ def main():
         psi_h_ac_buffer=args.psi_h_ac_buffer,
         psi_var_ac_buffer=args.psi_var_ac_buffer,
         psi_nontriv_weight=args.psi_nontriv_weight,
+        psi_gen_weight=args.psi_gen_weight,
         psi_nontriv_eps=args.psi_nontriv_eps,
-        flow_enabled=args.flow,
+        flow_enabled=args.flow_enabled,
         flow_depth=args.flow_depth,
         flow_loop_depth=args.flow_loop_depth,
         flow_heads=args.flow_heads,
         flow_steps=args.flow_steps,
         flow_weight=args.flow_weight,
-        flow_cond_enabled=args.flow_cond,
+        flow_cond_enabled=args.flow_cond_enabled,
         flow_cond_weight=args.flow_cond_weight,
         flow_adaln=args.flow_adaln,
         image_flow_weight=args.image_flow_weight,
         image_flow_sample_steps=args.image_flow_sample_steps,
-        score_enabled=args.score,
+        score_enabled=args.score_enabled,
         score_dsm_weight=args.score_dsm_weight,
         score_anchor_weight=args.score_anchor_weight,
         score_valid_mask=getattr(args, "score_valid_mask", None),
@@ -3335,8 +3514,33 @@ def main():
         if init_blob is None:
             raise ValueError("--init-config-from=init 需要 --init-from")
         cfg = apply_init_config_overrides(cfg, init_blob, cli_explicit_dests)
+        # 新 run 显式更换银行路径时，不得沿用 init ckpt 的旧 SHA；模型构造
+        # 会把新制品的实际 SHA 写回。未显式给路径时仍继承原路径/SHA。
+        if "instance_retention_ckpt" in cli_explicit_dests:
+            cfg.instance_retention_sha256 = ""
         # config_from_checkpoint 只迁移缺失字段；这里继承的是已迁移 cfg，
         # 不会把当前新建配置的 InfoNCE=1/crossattn 默认带回来。
+    if os.environ.get("C478_ASSERT_CONFIG") == "1":
+        # 实验启动硬门禁：防止 CLI dest/init 继承导致“以为关了，实际还开着”。
+        expected_scope = os.environ.get("C478_EXPECTED_SCOPE", "")
+        assert cfg.loss_scope == expected_scope, (cfg.loss_scope, expected_scope)
+        # 用 not 而非 `is False`：init cfg 可能带入 numpy/非原生 bool，身份比较会假失败。
+        assert not cfg.pac_enabled, cfg.pac_enabled
+        assert not cfg.curriculum_enabled, cfg.curriculum_enabled
+        # weight_decay 是优化器参数（args.weight_decay → build_optimizer），
+        # 不是 MJEPAConfig 字段；旧写法 cfg.weight_decay 会在启动时 AttributeError。
+        assert float(args.weight_decay) == 0.0, args.weight_decay
+        assert cfg.sample_contrast_head_kind == "identity"
+        assert int(cfg.sample_contrast_proj_dim) == int(cfg.dim)
+        assert cfg.sample_pool_kind == "mean"
+        assert not cfg.sample_contrast_use_teacher_global
+        if expected_scope == "paired_only":
+            assert float(cfg.sample_contrast_weight) == 1.0
+        print("C478_CONFIG_ASSERT_PASS",
+              json.dumps({"loss_scope": cfg.loss_scope,
+                          "pac_enabled": cfg.pac_enabled,
+                          "curriculum_enabled": cfg.curriculum_enabled,
+                          "weight_decay": args.weight_decay}), flush=True)
     if resume_blob is not None:
         # resume：cfg 以 checkpoint 为准，忽略本次 CLI 覆盖项（保证权重形状一致）。
         # 初始化来源是一次性操作元数据，不应在 resume 时重新触发外部 PCA 加载。
@@ -3344,6 +3548,9 @@ def main():
         # 旧 ckpt 的未知字段过滤与 align_var_weight → escape_loss_weight 迁移
         # 统一由 config_from_checkpoint 完成，推理/诊断共用同一入口。
         cfg = config_from_checkpoint(resume_blob["cfg"])
+        if args.instance_retention_ckpt is not None:
+            # 允许制品迁移到新路径；SHA 仍取 ckpt，模型构造会校验内容一致。
+            cfg.instance_retention_ckpt = args.instance_retention_ckpt
         if (args.flow_loop_depth is not None
                 and int(args.flow_loop_depth) != int(cfg.flow_loop_depth)):
             raise ValueError(
@@ -3534,10 +3741,14 @@ def main():
 
     # —— 数据装配 ——
     eval_gen = None
+    _ir_identity = ""
     if args.data == "real":
         tok_name = (args.llada_model if args.tokenizer == "llada"
                     else args.siglip2_text_model if args.tokenizer == "siglip_text"
                     else args.tokenizer_name)
+        if float(getattr(cfg, "instance_retention_weight", 0.0) or 0.0) > 0.0:
+            from model.instance_retention import read_instance_bank_identity
+            _ir_identity = read_instance_bank_identity(cfg.instance_retention_ckpt)
         if data_cfg and data_cfg.get("train"):
             # 中档 manifest：train 多数据集加权混合 + 独立 eval 集。
             train_specs = data_cfg["train"]
@@ -3577,6 +3788,7 @@ def main():
                 train_specs, tokenizer, pad_id, cfg.text_len, cfg.image_size,
                 seed=args.seed + rank, shuffle_buffer=args.shuffle_buffer,
                 ledger=ledger, include_source=True,
+                require_image_path=_ir_identity == "image_path",
                 good_view=bool(getattr(cfg, "good_view_data", False)
                                or getattr(cfg, "good_view_target", False)),
                 good_view_data=bool(getattr(cfg, "good_view_data", False)),
@@ -3595,6 +3807,7 @@ def main():
             gen = real_batch_iterator(
                 args, tokenizer, pad_id, cfg.text_len, cfg.image_size,
                 shuffle_buffer=args.shuffle_buffer, seed=args.seed + rank,
+                require_image_path=_ir_identity == "image_path",
             )
             eval_gen = gen
             source = args.data_dir or args.dataset_name
@@ -3696,6 +3909,12 @@ def main():
         print(f"effective cfg dumped: {config_dump}")
     model = MultimodalJEPA(cfg, vocab_size).to(device)
     raw = _unwrap(model)
+    if (_ir_identity and getattr(raw, "instance_bank", None) is not None
+            and raw.instance_bank.identity_kind != _ir_identity):
+        raise RuntimeError(
+            "instance bank identity 在数据装配与模型加载之间发生变化："
+            f"data={_ir_identity}, model={raw.instance_bank.identity_kind}；"
+            "请恢复同一 SHA256 制品后重启")
     # WPA bank 是 opt-in 的 buffer 状态。必须在 load_state_dict_for_restore
     # 之前挂载，否则 resume 时 checkpoint 中的 proto/mean/count 会被当作
     # unexpected keys；旧 ckpt 缺这些键时由恢复过滤器允许从零开始。
@@ -3713,8 +3932,22 @@ def main():
                 f"文本塔位置上限 {tower_limit}；请显式下调 --text-max-len。"
             )
     if init_blob is not None:
-        raw.load_state_dict_for_restore(init_blob["model"])
-        raw.restore_missing_targets_from_online(init_blob["model"])
+        _init_sd = init_blob["model"]
+        if bool(getattr(args, "init_reinit_shared_core", False)):
+            # 结构开关：旧共享主干与当前块类型/归一化不兼容，整块丢弃并从当前
+            # 初始化重建；随后用 init_target_from_online 同步 target/anchor，
+            # 避免 target core 停在独立随机初始化。
+            _drop = ("shared_online.", "shared_target.",
+                     "anchor_image.core.", "anchor_text.core.")
+            _init_sd = {k: v for k, v in _init_sd.items()
+                        if not k.startswith(_drop)}
+            raw.load_state_dict_for_restore(_init_sd, strict=False)
+            raw.init_target_from_online()
+            if rank == 0:
+                print("init-from: 丢弃 shared core 权重并重新初始化（init-reinit-shared-core）")
+        else:
+            raw.load_state_dict_for_restore(_init_sd)
+            raw.restore_missing_targets_from_online(_init_sd)
         if rank == 0:
             print(f"init-from: 仅加载模型权重 {args.init_from}；optimizer/step/memory 重新开始")
     if args.teacher_global_proj_ckpt:
@@ -3782,6 +4015,14 @@ def main():
         # 新 checkpoint 保存完整 target/anchor；旧 checkpoint 缺这些键时才从
         # online 重建，避免无条件覆盖已恢复的 EMA 目标与冻结 f0。
         raw.restore_missing_targets_from_online(resume_blob["model"])
+        # DEV (10p) gauge fix：帧不持久，resume 必须从 ckpt 恢复最终帧，否则会退回 init 帧。
+        if getattr(raw, "_gauge_R", None) is not None:
+            _frame = resume_blob.get("image_gauge_frame")
+            if _frame is not None:
+                raw._gauge_R = _frame.to(device=raw._gauge_R.device,
+                                         dtype=raw._gauge_R.dtype)
+                raw._gauge_cache = None
+                raw._apply_gauge_frame(None)
         # resume 必须携带完整 v2 记忆；缺键/空 dict/旧格式一律拒绝静默从零开始。
         if not hasattr(raw, "memory_bank"):
             raise RuntimeError("当前模型缺少 memory_bank，无法按严格策略 resume")
@@ -3800,6 +4041,51 @@ def main():
     if raw.sequence_mean_memory.enabled and dist.is_available() and dist.is_initialized():
         raise ValueError("C127 sequence-mean FIFO 首版仅支持 world_size=1；"
                          "请关闭 distributed 或 pooled_mean_pr_memory_capacity")
+    # —— DEV §2.2.130 / C525：trainer 侧内容词辅助头（默认不创建）——
+    # U∈R^{V_c×d} 只挂在 trainer：用 `__dict__` 直接注入，绕过 nn.Module 注册，
+    # 因此不进 model.state_dict（旧 ckpt 完全兼容），推理侧也永远不会构造/使用它。
+    # init 在 fork_rng 内完成，不消耗全局随机流 ⇒ A/B 两臂的 mask/数据流逐位相同。
+    _cwh_head = None
+    if (bool(getattr(cfg, "content_word_head_enable", False))
+            and float(getattr(cfg, "content_word_head_weight", 0.0) or 0.0) > 0.0):
+        _cwh_ids = content_word_ids_from_spec(cfg.content_word_head_ids)
+        if not _cwh_ids:
+            raise ValueError("content_word_head 启用但 content_word_head_ids 为空")
+        if world_size > 1:
+            # U 不在 DDP 包裹的模块里，梯度不会被 all-reduce；多卡下静默不同步
+            # 会让各 rank 的 U 漂移。C525 只做单卡 A/B，这里 fail closed。
+            raise ValueError("content_word_head 目前只支持 world_size=1")
+        with torch.random.fork_rng(devices=[]):
+            torch.manual_seed(int(args.seed))
+            _cwh_head = torch.nn.Linear(int(cfg.dim), len(_cwh_ids), bias=False)
+        _cwh_head = _cwh_head.to(device)
+        raw.__dict__["content_word_head"] = _cwh_head
+        raw.__dict__["content_word_head_ids"] = torch.tensor(
+            _cwh_ids, dtype=torch.long, device=device)
+        if resume_blob is not None and resume_blob.get("content_word_head") is not None:
+            _cwh_head.load_state_dict(resume_blob["content_word_head"])
+            _cwh_head.to(device)
+        _cwh_sha = hashlib.sha256(
+            ",".join(str(i) for i in _cwh_ids).encode("utf-8")).hexdigest()
+        if rank == 0:
+            print(f"[content_word_head] V_c={len(_cwh_ids)} "
+                  f"params={_cwh_head.weight.numel()} (d={cfg.dim}) "
+                  f"ids_sha256={_cwh_sha} ids={list(_cwh_ids)}", flush=True)
+    # —— DEV §2.2.149：SNC 答案词表（只在开启时注入；不新增参数）——
+    if (bool(getattr(cfg, "snc_enable", False))
+            and float(getattr(cfg, "snc_weight", 0.0) or 0.0) > 0.0):
+        _snc_ids = snc_answer_ids_from_spec(cfg.snc_answer_ids)
+        if not _snc_ids:
+            raise ValueError("SNC 启用但 snc_answer_ids 为空")
+        if world_size > 1:
+            # donor 队列是 rank-local 的，多卡下每张卡的 donor 池不同；先 fail closed。
+            raise ValueError("SNC 目前只支持 world_size=1")
+        raw.__dict__["snc_answer_ids"] = torch.tensor(
+            _snc_ids, dtype=torch.long, device=device)
+        if rank == 0:
+            print(f"[snc] answer_ids={list(_snc_ids)} tau={cfg.snc_tau} "
+                  f"eps={cfg.snc_eps} donor_capacity={cfg.snc_donor_capacity}",
+                  flush=True)
     validate_distributed_scope(cfg, world_size)
     if bool(getattr(cfg, "freeze_text_decoder", False)):
         # Do not remove parameters from optimizer param groups: preserving the
@@ -3842,7 +4128,16 @@ def main():
     writer = make_writer(args.logdir, rank)
 
     # —— 优化器：统一在 main 创建（PAC 参数分组）；resume 时恢复 optimizer 状态（moment 等）——
-    optimizer = make_optimizer(_unwrap(model), args.lr, args.optim)
+    optimizer = make_optimizer(_unwrap(model), args.lr, args.optim,
+                              weight_decay=args.weight_decay)
+    if _cwh_head is not None:
+        # U 不在 model.parameters() 里（trainer 侧、不进 state_dict），必须显式成组；
+        # base_lr 是 apply_pac_schedule 的重算基准，缺它会 KeyError。
+        optimizer.add_param_group({
+            "name": "content_word_head",
+            "params": [p for p in _cwh_head.parameters() if p.requires_grad],
+            "lr": float(args.lr), "base_lr": float(args.lr),
+            "weight_decay": float(args.weight_decay)})
     if resume_blob is not None and resume_blob.get("optimizer") is not None:
         _opt = resume_blob["optimizer"]
         # ckpt 以 save_dtype=bf16 落盘时，optimizer 的浮点 moment（absmax/qmap/exp_avg* 等）

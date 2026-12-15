@@ -265,4 +265,77 @@ theorem grad_coeff_neg_pos (l : Fin G → ℝ) {P N : Finset (Fin G)}
   rw [if_neg hkP, sub_zero]
   exact div_pos (Real.exp_pos (l k)) hn
 
+/-! ### M6：正例/负例系数总和与“加权质心”解释 -/
+
+/-- 正例集合上的 qNeg 质量等于 `ZP/ZN`。 -/
+theorem qNeg_sum_over_P (l : Fin G → ℝ) {P N : Finset (Fin G)}
+    (hP : P.Nonempty) (hPN : P ⊆ N) :
+    ∑ k ∈ P, qNeg l N k = expSum l P / expSum l N := by
+  have hn : expSum l N ≠ 0 := ne_of_gt (expSum_pos l (hP.mono hPN))
+  unfold qNeg expSum
+  rw [Finset.sum_div]
+
+/-- 正例项系数总和为 `ZP/ZN - 1`；均匀 logits 时即 `|P|/|N|-1`。
+当 `ZP/ZN` 很小时约为 -1，而不是“每个正例各 -1”。 -/
+theorem grad_coeff_positive_sum (l : Fin G → ℝ) {P N : Finset (Fin G)}
+    (hP : P.Nonempty) (hPN : P ⊆ N) :
+    ∑ k ∈ P, gradCoeff l P N k = expSum l P / expSum l N - 1 := by
+  unfold gradCoeff
+  rw [Finset.sum_sub_distrib, qNeg_sum_over_P l hP hPN,
+    positive_mass_sum_one l hP (Finset.Subset.refl P)]
+
+/-- N\P 上的系数总和为 `1-ZP/ZN`，与正例总和大小相等、符号相反。 -/
+theorem grad_coeff_negative_sum (l : Fin G → ℝ) {P N : Finset (Fin G)}
+    (hP : P.Nonempty) (hPN : P ⊆ N) :
+    ∑ k ∈ N \ P, gradCoeff l P N k = 1 - expSum l P / expSum l N := by
+  have hsdiff := Finset.sum_sdiff_eq_sub hPN
+    (f := fun k => gradCoeff l P N k)
+  have htotal := grad_coeff_sum_zero l hP hPN
+  have hpos := grad_coeff_positive_sum l hP hPN
+  rw [hsdiff, htotal, hpos]
+  ring
+
+/-! ### M7：与 SupCon“逐正例 CE 平均”的比较
+
+标准 SupCon 对每个正例 p 各算一次单正例 CE，再对 p 取平均。其 logit 系数为
+`q_k - 1[k∈P]/|P|`，而不是集合 logsumexp 版的 `q_k - q⁺_k`。两者只在均匀
+logits 下逐元素相同；训练后集合版按 `e^{l_k}/ZP` 加权，倾向最容易的正例，
+SupCon 则给每个正例相同的正项权重。 -/
+
+noncomputable def supGradCoeff (l : Fin G → ℝ) (P N : Finset (Fin G))
+    (k : Fin G) : ℝ :=
+  qNeg l N k - if k ∈ P then (P.card : ℝ)⁻¹ else 0
+
+/-- 均匀 logits 下集合版与 SupCon 版的系数完全一致。 -/
+theorem grad_coeff_eq_sup_uniform (P N : Finset (Fin G))
+    (hP : P.Nonempty) (hPN : P ⊆ N) (k : Fin G) :
+    gradCoeff (fun _ => 0) P N k =
+      supGradCoeff (fun _ => 0) P N k := by
+  have hN0 := expSum_zero N
+  have hP0 := expSum_zero P
+  unfold gradCoeff supGradCoeff qNeg qPos
+  rw [hN0, hP0]
+  by_cases hk : k ∈ P
+  · rw [if_pos hk, if_pos hk]
+    simp [Real.exp_zero]
+  · rw [if_neg hk, if_neg hk]
+
+/-- SupCon 系数总和同样为 0。 -/
+theorem sup_grad_coeff_sum_zero (l : Fin G → ℝ) {P N : Finset (Fin G)}
+    (hP : P.Nonempty) (hPN : P ⊆ N) :
+    ∑ k ∈ N, supGradCoeff l P N k = 0 := by
+  have hN : N.Nonempty := hP.mono hPN
+  unfold supGradCoeff
+  rw [Finset.sum_sub_distrib, softmax_mass_sum_one l hN]
+  have hsum : ∑ k ∈ N, (if k ∈ P then (P.card : ℝ)⁻¹ else 0) = 1 := by
+    rw [← Finset.sum_subset hPN]
+    · rw [Finset.sum_congr rfl (fun k hk => if_pos hk),
+        Finset.sum_const, nsmul_eq_mul]
+      have hp : (P.card : ℝ) ≠ 0 := by
+        exact_mod_cast (ne_of_gt (card_pos_of_nonempty hP))
+      exact mul_inv_cancel₀ hp
+    · intro k _ hkP
+      rw [if_neg hkP]
+  rw [hsum, sub_self]
+
 end MultiPositiveInfoNCE

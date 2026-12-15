@@ -49,7 +49,7 @@ def geometry_of(path: Path, sides, keys):
 def main(argv=None):
     p = argparse.ArgumentParser()
     p.add_argument("--features", action="append", required=True,
-                   help="name=path.npz（可重复）")
+                   help="name:path.npz（可重复；也接受 name=path）")
     p.add_argument("--sides", default="image,text")
     p.add_argument("--image-key", default="image_final_mean")
     p.add_argument("--text-key", default="text_final_mean")
@@ -62,9 +62,11 @@ def main(argv=None):
         f"{s[:3]} exc/PRd/top1/rank99/mshare" for s in sides))
     print(hdr)
     for spec in a.features:
-        if "=" not in spec:
-            raise SystemExit(f"--features 需要 name=path，收到 {spec}")
-        name, path = spec.split("=", 1)
+        # 与仓库其余探针一致用 `name:path`；同时接受 `name=path`（旧帮助文本）。
+        sep = ":" if ":" in spec else ("=" if "=" in spec else "")
+        if not sep:
+            raise SystemExit(f"--features 需要 name:path，收到 {spec}")
+        name, path = spec.split(sep, 1)
         g = geometry_of(Path(path), sides, keys)
         result["arms"][name] = g
         cells = []

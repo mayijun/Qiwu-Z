@@ -84,6 +84,8 @@ def parse_args(argv=None):
                    help="manifest 流洗牌缓冲；0=固定顺序")
     p.add_argument("--device", default="cuda")
     p.add_argument("--student-batch", type=int, default=8)
+    p.add_argument("--student-layers", default="final",
+                   help="逗号分隔的学生读出层：final/head/prehead；prehead 是 head 的实际输入（含 head_norm）")
     p.add_argument("--teacher-batch", type=int, default=8)
     p.add_argument("--image-size", type=int, default=0,
                    help="0=用 ckpt cfg.image_size")
@@ -98,6 +100,8 @@ def parse_args(argv=None):
                    help="0=用教师 config.max_position_embeddings")
     p.add_argument("--skip-teacher", action="store_true",
                    help="只导出学生侧（L0 分布级不需要教师）")
+    p.add_argument("--teacher-attention-out", default="",
+                   help="可选：导出教师 pooler 的 probe→patch attention（选择先验，不是 caption 真值）")
 
     p.add_argument("--student-out", required=True)
     p.add_argument("--teacher-out", default="", help="空=学生输出名加 _teacher")
@@ -381,22 +385,74 @@ def encode_student(args, cfg, tok, model, samples, device):
     images = torch.stack([s["image"] for s in samples]).to(device)
     ids = torch.tensor([[int(x) for x in s["text_ids"]] for s in samples],
                        dtype=torch.long, device=device)
-    outs = {"image": [], "image_mask": [], "text": [], "text_mask": []}
+    layers = [x.strip() for x in str(getattr(args, "student_layers", "final")).split(",") if x.strip()]
+    allowed = {"embed", "frontend_norm", "prehead", "head", "final"}
+    unknown = sorted(set(layers) - allowed)
+    if unknown or not layers:
+        raise ValueError(f"unknown student layers {unknown}; allowed={sorted(allowed)}")
+    outs = {"image_mask": [], "text_mask": []}
+    for layer in layers:
+        outs[f"image_{layer}"] = []
+        outs[f"text_{layer}"] = []
     bs = max(1, int(args.student_batch))
+
+    def _tensor(value):
+        if isinstance(value, (tuple, list)):
+            value = value[0]
+        if not torch.is_tensor(value):
+            raise TypeError(f"expected tensor activation, got {type(value)}")
+        return value
+
     with torch.no_grad():
         for i in range(0, len(samples), bs):
-            iz, iv = model.image_online(images[i:i + bs])
-            tz, tv = model.text_online(ids[i:i + bs], pad_id=pad)
-            outs["image"].append(iz.detach().float().cpu())
+            captures = {m: {} for m in ("image", "text")}
+            handles = []
+            for modality in ("image", "text"):
+                enc = getattr(model, f"{modality}_online")
+
+                def _save(name, key, pre=False):
+                    def _hook(module, inp, out=None):
+                        value = inp[0] if pre else out
+                        captures[name][key] = _tensor(value).detach().float().cpu()
+                    return _hook
+
+                if "embed" in layers:
+                    handles.append(enc.patch_embed.register_forward_hook(_save(modality, "embed")))
+                if "frontend_norm" in layers:
+                    handles.append(enc.frontend.norm.register_forward_hook(
+                        _save(modality, "frontend_norm")))
+                if "prehead" in layers:
+                    handles.append(enc.head.register_forward_pre_hook(
+                        _save(modality, "prehead", pre=True)))
+                if "head" in layers:
+                    handles.append(enc.head.register_forward_hook(_save(modality, "head")))
+            try:
+                iz, iv = model.image_online(images[i:i + bs])
+                tz, tv = model.text_online(ids[i:i + bs], pad_id=pad)
+            finally:
+                for handle in handles:
+                    handle.remove()
+            finals = {"image": iz, "text": tz}
             outs["image_mask"].append(iv.detach().bool().cpu())
-            outs["text"].append(tz.detach().float().cpu())
             outs["text_mask"].append(tv.detach().bool().cpu())
+            for modality in ("image", "text"):
+                for layer in layers:
+                    value = finals[modality] if layer == "final" else captures[modality][layer]
+                    outs[f"{modality}_{layer}"].append(value.detach().float().cpu())
     blob = {
-        "image_tokens": torch.cat(outs["image"], dim=0),
-        "text_tokens": torch.cat(outs["text"], dim=0),
         "image_mask": torch.cat(outs["image_mask"], dim=0),
         "text_mask": torch.cat(outs["text_mask"], dim=0),
+        "student_layers": layers,
     }
+    for layer in layers:
+        image = torch.cat(outs[f"image_{layer}"], dim=0)
+        text = torch.cat(outs[f"text_{layer}"], dim=0)
+        blob[f"image_{layer}"] = image
+        blob[f"text_{layer}"] = text
+        if layer == "final":
+            # Backward-compatible default keys consumed by L0/L1.
+            blob["image_tokens"] = image
+            blob["text_tokens"] = text
     wid = [s.get("student_word_ids") for s in samples]
     blob["student_word_ids"] = (
         torch.tensor(wid, dtype=torch.long)
@@ -405,40 +461,68 @@ def encode_student(args, cfg, tok, model, samples, device):
     return blob
 
 
-def encode_teacher(args, teacher, hf_tok, samples, cfg, device):
+def encode_teacher(args, teacher, hf_tok, samples, cfg, device, want_attention=False):
     text_len = int(args.teacher_text_len) or int(
         getattr(teacher.text_model.config, "max_position_embeddings", 64) or 64)
     vision = teacher.vision_model
     ims, ims_mask, txts, txts_mask, wid = [], [], [], [], []
+    attn_chunks = []
+    attn_mod = getattr(getattr(vision, "head", None), "attention", None)
+    orig_attn_forward = None
+    if want_attention:
+        if not isinstance(attn_mod, torch.nn.MultiheadAttention):
+            raise SystemExit(
+                "教师没有可捕获的 MultiheadAttention pooler；"
+                "请去掉 --teacher-attention-out 或换教师")
+        orig_attn_forward = attn_mod.forward
+
+        def _forward_with_weights(query, key, value, *a, **kw):
+            kw.pop("need_weights", None)
+            kw.pop("average_attn_weights", None)
+            out, w = orig_attn_forward(
+                query, key, value, *a, need_weights=True,
+                average_attn_weights=True, **kw)
+            attn_chunks.append(w.detach().float().cpu()[:, 0, :])
+            return out
+
+        attn_mod.forward = _forward_with_weights
     bs = max(1, int(args.teacher_batch))
-    for i in range(0, len(samples), bs):
-        chunk = samples[i:i + bs]
-        pixels = torch.stack([s["image"] for s in chunk])
-        vin = _teacher_vision_inputs(vision, pixels, args.teacher_image_size, device)
-        with torch.no_grad():
-            vout = vision(**vin).last_hidden_state  # [b, P, dt]
-        ids, masks, words = [], [], []
-        for s in chunk:
-            a, b, c = teacher_text(s["sentence"], hf_tok, text_len)
-            ids.append(a)
-            masks.append(b)
-            words.append(c)
-        ids_t = torch.tensor(ids, dtype=torch.long, device=device)
-        mask_t = torch.tensor(masks, dtype=torch.bool, device=device)
-        with torch.no_grad():
-            tout = teacher.text_model(input_ids=ids_t, attention_mask=mask_t)
-        ims.append(vout.detach().float().cpu())
-        ims_mask.append(torch.ones(vout.shape[:2], dtype=torch.bool))
-        txts.append(tout.last_hidden_state.detach().float().cpu())
-        txts_mask.append(mask_t.cpu())
-        wid.extend(words)
-    return {
+    try:
+        for i in range(0, len(samples), bs):
+            chunk = samples[i:i + bs]
+            pixels = torch.stack([s["image"] for s in chunk])
+            vin = _teacher_vision_inputs(vision, pixels, args.teacher_image_size, device)
+            with torch.no_grad():
+                vout = vision(**vin).last_hidden_state  # [b, P, dt]
+            ids, masks, words = [], [], []
+            for s in chunk:
+                a, b, c = teacher_text(s["sentence"], hf_tok, text_len)
+                ids.append(a)
+                masks.append(b)
+                words.append(c)
+            ids_t = torch.tensor(ids, dtype=torch.long, device=device)
+            mask_t = torch.tensor(masks, dtype=torch.bool, device=device)
+            with torch.no_grad():
+                tout = teacher.text_model(input_ids=ids_t, attention_mask=mask_t)
+            ims.append(vout.detach().float().cpu())
+            ims_mask.append(torch.ones(vout.shape[:2], dtype=torch.bool))
+            txts.append(tout.last_hidden_state.detach().float().cpu())
+            txts_mask.append(mask_t.cpu())
+            wid.extend(words)
+    finally:
+        if orig_attn_forward is not None:
+            attn_mod.forward = orig_attn_forward
+    blob = {
         "teacher_image_tokens": torch.cat(ims, dim=0),
         "teacher_image_mask": torch.cat(ims_mask, dim=0),
         "teacher_text_tokens": torch.cat(txts, dim=0),
         "teacher_text_mask": torch.cat(txts_mask, dim=0),
         "teacher_word_ids": torch.tensor(wid, dtype=torch.long),
     }
+    if want_attention:
+        blob["teacher_image_pool_attention"] = torch.cat(attn_chunks, dim=0)
+    return blob
+
 
 
 # ---------------------------------------------------------------------------
@@ -523,6 +607,8 @@ def main(argv=None):
         raise SystemExit("--source pairs 需要 --pairs-jsonl 与 --images-root")
     if int(args.rows) < 1:
         raise SystemExit("--rows 必须 >= 1")
+    if args.skip_teacher and args.teacher_attention_out:
+        raise SystemExit("--teacher-attention-out 需要教师侧；不要同时 --skip-teacher")
 
     device = torch.device(args.device)
     if device.type == "cuda" and not torch.cuda.is_available():
@@ -603,6 +689,7 @@ def main(argv=None):
 
     teacher_path = None
     boxes_path = None
+    attention_path = None
     teacher_meta = None
     if not args.skip_teacher:
         teacher_name = args.teacher_model or str(
@@ -610,7 +697,9 @@ def main(argv=None):
         if not teacher_name:
             raise SystemExit("无法确定教师模型：请显式给 --teacher-model")
         teacher, hf_tok = load_teacher(teacher_name, device)
-        teacher_blob = encode_teacher(args, teacher, hf_tok, samples, cfg, device)
+        teacher_blob = encode_teacher(
+            args, teacher, hf_tok, samples, cfg, device,
+            want_attention=bool(args.teacher_attention_out))
         tp = int(teacher_blob["teacher_image_tokens"].size(1))
         tg = int(round(tp ** 0.5))
         teacher_blob["meta"] = {
@@ -634,6 +723,25 @@ def main(argv=None):
             teacher_blob,
             args.teacher_out or str(_student_stem(args.student_out)) + "_teacher.pt")
 
+        if "teacher_image_pool_attention" in teacher_blob:
+            attention_path = _save({
+                "teacher_image_pool_attention":
+                    teacher_blob["teacher_image_pool_attention"],
+                "meta": {
+                    "role": "teacher_image_pool_attention",
+                    "model": teacher_name,
+                    "rows": len(samples),
+                    "grid": [tg, tg],
+                    "source": (
+                        "SiglipMultiheadAttentionPoolingHead.attention 的 "
+                        "probe→patch 权重，按头平均；不是 caption 真值。"),
+                    "captions": [s["sentence"] for s in samples],
+                    "boundary": (
+                        "只作 focus 选择先验；需重采样到学生网格，"
+                        "不得当作语义对应或训练标签。"),
+                },
+            }, args.teacher_attention_out)
+
         if any(s.get("boxes") for s in samples):
             entries, dropped = build_boxes(
                 samples, teacher_blob["teacher_word_ids"],
@@ -656,6 +764,8 @@ def main(argv=None):
         "student_out": str(student_path),
         "student_sha256": _sha256(student_path),
         "teacher_out": None if teacher_path is None else str(teacher_path),
+        "teacher_attention_out": (
+            None if attention_path is None else str(attention_path)),
         "boxes_out": None if boxes_path is None else str(boxes_path),
         "rows": len(samples),
         "word_ids_available": int(word_ok),

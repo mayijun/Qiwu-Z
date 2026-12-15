@@ -152,3 +152,135 @@ def spectrum_summary(values, ranks):
                 "rel": float((v[k - 1] - v[k]) / v[0].clamp_min(_TINY)),
             }
     return out
+
+
+def _paired_rows(x, y, name="cross_spectrum"):
+    a = torch.as_tensor(x).detach().double()
+    b = torch.as_tensor(y).detach().double()
+    if a.ndim != 2 or b.ndim != 2 or a.shape[0] != b.shape[0]:
+        raise ValueError(
+            f"{name} 需要同一 N 的 [N,d] 两模态行，得到 {tuple(a.shape)} / {tuple(b.shape)}")
+    if not bool(torch.isfinite(a).all()) or not bool(torch.isfinite(b).all()):
+        raise ValueError(f"{name} 输入含非有限值")
+    return a, b
+
+
+def cross_spectrum(x, y, *, k=8):
+    """跨模态互相关谱：中心化 + 逐列单位化后 ``X^T Y`` 的奇异值。
+
+    逐列单位化让每个特征维权重相同，因此谱反映**配对特异**的跨模态方向，
+    而不是某一侧的尺度。零方差列被丢弃（不参与谱）。返回值降序截断到 ``k``。
+    """
+    a, b = _paired_rows(x, y)
+    a = a - a.mean(dim=0, keepdim=True)
+    b = b - b.mean(dim=0, keepdim=True)
+    na = a.norm(dim=0, keepdim=True)
+    nb = b.norm(dim=0, keepdim=True)
+    a = a[:, na[0] > _TINY] / na[:, na[0] > _TINY].clamp_min(_TINY)
+    b = b[:, nb[0] > _TINY] / nb[:, nb[0] > _TINY].clamp_min(_TINY)
+    if a.shape[1] == 0 or b.shape[1] == 0:
+        raise ValueError("cross_spectrum: 两模态都有零方差列，无法计算")
+    s = torch.linalg.svdvals(a.t() @ b)
+    return s[:min(int(k), int(s.numel()))]
+
+
+def cross_spectrum_null(x, y, *, k=8, permutations=200, seed=0, quantile=0.95,
+                        alpha=0.05, effect_ratio=2.0):
+    """行置换零分布：保持各自边缘分布、只破坏配对。
+
+    同时报告两类判据，二者不可互相替代：
+
+    * ``shared_rank``：逐方向置换 p 值 + Bonferroni（``alpha/k``）。在 n≫1、
+      d 中等时置换 null 很窄，任何微弱配对结构都会显著，因此它回答“是否相关”，
+      **不回答“效应量是否够用”**。
+    * ``effect_rank``：``s_k / null_quantile_k >= effect_ratio`` 的方向数。
+      它回答“有多少方向的共享强度值得据此定帧/检索”。
+
+    只看 ``shared_rank`` 会把 1.1× 的噪声级方向也算成共享维；只看 ratio 会丢掉
+    “哪些方向确实非零”。报告必须两者并列，并附 split-half 迁移。
+    """
+    a, b = _paired_rows(x, y, "cross_spectrum_null")
+    n = int(a.shape[0])
+    obs = cross_spectrum(a, b, k=k)
+    kk = int(obs.numel())
+    if int(permutations) + 1 < math.ceil(kk / float(alpha)):
+        raise ValueError(
+            f"permutations={permutations} 太小：Bonferroni 阈值 {alpha}/{kk} 需要 "
+            f"至少 {math.ceil(kk / float(alpha)) - 1} 次置换才能达到最小 p 值")
+    gen = torch.Generator(device="cpu").manual_seed(int(seed))
+    draws = []
+    for _ in range(int(permutations)):
+        perm = torch.randperm(n, generator=gen)
+        draws.append(cross_spectrum(a, b[perm], k=k))
+    stacked = torch.stack(draws)
+    null_mean = stacked.mean(dim=0)
+    null_q = stacked.quantile(float(quantile), dim=0)
+    ratio = obs / null_q.clamp_min(_TINY)
+    pvals = []
+    for idx in range(kk):
+        ge = int((stacked[:, idx] >= obs[idx]).sum().item())
+        pvals.append((1.0 + ge) / (1.0 + int(permutations)))
+    thresh = float(alpha) / kk
+    return {
+        "spectrum": [float(v) for v in obs],
+        "null_mean": [float(v) for v in null_mean],
+        "null_quantile": [float(v) for v in null_q],
+        "ratio": [float(v) for v in ratio],
+        "p_values": pvals,
+        "alpha": float(alpha),
+        "bonferroni_threshold": thresh,
+        "shared_rank": int(sum(1 for p in pvals if p <= thresh)),
+        "effect_ratio_threshold": float(effect_ratio),
+        "effect_rank": int((ratio >= float(effect_ratio)).sum().item()),
+        "count_above_null_quantile": int((obs > null_q).sum().item()),
+        "permutations": int(permutations),
+        "quantile": float(quantile),
+        "n": n,
+    }
+
+
+def split_half_transfer(x, y, *, repeats=8, seed=0, ridge=1e-6):
+    """半行拟合正交 Procrustes 帧、另半行测配对 top-1（真实 vs 换配）。
+
+    帧只能在一个半行上估计，另一半完全留出，因此不受 in-sample 过拟合污染。
+    ``shuffled`` 用同一帧但打乱留出行的文本顺序，作为换配零分布。
+    返回 ``real``/``shuffled`` 的均值与 ``ratio = real / chance``。
+    """
+    from dev.common.memguard import guard_matrix
+
+    a, b = _paired_rows(x, y, "split_half_transfer")
+    n = int(a.shape[0])
+    half = n // 2
+    if half < 2:
+        raise ValueError("split_half_transfer 需要 N>=4")
+    guard_matrix(half, half, 8, "split_half_transfer 每折的 [half,half] 相似度")
+    gen = torch.Generator(device="cpu").manual_seed(int(seed))
+    real, shuf = [], []
+    for _ in range(int(repeats)):
+        perm = torch.randperm(n, generator=gen)
+        ia, ib = perm[:half], perm[half: half * 2]
+        xa, ya = a[ia], b[ia]
+        xb, yb = a[ib], b[ib]
+        mxa, mya = xa.mean(0), ya.mean(0)
+        cxy = (xa - mxa).t() @ (ya - mya) / float(half)
+        w, _r, _s = orthogonal_procrustes(cxy, min(xa.shape[1], ya.shape[1]))
+        xb_c = xb - mxa
+        yb_c = yb - mya
+        sim = (xb_c @ w) @ yb_c.t()
+        truth = torch.arange(ib.numel())
+        real.append(float((sim.argmax(1) == truth).double().mean()))
+        sp = torch.randperm(ib.numel(), generator=gen)
+        shuf.append(float((sim.argmax(1) == sp).double().mean()))
+    chance = 1.0 / float(half)
+    mr = sum(real) / len(real)
+    ms = sum(shuf) / len(shuf)
+    return {
+        "real_top1": mr,
+        "shuffled_top1": ms,
+        "chance": chance,
+        "ratio": mr / chance,
+        "excess_over_shuffled": mr - ms,
+        "repeats": int(repeats),
+        "half": int(half),
+    }
+

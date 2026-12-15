@@ -72,6 +72,20 @@ theorem contrast_pos_of_neg_effect_lt {n : ℕ} (zo zd : Fin n → ℝ) (w w' : 
   rw [contrast_eq_logit_diff]
   linarith
 
+/-- O7（共模对词比不可见）：两个候选坐标同时抬升 `c`，`p(w')/p(w)` 不变。
+因此任何只要求"源让该位置更好解码"的目标都可以被共模满足，却无法区分 w 与 w'；
+只有依赖 `z_w' − z_w` 的项才承载词汇特异性。 -/
+theorem ratio_indep_of_common {n : ℕ} (z : Fin n → ℝ) (w v : Fin n) (c : ℝ) :
+    (Real.exp (z v + c) / Real.exp (z w + c)) = (Real.exp (z v) / Real.exp (z w)) := by
+  rw [Real.exp_add, Real.exp_add]
+  field_simp
+
+/-- O8（共模/差分分解）：记 `c=(e_w+e_w')/2`、`d=(e_w'−e_w)/2`，
+则 `g = e_w' − e_w = 2d`，与共模 `c` 无关。 -/
+theorem gap_eq_two_mul_diff (ew ev : ℝ) :
+    ev - ew = 2 * ((ev - ew) / 2) := by
+  ring
+
 end
 
 end OwnDonorContrast

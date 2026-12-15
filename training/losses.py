@@ -273,6 +273,73 @@ def source_word_readout_term(model, cfg, source_tokens, source_valid):
     return readout, weight
 
 
+def _content_word_macro_ap(scores, labels, n_classes, eps=1e-12):
+    """one-vs-rest macro AP：只对 batch 内有正例的类别取均值（无正例返回 None）。
+
+    与 C407 探针同口径（逐类排序后按 precision-recall 曲线积分）；完全向量化，
+    不在逐类循环里读标量，避免每个 microbatch 产生 V_c 次设备同步。
+    """
+    onehot = F.one_hot(labels, n_classes).to(scores.dtype)          # [M,V_c]
+    order = scores.detach().argsort(dim=0, descending=True)         # [M,V_c]
+    hit = onehot.gather(0, order)
+    tp = hit.cumsum(dim=0)
+    ranks = torch.arange(1, hit.size(0) + 1, device=hit.device, dtype=hit.dtype)
+    precision = tp / ranks.unsqueeze(1)
+    positives = hit.sum(dim=0)
+    present = positives > 0
+    if not bool(present.any()):
+        return None
+    ap = ((precision * hit).sum(dim=0) / positives.clamp_min(eps))[present]
+    return float(ap.mean())
+
+
+def content_word_head_loss(reader_out, ce_valid, target_ids, head_weight_matrix,
+                           ids_tensor, pad_id):
+    """DEV §2.2.130 (130.1)：reader 输出上的丢弃式内容词辅助头。
+
+    ``L_cw = CE(U z_j, w_j)``，``reader_out`` [B,L,d] 是 ``txt_from_img`` 的 reader
+    输出（送进 text decoder 之前），``ce_valid`` [B,L] 与跨模态文本 CE 完全同口径，
+    ``target_ids`` [B,L] 是干净目标 id，``head_weight_matrix`` 是 U（[V_c,d]、无 bias），
+    ``ids_tensor`` [V_c] 是固定顺序的内容词 id（U 的第 i 行对应 ``ids_tensor[i]``）。
+
+    只对 ``ce_valid`` 内、label 命中内容词 id 集合的位置计算；空集合返回与
+    ``reader_out`` / U 计算图相连的精确零并置 ``valid=False``，不报错。
+    该头只读 reader 输出，不读源 token、decoder 隐状态或任何干净答案副本。
+
+    返回 ``(loss, info)``；``info`` 含 valid/rows/loss/top1/ap/classes/ids。
+    """
+    ids_tensor = ids_tensor.to(device=target_ids.device)
+    n_classes = int(ids_tensor.numel())
+    zero = reader_out.sum() * 0.0 + head_weight_matrix.sum() * 0.0
+    info = {"valid": False, "rows": 0, "loss": None, "top1": None, "ap": None,
+            "classes": n_classes, "ids": ids_tensor.detach()}
+    if n_classes == 0:
+        return zero, info
+    valid = ce_valid.to(device=target_ids.device, dtype=torch.bool)
+    if pad_id is not None:
+        valid = valid & (target_ids != int(pad_id))
+    if not bool(valid.any()):
+        return zero, info
+    labels_raw = target_ids[valid]
+    sorted_ids, order = torch.sort(ids_tensor)
+    pos = torch.searchsorted(sorted_ids, labels_raw).clamp_(max=n_classes - 1)
+    hit = sorted_ids[pos] == labels_raw
+    if not bool(hit.any()):
+        return zero, info
+    rows = reader_out[valid][hit]
+    # U 的行序是调用方给的固定顺序，sorted 位置必须映射回原始行号。
+    labels = order[pos[hit]]
+    logits = rows @ head_weight_matrix.t()
+    loss = F.cross_entropy(logits, labels)
+    with torch.no_grad():
+        top1 = (logits.argmax(dim=-1) == labels).to(torch.float32).mean()
+        ap = _content_word_macro_ap(logits, labels, n_classes)
+    info = {"valid": True, "rows": int(labels.numel()), "loss": float(loss.detach()),
+            "top1": float(top1), "ap": ap, "classes": n_classes,
+            "ids": ids_tensor.detach()}
+    return loss, info
+
+
 def masked_mse(pred, target, valid=None):
     """逐元素 MSE；``valid`` 为 [B,L] token mask，空有效集合返回连接 pred 的零。"""
     if valid is None:
@@ -2205,6 +2272,14 @@ def native_pool_cosine_from_pooled(pool_i, pool_t, teacher_i, teacher_t,
     pred_t = projector_t(pool_t.float())
     teacher_i = teacher_i.detach().float()
     teacher_t = teacher_t.detach().float()
+    # DEV §2.2.119 (9l)：closed_form + center 时 forward 已输出 (x-μx)W，
+    # 损失目标必须同步减 μy；learned / center=0 没有 center_target，逐位旧路径。
+    _ci = getattr(projector_i, "center_target", None)
+    _ct = getattr(projector_t, "center_target", None)
+    if _ci is not None:
+        teacher_i = _ci(teacher_i)
+    if _ct is not None:
+        teacher_t = _ct(teacher_t)
     cos_i = F.cosine_similarity(pred_i, teacher_i, dim=-1, eps=eps)
     cos_t = F.cosine_similarity(pred_t, teacher_t, dim=-1, eps=eps)
     valid = valid.to(device=pool_i.device, dtype=torch.bool)
@@ -2479,6 +2554,62 @@ def pooled_mean_pr_term(history, current, eps=1e-12, r_cap=None):
         return zero, info
     info["reason"] = "TARGET_VALID"
     return loss.to(current.dtype), info
+
+
+def ema_pooled_mean_pr_term(state, current, beta, eps=1e-12, r_cap=None):
+    """DEV (10s) EMA 谱守卫：用指数加权二阶矩/均值替代窗口样本谱。
+
+    ``state`` 为 ``{"m","M","updates"}``（fp32 detach 常数）或 ``None``；
+    ``current`` 是当前 microbatch 的 pooled 行 ``[G,d]``（带梯度）。
+    返回 ``(loss, info, new_state)``。
+
+    有效样本量取 ``n_eff = max((2-β)/β, G)``：前一项是 EWMA 的权重闭式
+    ``(Σw)²/Σw²``，后一项保证 ``β=1`` 时退化为当前 ``G`` 行——此时
+    ``Σ`` 等于当前批的居中协方差、``n_eff=G``，与 ``pooled_mean_pr_term([], current)``
+    逐位相同（冒烟 S1）。梯度只通过 ``current``，历史 ``m/M`` 全程 detach。
+    """
+    G = int(current.size(0))
+    d = int(current.size(1))
+    zero = current.sum() * 0.0
+    info = {"g": G, "r": 0, "pr": None, "trace": None, "valid": False,
+            "n_current": G, "rank_mode": "ema", "ema_beta": float(beta),
+            "ema_updates": int((state or {}).get("updates", 0)),
+            "n_eff": None, "reason": "PENDING"}
+    if G == 0:
+        info["reason"] = "INVALID_EMPTY_CURRENT"
+        return zero, info, state
+    cur = current.float()
+    if not bool(torch.isfinite(cur).all()):
+        info["reason"] = "INVALID_NONFINITE"
+        return zero, info, state
+    if state is None:
+        state = {"m": torch.zeros(d, device=cur.device, dtype=torch.float32),
+                 "M": torch.zeros(d, d, device=cur.device, dtype=torch.float32),
+                 "updates": 0}
+    m_hist = state["m"].to(device=cur.device, dtype=torch.float32)
+    M_hist = state["M"].to(device=cur.device, dtype=torch.float32)
+    m_new = (1.0 - beta) * m_hist + beta * cur.mean(dim=0)
+    M_new = (1.0 - beta) * M_hist + beta * (cur.t() @ cur) / float(G)
+    cov = M_new - torch.outer(m_new, m_new)
+    cov = 0.5 * (cov + cov.t())
+    n_eff = max((2.0 - beta) / max(float(beta), 1e-12), float(G))
+    n_t = cur.new_tensor(float(n_eff))
+    new_state = {"m": m_new.detach(), "M": M_new.detach(),
+                 "updates": int(state.get("updates", 0)) + 1}
+    info["ema_updates"] = new_state["updates"]
+    info["n_eff"] = float(n_eff)
+    info["q_alg"] = int(min(d, max(int(n_eff) - 1, 0)))
+    r_use = int(r_cap) if r_cap is not None else min(d, max(G - 1, 0))
+    loss, pr_info = minimum_pr_spectral_from_moments(
+        n_t, n_eff * cov, r_cap=r_use, eps=float(eps))
+    info.update(pr_info)
+    info["g"] = G
+    info["n_current"] = G
+    info["r_requested"] = int(r_use)
+    info["reason"] = ("TARGET_VALID"
+                      if bool(pr_info.get("valid"))
+                      else str(pr_info.get("reason") or "INVALID"))
+    return loss.to(current.dtype), info, new_state
 
 
 def paired_contrastive_loss(rows_i, rows_t, current_count, temperature=0.07):
@@ -2826,6 +2957,105 @@ def target_logit_source_margin_loss(reader, decoder, query_z, target_ids, ce_val
                 other_score=float(other_score.detach()),
                 x=float(x.detach()),
                 other_max_abs_logit=float(other_logits.detach().abs().max()))
+    return loss, info
+
+
+def snc_content_loss(reader, decoder, query_z, target_ids, ce_valid, own_logits,
+                     answer_pos, alt_ids, donor_diff_z, donor_diff_valid,
+                     donor_same_z, donor_same_valid, tau, eps, pad_id=0,
+                     query_valid=None, decoder_valid=False):
+    """DEV §2.2.149：源必要内容对比（SNC）。
+
+    每个样本一个答案位 ``j``（``answer_pos[b]``，-1 = 无），候选对是
+    ``(w, w') = (target_ids[b, j], alt_ids[b])``，其中 ``w'`` 是「答案不同」donor
+    自己 caption 里的答案词。三个源（own / donor≠ / donor=）共用同一 query 与同一
+    候选对，于是
+
+    ``Δ = M_own − M_≠``，``Δ_ctl = M_own − M_=``，``L = relu(τ−Δ) + deadzone_ε(Δ_ctl)``。
+
+    单位与边界（对应 DEV §2.2.149 S1–S9）：加性先验在四个 margin 里相消（S1）；
+    共模/presence 位移给 ``Δ=0``（S2）；源无关解恒为 ``τ``（S3）；只靠「own 与
+    别的图不同」的身份信号下限为 ``τ−ε``（S4）；零点集 = ``{Δ≥τ, |Δ_ctl|≤ε}``（S5）。
+    本函数只做代数与三支前向，不证明可达或泛化；donor 源 Z 恒 detach（历史样本），
+    reader/decoder 参数仍从三支回传。
+
+    无有效答案位/无 donor 时返回与 ``query_z`` 计算图相连的精确零。
+    返回 ``(loss, info)``；``info`` 里是 detach 后的标量，供日志。
+    """
+    zero = query_z.sum() * 0.0
+    info = {"valid": False, "pairs": 0, "delta": None, "delta_ctl": None,
+            "own_margin": None, "diff_margin": None, "same_margin": None,
+            "tau": float(tau), "eps": float(eps)}
+    if donor_diff_z is None or donor_same_z is None:
+        return zero, info
+    if not math.isfinite(float(tau)) or float(tau) <= 0.0:
+        raise ValueError("SNC tau 必须为有限正数")
+    if not math.isfinite(float(eps)) or float(eps) < 0.0:
+        raise ValueError("SNC eps 必须为有限非负数")
+    batch, length = target_ids.shape
+    if answer_pos.numel() != batch or alt_ids.numel() != batch:
+        raise ValueError("SNC answer_pos/alt_ids 必须是 [B]")
+    rows, idx = [], []
+    for b in range(batch):
+        pos = int(answer_pos[b])
+        alt = int(alt_ids[b])
+        if pos < 0 or alt < 0:
+            continue
+        if pos >= length:
+            raise ValueError(f"SNC answer_pos {pos} 越界（长度 {length}）")
+        if not bool(ce_valid[b, pos]):
+            raise ValueError("SNC 答案位必须是参与跨模态 CE 的位置")
+        if int(target_ids[b, pos]) == alt:
+            raise ValueError("SNC 候选对的 w 与 w' 不能相同")
+        rows.append(b)
+        idx.append(pos)
+    n_pairs = len(rows)
+    if n_pairs == 0:
+        return zero, info
+    device = target_ids.device
+    rows_t = torch.tensor(rows, dtype=torch.long, device=device)
+    idx_t = torch.tensor(idx, dtype=torch.long, device=device)
+    flat_pos = rows_t * length + idx_t
+    # own_logits 的行按 ce_valid 的 row-major 顺序排列。
+    ce_flat = ce_valid.reshape(-1).to(torch.long)
+    row_in_logits = (torch.cumsum(ce_flat, dim=0) - 1)[flat_pos]
+    w = target_ids[rows_t, idx_t]
+    wp = alt_ids.to(device=device, dtype=torch.long)[rows_t]
+    own = own_logits.float()
+    m_own = own[row_in_logits, w] - own[row_in_logits, wp]
+
+    loss_valid = torch.zeros(batch, length, dtype=torch.bool, device=device)
+    loss_valid[rows_t, idx_t] = True
+
+    def _margins(z, zv):
+        read = reader(query_z, z.detach(), q_valid=query_valid, source_valid=zv)
+        if query_valid is not None:
+            read = read * query_valid.to(dtype=read.dtype).unsqueeze(-1)
+        _ce, logits, mask = text_reconstruction_loss(
+            decoder, read, target_ids, pad_id=pad_id, source_is_text=False,
+            valid=query_valid if decoder_valid else None, loss_valid=loss_valid)
+        if int(mask.sum()) != n_pairs:
+            raise RuntimeError(
+                f"SNC donor 分支 CE 位置数 {int(mask.sum())} != 配对数 {n_pairs}")
+        logits = logits.float()
+        return logits[:, w] - logits[:, wp]
+
+    m_diff = _margins(donor_diff_z, donor_diff_valid)
+    m_same = _margins(donor_same_z, donor_same_valid)
+    delta = m_own - m_diff
+    delta_ctl = m_own - m_same
+    per_pair = (torch.relu(float(tau) - delta)
+                + torch.relu(delta_ctl - float(eps))
+                + torch.relu(-delta_ctl - float(eps)))
+    loss = per_pair.mean()
+    info.update(valid=True, pairs=n_pairs,
+                delta=float(delta.detach().mean()),
+                delta_ctl=float(delta_ctl.detach().mean()),
+                own_margin=float(m_own.detach().mean()),
+                diff_margin=float(m_diff.detach().mean()),
+                same_margin=float(m_same.detach().mean()),
+                frac_delta_pos=float((delta.detach() > 0).float().mean()),
+                at_zero_frac=float((per_pair.detach() == 0).float().mean()))
     return loss, info
 
 
@@ -3346,6 +3576,7 @@ def asv_masked_view_verifier_loss(image_z, text_z, corrupted_text_z,
 def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None, drift=None,
                    mbar_delta=None, diagnostics=True, return_contrib=False,
                    return_weighted=False, global_micro_step=None, region_meta=None,
+                   image_keys=None,
                    joint_window_recorder=None, good_view_img=None, good_view_txt=None,
                    source_gate=False, _predictor_capture=None):
     """跑通「编码 → 对齐/推理 → 解码」；默认返回 (总损失, 原始分项, 诊断统计)。
@@ -3833,6 +4064,22 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         txt_cross_z = model.txt_from_img(
             txt_cross_ctx, _txt_cross_source_i,
             q_valid=valid_t, source_valid=_txt_cross_source_valid)
+    # —— DEV §2.2.140.1：Z-only 图文匹配判别头（默认关闭）——
+    # 只用干净的共同 Z（img_tokens/txt_tokens），不读 Z 前 hidden；默认 detach
+    # ⇒ 阶段 A 只训 reader + 判别头，不把 ITM 梯度回传给 encoder。
+    # 必须先 forward 再 observe：否则当前行既是正例、又会进池当负例。
+    itm_loss = torch.zeros((), device=device)
+    itm_info = {"valid": False, "k": 1, "floor": 0.0, "rows": 0, "pool": 0,
+                "acc": None, "logit_own": None, "logit_other": None}
+    _itm_w = float(getattr(cfg, "itm_weight", 0.0) or 0.0)
+    _itm_head = getattr(model, "itm_head", None)
+    if _itm_w > 0.0 and model.training and _itm_head is not None:
+        _itm_detach = bool(getattr(cfg, "itm_detach_features", True))
+        _itm_img = img_tokens.detach() if _itm_detach else img_tokens
+        _itm_txt = txt_tokens.detach() if _itm_detach else txt_tokens
+        itm_loss, itm_info = _itm_head(
+            model.txt_from_img, _itm_img, valid_i, _itm_txt, valid_t)
+        _itm_head.observe(img_tokens, valid_i, txt_tokens, valid_t)
     if _gen_point == "predictor":
         c302_cm_read_t = txt_cross_z
         c302_pred_t = model.predictor(c302_cm_read_t)
@@ -3867,6 +4114,72 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         readout=_swr_readout, readout_weight=_swr_weight,
         decoder_h=_slot_h,
     )
+    # —— DEV §2.2.130 / C525：reader 输出上的丢弃式内容词辅助头（默认关闭）——
+    # 只读 txt_cross_z（送进 text decoder 之前的 reader 输出）；U 是 trainer 侧参数
+    # （不在 model.state_dict），推理不使用。weight=0 / 未开启时不计算、不加键，
+    # 与旧路径逐位等价。
+    content_word_head_loss_val = torch.zeros((), device=device)
+    cwh_info = {"valid": False, "rows": 0, "loss": None, "top1": None,
+                "ap": None, "classes": 0, "ids": None}
+    _cwh_w = float(getattr(cfg, "content_word_head_weight", 0.0) or 0.0)
+    if _cwh_w > 0.0:
+        _cwh_head = getattr(model, "content_word_head", None)
+        if _cwh_head is None or getattr(model, "content_word_head_ids", None) is None:
+            raise RuntimeError(
+                "content_word_head_weight>0 但 trainer 未创建 content_word_head/id 表")
+        if _gen_point != "reader":
+            raise ValueError("content_word_head 只支持 cross_text_gen_point=reader")
+        if model.training:
+            content_word_head_loss_val, cwh_info = content_word_head_loss(
+                txt_cross_z, cross_ce_valid, txt, _cwh_head.weight,
+                model.content_word_head_ids, pad_id)
+    # —— DEV §2.2.149：源必要内容对比 SNC（默认关闭）——
+    # 每个样本一个内容答案位；donor≠（答案不同）与 donor=（答案相同）来自队列，
+    # 三支共用同一 query 与候选对，梯度经 reader/decoder 回传（donor 源 detach）。
+    snc_loss_val = torch.zeros((), device=device)
+    snc_info = {"valid": False, "pairs": 0, "delta": None, "delta_ctl": None,
+                "own_margin": None, "diff_margin": None, "same_margin": None,
+                "tau": float(getattr(cfg, "snc_tau", 0.5)),
+                "eps": float(getattr(cfg, "snc_eps", 0.05))}
+    _snc_w = float(getattr(cfg, "snc_weight", 0.0) or 0.0)
+    if _snc_w > 0.0 and model.training:
+        if _gen_point != "reader":
+            raise ValueError("SNC 只支持 cross_text_gen_point=reader")
+        _snc_bank = getattr(model, "snc_donor_bank", None)
+        _snc_ids = getattr(model, "snc_answer_ids", None)
+        if _snc_bank is None or _snc_ids is None:
+            raise RuntimeError(
+                "snc_weight>0 但未创建 snc_donor_bank / snc_answer_ids（见 train.py）")
+        _ans_mask = torch.isin(
+            txt, _snc_ids.to(device=txt.device, dtype=txt.dtype))
+        _cand = _ans_mask & cross_ce_targets
+        _has_ans = _cand.any(dim=1)
+        _ans_pos = torch.full((batch,), -1, dtype=torch.long, device=device)
+        if bool(_has_ans.any()):
+            _first = _cand.to(torch.long).argmax(dim=1)
+            _ans_pos = torch.where(_has_ans, _first, torch.full_like(_first, -1))
+        _own_ans = torch.full((batch,), -1, dtype=torch.long, device=device)
+        _has_pos = _ans_pos >= 0
+        if bool(_has_pos.any()):
+            _own_ans[_has_pos] = txt[_has_pos, _ans_pos[_has_pos]]
+        if int(getattr(_snc_bank, "size", 0)) > 0 and bool(_has_pos.any()):
+            _diff_z, _diff_v, _same_z, _same_v, _pair, _diff_ans = _snc_bank.match(
+                _own_ans)
+            _alt = torch.where(_pair, _diff_ans.to(device),
+                               torch.full_like(_diff_ans.to(device), -1))
+            if bool(_pair.any()):
+                snc_loss_val, snc_info = snc_content_loss(
+                    model.txt_from_img, model.text_decoder, txt_cross_ctx, txt,
+                    cross_ce_valid, cross_logits, _ans_pos, _alt,
+                    _diff_z, _diff_v, _same_z, _same_v,
+                    float(getattr(cfg, "snc_tau", 0.5)),
+                    float(getattr(cfg, "snc_eps", 0.05)),
+                    pad_id=pad_id, query_valid=valid_t,
+                    decoder_valid=_cross_decoder_valid)
+                snc_info["bank_size"] = int(_snc_bank.size)
+        model._snc_donor_pending.append(
+            (_txt_cross_source_i.detach(), _txt_cross_source_valid.detach(),
+             _own_ans.detach()))
     # —— DEV §2.2.86 / C325：源交换重建 margin（默认关闭）——
     # 目标：softplus(m + CE_own - CE_donor)。own 分支与主 cross CE 同向，但铰链在
     # gap>=m 后饱和；donor 分支抬高错误源的 CE。donor 的源 token 由 bank detach，
@@ -4115,6 +4428,21 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
             continue
         stats[f"source_swap_margin_{_key}"] = (
             _value if isinstance(_value, float) else int(_value))
+    # DEV (10p) gauge fix 跟踪：记录配对 pooled 行（与 PR 守卫无关），供 step 末闭式重估。
+    _gauge_rows = getattr(model, "_gauge_rows", None)
+    if (_gauge_rows is not None and model.training
+            and int(getattr(cfg, "image_gauge_fix_track_every", 0) or 0) > 0):
+        _cap = 2 * int(getattr(cfg, "image_gauge_fix_track_rows", 256) or 256)
+        for _mod, _tokens, _valid in (("image", img_tokens, valid_i),
+                                      ("text", txt_tokens, valid_t)):
+            _w = _valid.unsqueeze(-1).to(dtype=torch.float32)
+            _m = ((_tokens.float() * _w).sum(dim=1)
+                  / _w.sum(dim=1).clamp_min(1.0))
+            _keep = _valid.any(dim=1)
+            if bool(_keep.any()):
+                _gauge_rows[_mod].append(_m[_keep].detach().cpu())
+                if len(_gauge_rows[_mod]) > _cap:
+                    del _gauge_rows[_mod][:-_cap]
     pooled_mean_pr = torch.zeros((), device=device)
     pmpr_info = {"image": {"g": 0, "r": 0, "valid": False},
                  "text": {"g": 0, "r": 0, "valid": False}}
@@ -4162,11 +4490,20 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
             history_g_used = sum(int(row.size(0)) for row in history)
             prefix_g_used = min(prefix_g, history_g_used)
             memory_g_used = history_g_used - prefix_g_used
-            term, info = pooled_mean_pr_term(
-                history, current,
-                eps=float(getattr(cfg, "pooled_mean_pr_eps", 1e-12)),
-                r_cap=(int(getattr(cfg, "pooled_mean_pr_target_r", 0) or 0)
-                       or None))
+            _ema_beta = float(getattr(cfg, "pooled_mean_pr_ema_beta", 0.0) or 0.0)
+            if _ema_beta > 0.0 and getattr(model, "_pmpr_ema", None) is not None:
+                term, info, _ema_state = ema_pooled_mean_pr_term(
+                    model._pmpr_ema.get(mod), current, _ema_beta,
+                    eps=float(getattr(cfg, "pooled_mean_pr_eps", 1e-12)),
+                    r_cap=(int(getattr(cfg, "pooled_mean_pr_target_r", 0) or 0)
+                           or None))
+                model._pmpr_ema[mod] = _ema_state
+            else:
+                term, info = pooled_mean_pr_term(
+                    history, current,
+                    eps=float(getattr(cfg, "pooled_mean_pr_eps", 1e-12)),
+                    r_cap=(int(getattr(cfg, "pooled_mean_pr_target_r", 0) or 0)
+                           or None))
             pmpr_terms.append(term)
             pmpr_info[mod] = info
             info["memory_g_available"] = memory_g_available
@@ -4226,7 +4563,9 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                     # eviction happens at commit and is added by train loop.
                     stats[f"pooled_mean_pr_age_evicted_last_{mod}"] = int(
                         fifo.last_age_evicted[mod])
-                stats[f"pooled_mean_pr_q_alg_{mod}"] = info["q_alg"]
+                # EMA 分支没有窗口的 q_alg 概念，用 n_eff-1 的秩上限代替（缺失时 0）。
+                stats[f"pooled_mean_pr_q_alg_{mod}"] = info.get(
+                    "q_alg", info.get("n_eff") or 0.0)
                 stats[f"pooled_mean_pr_r_{mod}"] = info["r"]
                 stats[f"pooled_mean_pr_valid_{mod}"] = int(info["valid"])
                 if info["pr"] is not None:
@@ -4726,6 +5065,39 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         if full_diagnostics:
             for _key, _value in bow_info.items():
                 stats[f"caption_bow_{_key}"] = int(_value.detach().cpu())
+    # —— DEV §2.2.140.1：ITM 判别的健康/内容读数（默认关闭时零成本）——
+    # `itm_floor` 是该 K 的常数解下界；低于它才说明用上了样本特异信息。
+    if _itm_w > 0.0:
+        stats["itm_valid"] = int(bool(itm_info.get("valid", False)))
+        stats["itm_k"] = int(itm_info.get("k", 0))
+        stats["itm_floor"] = float(itm_info.get("floor", 0.0))
+        stats["itm_pool"] = int(itm_info.get("pool", 0))
+        stats["itm_rows"] = int(itm_info.get("rows", 0))
+        for _itm_key in ("acc", "logit_own", "logit_other", "pos_frac"):
+            _itm_val = itm_info.get(_itm_key)
+            if _itm_val is not None:
+                stats[f"itm_{_itm_key}"] = float(_itm_val)
+    # —— DEV §2.2.130 / C525：内容词辅助头的有效性读数（weight=0 时不加键）——
+    # rows=0 与 top1/AP 缺失必须能与「机制无效」区分，故 valid 单独记录。
+    if _cwh_w > 0.0:
+        stats["content_word_head_valid"] = int(bool(cwh_info["valid"]))
+        stats["content_word_head_rows"] = int(cwh_info["rows"])
+        stats["content_word_head_classes"] = int(cwh_info["classes"])
+        for _cwh_key in ("loss", "top1", "ap"):
+            _cwh_val = cwh_info.get(_cwh_key)
+            if _cwh_val is not None:
+                stats[f"content_word_head_{_cwh_key}"] = float(_cwh_val)
+    # —— DEV §2.2.149：SNC 的有效性读数（weight=0 时不加键）——
+    # pairs=0（队列未预热 / 无同答案 donor）必须能与「机制无效」区分，故单独记 valid。
+    if _snc_w > 0.0:
+        stats["snc_valid"] = int(bool(snc_info["valid"]))
+        stats["snc_pairs"] = int(snc_info["pairs"])
+        stats["snc_bank_size"] = int(snc_info.get("bank_size", 0))
+        for _snc_key in ("delta", "delta_ctl", "own_margin", "diff_margin",
+                         "same_margin", "frac_delta_pos", "at_zero_frac"):
+            _snc_val = snc_info.get(_snc_key)
+            if _snc_val is not None:
+                stats[f"snc_{_snc_key}"] = float(_snc_val)
     # —— DEV §2.2.101：无标签正交跨模态桥的配对 pooled Z 观测（默认关闭）——
     # 只把本 microbatch 的配对 pooled Z（detach、fp32）排进 pending，
     # optimizer step 后由 `commit_cross_modal_bridge` 写进矩记忆；不改前向、
@@ -4807,7 +5179,8 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     instance_retention = torch.zeros((), device=device)
     _ir_w = float(getattr(cfg, "instance_retention_weight", 0.0) or 0.0)
     if _ir_w > 0.0:
-        from model.instance_retention import caption_key, instance_retention_loss
+        from model.instance_retention import (
+            caption_key, image_path_key, instance_retention_loss)
         _ir_bank = getattr(model, "instance_bank", None)
         _ir_ids = getattr(model, "instance_quotient_lexicon_ids", None)
         _ir_At = getattr(model, "instance_quotient_A_text", None)
@@ -4815,16 +5188,34 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
             raise RuntimeError(
                 "instance_retention_weight>0 但模型未创建 instance_bank / quotient 缓冲")
         _ir_P, _, _ = concept_labels(txt, valid_t, _ir_ids)
-        _ir_pool_t = sample_pooled(model, txt_tokens, valid_t)
+        # 与 dev/export_eval_pooled_features.py 的银行特征固定同一 masked-mean
+        # 读出；不能随 sample_pool_kind=attn/crossattn 改用另一个查询空间。
+        _ir_pool_t = masked_token_mean(txt_tokens.float(), valid_t)
+        if _ir_bank.identity_kind == "image_path":
+            if image_keys is None or len(image_keys) != txt.size(0):
+                raise ValueError(
+                    "image_path 实例银行要求 batch 提供等长 image_paths；"
+                    f"got {None if image_keys is None else len(image_keys)}, "
+                    f"batch={txt.size(0)}")
+            _ir_keys = torch.tensor(
+                [image_path_key(x) for x in image_keys],
+                dtype=torch.int64, device=device)
+        else:
+            _ir_keys = caption_key(txt, valid_t)
+        _ir_micro = (global_micro_step if global_micro_step is not None
+                     else int(step or 0))
+        _ir_seed = (int(getattr(cfg, "instance_retention_seed", 1234))
+                    + 1_000_003 * int(_ir_micro)) % (2**63 - 1)
         _ir_gen = torch.Generator(device=device)
-        _ir_gen.manual_seed(int(getattr(cfg, "instance_retention_seed", 1234)))
+        _ir_gen.manual_seed(_ir_seed)
         instance_retention, _ir_info = instance_retention_loss(
-            _ir_pool_t, caption_key(txt, valid_t), _ir_P.float(), _ir_At, _ir_bank,
+            _ir_pool_t, _ir_keys, _ir_P.float(), _ir_At, _ir_bank,
             tau=float(getattr(cfg, "instance_retention_tau", 0.07)),
             negatives=int(getattr(cfg, "instance_retention_capacity", 256)),
             generator=_ir_gen)
-        if full_diagnostics:
-            for _key, _value in _ir_info.items():
+        _ir_info["negative_seed"] = int(_ir_seed)
+        for _key, _value in _ir_info.items():
+            if full_diagnostics or _key in ("valid", "hit", "rows"):
                 stats[f"instance_retention_{_key}"] = _value
     # —— DEV §2.2.114：集合值文本锚 MIL（opt-in，默认关闭）——
     # 与上面的 pooled CE 不同：不经过 masked_mean，逐词在有效 token 上取
@@ -6259,6 +6650,11 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
             _hpt_w * image_gate * hard_pair_text_token_loss),
         "target_logit": _tl_w * text_gate * target_logit_loss,
         "minimal_pair": _mp_w * text_gate * minimal_pair_loss,
+        # DEV §2.2.130：weight=0 时不加键，旧日志与 contrib 集合逐字不变。
+        **({"content_word_head": _cwh_w * content_word_head_loss_val}
+           if _cwh_w > 0.0 else {}),
+        # DEV §2.2.149：SNC 同样只在开启时加键。
+        **({"snc": _snc_w * text_gate * snc_loss_val} if _snc_w > 0.0 else {}),
         "cross_ms": _ms_w * text_gate * cross_ms_loss,
         "cross_zero_util": _zero_util_w * zero_util_loss,
         "native_pool": _np_w * native_pool_loss,
@@ -6292,6 +6688,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         "paired_hsic": _hsic_w * paired_hsic,
         "paired_contrast": _pc_w * _pc_ramp * paired_contrast,
         "caption_bow": _bow_w * caption_bow,
+        "itm": _itm_w * itm_loss,
         "shared_concept": _scon_w * shared_concept,
         "shared_concept_token": _sct_w * shared_concept_token,
         "instance_retention": _ir_w * instance_retention,
@@ -6369,6 +6766,27 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         for _key in list(base):
             if _key not in ("jepa", "recon", "cross", "cross_pred"):
                 base[_key] = base[_key] * 0.0
+    # —— 实验消融：只让 allowlist 中的损失进入 total/backward ——
+    # full=既有总损失；paired_only 是 sample_contrast 的兼容别名；
+    # 其他值为逗号分隔的 base 键（如 "recon,cross"），未列出的全部清零。
+    # 在 base 组装后清零，确保课程/PAC/world-size 包装都无法重新引入。
+    _scope_raw = str(getattr(cfg, "loss_scope", "full")).strip()
+    _scope = "sample_contrast" if _scope_raw == "paired_only" else _scope_raw
+    if _scope != "full":
+        if str(getattr(cfg, "ladder_stage", "full")) != "full":
+            raise ValueError("loss_scope 非 full 时要求 ladder_stage=full")
+        _allowed = {t.strip() for t in _scope.split(",") if t.strip()}
+        _content_word_head_allowed = "content_word_head" in _allowed
+        _allowed.discard("content_word_head")
+        _unknown = _allowed - set(base)
+        if _unknown:
+            raise ValueError(f"loss_scope 未知损失键: {sorted(_unknown)}")
+        for _key in base:
+            if _key not in _allowed:
+                base[_key] = base[_key] * 0.0
+        if not _content_word_head_allowed:
+            content_word_head_loss_val = content_word_head_loss_val * 0.0
+        stats["loss_scope"] = _scope_raw
     # —— 统一重建–生成课程（DEV §2.2.75；默认关闭，逐字等价旧行为）——
     # T1 跨模态权重按步数先打开；T3 生成权重需 source_gate 通过或到回退上界。
     # Lean UnifiedReconGen U1/U3：w 为 0 时退化为同模态项；门未过且未到上界不推进。
@@ -6435,6 +6853,8 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         + base["hard_pair_text_token"]
         + base["target_logit"]
         + base["minimal_pair"]
+        + _cwh_w * content_word_head_loss_val  # DEV §2.2.130（weight=0 时精确 0）
+        + _snc_w * text_gate * snc_loss_val  # DEV §2.2.149（weight=0 时精确 0）
         + base["cross_ms"]
         + text_gate * base["cross_zero_util"]
         + base["native_pool"]
@@ -6455,6 +6875,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         + base["paired_hsic"]  # rank-local 配对统计，不乘 DDP world size
         + base["paired_contrast"]  # 同为 rank-local 窗口配对，不跨 rank 归并
         + base["caption_bow"]      # C209：B=1 有定义的多标签 BCE，不跨 rank 归并
+        + base["itm"]              # §2.2.140.1：逐对 BCE，下界不含 Z；rank-local
         + base["shared_concept"]   # DEV §2.2.80：文本锚定语义商空间 CE，rank-local
         + base["shared_concept_token"]  # DEV §2.2.114：集合值 token MIL，rank-local
         + base["instance_retention"]  # DEV §2.2.125：实例保护，rank-local
@@ -6497,6 +6918,9 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         "hard_pair_text_token": hard_pair_text_token_loss * _ladder["cross"],
         "target_logit": target_logit_loss * _ladder["cross"],
         "minimal_pair": minimal_pair_loss * _ladder["cross"],
+        **({"content_word_head": content_word_head_loss_val}
+           if _cwh_w > 0.0 else {}),
+        **({"snc": snc_loss_val} if _snc_w > 0.0 else {}),
         "cross_ms": cross_ms_loss * _ladder["cross"],
         "cross_zero_util": zero_util_loss * _ladder["cross"],
         "native_pool": native_pool_loss,
@@ -6569,6 +6993,16 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
             "pooled_mean_pr_guard_g_image": float(
                 pmpr_info["image"].get("g") or 0.0)}
            if _pmpr_w > 0.0 else {}),
+        # DEV (10s) EMA 守卫 engagement：β>0 时才加键（默认 0 时旧日志逐字不变）。
+        # n_eff 与 updates 是「可估计边界」的直接证据：r 必须 < n_eff-1 才有非空零集。
+        **({"pooled_mean_pr_ema_beta": float(
+                getattr(cfg, "pooled_mean_pr_ema_beta", 0.0) or 0.0),
+            "pooled_mean_pr_ema_n_eff_image": float(
+                pmpr_info["image"].get("n_eff") or 0.0),
+            "pooled_mean_pr_ema_updates_image": float(
+                pmpr_info["image"].get("ema_updates") or 0.0)}
+           if float(getattr(cfg, "pooled_mean_pr_ema_beta", 0.0) or 0.0) > 0.0
+           and _pmpr_w > 0.0 else {}),
         "teacher_memory_distill": teacher_memory_distill,
         "teacher_cross_gram": teacher_cross_gram,
         "token_spectral": token_spectral,
@@ -6586,12 +7020,15 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         "paired_hsic": paired_hsic,  # -HSIC；paired_hsic_value 是原始正值
         "paired_contrast": paired_contrast,
         "caption_bow": caption_bow,
+        "itm": itm_loss.detach(),
         "caption_bow_img": caption_bow_i.detach(),
         "caption_bow_txt": caption_bow_t.detach(),
         "shared_concept": shared_concept,
         "shared_concept_token": shared_concept_token,
         "shared_concept_token_mil": shared_concept_token_mil.detach(),
+        "instance_retention": instance_retention,
         "source_swap_margin": source_swap_loss.detach(),
+        **({"snc": snc_loss_val.detach()} if _snc_w > 0.0 else {}),
         "shared_concept_img": shared_concept_i.detach(),
         "shared_concept_txt": shared_concept_t.detach(),
         "residual_queue": residual_queue.detach(),
@@ -7153,6 +7590,8 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
             # base["target_logit"] 与 C1 一样已经乘过文本门，不得二次门控。
             "target_logit": 1.0,
             "minimal_pair": 1.0,
+            # DEV §2.2.130：base 里的人头项已含 _cwh_w，且未乘 text_gate。
+            "content_word_head": 1.0,
             "cross_ms": 1.0,
             "cross_zero_util": text_gate,
             "native_pool": 1.0,
@@ -7179,6 +7618,8 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
             "token_within_energy": 1.0, "token_pos_energy": 1.0,
             "paired_hsic": 1.0, "paired_contrast": 1.0,
             "caption_bow": 1.0,
+            # §2.2.140.1：base["itm"] 已含 itm_weight，与 caption_bow 同口径。
+            "itm": 1.0,
             "shared_concept": 1.0,
             "shared_concept_token": 1.0,
             "source_swap_margin": 1.0,

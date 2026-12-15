@@ -39,6 +39,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from dev.eval_anchor_gate import load_captions, load_siglip_tokenizer, tokenize  # noqa: E402
+from dev.common.ckpt import feature_tensor, load_feature_blob  # noqa: E402
 from model.shared_concept import concept_labels  # noqa: E402
 
 
@@ -130,8 +131,11 @@ def main(argv=None):
                    help="name:fit.npz:eval.npz（行对齐；fit 行拟合、eval 行读数）")
     p.add_argument("--image-key", default="image_final_mean")
     p.add_argument("--text-key", default="text_final_mean")
-    p.add_argument("--fit-captions", required=True)
-    p.add_argument("--eval-captions", required=True)
+    p.add_argument("--fit-captions", default="")
+    p.add_argument("--eval-captions", default="")
+    p.add_argument("--labels-from-features", action="store_true",
+                   help="直接读取 fit/eval 特征中的 text_ids/text_ids_valid；"
+                        "要求所有 arm 的标签与首个 arm 完全一致。启用后无需 caption JSON")
     p.add_argument("--lexicon", required=True)
     p.add_argument("--quotient", choices=("none", "word", "anchor"), default="none")
     p.add_argument("--anchor", default="",
@@ -157,13 +161,22 @@ def main(argv=None):
 
     lex = json.loads(Path(a.lexicon).read_text(encoding="utf-8"))
     lex_ids = torch.tensor([int(v) for v in lex["ids"]])
-    tok, pad = load_siglip_tokenizer(lex.get("model"))
-    tlen = int(lex.get("text_len") or 64)
-    idf, vf = tokenize(load_captions(a.fit_captions, 0), tok, int(pad), tlen)
-    ide, ve = tokenize(load_captions(a.eval_captions, 0), tok, int(pad), tlen)
-    Pf, _, _ = concept_labels(idf, vf, lex_ids)
-    Pe, _, _ = concept_labels(ide, ve, lex_ids)
-    Pf, Pe = Pf.float(), Pe.float()
+    if a.labels_from_features:
+        if a.fit_captions or a.eval_captions:
+            raise SystemExit("--labels-from-features 与 caption JSON 只能二选一")
+        # arm_specs is parsed below; do not load labels until paths are known.
+        idf = vf = ide = ve = None
+        tok = None
+    else:
+        if not a.fit_captions or not a.eval_captions:
+            raise SystemExit("需要 --fit-captions/--eval-captions，或 --labels-from-features")
+        tok, pad = load_siglip_tokenizer(lex.get("model"))
+        tlen = int(lex.get("text_len") or 64)
+        idf, vf = tokenize(load_captions(a.fit_captions, 0), tok, int(pad), tlen)
+        ide, ve = tokenize(load_captions(a.eval_captions, 0), tok, int(pad), tlen)
+        Pf, _, _ = concept_labels(idf, vf, lex_ids)
+        Pe, _, _ = concept_labels(ide, ve, lex_ids)
+        Pf, Pe = Pf.float(), Pe.float()
 
     if a.residualizer == "reference" and a.quotient != "word":
         raise SystemExit("--residualizer reference 只适用于 --quotient word")
@@ -193,6 +206,30 @@ def main(argv=None):
         if name in arm_specs:
             raise SystemExit(f"重复 arm 名: {name}")
         arm_specs[name] = (fit_path, eval_path)
+
+    if a.labels_from_features:
+        ref_fit_ids = ref_fit_valid = ref_eval_ids = ref_eval_valid = None
+        for name, (fit_path, eval_path) in arm_specs.items():
+            fb = load_feature_blob(fit_path)
+            eb = load_feature_blob(eval_path)
+            required = ("text_ids", "text_ids_valid")
+            if any(k not in fb or k not in eb for k in required):
+                raise SystemExit(f"{name}: --labels-from-features 要求 fit/eval 均含 {required}")
+            fi = feature_tensor(fb["text_ids"]).long()
+            fv = feature_tensor(fb["text_ids_valid"]).bool()
+            ei = feature_tensor(eb["text_ids"]).long()
+            ev = feature_tensor(eb["text_ids_valid"]).bool()
+            if fi.size(0) != fv.size(0) or ei.size(0) != ev.size(0):
+                raise SystemExit(f"{name}: text_ids/valid 行数不一致")
+            if ref_fit_ids is None:
+                ref_fit_ids, ref_fit_valid = fi, fv
+                ref_eval_ids, ref_eval_valid = ei, ev
+            elif not (torch.equal(fi, ref_fit_ids) and torch.equal(fv, ref_fit_valid)
+                      and torch.equal(ei, ref_eval_ids) and torch.equal(ev, ref_eval_valid)):
+                raise SystemExit(f"{name}: token 标签/valid 与首个 arm 不一致，不能比较同一商空间")
+        Pf, _, _ = concept_labels(ref_fit_ids, ref_fit_valid, lex_ids)
+        Pe, _, _ = concept_labels(ref_eval_ids, ref_eval_valid, lex_ids)
+        Pf, Pe = Pf.float(), Pe.float()
 
     ref_name = ""
     ref_Ai = ref_At = ref_target = ref_decoder = None

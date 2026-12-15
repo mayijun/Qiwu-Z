@@ -45,6 +45,18 @@ GROUP_BY_LOSS = {
     "teacher_key_energy": "teacher_key_energy",
     "native_pool": "native_pool",
     "native_pool_residual": "native_pool_residual",
+    "shared_subspace": "shared_subspace",
+    "sample_contrast": "sample_contrast",
+    "sample_contrast_anti": "sample_contrast_anti",
+    "sample_anti": "sample_anti",
+    "sample_window_anti": "sample_window_anti",
+    "semantic_cone": "semantic_cone",
+    "shared_concept": "shared_concept",
+    "shared_concept_token": "shared_concept_token",
+    "token_spectral": "token_spectral",
+    "escape_loss": "escape_loss",
+    "align_higher": "higher_order",
+    "higher_order": "higher_order",
     "token_center_anchor": "center_anchor",
     "token_frontend_center_anchor": "frontend_anchor_text",
     "token_frontend_center_anchor_img": "frontend_anchor_image",
@@ -100,12 +112,17 @@ class _ReadOnlyMemory:
 def core_parameters(model):
     rows = []
     seen = set()
+    scope = getattr(core_parameters, "scope", "core")
+    prefixes = ["shared_online.", "text_online.core.", "image_online.core."]
+    if scope == "text":
+        prefixes = ["text_online.core.", "text_online.head.",
+                    "text_online.head_norm.", "text_online.embed_proj."]
+    elif scope == "text_all":
+        prefixes = ["text_online."]
     for name, param in model.named_parameters():
         if id(param) in seen or not param.requires_grad:
             continue
-        if not (name.startswith("shared_online.")
-                or name.startswith("text_online.core.")
-                or name.startswith("image_online.core.")):
+        if not any(name.startswith(prefix) for prefix in prefixes):
             continue
         seen.add(id(param))
         if ".blocks." in name:
@@ -332,6 +349,19 @@ def main(argv=None):
     p.add_argument("--verify-total-backward", action="store_true",
                    help="on first measured sample, populate p.grad from total and compare "
                         "with the sum of independently differentiated weighted groups")
+    p.add_argument("--param-scope", choices=["core", "text", "text_all"], default="core",
+                   help="core=shared+both cores; text=text core/head; text_all=all trainable text")
+    p.add_argument("--no-autocast", action="store_true",
+                   help="run the diagnostic forward in fp32; bf16 autocast makes the "
+                        "multi-group total-backward reconciliation ~1e-2 relative")
+    p.add_argument("--no-modality-split", action="store_true",
+                   help="keep recon/cross as single weighted groups instead of splitting "
+                        "via parts[]; parts[] copies may be detached and make the "
+                        "total-backward reconciliation inexact")
+    p.add_argument("--ssd-features-npz", default=None,
+                   help="optional fit npz with image_pool/text_pool and "
+                        "text_final_mean（或 mean_t）to prefill the SSD FIFO and fit "
+                        "CCA/W without 320 real warmup forwards")
     args = p.parse_args(argv)
     if args.teacher_key_warmup < 0:
         p.error("--teacher-key-warmup must be >=0")
@@ -344,6 +374,7 @@ def main(argv=None):
             f"REFUSE_GPU_BUSY used_MiB={(total_mem-free_mem)/2**20:.0f} "
             f">{args.allow_gpu_memory_mib}; no other training may share the card")
     device = torch.device("cuda")
+    core_parameters.scope = args.param_scope
     blob = load_blob(args.ckpt)
     raw_cfg = blob["cfg"]
     if args.teacher_key_identity:
@@ -410,6 +441,27 @@ def main(argv=None):
     params = [r["param"] for r in rows]
     if not params:
         raise SystemExit("no shared/core trainable parameters found")
+    if args.ssd_features_npz:
+        import numpy as np
+        if not float(getattr(cfg, "shared_subspace_distill_weight", 0.0) or 0.0):
+            raise SystemExit("--ssd-features-npz 需要 ckpt cfg 中 SSD weight>0")
+        ssd = getattr(model, "shared_subspace_distill", None)
+        if ssd is None:
+            raise SystemExit("模型没有 shared_subspace_distill；请用 SSD ckpt")
+        z = np.load(args.ssd_features_npz)
+        n = min(int(ssd.warmup), z["image_pool"].shape[0])
+        if n < int(ssd.warmup):
+            raise SystemExit(f"SSD 预填行数不足 {n}<{ssd.warmup}")
+        yi = torch.from_numpy(z["image_pool"][:n]).float()
+        yt = torch.from_numpy(z["text_pool"][:n]).float()
+        z_key = "text_final_mean" if "text_final_mean" in z else "mean_t"
+        zt = torch.from_numpy(z[z_key][:n]).float()
+        ssd.observe(yi, yt, zt)
+        if not ssd.maybe_fit():
+            raise SystemExit("SSD 预填后仍未拟合")
+        print(json.dumps({"ssd_prefill_rows": n,
+                          "ssd_fit_cos": float(ssd.fit_cos),
+                          "ssd_fit_rows": int(ssd.fit_rows)}), flush=True)
     init_blob = load_blob(args.init_ckpt) if args.init_ckpt else None
     drift = parameter_drift(blob, init_blob, rows)
 
@@ -447,7 +499,8 @@ def main(argv=None):
     try:
         for index in range(args.teacher_key_warmup + args.samples):
             measure = index >= args.teacher_key_warmup
-            image, ids, _source = next(iterator)
+            row = next(iterator)  # include_source 可能带额外字段（source/index）
+            image, ids = row[0], row[1]
             image = image.unsqueeze(0).to(device=device, dtype=torch.float32)
             ids = torch.as_tensor(ids).unsqueeze(0).to(device)
             model.zero_grad(set_to_none=True)
@@ -465,7 +518,9 @@ def main(argv=None):
                     # sample; measured forwards never enqueue rows themselves.
                     restore_teacher_key_state(model, teacher_measure_state)
             from training.losses import forward_losses, maybe_autocast
-            with maybe_autocast(device):
+            import contextlib
+            with (contextlib.nullcontext() if args.no_autocast
+                  else maybe_autocast(device)):
                 total, parts, stats, contrib, weighted = forward_losses(
                     model, image, ids, tok.pad_id, tok.mask_id,
                     step=args.step, total_steps=args.total_steps,
@@ -511,13 +566,13 @@ def main(argv=None):
             # Keep gate replay identical to the original diagnostic.
             image_gate = gates["anchor"] if cfg.anchor_modality == "image" else gates["new"]
             text_gate = gates["new"] if cfg.anchor_modality == "image" else gates["anchor"]
-            if "recon" in group_losses:
+            if not args.no_modality_split and "recon" in group_losses:
                 group_losses.pop("recon")
                 group_losses["recon_image"].append(
                     parts["recon_img"] * cfg.recon_weight * image_gate)
                 group_losses["recon_text"].append(
                     parts["recon_txt"] * cfg.recon_weight * text_gate)
-            if "cross" in group_losses:
+            if not args.no_modality_split and "cross" in group_losses:
                 group_losses.pop("cross")
                 cross_txt_weight = (
                     cfg.cross_txt_weight if cfg.cross_txt_weight is not None
@@ -696,6 +751,8 @@ def main(argv=None):
         }
     payload = {
         "kind": args.label,
+        "no_modality_split": bool(args.no_modality_split),
+        "no_autocast": bool(args.no_autocast),
         "teacher_key_identity_override": bool(args.teacher_key_identity),
         "teacher_key_weight": args.teacher_key_weight,
         "teacher_key_warmup_requested": args.teacher_key_warmup,

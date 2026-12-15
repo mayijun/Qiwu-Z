@@ -1,5 +1,65 @@
-'共享 checkpoint / tokenizer / 数据加载原语（dev 只读诊断复用）。\n\n行为与原各脚本内联定义逐字一致；仅消除重复。依赖 model 与 data_prepare，\n因此使用方需在 repo 根目录下以 PYTHONPATH=. 运行（所有 in-repo 诊断脚本本就如此）。\n';import json,torch;from model import MultimodalJEPA;from model.config import config_from_checkpoint;from data_prepare.hf_datasets import LLaDATokenizer,SigLIPTokenizer,mixture_iterator,real_batch_fn;from data_prepare.synthetic import CharTokenizer
-def load_blob(path):return torch.load(path,map_location='cpu',weights_only=False)
+'共享 checkpoint / tokenizer / 数据加载原语（dev 只读诊断复用）。\n\n行为与原各脚本内联定义逐字一致；仅消除重复。依赖 model 与 data_prepare，\n因此使用方需在 repo 根目录下以 PYTHONPATH=. 运行（所有 in-repo 诊断脚本本就如此）。\n';import json,torch,numpy as np;from model import MultimodalJEPA;from model.config import config_from_checkpoint;from data_prepare.hf_datasets import LLaDATokenizer,SigLIPTokenizer,mixture_iterator,real_batch_fn;from data_prepare.synthetic import CharTokenizer
+def load_feature_blob(path):
+	"""Load either a real np.savez archive or torch.save feature dict.
+
+	Some historical exporters use the ``.npz`` suffix for torch serialization.
+	ZIP member inspection distinguishes them without trusting the suffix.
+	Local feature artifacts are trusted, as with ``torch.load(weights_only=False)``.
+	"""
+	path=str(path)
+	try:
+		with np.load(path,allow_pickle=True) as archive:
+			is_torch_zip=any(name=="data.pkl" or name.endswith("/data.pkl")
+			                  for name in archive.files)
+			if not is_torch_zip:
+				out={}
+				for key in archive.files:
+					value=archive[key]
+					if isinstance(value,np.ndarray):
+						out[key]=(torch.from_numpy(value)
+						          if value.dtype.kind in "biuf" else value)
+					else:out[key]=value
+				return out
+	except (ValueError,OSError,EOFError):
+		pass
+	blob=torch.load(path,map_location="cpu",weights_only=False)
+	if not isinstance(blob,dict):raise ValueError(f"{path} 不是特征字典")
+	return blob
+
+def feature_tensor(value):
+	return value if torch.is_tensor(value) else torch.from_numpy(np.asarray(value))
+
+def feature_rows(value):
+	return value.tolist() if hasattr(value,"tolist") else list(value)
+
+def feature_meta(blob):
+	if "meta" not in blob:return None
+	meta=blob["meta"]
+	if torch.is_tensor(meta):meta=meta.detach().cpu().numpy()
+	if isinstance(meta,np.ndarray):meta=meta.item() if meta.ndim==0 else meta.tolist()
+	if isinstance(meta,(str,bytes)):return json.loads(meta)
+	return meta
+def load_blob(path,*,mmap=True):
+	"""mmap 让权重留在 page cache（多进程共享、可回收），不再占匿名内存。"""
+	try:
+		return torch.load(path,map_location='cpu',weights_only=False,mmap=mmap)
+	except RuntimeError:
+		# 旧的非 zip 序列化格式不支持 mmap，退回整份读入。
+		return torch.load(path,map_location='cpu',weights_only=False)
+def _heavy_estimate_gib(blob):
+	weights=blob.get('model')or{}
+	total=sum(int(v.numel())for v in weights.values()if hasattr(v,'numel'))
+	return total*4/(1<<30)
+def _acquire_heavy(blob,what):
+	"""按 fp32 建模型的实际体量申请重内存 slot：ckpt 有多少参数，就要多少内存。"""
+	import os
+	raw=os.environ.get('JEPA_HEAVY_MODEL_GIB','1').strip()
+	try:threshold=float(raw)if raw else 1.0
+	except ValueError:threshold=1.0
+	if threshold<=0:return
+	est=_heavy_estimate_gib(blob)
+	if est<threshold:return
+	from dev.common.memguard import acquire_heavy_slot;acquire_heavy_slot(f'{what} 预计 fp32 {est:.2f}GiB')
 def restore_tok(blob):
 	A=blob.get('tokenizer_meta')or{}
 	if A.get('type')=='llada':return LLaDATokenizer(A['model'])
@@ -15,8 +75,19 @@ def cfg_dict(blob):
 	if cfg is None:return None
 	return cfg.__dict__ if hasattr(cfg,'__dict__')else dict(cfg)
 def step_of(blob):return blob.get('step')or blob.get('global_step')or blob.get('train_state',{}).get('step')
-def build_model(blob,device,*,strict=False,eval_mode=True):
+def build_model(blob,device,*,strict=False,eval_mode=True,disable_gauge=False):
+	_acquire_heavy(blob,'build_model')
 	cfg=config_from_checkpoint(blob['cfg']);tok=restore_tok(blob);model=MultimodalJEPA(cfg,blob['vocab_size']).to(device);model.load_state_dict_for_restore(blob['model'],strict=strict);model.restore_missing_targets_from_online(blob['model'])
+	# DEV (10p)：恢复训练时跟踪到的最终 gauge 帧（非持久属性），导出才用正确的坐标。
+	_frame=blob.get('image_gauge_frame')
+	if _frame is not None and getattr(model,'_gauge_R',None) is not None:
+		import torch as _t;model._gauge_R=_frame.to(device=device,dtype=_t.float32);model._gauge_cache=None;model._apply_gauge_frame(None)
+	if disable_gauge:
+		# 消融：去掉外部帧，导出编码器原始坐标（内容对齐），用于分离 frame vs content。
+		model._gauge_R=None;model._gauge_cache=None
+		for _m in ('image_online','image_target'):
+			if hasattr(getattr(model,_m,None),'gauge_R'):delattr(getattr(model,_m),'gauge_R')
+		cfg.image_gauge_fix=False
 	if eval_mode:model.eval()
 	return cfg,tok,model
 def make_batch_fn(cfg,tok,manifest,batch_size,device,*,seed=42):

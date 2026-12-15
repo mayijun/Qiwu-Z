@@ -871,6 +871,9 @@ def run_train(args, manifest_path, ckpt, logdir):
          getattr(args, "minimal_pair_require_scene_filter", None)),
         ("--minimal-pair-delta-reference",
          getattr(args, "minimal_pair_delta_reference", None)),
+        ("--content-word-head-enable", getattr(args, "content_word_head_enable", None)),
+        ("--content-word-head-weight", getattr(args, "content_word_head_weight", None)),
+        ("--content-word-head-ids", getattr(args, "content_word_head_ids", None)),
         ("--relation-norm-position", getattr(args, "relation_norm_position", None)),
         ("--modality-update-mode", getattr(args, "modality_update_mode", None)),
         ("--modality-update-pattern", getattr(args, "modality_update_pattern", None)),
@@ -1229,6 +1232,12 @@ def parse_args():
                    choices=[0, 1], default=None)
     p.add_argument("--minimal-pair-delta-reference", type=int,
                    choices=[0, 1], default=None)
+    p.add_argument("--content-word-head-enable", type=int, choices=[0, 1],
+                   default=None,
+                   help="DEV §2.2.130 / C525：reader 输出上的内容词辅助头（默认关闭）")
+    p.add_argument("--content-word-head-weight", type=float, default=None)
+    p.add_argument("--content-word-head-ids", default=None,
+                   help="逗号分隔的内容词 token id（升序建头，或由 CW_IDS 文件拼入）")
     p.add_argument("--cross-txt-reader", choices=["attention", "relation_field", "linear"], default=None)
     p.add_argument("--relation-field-k", type=int, default=None)
     p.add_argument("--relation-field-rank", type=int, default=None)

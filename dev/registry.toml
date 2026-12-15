@@ -35,6 +35,16 @@ family = "geometry"
 why = "任意 export_eval_pooled_features npz 的逐模态 PR/top1/excitation/mean-share；反塌缩门禁共用，不绑定 run/ckpt/配方"
 
 [[tool]]
+name = "probe:shared_rank"
+family = "geometry"
+why = "任意两模态配对行特征（.pt/.npz + 键名）的跨模态共享秩：互相关谱 vs 行置换 null，同时给显著性秩（p+Bonferroni）与效应量秩（ratio 阈值），外加 split-half 正交帧迁移与单模态 PR/共模；不写死 ckpt、run、维度或数据集，可复用于 token 级/区域级特征；仅测量，不是训练目标"
+
+[[tool]]
+name = "probe:hard_candidates"
+family = "metrics"
+why = "任意成对 pooled 特征 + caption/可选长度的 K 候选审计：随机、等长、词汇相近、教师跨模态与教师图像近邻画廊，统一精确伪金标置换零模型、并列名次和行 bootstrap；候选规则、K、切片、中心与键名参数化，不绑定 C470、某个 ckpt/run 或维度"
+
+[[tool]]
 name = "eval_instance_quotient"
 family = "metrics"
 why = "任意配对 pooled 特征导出的源必要性 / K 路实例识别读数（可开词集商空间），fit 行拟合、eval 行读数；支持 reference-arm 固定目标码本/残差器与 fixed-decoder 跨 ckpt 协议；不写死 ckpt、run、维度或行数，DEV §2.2.125"
@@ -67,12 +77,17 @@ why = "任意 scene×重复观测特征的线性 CKA 可靠性分解（单观测
 [[tool]]
 name = "export_eval_pooled_features"
 family = "export"
-why = "任意 ckpt 的固定 eval/train 流 pooled 特征导出（--ckpt/--data-config/--rows/--skip/--seed，可选 --with-teacher-pool 同序冻结教师）；供跨帧词读数、教师可达性与锥/帧精度分析；换模型只需换 ckpt，不写死 run、维度或词表"
+why = "任意 ckpt 的固定 eval/train 流 pooled 特征导出（--ckpt/--data-config/--rows/--skip/--seed，可选 --with-teacher-pool 同序冻结教师）；--save-text-stage-means/--save-image-stage-means 另导出 frontend（head 输入）、pre-core（head 输出）、final（core 输出）的 masked-mean 与文本 frontend last/max，供分层定位共享内容；换模型只需换 ckpt，不写死 run、维度或词表"
 
 [[tool]]
 name = "probe_crossmodal_source"
 family = "metrics"
 why = "任意 ckpt + manifest/固定 eval 的只读跨模态源必要性、zero-attention、source-view 与可选 token/教师/先验反事实；ckpt、数据、窗口、mask、seed 和视图均参数化，不绑定特定 run、维度或实验编号；shuffle_within 只诊断最终 Z 顺序敏感性，不等价于 patch 位置消融"
+
+[[tool]]
+name = "probe_core_gradient_drift"
+family = "metrics"
+why = "任意 ckpt + manifest 的只读损失组梯度分解：逐非零加权损失 autograd.grad，按 param-scope（core/text/text_all）汇总范数、能量占比、两两 cos、抵消项与 total-backward 对账；新增损失只要映射进 GROUP_BY_LOSS，--no-autocast/--no-modality-split 分别修正 fp32 与 detached parts 口径，不写死 run、ckpt、维度或实验编号"
 
 [[tool]]
 name = "cross_frame_split_probe"

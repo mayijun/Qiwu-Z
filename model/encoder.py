@@ -75,6 +75,82 @@ def _ckpt(fn, *args, enabled, training):
     return fn(*args)
 
 
+class ScalarRMSNorm(nn.Module):
+    """标量增益 RMSNorm（DEV §2.2.119 (10r)，Lean `ScalarFrameTrunk.rms_norm_covariant`）。
+
+    与 ``nn.LayerNorm`` 的差别是**没有逐维 gain/bias**：归一化后的向量与正交帧
+    交换，``(‖ρx‖)⁻¹ • ρx = ρ ((‖x‖)⁻¹ • x)``。这是把帧移到主干输入端时唯一
+    exact 等变的归一化形式；逐维 affine 会按特征维统计，破坏交换性。
+    """
+
+    def __init__(self, dim, eps=1e-6, learnable_gain=True):
+        super().__init__()
+        self.dim = int(dim)
+        self.eps = float(eps)
+        self.weight = nn.Parameter(torch.ones(())) if learnable_gain else None
+
+    def extra_repr(self):
+        return f"dim={self.dim}, eps={self.eps}, scalar_gain={self.weight is not None}"
+
+    def forward(self, x):
+        xf = x.float()
+        rms = xf.pow(2).mean(dim=-1, keepdim=True).add(self.eps).rsqrt()
+        y = xf * rms
+        if self.weight is not None:
+            y = y * self.weight.float()
+        return y.to(x.dtype)
+
+
+def _make_norm(dim, kind="layernorm", eps=1e-6):
+    """按 ``norm_kind`` 创建主干归一化；默认 LayerNorm（逐位旧路径）。"""
+    kind = str(kind or "layernorm")
+    if kind == "layernorm":
+        return nn.LayerNorm(dim)
+    if kind == "scalar_rms":
+        return ScalarRMSNorm(dim, eps=eps)
+    raise ValueError(f"norm_kind 只支持 layernorm|scalar_rms，实际 {kind}")
+
+
+class ScalarEMABlock(nn.Module):
+    """逐 token 标量门控 EMA 分支（DEV §2.2.119 (10r)）。
+
+    门控 ``a_t = sigmoid(alpha · ‖x_t‖/√d + beta)`` 只依赖范数（旋转不变量），
+    状态 ``s_t = a_t · s_{t-1} + (1-a_t) · x_t`` 因此与正交帧交换
+    （Lean `ScalarFrameTrunk.ema_covariant`）。它替代 SSM 的“几何衰减 + 长程混合”
+    角色，但只有单一记忆时标、无逐通道选择性；这是换掉 SSM 的容量代价。
+    """
+
+    def __init__(self, dim, mlp_ratio=4.0, residual_scale=1.0,
+                 norm_kind="scalar_rms"):
+        super().__init__()
+        self.log_alpha = nn.Parameter(torch.zeros(()))
+        self.bias = nn.Parameter(torch.zeros(()))
+        self.norm = _make_norm(dim, norm_kind)
+        hidden = int(dim * mlp_ratio)
+        self.mlp = nn.Sequential(nn.Linear(dim, hidden), nn.GELU(), nn.Linear(hidden, dim))
+        _rescale_residual(self.mlp[-1], residual_scale)
+
+    def forward(self, x, valid=None):
+        d = int(x.size(-1))
+        rms = x.float().pow(2).mean(dim=-1, keepdim=True).sqrt()
+        gate = torch.sigmoid(
+            self.log_alpha.float() * rms / math.sqrt(d) + self.bias.float()).to(x.dtype)
+        if valid is not None:
+            keep = valid.unsqueeze(-1).to(x.dtype)
+            gate = gate * keep + (1.0 - keep)   # pad：门控=1，状态保持
+            xin = x * keep
+        else:
+            xin = x
+        a = gate.expand(-1, -1, d)
+        b = (1.0 - gate) * xin
+        _, state, _ = associative_scan(
+            a.transpose(0, 1).contiguous(), b.transpose(0, 1).contiguous())
+        x = x + state.transpose(0, 1)
+        x = x + self.mlp(self.norm(x))
+        return x
+
+
+
 def center_ssm_norm_input(x, valid, lam):
     """C12：仅去除进入 SSM norm1 的逐序列 token 共同偏移。
 
@@ -189,14 +265,14 @@ class TransformerBlock(nn.Module):
     """注意力块；默认 Pre-LN，C169 可选残差相加后的 Post-LN。"""
 
     def __init__(self, dim, heads, mlp_ratio=4.0, residual_scale=1.0,
-                 norm_position="pre"):
+                 norm_position="pre", norm_kind="layernorm"):
         super().__init__()
         if norm_position not in ("pre", "post"):
             raise ValueError("norm_position 只支持 pre|post")
         self.norm_position = norm_position
-        self.norm1 = nn.LayerNorm(dim)
+        self.norm1 = _make_norm(dim, norm_kind)
         self.attn = SelfAttention(dim, heads)
-        self.norm2 = nn.LayerNorm(dim)
+        self.norm2 = _make_norm(dim, norm_kind)
         hidden = int(dim * mlp_ratio)
         self.mlp = nn.Sequential(nn.Linear(dim, hidden), nn.GELU(), nn.Linear(hidden, dim))
         # B″-2：两个残差分支（attn.out 与 MLP 末层）输出投影都做增益缩放。
@@ -217,13 +293,16 @@ class TransformerEncoder(nn.Module):
     """堆叠若干 TransformerBlock，末尾 LayerNorm。"""
 
     def __init__(self, dim, heads, depth, mlp_ratio=4.0, grad_checkpoint=False,
-                 residual_scale=1.0, attn_norm_position="pre"):
+                 residual_scale=1.0, attn_norm_position="pre",
+                 norm_kind="layernorm", ema_blocks=0):
         super().__init__()
-        self.blocks = nn.ModuleList(
-            [TransformerBlock(dim, heads, mlp_ratio, residual_scale,
-                              norm_position=attn_norm_position) for _ in range(depth)]
-        )
-        self.norm = nn.LayerNorm(dim)
+        blocks = [TransformerBlock(dim, heads, mlp_ratio, residual_scale,
+                                   norm_position=attn_norm_position,
+                                   norm_kind=norm_kind) for _ in range(depth)]
+        blocks += [ScalarEMABlock(dim, mlp_ratio, residual_scale, norm_kind=norm_kind)
+                   for _ in range(int(ema_blocks or 0))]
+        self.blocks = nn.ModuleList(blocks)
+        self.norm = _make_norm(dim, norm_kind)
         self.grad_checkpoint = grad_checkpoint
 
     def forward(self, x, valid=None):
@@ -242,7 +321,7 @@ class SSMBlock(nn.Module):
 
     def __init__(self, dim, mlp_ratio=4.0, delta=0.05, gamma=0.10, residual_scale=1.0,
                  token_center=0.0, scan_residual_scale=1.0, ssm_readout="state",
-                 ssm_readout_init_std=0.0):
+                 ssm_readout_init_std=0.0, norm_kind="layernorm"):
         super().__init__()
         self.delta = delta
         self.gamma = gamma
@@ -250,11 +329,11 @@ class SSMBlock(nn.Module):
         self.scan_residual_scale = float(scan_residual_scale)
         if not 0.0 <= self.scan_residual_scale <= 1.0:
             raise ValueError("ssm_scan_residual_scale 必须在 [0,1] 内")
-        self.norm1 = nn.LayerNorm(dim)
+        self.norm1 = _make_norm(dim, norm_kind)
         self.in_proj = nn.Linear(dim, dim * 2, bias=False)  # -> (a_raw, b)
         self.readout = SSMBranchReadout(
             dim, ssm_readout, init_std=ssm_readout_init_std)
-        self.norm2 = nn.LayerNorm(dim)
+        self.norm2 = _make_norm(dim, norm_kind)
         hidden = int(dim * mlp_ratio)
         self.mlp = nn.Sequential(nn.Linear(dim, hidden), nn.GELU(), nn.Linear(hidden, dim))
         # B″-2：SSM 扫描分支的增益已由谱夹层 a∈(δ,1-γ) 控制（§3.7.3），只缩放 MLP 残差分支。
@@ -295,7 +374,7 @@ _MAMBA_SELF_TEST: dict[str, bool] = {}
 def _make_ssm_block(dim, mlp_ratio, residual_scale, ssm_selective,
                     delta_min, delta_max, spec_gamma, token_center=0.0,
                     scan_residual_scale=1.0, ssm_readout="state",
-                    ssm_readout_init_std=0.0):
+                    ssm_readout_init_std=0.0, norm_kind="layernorm"):
     """按 ssm_selective 选择 SSM 块：True→SelectiveSSMBlock（§3.7.4），False→SSMBlock（旧行为）。"""
     if ssm_selective:
         return SelectiveSSMBlock(dim, mlp_ratio, delta_min=delta_min, delta_max=delta_max,
@@ -303,11 +382,13 @@ def _make_ssm_block(dim, mlp_ratio, residual_scale, ssm_selective,
                                  token_center=token_center,
                                  scan_residual_scale=scan_residual_scale,
                                  ssm_readout=ssm_readout,
-                                 ssm_readout_init_std=ssm_readout_init_std)
+                                 ssm_readout_init_std=ssm_readout_init_std,
+                                 norm_kind=norm_kind)
     return SSMBlock(dim, mlp_ratio, residual_scale=residual_scale,
                     token_center=token_center, scan_residual_scale=scan_residual_scale,
                     ssm_readout=ssm_readout,
-                    ssm_readout_init_std=ssm_readout_init_std)
+                    ssm_readout_init_std=ssm_readout_init_std,
+                    norm_kind=norm_kind)
 
 
 class SelectiveSSMBlock(nn.Module):
@@ -327,7 +408,7 @@ class SelectiveSSMBlock(nn.Module):
     def __init__(self, dim, mlp_ratio=4.0, delta_min=0.001, delta_max=1.0,
                  spec_gamma=0.05, residual_scale=1.0, token_center=0.0,
                  scan_residual_scale=1.0, ssm_readout="state",
-                 ssm_readout_init_std=0.0):
+                 ssm_readout_init_std=0.0, norm_kind="layernorm"):
         super().__init__()
         self.dim = dim
         self.token_center = float(token_center)
@@ -337,12 +418,12 @@ class SelectiveSSMBlock(nn.Module):
         self.delta_min = float(delta_min)
         self.delta_max = float(delta_max)
         self.spec_gamma = float(spec_gamma)
-        self.norm1 = nn.LayerNorm(dim)
+        self.norm1 = _make_norm(dim, norm_kind)
         self.in_proj = nn.Linear(dim, dim * 2, bias=False)  # -> (Δ_raw, u)，与 SSMBlock 同参数量
         self.A_log = nn.Parameter(torch.zeros(dim))         # A=-exp(A_log)，init A=-1 → Ā=exp(-Δ)∈(0,1)
         self.readout = SSMBranchReadout(
             dim, ssm_readout, init_std=ssm_readout_init_std)
-        self.norm2 = nn.LayerNorm(dim)
+        self.norm2 = _make_norm(dim, norm_kind)
         hidden = int(dim * mlp_ratio)
         self.mlp = nn.Sequential(nn.Linear(dim, hidden), nn.GELU(), nn.Linear(hidden, dim))
         _rescale_residual(self.mlp[-1], residual_scale)
@@ -444,15 +525,17 @@ class MambaEncoder(nn.Module):
     def __init__(self, dim, depth, mlp_ratio=4.0, grad_checkpoint=False, residual_scale=1.0,
                  ssm_selective=False, ssm_delta_min=0.001, ssm_delta_max=1.0, ssm_spec_gamma=0.05,
                  token_center=0.0, scan_residual_scale=1.0, ssm_readout="state",
-                 ssm_readout_init_std=0.0):
+                 ssm_readout_init_std=0.0, norm_kind="layernorm", ema_blocks=0):
         super().__init__()
-        self.blocks = nn.ModuleList([
-            _make_ssm_block(dim, mlp_ratio, residual_scale, ssm_selective,
-                            ssm_delta_min, ssm_delta_max, ssm_spec_gamma, token_center,
-                            scan_residual_scale, ssm_readout, ssm_readout_init_std)
-            for _ in range(depth)
-        ])
-        self.norm = nn.LayerNorm(dim)
+        blocks = [_make_ssm_block(dim, mlp_ratio, residual_scale, ssm_selective,
+                                  ssm_delta_min, ssm_delta_max, ssm_spec_gamma, token_center,
+                                  scan_residual_scale, ssm_readout, ssm_readout_init_std,
+                                  norm_kind=norm_kind)
+                  for _ in range(depth)]
+        blocks += [ScalarEMABlock(dim, mlp_ratio, residual_scale, norm_kind=norm_kind)
+                   for _ in range(int(ema_blocks or 0))]
+        self.blocks = nn.ModuleList(blocks)
+        self.norm = _make_norm(dim, norm_kind)
         self.grad_checkpoint = grad_checkpoint
 
     def forward(self, x, valid=None):
@@ -471,18 +554,22 @@ class HybridEncoder(nn.Module):
                  residual_scale=1.0, ssm_selective=False, ssm_delta_min=0.001,
                  ssm_delta_max=1.0, ssm_spec_gamma=0.05, token_center=0.0,
                  attn_norm_position="pre", scan_residual_scale=1.0, ssm_readout="state",
-                 ssm_readout_init_std=0.0):
+                 ssm_readout_init_std=0.0, norm_kind="layernorm", ema_blocks=0):
         super().__init__()
         attn_layers = max(0, min(attn_layers, depth))
         blocks = [TransformerBlock(dim, heads, mlp_ratio, residual_scale,
-                                   norm_position=attn_norm_position)
+                                   norm_position=attn_norm_position,
+                                   norm_kind=norm_kind)
                   for _ in range(attn_layers)]
         blocks += [_make_ssm_block(dim, mlp_ratio, residual_scale, ssm_selective,
                                    ssm_delta_min, ssm_delta_max, ssm_spec_gamma, token_center,
-                                   scan_residual_scale, ssm_readout, ssm_readout_init_std)
+                                   scan_residual_scale, ssm_readout, ssm_readout_init_std,
+                                   norm_kind=norm_kind)
                    for _ in range(attn_layers, depth)]
+        blocks += [ScalarEMABlock(dim, mlp_ratio, residual_scale, norm_kind=norm_kind)
+                   for _ in range(int(ema_blocks or 0))]
         self.blocks = nn.ModuleList(blocks)
-        self.norm = nn.LayerNorm(dim)
+        self.norm = _make_norm(dim, norm_kind)
         self.grad_checkpoint = grad_checkpoint
 
     def forward(self, x, valid=None):
@@ -495,7 +582,7 @@ def build_backbone(backbone, dim, heads, depth, mlp_ratio=4.0, attn_layers=2, gr
                    ssm_selective=False, ssm_delta_min=0.001, ssm_delta_max=1.0, ssm_spec_gamma=0.05,
                    ssm_token_center=0.0, attn_norm_position="pre",
                    ssm_scan_residual_scale=1.0, ssm_readout="state",
-                   ssm_readout_init_std=0.0):
+                   ssm_readout_init_std=0.0, norm_kind="layernorm", ema_blocks=0):
     """按 §2.2.5 的主干选型返回序列编码器（transformer / mamba / hybrid）。
 
     ssm_selective=True 时 mamba/hybrid 的 SSM 层用 SelectiveSSMBlock（§3.7.4 真选择性扫描，
@@ -511,13 +598,16 @@ def build_backbone(backbone, dim, heads, depth, mlp_ratio=4.0, attn_layers=2, gr
                   ssm_readout=ssm_readout,
                   ssm_readout_init_std=ssm_readout_init_std)
     if backbone == "mamba":
-        return MambaEncoder(dim, depth, mlp_ratio, grad_checkpoint, residual_scale, **ssm_kw)
+        return MambaEncoder(dim, depth, mlp_ratio, grad_checkpoint, residual_scale, **ssm_kw,
+                            norm_kind=norm_kind, ema_blocks=ema_blocks)
     if backbone == "hybrid":
         return HybridEncoder(dim, heads, depth, mlp_ratio, attn_layers, grad_checkpoint,
                              residual_scale, **ssm_kw,
-                             attn_norm_position=attn_norm_position)
+                             attn_norm_position=attn_norm_position,
+                             norm_kind=norm_kind, ema_blocks=ema_blocks)
     return TransformerEncoder(dim, heads, depth, mlp_ratio, grad_checkpoint, residual_scale,
-                              attn_norm_position=attn_norm_position)
+                              attn_norm_position=attn_norm_position,
+                              norm_kind=norm_kind, ema_blocks=ema_blocks)
 
 
 def cache_frozen_siglip_pos_embeddings(vision):
@@ -702,7 +792,9 @@ class ImageEncoder(nn.Module):
                  ssm_delta_max=1.0, ssm_spec_gamma=0.05, ssm_token_center=0.0,
                  ssm_scan_residual_scale=1.0, ssm_readout="state",
                  ssm_readout_init_std=0.0, shared_vision=None, frontend_depth=None, core_depth=0, core_attn_layers=1,
-                 core_norm_position="pre", frontend_z_bypass=False):
+                 core_norm_position="pre", frontend_z_bypass=False,
+                 core_backbone="", core_norm_kind="layernorm", core_ema_blocks=0,
+                 gauge_position="post_core"):
         super().__init__()
         hidden_dim = hidden_dim or dim
         self.frontend_name = image_frontend
@@ -744,10 +836,17 @@ class ImageEncoder(nn.Module):
             nn.init.zeros_(self.z_bypass.weight)
         self.core = (
             shared_encoder if shared_encoder is not None
-            else build_backbone(backbone, dim, heads, core_depth, mlp_ratio,
+            else build_backbone(core_backbone or backbone, dim, heads, core_depth, mlp_ratio,
                                 core_attn_layers, grad_checkpoint, **ssm_kw,
-                                attn_norm_position=core_norm_position)
+                                attn_norm_position=core_norm_position,
+                                norm_kind=core_norm_kind,
+                                ema_blocks=core_ema_blocks)
         )
+        # DEV §2.2.119 (10r)：帧作用位置。pre_core 时 frame 在 head 输出、core 输入；
+        # post_core 保持旧行为（core 输出后统一换基）。默认 post_core、逐位旧路径。
+        self.gauge_position = str(gauge_position or "post_core")
+        if self.gauge_position not in ("pre_core", "post_core"):
+            raise ValueError("gauge_position 只支持 pre_core|post_core")
         nn.init.trunc_normal_(self.pos_embed, std=0.02)
         nn.init.trunc_normal_(self.mask_token, std=0.02)
 
@@ -761,7 +860,12 @@ class ImageEncoder(nn.Module):
                 tokens = torch.where(mask.unsqueeze(-1), self.mask_token, tokens)
         # 无 CLS / pooled readout：保留完整 patch token 序列供关系核心与后续任务读取。
         h = self.frontend(tokens + self.pos_embed)
-        z = self.core(self.head(h))
+        gauge_R = getattr(self, "gauge_R", None)
+        _pos = getattr(self, "gauge_position", "post_core")
+        z_in = self.head(h)
+        if gauge_R is not None and _pos == "pre_core":
+            z_in = z_in @ gauge_R.to(device=z_in.device, dtype=z_in.dtype)
+        z = self.core(z_in)
         if self.z_bypass is not None:
             z = z + self.z_bypass(h)
         valid = torch.ones(z.shape[:2], dtype=torch.bool, device=z.device)
@@ -769,6 +873,10 @@ class ImageEncoder(nn.Module):
         rel = float(getattr(self, "spectral_floor_rel", 0.0) or 0.0)
         if rel > 0.0:
             z, self.last_spectral_floor_info = spectral_floor(z, valid, rel=rel)
+        # DEV (10p) 图像侧 gauge fix：post_core 时在 core 输出后换基；pre_core 已在
+        # core 输入端施加，这里不再重复。正交帧只换坐标，不改 Gram/PR。
+        if gauge_R is not None and _pos != "pre_core":
+            z = z @ gauge_R.to(device=z.device, dtype=z.dtype)
         return z, valid
 
 
@@ -782,7 +890,7 @@ class SigLIPTextFrontend(nn.Module):
     """
 
     def __init__(self, model_name, hidden_dim, freeze=True, shared_text=None,
-                 native_no_mask=False):
+                 native_no_mask=False, adapter_rank=0, adapter_scale=1.0):
         super().__init__()
         self.native_no_mask = bool(native_no_mask)
         if shared_text is not None:
@@ -802,6 +910,17 @@ class SigLIPTextFrontend(nn.Module):
             nn.Linear(text_dim, text_dim * 4), nn.GELU(),
             nn.Linear(text_dim * 4, hidden_dim),
         )
+        # DEV §2.2.142（TCA）：冻结 connector 上的低秩旁路；B 零初始化使
+        # 开启时逐位复现旧输出，训练只更新 A/B。
+        self.adapter_rank = int(adapter_rank)
+        self.adapter_scale = float(adapter_scale)
+        if self.adapter_rank > 0:
+            self.adapter_a = nn.Linear(text_dim, self.adapter_rank, bias=False)
+            self.adapter_b = nn.Linear(self.adapter_rank, hidden_dim, bias=False)
+            nn.init.zeros_(self.adapter_b.weight)
+        else:
+            self.adapter_a = None
+            self.adapter_b = None
 
     def train(self, mode=True):
         super().train(mode)
@@ -809,7 +928,8 @@ class SigLIPTextFrontend(nn.Module):
             self.text.eval()
         return self
 
-    def forward(self, ids, valid, position_ids=None):
+    def forward(self, ids, valid, position_ids=None, return_feat=False):
+        """返回 connector 输出；``return_feat=True`` 时一并返回塔原始 hidden。"""
         if self.max_length and ids.size(1) > self.max_length:
             raise ValueError(
                 f"SigLIP 文本序列长度 {ids.size(1)} 超过塔位置上限 {self.max_length}；"
@@ -828,7 +948,10 @@ class SigLIPTextFrontend(nn.Module):
             feat = self.text(
                 input_ids=ids, attention_mask=attention_mask, **position_kw
             ).last_hidden_state
-        return self.proj(feat)
+        out = self.proj(feat)
+        if self.adapter_rank > 0:
+            out = out + self.adapter_scale * self.adapter_b(self.adapter_a(feat))
+        return (out, feat) if return_feat else out
 
 
 class TextEncoder(nn.Module):
@@ -849,17 +972,21 @@ class TextEncoder(nn.Module):
                  text_frontend="patch", siglip2_text_model="google/siglip2-base-patch16-224",
                  freeze_text_tower=True, shared_text_tower=None,
                  native_text_no_mask=False, core_norm_position="pre",
+                 core_backbone="", core_norm_kind="layernorm", core_ema_blocks=0,
                  text_head_input_norm="none", text_head_norm_momentum=0.01,
                  text_head_residual_scale=0.0, text_head_jl_seed=20261211,
                  text_head_lowrank_rank=0, text_head_dense_residual=False,
-                 frontend_z_bypass=False):
+                 frontend_z_bypass=False, text_connector_adapter_rank=0,
+                 text_connector_adapter_scale=1.0, frontend_z_bypass_source="frontend"):
         super().__init__()
         hidden_dim = hidden_dim or dim
         self.frontend_name = text_frontend
         if text_frontend == "siglip2_text":
             self.patch_embed = SigLIPTextFrontend(
                 siglip2_text_model, hidden_dim, freeze=freeze_text_tower,
-                shared_text=shared_text_tower, native_no_mask=native_text_no_mask)
+                shared_text=shared_text_tower, native_no_mask=native_text_no_mask,
+                adapter_rank=int(text_connector_adapter_rank),
+                adapter_scale=float(text_connector_adapter_scale))
             self.embedding = None
             self.embed_proj = None
             self.pos_embed = None
@@ -911,14 +1038,25 @@ class TextEncoder(nn.Module):
                 self.head = nn.Linear(hidden_dim, dim)
         else:
             self.head = nn.Identity()
-        self.z_bypass = nn.Linear(hidden_dim, dim, bias=False) if frontend_z_bypass else None
+        self.z_bypass_source = str(frontend_z_bypass_source)
+        _z_bypass_in = hidden_dim
+        if frontend_z_bypass and self.z_bypass_source == "tower":
+            _tower = getattr(getattr(self, "patch_embed", None), "text", None)
+            if _tower is None:
+                raise ValueError(
+                    "frontend_z_bypass_source=tower 需要 SigLIP 文本塔")
+            _z_bypass_in = int(_tower.config.hidden_size)
+        self.z_bypass = (nn.Linear(_z_bypass_in, dim, bias=False)
+                         if frontend_z_bypass else None)
         if self.z_bypass is not None:
             nn.init.zeros_(self.z_bypass.weight)
         self.core = (
             shared_encoder if shared_encoder is not None
-            else build_backbone(backbone, dim, heads, core_depth, mlp_ratio,
+            else build_backbone(core_backbone or backbone, dim, heads, core_depth, mlp_ratio,
                                 core_attn_layers, grad_checkpoint, **ssm_kw,
-                                attn_norm_position=core_norm_position)
+                                attn_norm_position=core_norm_position,
+                                norm_kind=core_norm_kind,
+                                ema_blocks=core_ema_blocks)
         )
         if self.pos_embed is not None:
             nn.init.trunc_normal_(self.pos_embed, std=0.02)
@@ -946,14 +1084,19 @@ class TextEncoder(nn.Module):
         if self.frontend_name == "siglip2_text":
             if valid is None:
                 valid = torch.ones(ids.shape, dtype=torch.bool, device=ids.device)
-            x = self.patch_embed(ids, valid, position_ids=position_ids)
-            # 预训练塔已有自己的绝对位置；此处不再叠加旧内容位置表。
+            if self.z_bypass is not None and self.z_bypass_source == "tower":
+                x, _tower_feat = self.patch_embed(
+                    ids, valid, position_ids=position_ids, return_feat=True)
+            else:
+                x, _tower_feat = self.patch_embed(
+                    ids, valid, position_ids=position_ids), None
             h = self.frontend(x, valid=valid)
             if self.head_norm is not None:
                 h = self.head_norm(h, valid=valid)
             z = self.core(self.head(h), valid=valid)
             if self.z_bypass is not None:
-                z = z + self.z_bypass(h)
+                z = z + self.z_bypass(
+                    _tower_feat if self.z_bypass_source == "tower" else h)
             return z, valid
         x = self.embedding(ids)
         if self.embed_proj is not None:

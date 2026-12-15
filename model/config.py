@@ -41,6 +41,11 @@ class MJEPAConfig:
     modality_update_pattern: str = "text,image,joint,joint"
     modality_update_schedule: str = "text:100,image:100,joint:300"
     backbone: str = "hybrid"   # 前端 / 核心 / 解码器主干：transformer / mamba / hybrid。
+    # DEV §2.2.119 (10r)：共享主干（core）可单独选主干与归一化；空/默认=旧路径。
+    # scalar_rms 去掉逐维 gain/bias，使归一化与正交帧交换（Lean ScalarFrameTrunk）。
+    core_backbone: str = ""            # ""=沿用 backbone
+    core_norm_kind: str = "layernorm"  # layernorm | scalar_rms
+    core_ema_blocks: int = 0           # 追加的标量门控 EMA 块数（0=不追加）
     attn_layers: int = 2       # 前端 hybrid 下前 attn_layers 层为注意力，其余为 SSM。
     share_trunk: bool = False   # 图文共享同一个 d 维 Z 关系核心；前端仍按模态独立。
     embed_factor: int = 0       # 文本词嵌入低秩分解维 F（0=关闭）。
@@ -75,6 +80,9 @@ class MJEPAConfig:
     # C431/DEV §3.19.10：core 输出后的零初始化 frontend→Z 线性残差旁路。
     # 默认 False；不绕过 Z 给 decoder 另送 hidden，也不引入 batch 统计。
     frontend_z_bypass: bool = False
+    # DEV §8.12：零初始化 post-core 旁路的输入源；frontend=connector 输出（旧行为），
+    # tower=冻结塔原始 hidden（需 siglip2_text）。tower 源在文本侧有更高共享内容。
+    frontend_z_bypass_source: str = "frontend"
     freeze_text_head: bool = False
     # C196：每个 optimizer step 后把在线文本 head 回拉到行正交 polar 因子；
     # 默认关闭。只约束 W 的 Gram，不保持能量/PR/语义，也不重置 Adam 状态。
@@ -89,6 +97,11 @@ class MJEPAConfig:
     # 其余 frontend/嵌入/位置仍冻结；默认 False 保持 C18/C20 行为。
     train_native_connector_txt: bool = False
     train_native_connector_img: bool = False
+    # DEV §2.2.142（TCA）：冻结文本 connector（SigLIPTextFrontend.proj）上的低秩
+    # 旁路 h' = P(h) + (scale)·B(A h)，A: d→r、B: r→D，B 零初始化。0=关闭（逐位旧路径）。
+    # 只训练 A/B；B=0 时与冻结 connector 完全一致，可加到任意已有 ckpt。
+    text_connector_adapter_rank: int = 0
+    text_connector_adapter_scale: float = 1.0
     # C57/DEV §2.2.16-c57：只取消 SigLIP 原生文本塔内部的 key mask；
     # 下游 frontend/core 仍使用 valid。固定长度协议消融，默认 False。
     native_text_no_mask: bool = False
@@ -108,6 +121,9 @@ class MJEPAConfig:
     #   image → text → shared → cross → decoder。
     # 非 full 时只保留对应阶段的自监督/重建项，其余辅助损失整体关闭。
     ladder_stage: str = "full"
+    # 实验消融：full=既有总损失；paired_only=只保留 sample_contrast，其余
+    # base 项在 total 组装前乘 0。不改变模型结构，也不是新的对齐目标。
+    loss_scope: str = "full"
     recon_weight: float = 1.0
     cross_weight: float = 0.5   # 硬对齐（双向重建）权重。
     # C120：图像重建失真归约。pixel_mean=旧 F.mse_loss（对 B*C*H*W 平均）；
@@ -219,6 +235,23 @@ class MJEPAConfig:
     minimal_pair_lexicon: str = ""
     minimal_pair_require_scene_filter: bool = False
     minimal_pair_delta_reference: bool = True
+    # DEV §2.2.130 / C525：reader 输出上的丢弃式内容词辅助头（默认关闭）。
+    # 只在 txt_from_img 的 reader 输出（送 text decoder 之前的 z_j）上加
+    # L_cw = CE(U z_j, w_j)：U∈R^{V_c×d} 线性无 bias，位置口径与跨模态文本 CE
+    # 完全相同（ce_valid），label 为目标 token id 落在固定内容词 id 集合内的行。
+    # U 由 trainer 持有、不进 model.state_dict，推理不使用；enable=0 或 weight=0
+    # 时不创建 U、不加损失项、不改任何已有张量与随机流（与旧路径逐位等价）。
+    content_word_head_enable: bool = False
+    content_word_head_weight: float = 0.0
+    content_word_head_ids: str = ""   # 逗号分隔的内容词 token id（升序去重后建头）
+    # DEV §2.2.149：源必要内容对比（SNC，opt-in、默认关闭）。答案词 id 集合定义
+    # 「哪里有内容答案位」；donor 队列由 model 侧持有（不进 ckpt）。
+    snc_enable: bool = False
+    snc_weight: float = 0.0
+    snc_tau: float = 0.5
+    snc_eps: float = 0.05
+    snc_answer_ids: str = ""          # 逗号分隔的答案词 token id
+    snc_donor_capacity: int = 64
     # C28/DEV §2.14：文本 query 读取图像 source 的 reader 基元。
     # attention=原 SDPA reader；relation_field=低秩多通道乘性门控消息；
     # linear=masked mean(source)+单线性映射的诊断瓶颈（§2.2.25）。
@@ -279,6 +312,8 @@ class MJEPAConfig:
     # closed_form=按 FIFO (学生 pooled, 教师 pooled) 行闭式岭回归的 non-trainable buffer。
     # 只用 pooled 行拟合，故与 native_token_distill_weight>0 互斥（见 validate）。
     native_pool_adapter_kind: str = "learned"  # learned | closed_form
+    # DEV §2.2.119 (9l)：closed_form 下同时中心化拟合与余弦（P1b）；0=旧路径。
+    native_pool_adapter_center: int = 0
     native_pool_adapter_ridge: float = 1e-3   # 相对岭：λ = ridge · mean(diag(XᵀX))
     native_pool_adapter_warmup: int = 512     # 首次拟合所需行数；须 > dim（(9k)(d)）
     native_pool_adapter_refit: int = 0        # 0=只拟合一次；>0=每新增 K 行重估
@@ -428,6 +463,22 @@ class MJEPAConfig:
     cross_modal_bridge_min_rows: int = 256
     cross_modal_bridge_solve_every: int = 25
     cross_modal_bridge_readout: bool = False
+    # §2.2.140：精确配对行 FIFO（>0 时 solve 从这些行重算矩，而不是用 EMA 累积）。
+    # C361 实测在线累积矩陈旧：同一 ckpt 在线 R 只有 1.80× 机会、新鲜重估 4.66×。
+    # 必须 >= min_rows，否则 FIFO 永远凑不满会静默退化成 EMA。
+    cross_modal_bridge_fifo_capacity: int = 0
+    # §2.2.140：岭化 CCA 的 canonical 方向数；0=不建，保持旧路径逐位不变。
+    cross_modal_bridge_cca_k: int = 0
+    cross_modal_bridge_cca_ridge: float = 0.1
+    # §2.2.140.1：Z-only 图文匹配判别头（ITM）。逐对 BCE，候选 = 当前行正例 +
+    # 运行池里其他训练行的文本；常数解下界是 ln K − ((K−1)/K)ln(K−1)，不含 Z，
+    # 因此低于下界即证明用上了样本特异信息。默认 0 时完全不创建。
+    itm_weight: float = 0.0
+    itm_pool_rows: int = 16           # 运行池容量（行）；0 时只剩 batch 内负例
+    itm_max_age_microbatches: int = 16  # 池行的最大 age（以 microbatch 计）
+    itm_temperature: float = 1.0
+    # 默认 detach：阶段 A 只训 reader + 判别头，不把 ITM 梯度回传给 encoder。
+    itm_detach_features: bool = True
     # 读出接口中心化（§2.2.101 附录 A）：shared_concept 的 cosine logits
     # 先减掉记忆里的运行均值，再与锚做余弦。未启用桥时也可单独打开。
     shared_concept_center: bool = False
@@ -450,13 +501,15 @@ class MJEPAConfig:
     # §2.2.109 D6：目标 Gram 的逆二阶谱加权（0=平权旧行为；0.01=相对地板 ρ=1% λ_max）
     class_gram_spectral_balance: float = 0.0
     # DEV §2.2.125：实例保护（opt-in，默认关闭）。语义商空间 z−P(z)·A 上的
-    # FIFO 码本绝对 log-loss；A 由 dev/export_instance_quotient.py 从 fit 行导出。
+    # 冻结银行绝对 log-loss；A 由 dev/build_instance_bank.py 从导出拟合行计算。
     # 0=关闭并逐位等价旧路径；本项不产生语义监督，也不改 decoder 的 Z-only 契约。
     instance_retention_weight: float = 0.0
     instance_retention_tau: float = 0.07
     instance_retention_capacity: int = 256
     instance_retention_seed: int = 1234
     instance_retention_ckpt: str = ""
+    # 首次加载时写入实际文件 SHA256；resume 必须提供同一冻结制品。
+    instance_retention_sha256: str = ""
     # 逐样本跨模态教师蒸馏（math/active.md §2.2.20；默认关闭）。
     # image pooled Z -> 配对 teacher text、text pooled Z -> 配对 teacher image，
     # 两个无 bias 线性适配器 + 余弦损失；B=1 逐样本有定义，无队列/负样本。
@@ -481,6 +534,19 @@ class MJEPAConfig:
     # DEV §2.2.119.4(10k)：把锥作用在冻结锚行空间的正交补（Lean
     # AnchorComplementCone.anchor_complement_stationary）。默认关，逐位旧路径。
     semantic_cone_anchor_project: bool = False
+    # DEV §2.2.119.4(10p)：图像侧正交规范固定（gauge fix）。R 由配对 pooled Z 的
+    # Procrustes 闭式估计（polar(Xcᵀ Yc)），以 ramp 方式作用在图像 token Z 上；
+    # 正交 ⇒ 图像 Gram/PR 不变、文本侧冻结锚不动、R 无梯度不持久。默认关，逐位旧路径。
+    image_gauge_fix: bool = False
+    image_gauge_fix_init_frame: str = ""   # npz：image_final_mean/text_final_mean（配对行）
+    image_gauge_fix_ramp_steps: int = 20   # 0=直接全量帧；>0=前 N 步 polar 插值
+    # DEV §2.2.119 (10r)：帧作用位置。post_core=旧行为；pre_core=在 core 输入端施加
+    # （帧来源应为 head 级配对特征），共享主干在公共坐标里计算。
+    image_gauge_fix_position: str = "post_core"
+    # 帧跟踪：每 track_every 步用最近 track_rows 对 pooled 行闭式重估 R_step 并左乘
+    # （R ← R_step R）。0=不跟踪（固定 init 帧）。
+    image_gauge_fix_track_every: int = 0
+    image_gauge_fix_track_rows: int = 256
     # DEV §2.2.119.4(9c) 跨模态词原型对齐（WPA，默认关闭）：两模态各维护 EMA 词原型，
     # 损失=以对方模态原型为分类权重的多正例 softmax（不用逐样本配对，无新参数）。
     # 只修 rank≤C 的词子空间；验收必须用**留出词**（同词表读数可被记忆通过）。
@@ -715,6 +781,10 @@ class MJEPAConfig:
     # Lean：MinimumParticipationRatio.loss_eq_zero_iff_pr_ge 对任意 r>0 成立。
     pooled_mean_pr_target_r: int = 0
     pooled_mean_pr_side: str = "both"
+    # DEV (10s)：EMA 谱守卫。>0 时用跨 step 指数加权二阶矩/均值替代窗口样本谱，
+    # 把有限样本 PR 偏差从 ~PR/n 压到 ~PR/n_eff（n_eff≈2/β）；β=1 且 cap=G 时
+    # 与窗口版逐位相同（退化等价冒烟 S1）。0 = 旧路径逐位不变。
+    pooled_mean_pr_ema_beta: float = 0.0
     # 按内容位置 q 跨 microbatch 中心化的 pooled 谱（dev §2.2.14.18 P8–P11）。
     # 使用 W/ν、ν=N-Q 与 r=min(d,ν)；rank-local、不入 M̄ checkpoint，默认 0。
     token_pos_spectral_weight: float = 0.0
@@ -1096,6 +1166,9 @@ def validate_sequence_mean_memory_config(cfg, *, distributed=False):
             "pooled_mean_pr_side 必须是 both/image/text 之一")
     if target_r < 0 or target_r == 1:
         raise ValueError("pooled_mean_pr_target_r 必须为 0（旧口径）或 >=2")
+    ema_beta = float(getattr(cfg, "pooled_mean_pr_ema_beta", 0.0) or 0.0)
+    if not (0.0 <= ema_beta <= 1.0):
+        raise ValueError("pooled_mean_pr_ema_beta 必须在 [0,1]")
     capacity = int(getattr(cfg, "pooled_mean_pr_memory_capacity", 0) or 0)
     max_age = int(getattr(cfg, "pooled_mean_pr_memory_max_age", 0) or 0)
     if capacity < 0 or max_age < 0:
@@ -1115,12 +1188,64 @@ def validate_sequence_mean_memory_config(cfg, *, distributed=False):
                          "DDP 的跨 rank 行合并尚未定义")
 
 
+def snc_answer_ids_from_spec(spec):
+    """解析 ``snc_answer_ids``（逗号分隔 token id）为升序元组。
+
+    与 ``content_word_ids_from_spec`` 同一规范化口径（升序、唯一、正整数），
+    只把错误信息里的键名换成 SNC，便于定位预注册配置。
+    """
+    try:
+        return content_word_ids_from_spec(spec)
+    except ValueError as exc:
+        raise ValueError(str(exc).replace("content_word_head_ids", "snc_answer_ids")) from exc
+
+
+def content_word_ids_from_spec(spec):
+    """解析 ``content_word_head_ids``（逗号分隔 token id）为**升序元组**。
+
+    DEV §2.2.130 / C525：类别集与顺序是训练的固定契约（U 的行序、日志与远程
+    ``CW_IDS`` 文件必须一致），因此升序是唯一规范化口径；重复 id 会静默合并两类，
+    直接报错而不是去重。非整数或非正数同样报错。
+    """
+    ids = []
+    for item in str(spec or "").replace("\n", ",").split(","):
+        item = item.strip()
+        if not item:
+            continue
+        try:
+            value = int(item)
+        except ValueError as exc:
+            raise ValueError(f"content_word_head_ids 含非整数项: {item!r}") from exc
+        if value <= 0:
+            raise ValueError(f"content_word_head_ids 只能含正整数 id: {value}")
+        ids.append(value)
+    if len(set(ids)) != len(ids):
+        raise ValueError("content_word_head_ids 不能有重复 id")
+    return tuple(sorted(ids))
+
+
 def validate_cross_modal_config(cfg, require_content_ids=True):
     """阻止已知会造成标签泄漏、前端 id 协议错位或无效结构参数的组合。
 
     fresh build_config 阶段尚未读取 tokenizer，可暂时为空；tokenizer 装配后
     必须以 require_content_ids=True 复核，ckpt 恢复也走严格检查。
     """
+    _tca_rank = int(getattr(cfg, "text_connector_adapter_rank", 0) or 0)
+    if _tca_rank < 0:
+        raise ValueError("text_connector_adapter_rank 必须非负")
+    if _tca_rank > 0 and str(getattr(cfg, "text_frontend", "")) != "siglip2_text":
+        raise ValueError(
+            "text_connector_adapter_rank>0 需要 text_frontend=siglip2_text")
+    if float(getattr(cfg, "text_connector_adapter_scale", 1.0)) < 0.0:
+        raise ValueError("text_connector_adapter_scale 必须非负")
+    _zbs = str(getattr(cfg, "frontend_z_bypass_source", "frontend"))
+    if _zbs not in ("frontend", "tower"):
+        raise ValueError("frontend_z_bypass_source 只支持 frontend|tower")
+    if _zbs == "tower" and (not bool(getattr(cfg, "frontend_z_bypass", False))
+                            or str(getattr(cfg, "text_frontend", "")) != "siglip2_text"):
+        raise ValueError(
+            "frontend_z_bypass_source=tower 需要 frontend_z_bypass=1 且 "
+            "text_frontend=siglip2_text")
     center = float(getattr(cfg, "ssm_token_center", 0.0))
     if not math.isfinite(center) or not 0.0 <= center <= 1.0:
         raise ValueError("ssm_token_center 必须是 [0,1] 内的有限数")
@@ -1150,6 +1275,17 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
                 raise ValueError(
                     "semantic_cone_anchor_project 需要 shared_concept_weight>0"
                     "（创建冻结锚读出头）")
+        # DEV (10p) 图像侧 gauge fix：必须给配对帧来源，ramp 非负。
+        if bool(getattr(cfg, "image_gauge_fix", False)):
+            if not str(getattr(cfg, "image_gauge_fix_init_frame", "") or ""):
+                raise ValueError(
+                    "image_gauge_fix 需要 image_gauge_fix_init_frame（配对 npz）")
+            if int(getattr(cfg, "image_gauge_fix_ramp_steps", 20) or 0) < 0:
+                raise ValueError("image_gauge_fix_ramp_steps 必须非负")
+            if int(getattr(cfg, "image_gauge_fix_track_every", 0) or 0) < 0:
+                raise ValueError("image_gauge_fix_track_every 必须非负")
+            if int(getattr(cfg, "image_gauge_fix_track_rows", 256) or 0) < 2:
+                raise ValueError("image_gauge_fix_track_rows 必须 >=2")
     # DEV §2.2.119.4(9c) WPA：只要求非负有限；τ 是余弦温度的倒数口径，必须 >0。
     _wp_i = float(getattr(cfg, "word_proto_weight_img", 0.0) or 0.0)
     _wp_t = float(getattr(cfg, "word_proto_weight_text", 0.0) or 0.0)
@@ -1172,6 +1308,16 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
             raise ValueError("word_proto_holdout 只能是非负词表下标")
         if len(set(_wp_ho)) != len(_wp_ho):
             raise ValueError("word_proto_holdout 不能重复")
+    _loss_scope = str(getattr(cfg, "loss_scope", "full")).strip()
+    if _loss_scope != "full":
+        _scope_tokens = [t.strip() for t in _loss_scope.split(",") if t.strip()]
+        if not _scope_tokens:
+            raise ValueError("loss_scope 不能为空；使用 full 或逗号分隔的损失键")
+        if not all(t.isidentifier() for t in _scope_tokens):
+            raise ValueError(f"loss_scope 含非法损失键: {_scope_tokens}")
+    if (_loss_scope == "paired_only"
+            and float(getattr(cfg, "sample_contrast_weight", 0.0) or 0.0) <= 0.0):
+        raise ValueError("loss_scope=paired_only 需要 sample_contrast_weight>0")
     if (getattr(cfg, "cross_text_dense_ce", False)
             and not getattr(cfg, "cross_text_all_mask_query", False)):
         raise ValueError("cross_text_dense_ce=True 要求 cross_text_all_mask_query=True")
@@ -1354,6 +1500,23 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
     _np_kind = str(getattr(cfg, "native_pool_adapter_kind", "learned"))
     if _np_kind not in ("learned", "closed_form"):
         raise ValueError("native_pool_adapter_kind 只支持 learned|closed_form")
+    _np_center = int(getattr(cfg, "native_pool_adapter_center", 0) or 0)
+    if _np_center not in (0, 1):
+        raise ValueError("native_pool_adapter_center 只支持 0|1")
+    if _np_center and _np_kind != "closed_form":
+        raise ValueError(
+            "native_pool_adapter_center=1 需要 native_pool_adapter_kind=closed_form")
+    _cb = str(getattr(cfg, "core_backbone", "") or "")
+    if _cb not in ("", "transformer", "mamba", "hybrid"):
+        raise ValueError("core_backbone 只支持 空|transformer|mamba|hybrid")
+    if str(getattr(cfg, "core_norm_kind", "layernorm")) not in (
+            "layernorm", "scalar_rms"):
+        raise ValueError("core_norm_kind 只支持 layernorm|scalar_rms")
+    if int(getattr(cfg, "core_ema_blocks", 0) or 0) < 0:
+        raise ValueError("core_ema_blocks 必须非负")
+    _gp = str(getattr(cfg, "image_gauge_fix_position", "post_core") or "post_core")
+    if _gp not in ("pre_core", "post_core"):
+        raise ValueError("image_gauge_fix_position 只支持 pre_core|post_core")
     if _np_kind == "closed_form":
         _np_active = max(float(getattr(cfg, "native_pool_distill_weight", 0.0) or 0.0),
                          float(getattr(cfg, "native_pool_residual_weight", 0.0) or 0.0))
@@ -1529,8 +1692,15 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
             raise ValueError("sample_contrast_proj_dim 必须 >=1")
         if str(getattr(cfg, "sample_contrast_loss", "infonce")) not in ("infonce", "siglip"):
             raise ValueError("sample_contrast_loss 只支持 infonce|siglip")
-        if str(getattr(cfg, "sample_contrast_head_kind", "mlp")) not in ("mlp", "linear"):
-            raise ValueError("sample_contrast_head_kind 只支持 mlp|linear")
+        _head_kind = str(getattr(cfg, "sample_contrast_head_kind", "mlp"))
+        if _head_kind not in ("mlp", "linear", "identity"):
+            raise ValueError("sample_contrast_head_kind 只支持 mlp|linear|identity")
+        if _head_kind == "identity" and int(
+                getattr(cfg, "sample_contrast_proj_dim", 128)) != int(cfg.dim):
+            # identity 头 = 判别项直接落在 pooled Z 上（math/dev.md §2.2.137 P2）：
+            # proj_dim 必须等于 dim，否则不是恒等映射，零空间会重新出现。
+            raise ValueError(
+                "sample_contrast_head_kind=identity 需要 sample_contrast_proj_dim == dim")
         _pool_kind = str(getattr(cfg, "sample_pool_kind", "crossattn"))
         if _pool_kind not in ("mean", "attn", "crossattn"):
             raise ValueError("sample_pool_kind 只支持 mean|attn|crossattn")
@@ -1717,6 +1887,40 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
         raise ValueError("minimal_pair_margin 必须为有限非负数")
     if _mp_w > 0.0 and not bool(getattr(cfg, "minimal_pair_enable", False)):
         raise ValueError("minimal_pair_weight>0 需要 minimal_pair_enable=True")
+    # DEV §2.2.130 / C525：reader 侧内容词辅助头（默认关闭，U 由 trainer 持有）。
+    _cwh_w = float(getattr(cfg, "content_word_head_weight", 0.0) or 0.0)
+    if not math.isfinite(_cwh_w) or _cwh_w < 0.0:
+        raise ValueError("content_word_head_weight 必须为有限非负数")
+    if _cwh_w > 0.0:
+        if not bool(getattr(cfg, "content_word_head_enable", False)):
+            raise ValueError(
+                "content_word_head_weight>0 需要 content_word_head_enable=True")
+        if not content_word_ids_from_spec(getattr(cfg, "content_word_head_ids", "")):
+            raise ValueError(
+                "content_word_head_weight>0 需要非空 content_word_head_ids")
+        # 该头只读 reader 输出；predictor 生成点的 z 不是 reader 输出，属另一机制。
+        if str(getattr(cfg, "cross_text_gen_point", "reader")) != "reader":
+            raise ValueError(
+                "content_word_head 只支持 cross_text_gen_point=reader")
+    # DEV §2.2.149：源必要内容对比（默认关闭，纯损失标量 + donor 队列）。
+    _snc_w = float(getattr(cfg, "snc_weight", 0.0) or 0.0)
+    if not math.isfinite(_snc_w) or _snc_w < 0.0:
+        raise ValueError("snc_weight 必须为有限非负数")
+    if _snc_w > 0.0:
+        if not bool(getattr(cfg, "snc_enable", False)):
+            raise ValueError("snc_weight>0 需要 snc_enable=True")
+        if not snc_answer_ids_from_spec(getattr(cfg, "snc_answer_ids", "")):
+            raise ValueError("snc_weight>0 需要非空 snc_answer_ids")
+        if str(getattr(cfg, "cross_text_gen_point", "reader")) != "reader":
+            raise ValueError("SNC 只支持 cross_text_gen_point=reader")
+        _snc_tau = float(getattr(cfg, "snc_tau", 0.5))
+        _snc_eps = float(getattr(cfg, "snc_eps", 0.05))
+        if not math.isfinite(_snc_tau) or _snc_tau <= 0.0:
+            raise ValueError("snc_tau 必须为有限正数（S9：τ 绑定温度）")
+        if not math.isfinite(_snc_eps) or _snc_eps < 0.0 or _snc_eps > _snc_tau:
+            raise ValueError("snc_eps 必须满足 0 <= snc_eps <= snc_tau")
+        if int(getattr(cfg, "snc_donor_capacity", 64)) < 2:
+            raise ValueError("snc_donor_capacity 必须 >=2（需要另一行做 donor）")
     fb_w = float(getattr(cfg, "frozen_bank_weight", 0.0) or 0.0)
     if not math.isfinite(fb_w) or fb_w < 0.0:
         raise ValueError("frozen_bank_weight 必须为有限非负数")
@@ -1962,6 +2166,38 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
         raise ValueError("cross_modal_bridge_min_rows 必须 >=2")
     if int(getattr(cfg, "cross_modal_bridge_solve_every", 25)) < 1:
         raise ValueError("cross_modal_bridge_solve_every 必须 >=1")
+    _cmb_fifo = int(getattr(cfg, "cross_modal_bridge_fifo_capacity", 0))
+    if _cmb_fifo < 0:
+        raise ValueError("cross_modal_bridge_fifo_capacity 必须 >=0")
+    if 0 < _cmb_fifo < int(getattr(cfg, "cross_modal_bridge_min_rows", 256)):
+        raise ValueError(
+            "cross_modal_bridge_fifo_capacity 必须为 0 或 >= min_rows"
+            "（否则 FIFO 永远凑不满，会静默退化成 EMA 路径）")
+    _cmb_cca_k = int(getattr(cfg, "cross_modal_bridge_cca_k", 0))
+    if _cmb_cca_k < 0:
+        raise ValueError("cross_modal_bridge_cca_k 必须 >=0")
+    if _cmb_cca_k > int(getattr(cfg, "dim", _cmb_cca_k)):
+        raise ValueError("cross_modal_bridge_cca_k 不能超过 dim")
+    _cmb_cca_r = float(getattr(cfg, "cross_modal_bridge_cca_ridge", 0.1))
+    if not math.isfinite(_cmb_cca_r) or _cmb_cca_r < 0.0:
+        raise ValueError("cross_modal_bridge_cca_ridge 必须为有限非负数")
+    _itm_w = float(getattr(cfg, "itm_weight", 0.0) or 0.0)
+    if not math.isfinite(_itm_w) or _itm_w < 0.0:
+        raise ValueError("itm_weight 必须为有限非负数")
+    if int(getattr(cfg, "itm_pool_rows", 16)) < 0:
+        raise ValueError("itm_pool_rows 必须 >=0")
+    if int(getattr(cfg, "itm_max_age_microbatches", 16)) < 0:
+        raise ValueError("itm_max_age_microbatches 必须 >=0")
+    _itm_t = float(getattr(cfg, "itm_temperature", 1.0))
+    if not math.isfinite(_itm_t) or _itm_t <= 0.0:
+        raise ValueError("itm_temperature 必须为正有限数")
+    if _itm_w > 0.0:
+        # 池为 0 时只剩 batch 内负例；B=1/g=1 下 K=1 恒旁路，等于白开一个开关。
+        if (int(getattr(cfg, "itm_pool_rows", 16)) <= 0
+                and int(getattr(cfg, "itm_max_age_microbatches", 16)) <= 0):
+            raise ValueError(
+                "itm_weight>0 时 itm_pool_rows 与 itm_max_age_microbatches 不能同时为 0"
+                "（否则 B=1/g=1 永远没有负例）")
     if (getattr(cfg, "cross_modal_bridge_readout", False)
             and not getattr(cfg, "cross_modal_bridge_enabled", False)):
         raise ValueError(
@@ -2078,6 +2314,7 @@ class TrainDefaults:
     grad_accum: int = 4  # 默认累积 4 个 microbatch 后更新，B>1 时可同步调整；设 1 为严格单样本更新实验，不保证所有统计可估计
     lr: float = 2e-4  # 旧默认 2e-3 偏高，按 AutoDL 实测修正（1e-4~3e-4 区间）；尚未按有效 batch 自动缩放
     optim: str = "adamw8bit"  # bitsandbytes 省显存；CPU/未装时 build_optimizer 自动回退 AdamW
+    weight_decay: float = 0.01  # AdamW 解耦权重衰减；消融时可显式设 0，避免零损失项仍更新参数
     max_grad_norm: float = 1.0  # 小样本更新的全局梯度裁剪；0=不裁剪，仅记录 grad_norm 供诊断
 
     # —— 数据 / tokenizer ——

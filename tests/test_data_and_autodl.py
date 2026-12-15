@@ -18,6 +18,44 @@ class ManifestTests(unittest.TestCase):
             manifest = medium.build_manifest('tiny', quick=True); manifest['train'][0]['data_files'] = paths; import json
             out.write_text(json.dumps(manifest), encoding='utf-8'); loaded = json.loads(out.read_text())
             self.assertEqual(loaded['train'][0]['data_files'], [str(path)]); self.assertTrue(Path(loaded['train'][0]['data_files'][0]).is_file())
+class RowAllowlistTests(unittest.TestCase):
+    def test_rows_file_filters_before_shuffle(self):
+        import json
+        from data_prepare.hf_datasets import _load_spec_dataset
+
+        class DS:
+            def __init__(self):
+                self.calls = []
+            def filter(self, fn, with_indices=False):
+                self.calls.append(("filter", with_indices))
+                assert with_indices is True
+                assert [i for i in range(8) if fn(None, i)] == [2, 5]
+                return self
+            def shuffle(self, seed, buffer_size):
+                self.calls.append(("shuffle", seed, buffer_size))
+                return self
+
+        with tempfile.TemporaryDirectory() as d:
+            rows = Path(d) / "rows.json"
+            rows.write_text(json.dumps({"rows": [5, 2, 5]}), encoding="utf-8")
+            ds = DS()
+            import datasets
+            with patch.object(datasets, "load_dataset", return_value=ds):
+                out = _load_spec_dataset(
+                    {"data_files": ["unused.parquet"], "rows_file": str(rows)},
+                    seed=42, shuffle_buffer=7)
+            self.assertIs(out, ds)
+            self.assertEqual(ds.calls, [("filter", True), ("shuffle", 42, 7)])
+
+    def test_missing_rows_file_fails_closed(self):
+        from data_prepare.hf_datasets import _load_spec_dataset
+        with tempfile.TemporaryDirectory() as d:
+            missing = str(Path(d) / "missing.json")
+            with self.assertRaises(FileNotFoundError):
+                _load_spec_dataset({"data_files": ["x"], "rows_file": missing},
+                                   seed=1, shuffle_buffer=0)
+
+
 class PrefetchTests(unittest.TestCase):
     def test_prefetch_preserves_order(self):
         gen = ((i, [i]) for i in range(20)); self.assertEqual(list(prefetch_iterator(gen, 2)), [(i, [i]) for i in range(20)])

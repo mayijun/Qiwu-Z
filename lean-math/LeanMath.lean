@@ -65,6 +65,7 @@ import LeanMath.AntiCollapse.Spectral.GeneralizedSpectralAntiCollapse
 import LeanMath.AntiCollapse.Spectral.SpectralLogBarrier
 import LeanMath.AntiCollapse.Spectral.LowerSpectralPotential
 import LeanMath.AntiCollapse.Spectral.MinimumParticipationRatio
+import LeanMath.AntiCollapse.Spectral.EmaSpectralGuard
 import LeanMath.AntiCollapse.Spectral.GroupedSpectralShape
 import LeanMath.AntiCollapse.Spectral.WeakDirectionFloor
 import LeanMath.AntiCollapse.Spectral.FrameBlindness
@@ -146,13 +147,18 @@ import LeanMath.Encoder.WhitenedCrossSpectrum
 import LeanMath.Encoder.CrossCovarianceFrame
 import LeanMath.Encoder.MinimalPairGap
 import LeanMath.Encoder.OwnDonorContrast
+import LeanMath.Encoder.ContentWordHead
+import LeanMath.Encoder.LatentDeltaInterface
 import LeanMath.Encoder.OrthogonalBridge
+import LeanMath.Encoder.SourceNecessaryContrast
 import LeanMath.Encoder.ReadoutBias
 import LeanMath.Encoder.CosineReadoutTangent
 import LeanMath.Encoder.ShapeCertificate
 import LeanMath.Encoder.SetValuedMIL
 import LeanMath.Encoder.RelationalMatch
 import LeanMath.Encoder.ReaderTopK
+import LeanMath.Encoder.AttentionConcentration
+import LeanMath.Encoder.InterfaceTrainingGate
 import LeanMath.Encoder.ReaderSlots
 import LeanMath.Encoder.ReaderSlotProjection
 import LeanMath.Encoder.SlotKVDecoderPath
@@ -161,13 +167,18 @@ import LeanMath.Encoder.GaugeFreedom
 import LeanMath.Encoder.CropIsometry
 import LeanMath.Encoder.CenteredAlignment
 import LeanMath.Encoder.ConeAlignment
+import LeanMath.Encoder.SupportRestriction
 import LeanMath.Encoder.AnchorComplementCone
+import LeanMath.Encoder.AnchorCosineDilution
+import LeanMath.Encoder.SharedDecoderScope
+import LeanMath.Encoder.GaugeEquivariance
 import LeanMath.Encoder.FrontendZBypass
 import LeanMath.Encoder.PatchColorObjective
 import LeanMath.Encoder.PatchColorStationarity
 import LeanMath.Encoder.ZeroSpaceInfoNCE
 import LeanMath.Encoder.TwoPhaseWeight
 import LeanMath.Encoder.SetCentroid
+import LeanMath.Encoder.AbsoluteMarginPool
 import LeanMath.Encoder.SharedReadoutLeastSquares
 import LeanMath.Encoder.DynamicsGauge
 import LeanMath.Encoder.TokenAnchorResidual
@@ -177,6 +188,9 @@ import LeanMath.Encoder.FixedReadoutCentered
 import LeanMath.Encoder.CalibratedConceptAnchor
 import LeanMath.Encoder.PooledSemanticTarget
 import LeanMath.Encoder.CrossModalPairedMean
+import LeanMath.Encoder.DCMidpointResidual
+import LeanMath.Encoder.ColorCounterfactualSource
+import LeanMath.Encoder.SyntheticFactorCE
 import LeanMath.Encoder.ReadoutRowInvariance
 import LeanMath.Encoder.ClassPriorDrift
 import LeanMath.Encoder.ReferenceLogitAnchoring
@@ -231,8 +245,13 @@ import LeanMath.Encoder.MultiPositiveInfoNCE
 import LeanMath.Encoder.WordPrototypeConsensus
 import LeanMath.Encoder.WhiteningMetricSuppression
 import LeanMath.Encoder.FrameGauge
+import LeanMath.Encoder.PairedCrossMoment
 import LeanMath.Encoder.ClosedFormDistill
+import LeanMath.Encoder.CenteredClosedFormDistill
+import LeanMath.Encoder.ScalarFrameTrunk
 import LeanMath.Encoder.SharedSubspaceDistill
+import LeanMath.Encoder.TextConnectorAdapter
+import LeanMath.Encoder.ReadoutAbsorption
 
 -- 阶段二·对齐与推理 / 算子谱系
 import LeanMath.Reasoning.CaptionBagObjective
@@ -277,6 +296,10 @@ import LeanMath.Decoder.PullbackGeometry
 import LeanMath.Decoder.FiberTolerance
 import LeanMath.Decoder.FrozenFeatureTarget
 import LeanMath.Decoder.PooledTeacherTransfer
+import LeanMath.Decoder.ConditionalCEGap
+import LeanMath.Decoder.SourceContentGain
+import LeanMath.Decoder.AdditiveContentPath
+import LeanMath.Decoder.SameCaptionVerification
 
 -- 读出接口 / 记忆 bank
 import LeanMath.Readout.WordReadoutBank

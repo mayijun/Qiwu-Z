@@ -32,9 +32,16 @@ import torch.nn.functional as F
 
 
 class ClosedFormAdapter(nn.Module):
-    """按 FIFO 行闭式重估的线性适配器；``forward`` 与 ``nn.Linear(bias=False)`` 同形。"""
+    """按 FIFO 行闭式重估的线性适配器；``forward`` 与 ``nn.Linear(bias=False)`` 同形。
 
-    def __init__(self, d_in, d_out, capacity=1024, ridge=1e-3, warmup=512, refit=0):
+    ``center=True`` 时同时中心化拟合与余弦：拟合用 ``X-μx``、``Y-μy``，
+    ``forward`` 返回 ``(x-μx)W``，调用方用 ``center_target(y)=y-μy`` 计算余弦。
+    均值由同一 FIFO 行在每次 ``fit`` 时计算并存为 buffer；``center=False`` 时
+    不创建均值键，旧 state_dict 逐键不变。
+    """
+
+    def __init__(self, d_in, d_out, capacity=1024, ridge=1e-3, warmup=512, refit=0,
+                 center=False):
         super().__init__()
         if int(capacity) < 1:
             raise ValueError("ClosedFormAdapter capacity 必须 >=1")
@@ -52,6 +59,7 @@ class ClosedFormAdapter(nn.Module):
         self.ridge = float(ridge)
         self.warmup = int(warmup)
         self.refit = int(refit)
+        self.center = bool(center)
         # 与 nn.Linear 相同的 (out, in) 布局；拟合前保持全 0，调用方必须先看 fitted。
         self.register_buffer("weight", torch.zeros(self.d_out, self.d_in))
         self.register_buffer("rows_x", torch.zeros(self.capacity, self.d_in))
@@ -62,10 +70,15 @@ class ClosedFormAdapter(nn.Module):
         self.register_buffer("fit_rows", torch.zeros((), dtype=torch.long))
         self.register_buffer("fit_cos", torch.zeros(()))
         self.register_buffer("fitted", torch.zeros((), dtype=torch.bool))
+        if self.center:
+            # 只在中心化路径创建，避免 center=0 的旧 state_dict 多出键。
+            self.register_buffer("mu_x", torch.zeros(self.d_in))
+            self.register_buffer("mu_y", torch.zeros(self.d_out))
 
     def extra_repr(self):
         return (f"in={self.d_in}, out={self.d_out}, capacity={self.capacity}, "
-                f"ridge={self.ridge}, warmup={self.warmup}, refit={self.refit}")
+                f"ridge={self.ridge}, warmup={self.warmup}, refit={self.refit}, "
+                f"center={self.center}")
 
     @property
     def filled(self) -> int:
@@ -127,8 +140,16 @@ class ClosedFormAdapter(nn.Module):
                 "分别拟合会让同一份权重在不同 rank 上发散")
         X = self.rows_x[:n].float().cpu()
         Y = self.rows_y[:n].float().cpu()
-        xtx = X.t() @ X
-        xty = X.t() @ Y
+        if self.center:
+            mu_x = X.mean(dim=0)
+            mu_y = Y.mean(dim=0)
+            Xc = X - mu_x
+            Yc = Y - mu_y
+        else:
+            mu_x = mu_y = None
+            Xc, Yc = X, Y
+        xtx = Xc.t() @ Xc
+        xty = Xc.t() @ Yc
         # 相对岭：λ = ridge · mean(diag(XᵀX))，使 λ 与特征尺度同量纲。
         scale = float(xtx.diagonal().mean()) if xtx.numel() > 0 else 0.0
         lam = max(0.0, self.ridge) * max(0.0, scale)
@@ -137,9 +158,12 @@ class ClosedFormAdapter(nn.Module):
             w = torch.linalg.solve(xtx + lam * eye, xty)
         else:
             w = torch.linalg.lstsq(xtx, xty).solution
-        pred = X @ w
-        cos = F.cosine_similarity(pred, Y, dim=-1, eps=1e-8).mean()
+        pred = Xc @ w
+        cos = F.cosine_similarity(pred, Yc, dim=-1, eps=1e-8).mean()
         self.weight.copy_(w.t().to(device=self.weight.device, dtype=self.weight.dtype))
+        if self.center:
+            self.mu_x.copy_(mu_x.to(device=self.mu_x.device, dtype=self.mu_x.dtype))
+            self.mu_y.copy_(mu_y.to(device=self.mu_y.device, dtype=self.mu_y.dtype))
         self.fit_cos.fill_(float(cos))
         self.fit_rows.fill_(n)
         self._since_fit.zero_()
@@ -150,4 +174,12 @@ class ClosedFormAdapter(nn.Module):
         weight = self.weight
         if weight.dtype != x.dtype:
             x = x.to(weight.dtype)
+        if self.center:
+            x = x - self.mu_x.to(device=x.device, dtype=x.dtype)
         return F.linear(x, weight)
+
+    def center_target(self, y):
+        """中心化损失目标；``center=False`` 时逐位返回输入。"""
+        if not self.center:
+            return y
+        return y - self.mu_y.to(device=y.device, dtype=y.dtype)

@@ -268,6 +268,91 @@ class SSMReadoutTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             apply_init_config_overrides(base, None, explicit)
 
+    def test_pac_cli_dest_overrides_inherited_true(self):
+        from training.train import apply_init_config_overrides
+        # 防止真实入口的 --pac 隐式 dest 退回 args.pac（配置字段是 pac_enabled）。
+        import ast
+        from pathlib import Path
+        source = Path(__file__).resolve().parents[1] / "training" / "train.py"
+        tree = ast.parse(source.read_text(encoding="utf-8"))
+        found = False
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            if not any(isinstance(a, ast.Constant) and a.value == "--pac"
+                       for a in node.args):
+                continue
+            for kw in node.keywords:
+                if kw.arg == "dest" and isinstance(kw.value, ast.Constant):
+                    found = kw.value.value == "pac_enabled"
+        self.assertTrue(found)
+        uses_pac_enabled = any(
+            isinstance(node, ast.Attribute) and node.attr == "pac_enabled"
+            and isinstance(node.value, ast.Name) and node.value.id == "args"
+            for node in ast.walk(tree))
+        self.assertTrue(uses_pac_enabled)
+        base = self._cfg("state")
+        base.pac_enabled = False
+        init_cfg = self._cfg("state")
+        init_cfg.pac_enabled = True
+        out = apply_init_config_overrides(
+            base, {"cfg": init_cfg.__dict__}, {"pac_enabled"})
+        self.assertFalse(out.pac_enabled)
+
+    def test_enabled_switch_dests_override_inherited_true(self):
+        from training.train import apply_init_config_overrides, explicit_cli_dests
+        # --psi/--flow/--flow-cond/--score 的 cfg 字段名是 *_enabled；若 argparse
+        # dest 不对齐，explicit_cli_dests 按字段名比对时会漏掉它们，使
+        # --init-config-from init 静默沿用 ckpt 的 enabled=True。
+        import ast
+        from pathlib import Path
+
+        class _Action:
+            def __init__(self, dest, option_strings):
+                self.dest = dest
+                self.option_strings = option_strings
+
+        class _Parser:
+            _actions = [
+                _Action("psi_enabled", ["--psi"]),
+                _Action("flow_enabled", ["--flow"]),
+                _Action("flow_cond_enabled", ["--flow-cond"]),
+                _Action("score_enabled", ["--score"]),
+            ]
+
+        source = Path(__file__).resolve().parents[1] / "training" / "train.py"
+        tree = ast.parse(source.read_text(encoding="utf-8"))
+        dests = {}
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            opts = [a.value for a in node.args
+                    if isinstance(a, ast.Constant) and isinstance(a.value, str)]
+            for opt in ("--psi", "--flow", "--flow-cond", "--score"):
+                if opt in opts:
+                    dests[opt] = next(
+                        (kw.value.value for kw in node.keywords
+                         if kw.arg == "dest" and isinstance(kw.value, ast.Constant)),
+                        None)
+        self.assertEqual(dests, {"--psi": "psi_enabled", "--flow": "flow_enabled",
+                                 "--flow-cond": "flow_cond_enabled",
+                                 "--score": "score_enabled"})
+        explicit = explicit_cli_dests(
+            ["--psi", "0", "--flow", "0", "--score", "0", "--flow-cond", "0"],
+            _Parser())
+        self.assertEqual(explicit, {"psi_enabled", "flow_enabled",
+                                    "flow_cond_enabled", "score_enabled"})
+        base = self._cfg("state")
+        for field in explicit:
+            setattr(base, field, False)
+        init_cfg = self._cfg("state")
+        for field in explicit:
+            setattr(init_cfg, field, True)
+        out = apply_init_config_overrides(
+            base, {"cfg": init_cfg.__dict__}, explicit)
+        for field in explicit:
+            self.assertFalse(getattr(out, field), field)
+
     def test_readout_lr_groups_preserve_source_pac_scale_and_schedule(self):
         from training.train import apply_pac_schedule, build_param_groups
         cfg = self._cfg("cd_rms")

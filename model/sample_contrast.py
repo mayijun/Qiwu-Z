@@ -61,7 +61,7 @@ class SampleProjectionHead(nn.Module):
                 nn.Linear(proj_dim, proj_dim),
             )
         else:
-            raise ValueError("sample_contrast_head_kind 只支持 mlp|linear|identity（仅 teacher-key）")
+            raise ValueError("sample_contrast_head_kind 只支持 mlp|linear|identity")
 
     def forward(self, z):
         return self.net(z)

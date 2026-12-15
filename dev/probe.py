@@ -255,6 +255,143 @@ def _geometry_audit(argv=None):
     return 0
 
 
+@command("shared_rank")
+def _shared_rank(argv=None):
+    """跨模态共享秩：互相关谱 vs 行置换 null + split-half 帧迁移（只读）。
+
+    回答“两模态之间有多少个显著共享方向”，而不是单模态有效维度：单模态 PR
+    可以很高而共享秩仍为 1（pooled 全局匹配方向）。参数只接受两模态行特征文件
+    与键名，不绑定 ckpt / run / 数据集，因此对任意新模态对、token 级或区域级
+    特征都可用。判定量刻意不用 CCA：n 与 d 同量级时 ridge-CCA 的 s₁ 恒为 1.0，
+    会产生“第 2 方向才是真信号”的假象。
+    """
+    import json
+    from pathlib import Path
+
+    import torch
+
+    # 本口径反复做 256×256 级别的小 SVD（置换 null + 逐折 Procrustes）。
+    # 默认线程数等于核数时，小矩阵 SVD 会被线程调度拖慢 10 倍以上，因此固定少量线程。
+    torch.set_num_threads(min(4, torch.get_num_threads()))
+
+    ap = argparse.ArgumentParser(prog="dev/probe.py shared_rank")
+    ap.add_argument("--features", default="",
+                    help="含两模态 [N,d] 行的 .pt/.npz/dict（同 N 配对）")
+    ap.add_argument("--image-key", default="", help="第一模态的行特征键")
+    ap.add_argument("--text-key", default="", help="第二模态的行特征键")
+    ap.add_argument("--k", type=int, default=8, help="报告前 k 个互相关奇异值")
+    ap.add_argument("--permutations", type=int, default=200,
+                    help="行置换次数；Bonferroni 阈值 alpha/k 要求 P+1 >= k/alpha")
+    ap.add_argument("--quantile", type=float, default=0.95)
+    ap.add_argument("--alpha", type=float, default=0.05)
+    ap.add_argument("--effect-ratio", type=float, default=2.0,
+                    help="效应量判据：s_k/null_quantile_k >= 该值才计入 effect_rank")
+    ap.add_argument("--splits", type=int, default=8,
+                    help="split-half 重复次数；0 表示跳过帧迁移")
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--self-test", action="store_true",
+                    help="用合成数据验证判据：r=2 共享因子应判 2，独立应判 0")
+    ap.add_argument("--output", default="")
+    args = ap.parse_args(argv)
+
+    from dev.common import cca, geometry
+
+    if args.self_test:
+        gen = torch.Generator().manual_seed(int(args.seed))
+        n, d, r = 512, 64, 2
+        s = torch.randn(n, r, generator=gen)
+        a = torch.linalg.qr(torch.randn(d, r, generator=gen)).Q[:, :r]
+        b = torch.linalg.qr(torch.randn(d, r, generator=gen)).Q[:, :r]
+        xi_s = s @ a.t() + 0.05 * torch.randn(n, d, generator=gen)
+        xt_s = s @ b.t() + 0.05 * torch.randn(n, d, generator=gen)
+        xi_i = torch.randn(n, d, generator=gen)
+        xt_i = torch.randn(n, d, generator=gen)
+        shared = cca.cross_spectrum_null(xi_s, xt_s, k=8, permutations=200,
+                                        seed=int(args.seed))
+        indep = cca.cross_spectrum_null(xi_i, xt_i, k=8, permutations=200,
+                                        seed=int(args.seed))
+        ok = (shared["shared_rank"] == r and shared["effect_rank"] == r
+              and indep["shared_rank"] == 0)
+        print(json.dumps({
+            "self_test": "PASS" if ok else "FAIL",
+            "expected_shared_rank": r,
+            "shared_rank_dependent": shared["shared_rank"],
+            "effect_rank_dependent": shared["effect_rank"],
+            "shared_rank_independent": indep["shared_rank"],
+            "dependent_ratio": [round(v, 2) for v in shared["ratio"]],
+            "dependent_p_values": [round(v, 4) for v in shared["p_values"]],
+            "independent_p_values": [round(v, 4) for v in indep["p_values"]],
+            "bonferroni_threshold": round(shared["bonferroni_threshold"], 5),
+        }, ensure_ascii=False))
+        return 0 if ok else 1
+
+    if not args.output:
+        raise SystemExit("--output 必填（或用 --self-test）")
+    for flag, val in (("--features", args.features), ("--image-key", args.image_key),
+                      ("--text-key", args.text_key)):
+        if not val:
+            raise SystemExit(f"{flag} 必填（或用 --self-test）")
+    if str(args.features).endswith(".npz"):
+        import numpy as np
+        blob = dict(np.load(args.features, allow_pickle=True))
+    else:
+        blob = torch.load(args.features, map_location="cpu", weights_only=False)
+    if not isinstance(blob, dict):
+        raise SystemExit("--features 需要 dict/npz，并用 --image-key/--text-key 指定两模态")
+    for key in (args.image_key, args.text_key):
+        if key not in blob:
+            raise SystemExit(f"缺少键 {key}；现有键：{list(blob)[:12]}")
+    xi = torch.as_tensor(blob[args.image_key]).float()
+    xt = torch.as_tensor(blob[args.text_key]).float()
+    if xi.ndim != 2 or xt.ndim != 2 or xi.shape[0] != xt.shape[0]:
+        raise SystemExit(
+            f"需要同一 N 的 [N,d]：得到 {tuple(xi.shape)} / {tuple(xt.shape)}")
+
+    def modal(x):
+        return {
+            "spectrum": geometry.spectrum_report(x, center=True),
+            # 共模能量占比：||mean||² / mean_i(||x_i||²)，两模态同口径。
+            # 分母必须是逐样本范数平方的均值（不是逐元素均值，否则少除一个 d）。
+            "common_mean_energy": float(
+                x.mean(dim=0).square().sum()
+                / x.square().sum(dim=1).mean().clamp_min(1e-12)),
+        }
+
+    report = {
+        "schema": "shared-rank/v1",
+        "args": vars(args),
+        "provenance": {"features": args.features, "n": int(xi.shape[0]),
+                       "d_image": int(xi.shape[1]), "d_text": int(xt.shape[1])},
+        "image": modal(xi),
+        "text": modal(xt),
+        "cross": cca.cross_spectrum_null(
+            xi, xt, k=args.k, permutations=args.permutations,
+            seed=args.seed, quantile=args.quantile, alpha=args.alpha,
+            effect_ratio=args.effect_ratio),
+        "split_half": (cca.split_half_transfer(
+            xi, xt, repeats=args.splits, seed=args.seed)
+            if args.splits > 0 else {"skipped": True}),
+    }
+    Path(args.output).parent.mkdir(parents=True, exist_ok=True)
+    Path(args.output).write_text(json.dumps(report, ensure_ascii=False, indent=2))
+    print(json.dumps({
+        "output": args.output,
+        "shared_rank": report["cross"]["shared_rank"],
+        "effect_rank": report["cross"]["effect_rank"],
+        "effect_ratio_threshold": report["cross"]["effect_ratio_threshold"],
+        "p_values": [round(v, 4) for v in report["cross"]["p_values"]],
+        "bonferroni_threshold": round(report["cross"]["bonferroni_threshold"], 5),
+        "ratio": [round(v, 2) for v in report["cross"]["ratio"]],
+        "split_half_ratio": (round(report["split_half"]["ratio"], 2)
+                             if not report["split_half"].get("skipped") else None),
+        "pr_image": round(report["image"]["spectrum"].get("participation_ratio") or 0.0, 2),
+        "pr_text": round(report["text"]["spectrum"].get("participation_ratio") or 0.0, 2),
+        "common_image": round(report["image"]["common_mean_energy"], 3),
+        "common_text": round(report["text"]["common_mean_energy"], 3),
+    }, ensure_ascii=False))
+    return 0
+
+
 def _mean_numeric(rows):
     """对逐样本 dict 的数值叶做均值聚合；非数值原样保留。"""
     if not rows:
@@ -1932,6 +2069,308 @@ def _minimal_pair_delta(argv=None):
     print(json.dumps({k: v for k, v in report.items() if k != "records"},
                      ensure_ascii=False, indent=2))
     return 0 if records else 2
+
+
+def hard_candidate_galleries(rows, captions, lengths, teacher_i, teacher_t,
+                            mode, direction, k, seed=470):
+    """Build query-specific candidate indices without using student scores.
+
+    Candidate 0 is always the true pair.  Returned indices are positions in the
+    current row slice, not dataset row ids.  Teacher similarity is used only to
+    select difficult galleries; it is not semantic ground truth.
+    """
+    import random
+
+    import torch.nn.functional as F
+
+    n = len(rows)
+    if not 2 <= k <= n:
+        raise ValueError(f"K must be in [2,{n}], got {k}")
+    if direction not in ("i2t", "t2i"):
+        raise ValueError(direction)
+    if mode not in ("random", "length", "lexical", "teacher_cross", "teacher_visual"):
+        raise ValueError(mode)
+    ti = F.normalize(teacher_i.double(), dim=1)
+    tt = F.normalize(teacher_t.double(), dim=1)
+    cross = ti @ tt.t()
+    visual = ti @ ti.t()
+
+    def words(i):
+        text = str(captions.get(int(rows[i]), "")).lower()
+        return set(text.replace(".", " ").replace(",", " ").split())
+
+    word_sets = [words(i) for i in range(n)]
+    galleries = []
+    for i in range(n):
+        others = [j for j in range(n) if j != i]
+        if mode == "random":
+            rng = random.Random(int(seed) + 1000003 * i)
+            rng.shuffle(others)
+            chosen = others[:k - 1]
+        elif mode == "length":
+            if lengths is None:
+                raise ValueError("length galleries require valid_len_t")
+            chosen = sorted(others, key=lambda j: (
+                abs(int(lengths[j]) - int(lengths[i])), int(rows[j]), j))[:k - 1]
+        elif mode == "lexical":
+            wi = word_sets[i]
+            def jac(j):
+                wj = word_sets[j]
+                if not wi or not wj:
+                    return 0.0
+                return len(wi & wj) / max(len(wi | wj), 1)
+            chosen = sorted(others, key=lambda j: (-jac(j), int(rows[j]), j))[:k - 1]
+        elif mode == "teacher_cross":
+            # i2t: image query i chooses text candidates; t2i: text query i
+            # chooses image candidates from the transpose of the same matrix.
+            sim = cross[i] if direction == "i2t" else cross[:, i]
+            chosen = sorted(others, key=lambda j: (-float(sim[j]), int(rows[j]), j))[:k - 1]
+        else:
+            sim = visual[i]
+            chosen = sorted(others, key=lambda j: (-float(sim[j]), int(rows[j]), j))[:k - 1]
+        galleries.append([i, *chosen])
+    return galleries
+
+
+def hard_rank_matrices(scores):
+    """Per-pseudo-gold average reciprocal rank and tie-aware top1 credit.
+
+    ``scores`` is [N,K].  Entry [i,c] treats candidate c as gold while all K
+    scores stay fixed.  Exact ties share the average of their positions; a tied
+    top score splits top1 credit among all maxima.
+    """
+    import torch
+
+    s = scores.double()
+    n, k = s.shape
+    greater = (s[:, None, :] > s[:, :, None]).sum(dim=2)  # higher j than gold c
+    equal = (s[:, None, :] == s[:, :, None]).sum(dim=2)
+    avg_rank = greater + (equal + 1.0) / 2.0
+    rr = 1.0 / avg_rank
+    is_max = greater == 0
+    top1 = torch.where(is_max, 1.0 / equal.clamp_min(1.0), torch.zeros_like(s))
+    return rr, top1
+
+
+def _hard_candidate_metrics(scores, reps=2000, seed=470470, bootstrap=2000,
+                            bootstrap_seed=470471):
+    import torch
+
+    rr, top1 = hard_rank_matrices(scores)
+    n, k = rr.shape
+    obs_rr = rr[:, 0]
+    obs_top1 = top1[:, 0]
+    null_rr = rr.mean(dim=1)
+    null_top1 = top1.mean(dim=1)
+    g = torch.Generator().manual_seed(int(seed))
+    pseudo = torch.randint(0, k, (int(reps), n), generator=g)
+    # Each row has its own pseudo-gold candidate; average over queries.
+    row_ids = torch.arange(n).view(1, n)
+    mc_rr = rr[row_ids, pseudo].mean(dim=1)
+    mc_top1 = top1[row_ids, pseudo].mean(dim=1)
+    obs = float(obs_rr.mean())
+    null_mean = float(null_rr.mean())
+    p_rr = float((1 + int((mc_rr >= obs).sum())) / (int(reps) + 1))
+    p_top1 = float((1 + int((mc_top1 >= float(obs_top1.mean())).sum())) / (int(reps) + 1))
+
+    def boot(values):
+        if bootstrap <= 0:
+            return None
+        gen = torch.Generator().manual_seed(int(bootstrap_seed))
+        idx = torch.randint(0, n, (int(bootstrap), n), generator=gen)
+        means = values[idx].mean(dim=1)
+        return [float(means.quantile(.025)), float(means.quantile(.975))]
+
+    return {
+        "n": n, "k": k,
+        "mrr": obs,
+        "mrr_exact_null_mean": null_mean,
+        "mrr_ratio_over_null": obs / max(null_mean, 1e-15),
+        "mrr_null_q95": float(mc_rr.quantile(.95)),
+        "mrr_permutation_p": p_rr,
+        "mrr_row_bootstrap_ci95": boot(obs_rr),
+        "top1": float(obs_top1.mean()),
+        "top1_exact_null_mean": float(null_top1.mean()),
+        "top1_ratio_over_null": float(obs_top1.mean()) / max(float(null_top1.mean()), 1e-15),
+        "top1_null_q95": float(mc_top1.quantile(.95)),
+        "top1_permutation_p": p_top1,
+        "top1_row_bootstrap_ci95": boot(obs_top1),
+        "_row_rr": obs_rr,
+        "_row_top1": obs_top1,
+    }
+
+
+@command("hard_candidates")
+def _hard_candidates(argv=None):
+    """固定 K 候选画廊的长度/词汇/教师难负例与精确金标置换审计。"""
+    import hashlib
+    import json
+    from pathlib import Path
+
+    import numpy as np
+    import torch
+    import torch.nn.functional as F
+
+    ap = argparse.ArgumentParser(prog="dev/probe.py hard_candidates")
+    ap.add_argument("--features", required=True, help="pooled .pt 或 .npz")
+    ap.add_argument("--rows-file", default="", help="NPZ 无 rows 时的全局行号文件")
+    ap.add_argument("--row-slice", default="", help="例如 256:472，作用于特征和 rows")
+    ap.add_argument("--captions", required=True, help="含 row/caption 的 JSONL")
+    ap.add_argument("--view", action="append", required=True,
+                    help="name:image_key:text_key，可重复；如 student:mean_i:mean_t")
+    ap.add_argument("--mode", default="random,length,lexical,teacher_cross,teacher_visual")
+    ap.add_argument("--k", type=int, default=32)
+    ap.add_argument("--centering", choices=("eval", "raw"), default="eval")
+    ap.add_argument("--permutations", type=int, default=2000)
+    ap.add_argument("--bootstrap", type=int, default=2000)
+    ap.add_argument("--seed", type=int, default=470)
+    ap.add_argument("--output", required=True)
+    args = ap.parse_args(argv)
+
+    path = Path(args.features)
+    if path.suffix.lower() == ".npz":
+        with np.load(path, allow_pickle=True) as z:
+            blob = {k: z[k] for k in z.files}
+    else:
+        blob = torch.load(path, map_location="cpu", weights_only=False)
+    rows = None
+    if "rows" in blob:
+        rows = [int(v) for v in blob["rows"]]
+    elif args.rows_file:
+        rows = [int(x) for x in Path(args.rows_file).read_text().split() if x.strip()]
+    if rows is None:
+        raise SystemExit("需要 blob['rows'] 或 --rows-file")
+    sl = slice(None)
+    if args.row_slice:
+        a, b = args.row_slice.split(":", 1)
+        sl = slice(int(a or 0), int(b) if b else None)
+    rows = rows[sl]
+
+    captions = {}
+    for line in Path(args.captions).read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            rec = json.loads(line)
+            captions[int(rec["row"])] = str(rec.get("caption") or "")
+    lengths = None
+    if "valid_len_t" in blob:
+        lengths = torch.as_tensor(blob["valid_len_t"]).reshape(-1)[sl].tolist()
+
+    def tensor(key):
+        if key not in blob:
+            raise SystemExit(f"缺少特征键 {key}; 可用键={list(blob)}")
+        value = torch.as_tensor(blob[key]).float()[sl]
+        if value.ndim != 2 or value.size(0) != len(rows):
+            raise SystemExit(f"{key} 形状/行数不合法：{tuple(value.shape)}, rows={len(rows)}")
+        return value
+
+    teacher_i, teacher_t = tensor("p_i"), tensor("p_t")
+    modes = [m.strip() for m in args.mode.split(",") if m.strip()]
+    views = []
+    for spec in args.view:
+        parts = spec.split(":")
+        if len(parts) != 3:
+            raise SystemExit(f"--view 必须为 name:image_key:text_key，收到 {spec}")
+        name, ik, tk = parts
+        views.append((name, tensor(ik), tensor(tk)))
+
+    def sha256():
+        h = hashlib.sha256()
+        with path.open("rb") as f:
+            for chunk in iter(lambda: f.read(8 << 20), b""):
+                h.update(chunk)
+        return h.hexdigest()
+
+    report = {
+        "schema": "jepa-hard-candidate-audit/v1",
+        "features": str(path.resolve()), "features_sha256": sha256(),
+        "row_slice": args.row_slice or "all", "rows": rows,
+        "n": len(rows), "k": int(args.k), "centering": args.centering,
+        "candidate_seed": int(args.seed), "mc_seed": 470470,
+        "bootstrap_seed": 470471,
+        "boundary": "Teacher-selected galleries are difficult/nuisance candidates, "
+                    "not verified semantic negatives. Row bootstrap does not cover "
+                    "scene clusters, training seeds or gallery-composition uncertainty.",
+        "galleries": {}, "results": {},
+    }
+
+    for mode in modes:
+        for direction in ("i2t", "t2i"):
+            # teacher_visual intentionally uses the same image-neighbor set in
+            # both directions; teacher_cross is direction-specific.
+            g = hard_candidate_galleries(
+                rows, captions, lengths, teacher_i, teacher_t,
+                mode, direction, args.k, args.seed)
+            report["galleries"][f"{mode}:{direction}"] = g
+
+            # Caption-only nuisance baselines use exactly the same candidate
+            # sets. They are not deployable image->text retrieval rules: the
+            # t2i direction deliberately scores the candidate row's caption.
+            word_cache = {}
+            def row_words(j):
+                if j not in word_cache:
+                    text = str(captions.get(int(rows[j]), "")).lower()
+                    word_cache[j] = set(text.replace(".", " ").replace(",", " ").split())
+                return word_cache[j]
+            lex_scores, len_scores = [], []
+            for i, candidates in enumerate(g):
+                wi = row_words(i)
+                lex_row, len_row = [], []
+                for j in candidates:
+                    wj = row_words(j)
+                    lex_row.append((len(wi & wj) / max(len(wi | wj), 1)) if wi and wj else 0.0)
+                    if lengths is not None:
+                        len_row.append(-abs(int(lengths[j]) - int(lengths[i])))
+                lex_scores.append(lex_row)
+                if lengths is not None:
+                    len_scores.append(len_row)
+            # 这两个分数就是画廊的构造规则本身：own caption 与自身 Jaccard=1，
+            # own 长度差=0，因此按构造恒为最优。它们是 ORACLE / TAUTOLOGICAL，
+            # 不能当作学生必须超过的竞争基线，也不能用来声称“学生未利用视觉”。
+            baseline_block = {"__interpretation__":
+                              "TAUTOLOGICAL_ORACLE_BY_CONSTRUCTION: own caption is "
+                              "identical to itself and own length difference is zero; "
+                              "not a competitor baseline"}
+            for bname, bscores in (("own_caption_jaccard_oracle", lex_scores),
+                                   ("own_length_oracle", len_scores)):
+                if not bscores:
+                    continue
+                bm = _hard_candidate_metrics(
+                    torch.tensor(bscores, dtype=torch.float64),
+                    reps=args.permutations, bootstrap=0)
+                bm.pop("_row_rr", None)
+                bm.pop("_row_top1", None)
+                baseline_block[bname] = bm
+            report.setdefault("construction_rule_scores", {})[f"{mode}:{direction}"] = baseline_block
+
+            for name, xi, xt in views:
+                q, k = (xi, xt) if direction == "i2t" else (xt, xi)
+                if args.centering == "eval":
+                    q = q - q.mean(0, keepdim=True)
+                    k = k - k.mean(0, keepdim=True)
+                qn, kn = F.normalize(q.double(), dim=1), F.normalize(k.double(), dim=1)
+                scores = torch.stack([
+                    qn[i] @ kn[torch.tensor(g[i], dtype=torch.long)].t()
+                    for i in range(len(rows))])
+                metrics = _hard_candidate_metrics(
+                    scores, reps=args.permutations, bootstrap=args.bootstrap)
+                row_rr = metrics.pop("_row_rr").tolist()
+                row_top1 = metrics.pop("_row_top1").tolist()
+                metrics["row_mrr"] = row_rr
+                metrics["row_top1_credit"] = row_top1
+                key = f"{name}:{mode}:{direction}"
+                report["results"][key] = metrics
+                print(f"{key:42s} MRR {metrics['mrr']:.4f} "
+                      f"null {metrics['mrr_exact_null_mean']:.4f} "
+                      f"x{metrics['mrr_ratio_over_null']:.2f} "
+                      f"p={metrics['mrr_permutation_p']:.4f} "
+                      f"top1 {metrics['top1']:.3f}")
+
+    out = Path(args.output)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(report, ensure_ascii=False, indent=1) + "\n",
+                   encoding="utf-8")
+    print(f"[done] {out}")
+    return 0
 
 
 def main(argv=None) -> int:

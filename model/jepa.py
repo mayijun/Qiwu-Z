@@ -80,11 +80,14 @@ class MultimodalJEPA(nn.Module):
         # —— 共享主干（§2.8 共享 E）：图文复用同一条 trunk，薄接口每模态一份 ——
         if cfg.share_trunk:
             trunk_kwargs = dict(
-                backbone=cfg.backbone, dim=cfg.dim, heads=cfg.heads,
+                backbone=(getattr(cfg, "core_backbone", "") or cfg.backbone),
+                dim=cfg.dim, heads=cfg.heads,
                 depth=cfg.core_depth, mlp_ratio=cfg.mlp_ratio,
                 attn_layers=cfg.core_attn_layers,
                 grad_checkpoint=cfg.grad_checkpoint,             **ssm_kw,
                 attn_norm_position=getattr(cfg, "relation_norm_position", "pre"),
+                norm_kind=str(getattr(cfg, "core_norm_kind", "layernorm")),
+                ema_blocks=int(getattr(cfg, "core_ema_blocks", 0) or 0),
             )
             self.shared_online = build_backbone(**trunk_kwargs)
             self.shared_target = build_backbone(**trunk_kwargs)
@@ -102,8 +105,14 @@ class MultimodalJEPA(nn.Module):
             core_norm_position=getattr(cfg, "relation_norm_position", "pre"),
             image_frontend=cfg.image_frontend, siglip2_model=cfg.siglip2_model,
             freeze_vision=cfg.freeze_vision,
-            frontend_z_bypass=bool(getattr(cfg, "frontend_z_bypass", False)),
+            frontend_z_bypass=(bool(getattr(cfg, "frontend_z_bypass", False))
+                               and str(getattr(cfg, "frontend_z_bypass_source",
+                                              "frontend")) != "tower"),
             grad_checkpoint=cfg.grad_checkpoint, shared_encoder=self.shared_online,
+            core_backbone=str(getattr(cfg, "core_backbone", "") or ""),
+            core_norm_kind=str(getattr(cfg, "core_norm_kind", "layernorm")),
+            core_ema_blocks=int(getattr(cfg, "core_ema_blocks", 0) or 0),
+            gauge_position=str(getattr(cfg, "image_gauge_fix_position", "post_core")),
             **ssm_kw,
         )
         self.text_online = TextEncoder(
@@ -116,6 +125,12 @@ class MultimodalJEPA(nn.Module):
             text_frontend=cfg.text_frontend, siglip2_text_model=cfg.siglip2_text_model,
             freeze_text_tower=cfg.freeze_text_tower,
             native_text_no_mask=cfg.native_text_no_mask,
+            text_connector_adapter_rank=int(
+                getattr(cfg, "text_connector_adapter_rank", 0) or 0),
+            text_connector_adapter_scale=float(
+                getattr(cfg, "text_connector_adapter_scale", 1.0)),
+            frontend_z_bypass_source=str(
+                getattr(cfg, "frontend_z_bypass_source", "frontend")),
             text_head_input_norm=cfg.text_head_input_norm,
             text_head_norm_momentum=cfg.text_head_norm_momentum,
             text_head_residual_scale=cfg.text_head_residual_scale,
@@ -124,6 +139,9 @@ class MultimodalJEPA(nn.Module):
             text_head_jl_seed=cfg.text_head_jl_seed,
             frontend_z_bypass=bool(getattr(cfg, "frontend_z_bypass", False)),
             grad_checkpoint=cfg.grad_checkpoint, shared_encoder=self.shared_online,
+            core_backbone=str(getattr(cfg, "core_backbone", "") or ""),
+            core_norm_kind=str(getattr(cfg, "core_norm_kind", "layernorm")),
+            core_ema_blocks=int(getattr(cfg, "core_ema_blocks", 0) or 0),
             **ssm_kw,
         )
         _proj_kind = str(getattr(cfg, "frontend_proj_kind", "mlp"))
@@ -171,9 +189,16 @@ class MultimodalJEPA(nn.Module):
             core_norm_position=getattr(cfg, "relation_norm_position", "pre"),
             image_frontend=cfg.image_frontend, siglip2_model=cfg.siglip2_model,
             freeze_vision=cfg.freeze_vision,
-            frontend_z_bypass=bool(getattr(cfg, "frontend_z_bypass", False)),
+            frontend_z_bypass=(bool(getattr(cfg, "frontend_z_bypass", False))
+                               and str(getattr(cfg, "frontend_z_bypass_source",
+                                              "frontend")) != "tower"),
             grad_checkpoint=cfg.grad_checkpoint, shared_encoder=self.shared_target,
-            shared_vision=shared_vision, **ssm_kw,
+            shared_vision=shared_vision,
+            core_backbone=str(getattr(cfg, "core_backbone", "") or ""),
+            core_norm_kind=str(getattr(cfg, "core_norm_kind", "layernorm")),
+            core_ema_blocks=int(getattr(cfg, "core_ema_blocks", 0) or 0),
+            gauge_position=str(getattr(cfg, "image_gauge_fix_position", "post_core")),
+            **ssm_kw,
         )
         self.text_target = TextEncoder(
             vocab_size, length, cfg.dim, cfg.heads, cfg.depth, cfg.mlp_ratio,
@@ -187,6 +212,12 @@ class MultimodalJEPA(nn.Module):
             # C57：只改变在线学生的原生塔 mask；target/anchor 继续提供
             # masked-valid JEPA 目标、Gram 锚和 C42/C43/C46 教师。
             native_text_no_mask=False,
+            text_connector_adapter_rank=int(
+                getattr(cfg, "text_connector_adapter_rank", 0) or 0),
+            text_connector_adapter_scale=float(
+                getattr(cfg, "text_connector_adapter_scale", 1.0)),
+            frontend_z_bypass_source=str(
+                getattr(cfg, "frontend_z_bypass_source", "frontend")),
             text_head_input_norm=cfg.text_head_input_norm,
             text_head_norm_momentum=cfg.text_head_norm_momentum,
             text_head_residual_scale=cfg.text_head_residual_scale,
@@ -195,6 +226,9 @@ class MultimodalJEPA(nn.Module):
             text_head_jl_seed=cfg.text_head_jl_seed,
             frontend_z_bypass=bool(getattr(cfg, "frontend_z_bypass", False)),
             grad_checkpoint=cfg.grad_checkpoint, shared_encoder=self.shared_target,
+            core_backbone=str(getattr(cfg, "core_backbone", "") or ""),
+            core_norm_kind=str(getattr(cfg, "core_norm_kind", "layernorm")),
+            core_ema_blocks=int(getattr(cfg, "core_ema_blocks", 0) or 0),
             **ssm_kw,
         )
         if _proj_kind == "linear_iso":
@@ -211,6 +245,30 @@ class MultimodalJEPA(nn.Module):
         if _floor_rel > 0.0:
             self.image_online.spectral_floor_rel = _floor_rel
             self.image_target.spectral_floor_rel = _floor_rel
+        # DEV (10p) 图像侧 gauge fix：R0=polar(XcᵀYc)，ramp 后写到两个图像编码器。
+        # 默认关：不建属性、不进 state_dict，逐位旧路径。
+        if bool(getattr(cfg, "image_gauge_fix", False)):
+            import numpy as np
+            _frame = str(getattr(cfg, "image_gauge_fix_init_frame", "") or "")
+            if not _frame:
+                raise ValueError(
+                    "image_gauge_fix 需要 image_gauge_fix_init_frame（配对 npz）")
+            with np.load(_frame) as _blob:
+                _zi = torch.from_numpy(_blob["image_final_mean"]).float()
+                _zt = torch.from_numpy(_blob["text_final_mean"]).float()
+            if _zi.size(0) != _zt.size(0) or _zi.size(1) != cfg.dim:
+                raise ValueError(
+                    "image_gauge_fix 帧来源形状不匹配："
+                    f"{tuple(_zi.shape)} vs {tuple(_zt.shape)}，dim={cfg.dim}")
+            _xc = _zi - _zi.mean(0, keepdim=True)
+            _yc = _zt - _zt.mean(0, keepdim=True)
+            _u, _, _vt = torch.linalg.svd(_xc.t() @ _yc, full_matrices=False)
+            self._gauge_R = _u @ _vt
+            self._gauge_cache = None
+            self._gauge_rows = {"image": [], "text": []}
+            # 默认写全量帧：训练 forward 会按 step 覆盖成 ramp 值；导出/评估直接调用
+            # image_online 时（不经 model.forward）必须已经是全量帧。
+            self._apply_gauge_frame(None)
         # C18：只冻结在线模态的输入嵌入/投影、位置表和 frontend 块；head 与
         # shared/独立 core 仍可训练。必须在 anchor deepcopy 前执行，使锚保持同值。
         self._frozen_online_frontends = []
@@ -245,6 +303,19 @@ class MultimodalJEPA(nn.Module):
             if getattr(encoder, "pos_embed", None) is not None:
                 self._c18_frozen_param_ids.add(id(encoder.pos_embed))
             self._frozen_online_frontends.append(mod_name)
+
+        # DEV §2.2.142（TCA）：冻结 frontend 时豁免文本 connector 的低秩旁路，
+        # 只训练 A/B；B 零初始化使开启时逐位复现冻结 connector 输出。
+        if (cfg.freeze_frontend_txt
+                and int(getattr(cfg, "text_connector_adapter_rank", 0) or 0) > 0):
+            _tca_front = getattr(self.text_online, "patch_embed", None)
+            for _tca_name in ("adapter_a", "adapter_b"):
+                _tca_mod = getattr(_tca_front, _tca_name, None)
+                if _tca_mod is None:
+                    continue
+                for _p in _tca_mod.parameters():
+                    _p.requires_grad_(True)
+                    self._c18_frozen_param_ids.discard(id(_p))
 
         # C195：固定 JL 头对照只冻结在线文本 head；target/anchor 仍冻结。
         if cfg.freeze_text_head:
@@ -522,9 +593,9 @@ class MultimodalJEPA(nn.Module):
             self.register_buffer(
                 "shared_concept_bias_ema_ready",
                 torch.tensor([bool(_sc_bias_init)], dtype=torch.bool), persistent=True)
-        # DEV §2.2.125：实例保护（语义商空间 FIFO 码本，opt-in）。
-        # A_image/A_text 由 dev/export_instance_quotient.py 从 fit 行导出；
-        # 码本与投影随 checkpoint 保存（persistent buffers）。
+        # DEV §2.2.125：冻结实例码本（opt-in）。
+        # A_image/A_text/ids 作为 persistent buffer 保存；keys/codes 不写入
+        # checkpoint，resume 必须从同 SHA256 的外部 jepa.instance_bank/v1 重建。
         self.instance_bank = None
         _ir_w = float(getattr(cfg, "instance_retention_weight", 0.0) or 0.0)
         if _ir_w > 0.0:
@@ -534,9 +605,39 @@ class MultimodalJEPA(nn.Module):
                 raise ValueError(
                     "instance_retention_weight>0 需要 instance_retention_ckpt"
                     "（dev/build_instance_bank.py 导出的 jepa.instance_bank/v1）")
+            import hashlib
+            _ir_sha = hashlib.sha256()
+            with open(_ir_ckpt, "rb") as _ir_file:
+                for _chunk in iter(lambda: _ir_file.read(1 << 20), b""):
+                    _ir_sha.update(_chunk)
+            _ir_sha256 = _ir_sha.hexdigest()
+            _expected_sha = str(getattr(cfg, "instance_retention_sha256", "") or "")
+            if _expected_sha and _expected_sha != _ir_sha256:
+                raise ValueError(
+                    "instance_retention_ckpt SHA256 与 checkpoint 配置不一致："
+                    f"expected {_expected_sha[:12]}, got {_ir_sha256[:12]}")
+            # 新运行把实际摘要写入 cfg；resume 的 cfg 由 checkpoint 恢复。
+            try:
+                cfg.instance_retention_sha256 = _ir_sha256
+            except Exception as exc:
+                raise ValueError("cfg 无法记录 instance_retention_sha256") from exc
             _art = torch.load(_ir_ckpt, map_location="cpu", weights_only=False)
             _A_i = _art["A_image"].float()
             _A_t = _art["A_text"].float()
+            _keys_ir = _art["keys"].long()
+            _codes_ir = _art["codes"].float()
+            if _keys_ir.ndim != 1 or _codes_ir.ndim != 2:
+                raise ValueError("instance bank keys/codes 形状非法")
+            if _keys_ir.numel() != _codes_ir.size(0) or _keys_ir.numel() == 0:
+                raise ValueError("instance bank 行数必须与 codes 一致且非空")
+            if _keys_ir.unique().numel() != _keys_ir.numel():
+                raise ValueError("instance bank keys 必须唯一；caption 碰撞或图像身份重复需先处理")
+            if int(getattr(cfg, "instance_retention_capacity", 256)) < 1:
+                raise ValueError("instance_retention_capacity 必须 >=1（不含正例）")
+            if float(getattr(cfg, "instance_retention_tau", 0.07)) <= 0.0:
+                raise ValueError("instance_retention_tau 必须 >0")
+            if _codes_ir.size(1) != int(cfg.dim) or not torch.isfinite(_codes_ir).all():
+                raise ValueError("instance bank codes 维度不符或含非有限值")
             _ids_ir = [int(x) for x in _art["lexicon_ids"]]
             if _A_i.size(1) != int(cfg.dim) or _A_t.size(1) != int(cfg.dim):
                 raise ValueError(
@@ -547,8 +648,9 @@ class MultimodalJEPA(nn.Module):
             self.register_buffer("instance_quotient_A_text", _A_t, persistent=True)
             self.register_buffer("instance_quotient_lexicon_ids",
                                  torch.tensor(_ids_ir, dtype=torch.long), persistent=True)
-            self.instance_bank = FrozenInstanceBank(_art["keys"].long(),
-                                                    _art["codes"].float())
+            self.instance_bank = FrozenInstanceBank(
+                _keys_ir, _codes_ir,
+                identity_kind=str(_art.get("identity_kind", "caption")))
         # DEV §2.2.109：类均值 Gram 记忆目标。只在显式权重>0 时创建。
         # 记忆 [C,d] + 计数随 checkpoint 保存；锚行复用冻结的 shared_concept_head。
         self.class_gram = None
@@ -631,9 +733,25 @@ class MultimodalJEPA(nn.Module):
                 beta=float(getattr(cfg, "cross_modal_bridge_beta", 0.0)),
                 min_rows=int(getattr(cfg, "cross_modal_bridge_min_rows", 256)),
                 solve_every=int(getattr(
-                    cfg, "cross_modal_bridge_solve_every", 25)))
+                    cfg, "cross_modal_bridge_solve_every", 25)),
+                fifo_capacity=int(getattr(
+                    cfg, "cross_modal_bridge_fifo_capacity", 0)),
+                cca_k=int(getattr(cfg, "cross_modal_bridge_cca_k", 0)),
+                cca_ridge=float(getattr(
+                    cfg, "cross_modal_bridge_cca_ridge", 0.1)))
         self._cross_modal_bridge_pending = []
         self.last_cross_modal_bridge_info = {}
+        # DEV §2.2.140.1：Z-only 图文匹配判别头（默认关闭）。
+        # 只有 norm + 线性打分两个参数；reader 复用 txt_from_img，不新建 K/V 通路。
+        self.itm_head = None
+        if float(getattr(cfg, "itm_weight", 0.0) or 0.0) > 0.0:
+            from .itm_head import ITMHead
+            self.itm_head = ITMHead(
+                cfg.dim,
+                temperature=float(getattr(cfg, "itm_temperature", 1.0)),
+                pool_rows=int(getattr(cfg, "itm_pool_rows", 16)),
+                max_age_microbatches=int(getattr(
+                    cfg, "itm_max_age_microbatches", 16)))
         # §2.2.111 池化谱带（默认关闭；target<=0 时不创建）。
         self.pooled_spectral_band = None
         if float(getattr(cfg, "pooled_spectral_band_target", 0.0) or 0.0) > 0.0:
@@ -682,6 +800,16 @@ class MultimodalJEPA(nn.Module):
                 int(getattr(cfg, "source_swap_margin_capacity", 64)),
                 int(cfg.n_patches), int(cfg.dim))
         self._source_donor_pending = []
+        # DEV §2.2.149：SNC 的 donor 队列（默认关闭；buffer 非持久化，不进 ckpt，
+        # 因此不改变任何旧 ckpt 的 state_dict 与恢复契约）。
+        self.snc_donor_bank = None
+        _snc_w_cfg = float(getattr(cfg, "snc_weight", 0.0) or 0.0)
+        if _snc_w_cfg > 0.0:
+            from .source_margin import SncDonorBank
+            self.snc_donor_bank = SncDonorBank(
+                int(getattr(cfg, "snc_donor_capacity", 64)),
+                int(cfg.n_patches), int(cfg.dim))
+        self._snc_donor_pending = []
         # §2.2.28 item 6：样本级读出也可能只由 C42/C43 稠密教师蒸馏驱动（无对比），
         # 所以 attention pool 的存在条件不能只绑 sample_contrast。
         if self.sample_pool is None:
@@ -801,6 +929,10 @@ class MultimodalJEPA(nn.Module):
         # C103：本 optimizer step 更早 microbatch 的 detach 序列均值。
         # 不进入 M̄、DDP 或模型 state_dict；C127 已提交 FIFO 单独落盘。
         self._pooled_mean_pr_rows = {"image": [], "text": []}
+        # DEV (10s) EMA 谱守卫：跨 step 的指数加权均值/二阶矩（fp32、detach、
+        # 不进 state_dict）。beta=0 时不建；beta=1 且 FIFO cap=G 时与窗口版逐位相同。
+        if float(getattr(cfg, "pooled_mean_pr_ema_beta", 0.0) or 0.0) > 0.0:
+            self._pmpr_ema = {"image": None, "text": None}
         from model.sequence_mean_bank import SequenceMeanFIFO
         self.sequence_mean_memory = SequenceMeanFIFO(
             getattr(cfg, "pooled_mean_pr_memory_capacity", 0),
@@ -880,7 +1012,8 @@ class MultimodalJEPA(nn.Module):
                     capacity=int(getattr(cfg, "native_pool_adapter_capacity", 1024)),
                     ridge=float(getattr(cfg, "native_pool_adapter_ridge", 1e-3)),
                     warmup=int(getattr(cfg, "native_pool_adapter_warmup", 512)),
-                    refit=int(getattr(cfg, "native_pool_adapter_refit", 0)))
+                    refit=int(getattr(cfg, "native_pool_adapter_refit", 0)),
+                    center=bool(int(getattr(cfg, "native_pool_adapter_center", 0) or 0)))
                 self.native_pool_image = ClosedFormAdapter(
                     cfg.dim, teacher_dim, **_np_kw)
             else:
@@ -1123,6 +1256,7 @@ class MultimodalJEPA(nn.Module):
         self._residual_queue_pending = []
         self._residual_vicreg_pending = []
         self._source_donor_pending = []
+        self._snc_donor_pending = []
         self._cross_cf_prev_image = None
         self._cross_ms_images = []
         self._pooled_mean_pr_rows = {"image": [], "text": []}
@@ -1381,6 +1515,21 @@ class MultimodalJEPA(nn.Module):
         bank.enqueue(torch.cat([r[0] for r in rows], dim=0),
                      torch.cat([r[1] for r in rows], dim=0))
 
+    def commit_snc_donor(self):
+        """optimizer step 后把本 step 的 (图像 Z, valid, 答案 id) 写入 SNC 队列。
+
+        只在真正完成一次 optimizer step 后调用（与 ``commit_source_donor`` 同处），
+        因此队列里的行都来自已更新的模型，不会出现同 step 自反例。
+        """
+        bank = getattr(self, "snc_donor_bank", None)
+        rows = getattr(self, "_snc_donor_pending", [])
+        self._snc_donor_pending = []
+        if bank is None or not rows:
+            return
+        bank.enqueue(torch.cat([r[0] for r in rows], dim=0),
+                     torch.cat([r[1] for r in rows], dim=0),
+                     torch.cat([r[2] for r in rows], dim=0))
+
     def commit_sequence_mean_memory(self, step):
         """Commit this optimizer step's detached means after a successful update."""
         if not self.sequence_mean_memory.enabled:
@@ -1480,11 +1629,68 @@ class MultimodalJEPA(nn.Module):
             self.cpd_text_nomask_mean_initialized.fill_(True)
         self._cpd_text_pending = []
 
+    def maybe_update_gauge(self, step):
+        """DEV (10p)：用 FIFO 里最近 ≥track_rows 对 pooled 行闭式重估帧。
+
+        `R ← polar(XcᵀYc) · R`（左乘增量帧）；更新后清空 FIFO（旧行在旧帧里）。
+        只在 step 为 `track_every` 的整数倍且行数足够时执行；返回本次是否更新。
+        """
+        rows = getattr(self, "_gauge_rows", None)
+        every = int(getattr(self.cfg, "image_gauge_fix_track_every", 0) or 0)
+        if rows is None or every <= 0 or step is None:
+            return False
+        if (int(step) + 1) % every != 0:
+            return False
+        need = int(getattr(self.cfg, "image_gauge_fix_track_rows", 256) or 0)
+        zi = torch.cat(rows["image"], dim=0).float()
+        zt = torch.cat(rows["text"], dim=0).float()
+        n = min(zi.size(0), zt.size(0))
+        if n < need:
+            return False
+        zi = zi[-n:]
+        zt = zt[-n:]
+        xc = zi - zi.mean(0, keepdim=True)
+        yc = zt - zt.mean(0, keepdim=True)
+        u, _, vt = torch.linalg.svd(xc.t() @ yc, full_matrices=False)
+        # 行约定：特征 z = z_raw @ R_old；增量 Δ 把当前帧里的 X 转到 Y（X @ Δ ≈ Y），
+        # 故新总帧必须是 R_old @ Δ（不是 Δ @ R_old——两者只在 R_old=I 时相同）。
+        self._gauge_R = self._gauge_R @ (u @ vt)
+        self._gauge_cache = None
+        rows["image"].clear()
+        rows["text"].clear()
+        return True
+
+    def _apply_gauge_frame(self, step=None):
+        """DEV (10p)：把当前 gauge 帧（含 ramp）写到两个图像编码器。
+
+        `R_t = polar((1−t)I + t R0)`，`t=(step+1)/ramp`；`step=None` 或 `t≥1` 用 R0。
+        帧是闭式估计的正交矩阵：无梯度、不持久、不进 state_dict；两个编码器同帧，
+        保证 JEPA target 与 online 在同一坐标系。
+        """
+        R0 = getattr(self, "_gauge_R", None)
+        if R0 is None:
+            return
+        ramp = int(getattr(self.cfg, "image_gauge_fix_ramp_steps", 20) or 0)
+        s = None if step is None else int(step)
+        key = (s, id(R0))
+        if getattr(self, "_gauge_cache", None) == key:
+            return
+        if ramp > 0 and s is not None and s + 1 < ramp:
+            t = float(s + 1) / float(ramp)
+            eye = torch.eye(R0.size(0), dtype=R0.dtype)
+            u, _, vt = torch.linalg.svd((1.0 - t) * eye + t * R0)
+            Rt = u @ vt
+        else:
+            Rt = R0
+        self.image_online.gauge_R = Rt
+        self.image_target.gauge_R = Rt
+        self._gauge_cache = key
+
     def forward(self, img, txt, pad_id=None, mask_id=None, step=None, total_steps=None,
                 mode="pretrain", drift=None, mbar_delta=None, diagnostics=True,
                 return_contrib=False, return_weighted=False, global_micro_step=None,
                 region_meta=None, joint_window_recorder=None,
-                good_view_img=None, good_view_txt=None):
+                good_view_img=None, good_view_txt=None, image_keys=None):
         """训练前向。mode="pretrain"：编码→对齐/推理→解码（§2-§5）；
         mode="flow"：只训速度场 v_ψ（§4.2(e)），冻结 E_ξ/E_θ，仅 velocity 产生梯度。
 
@@ -1495,6 +1701,7 @@ class MultimodalJEPA(nn.Module):
         if mode == "flow":
             return self._forward_flow(img, txt, pad_id=pad_id)
         from training.losses import forward_losses
+        self._apply_gauge_frame(step)
 
         return forward_losses(self, img, txt, pad_id, mask_id, step=step,
                               total_steps=total_steps, drift=drift, mbar_delta=mbar_delta,
@@ -1505,12 +1712,14 @@ class MultimodalJEPA(nn.Module):
                               joint_window_recorder=joint_window_recorder,
                               good_view_img=good_view_img,
                               good_view_txt=good_view_txt,
+                              image_keys=image_keys,
                               source_gate=bool(getattr(self.cfg, "source_gate_value", False)))
 
     def _forward_flow(self, img, txt, pad_id=None):
         """Flow 阶段：冻结 online 条件与目标分布，只训练速度场。"""
         if self.velocity is None:
             raise ValueError("Flow 阶段需要 flow_enabled=True（模型未启用速度场 v_ψ）。")
+        self._apply_gauge_frame(None)
         with torch.no_grad():
             img_tgt, valid_i = self.image_target(img)
             txt_tgt, valid_t = self.text_target(txt, pad_id=pad_id)
@@ -1937,6 +2146,13 @@ class MultimodalJEPA(nn.Module):
         if getattr(self, "frozen_bank_head", None) is not None:
             allowed_missing += ("frozen_bank_head.",
                                 "frozen_bank_queue_image.", "frozen_bank_queue_text.")
+        if int(getattr(self.cfg, "text_connector_adapter_rank", 0) or 0) > 0:
+            # DEV §2.2.142（TCA）：旧 ckpt 没有低秩旁路 A/B；A 用当前初始化、
+            # B 为零初始化，因此从任意已有 ckpt 增量训练时允许缺失。
+            allowed_missing += ("text_online.patch_embed.adapter_a.",
+                                "text_online.patch_embed.adapter_b.",
+                                "text_target.patch_embed.adapter_a.",
+                                "text_target.patch_embed.adapter_b.")
         if getattr(self, "caption_bow_head", None) is not None:
             allowed_missing += ("caption_bow_head.",)
         if getattr(self, "source_word_readout_proj", None) is not None:
@@ -2044,6 +2260,10 @@ class MultimodalJEPA(nn.Module):
             # §2.2.101 桥是运行状态（矩记忆 + 旋转）；旧 ckpt 缺少时从
             # rotation=I、矩为 0 开始，前 min_rows 行内 apply 为恒等。
             allowed_missing += ("cross_modal_bridge.",)
+        if (getattr(self, "itm_head", None) is not None):
+            # §2.2.140.1 ITM 头是新 opt-in 参数（norm + 线性打分）；从旧 ckpt
+            # 初始化时没有该前缀，按随机初始化开始。运行池不是 buffer，不入 ckpt。
+            allowed_missing += ("itm_head.",)
         if (getattr(self, "pooled_spectral_band", None) is not None):
             # §2.2.111 池化谱带是运行状态（矩记忆 + 收缩映射）；旧 ckpt 缺少时
             # 从 map=I、n=0 开始，未就绪前 apply 为恒等。
@@ -2062,13 +2282,16 @@ class MultimodalJEPA(nn.Module):
         for _np_name in ("native_pool_image", "native_pool_text"):
             _np_mod = getattr(self, _np_name, None)
             if isinstance(_np_mod, ClosedFormAdapter):
-                # DEV §2.2.119 (9k)：闭式适配器的 FIFO/拟合状态是新运行状态；
+                # DEV §2.2.119 (9k/9l)：闭式适配器的 FIFO/拟合状态是新运行状态；
                 # 旧 ckpt（含 p0h 的 learned weight）没有这些键时从空 FIFO、
-                # 未拟合开始，首次达到 warmup 行再解正规方程。
+                # 未拟合开始，首次达到 warmup 行再解正规方程。中心化路径的
+                # mu_x/mu_y 也允许从旧 ckpt 缺失（拟合前为零，fit 时重算）。
+                _suffixes = ("rows_x", "rows_y", "_cursor", "_filled", "_since_fit",
+                             "fit_rows", "fit_cos", "fitted")
+                if bool(getattr(_np_mod, "center", False)):
+                    _suffixes += ("mu_x", "mu_y")
                 allowed_missing += tuple(
-                    f"{_np_name}.{_suffix}" for _suffix in (
-                        "rows_x", "rows_y", "_cursor", "_filled", "_since_fit",
-                        "fit_rows", "fit_cos", "fitted"))
+                    f"{_np_name}.{_suffix}" for _suffix in _suffixes)
         if getattr(self, "cone_mean_initialized", None) is not None:
             # 新锥实验从旧 ckpt init 时没有专用 EMA；首步用真实 masked-mean
             # batch 和初始化，不伪造历史。新 ckpt resume 时按键恢复，不清零。

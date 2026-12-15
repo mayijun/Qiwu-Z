@@ -172,7 +172,7 @@ def _first_text(text):
 
 
 def real_batch_iterator(args, tokenizer, pad_id, text_len, image_size,
-                        shuffle_buffer=10000, seed=42):
+                        shuffle_buffer=10000, seed=42, require_image_path=False):
     """返回无限重复的 (image_tensor, text_ids) 生成器，来源是 HF datasets 流式。
 
     支持两类来源：
@@ -190,17 +190,27 @@ def real_batch_iterator(args, tokenizer, pad_id, text_len, image_size,
         ds = load_dataset(
             args.dataset_name, args.dataset_config or None, split=args.split, streaming=True
         )
+    if require_image_path:
+        ds = _cast_raw_image_for_identity(ds, args.image_key)
     if shuffle_buffer > 0:
         ds = ds.shuffle(seed=seed, buffer_size=shuffle_buffer)
 
     def gen():
         while True:
             for ex in ds:
-                img = ex.get(args.image_key)
+                raw_img = ex.get(args.image_key)
                 text = _first_text(ex.get(args.text_key))
-                if img is None or not text:
+                if raw_img is None or not text:
                     continue
-                yield image_transform(img, image_size), encode_text(tokenizer, text, text_len, pad_id)
+                _path = _image_identity(ex, raw_img)
+                if require_image_path and not _path:
+                    raise ValueError("require_image_path=True 但样本缺少可靠图像身份")
+                img = _decode_stream_image(
+                    raw_img, getattr(ds, "features", {}).get(args.image_key))
+                _identity = {"image_path": _path} if _path else None
+                yield (image_transform(img, image_size),
+                       encode_text(tokenizer, text, text_len, pad_id),
+                       *([_identity] if _identity else []))
 
     return gen()
 
@@ -248,12 +258,13 @@ def real_batch_fn(gen, batch_size, device, pin_memory=False, non_blocking=False)
     从而保持评估、健康检查、flow 与探针的既有二元调用契约。
     """
     def fn():
-        imgs, ids, sources, regions = [], [], [], []
+        imgs, ids, sources, regions, image_paths = [], [], [], [], []
         good_imgs, good_ids, good_distinct = [], [], []
         good_use_img, good_use_txt = [], []
         has_source = None
         has_region = None
         has_good = None
+        has_image_path = None
         for _ in range(batch_size):
             try:
                 item = next(gen)
@@ -263,16 +274,24 @@ def real_batch_fn(gen, batch_size, device, pin_memory=False, non_blocking=False)
             source = None
             region = None
             good = None
+            image_path = None
             for extra in item[2:]:
                 if isinstance(extra, dict) and "good_view" in extra:
                     good = extra["good_view"]
                 elif isinstance(extra, dict) and "groups" in extra:
                     region = extra
+                elif isinstance(extra, dict) and "image_path" in extra:
+                    image_path = str(extra["image_path"])
                 elif isinstance(extra, str):
                     source = extra
             item_has_source = source is not None
             item_has_region = region is not None
             item_has_good = good is not None
+            item_has_image_path = image_path is not None
+            if has_image_path is None:
+                has_image_path = item_has_image_path
+            elif item_has_image_path != has_image_path:
+                raise ValueError("同一数据流不能混用带图像身份与不带图像身份的样本")
             if has_source is None:
                 has_source = item_has_source
             elif item_has_source != has_source:
@@ -290,6 +309,8 @@ def real_batch_fn(gen, batch_size, device, pin_memory=False, non_blocking=False)
             regions.append(region)
             if has_source:
                 sources.append(str(source))
+            if has_image_path:
+                image_paths.append(image_path)
             if has_good:
                 good_imgs.append(good["image"])
                 good_ids.append(good["text"])
@@ -305,6 +326,7 @@ def real_batch_fn(gen, batch_size, device, pin_memory=False, non_blocking=False)
             text = text.pin_memory()
         fn.last_sources = tuple(sources) if has_source else None
         fn.last_regions = tuple(regions) if has_region else None
+        fn.last_image_paths = tuple(image_paths) if image_paths else None
         if has_good:
             good_images = torch.stack(good_imgs)
             good_text = torch.tensor(good_ids, dtype=torch.long)
@@ -328,25 +350,48 @@ def real_batch_fn(gen, batch_size, device, pin_memory=False, non_blocking=False)
 
     fn.last_sources = None
     fn.last_regions = None
+    fn.last_image_paths = None
     fn.last_good_view = None
     return fn
 
 
+def _ocr_dedup_key(token):
+    """C462/C484 audit-compatible key: lowercase NFKD alphanumerics only."""
+    import unicodedata
+    value = unicodedata.normalize("NFKD", str(token)).lower()
+    return "".join(ch for ch in value if ch.isalnum())
+
+
 def _select_text(text, selection="first", rng=None, text_mode="caption",
-                 ocr_separator=" ", ocr_max_tokens=0):
+                 ocr_separator=" ", ocr_max_tokens=0, ocr_dedup=False,
+                 ocr_lowercase=False):
     """Select caption text or join ordered OCR tokens for one sample.
 
-    Caption mode preserves the legacy first/random behavior.  OCR mode uses the
-    source token order without deduplication, drops blank entries, and joins
-    them with ``ocr_separator``.  ``ocr_max_tokens=0`` keeps all entries; a
-    positive value truncates the token list before model-tokenizer truncation.
-    This is transcription supervision, not OCR detection or region alignment.
+    Caption mode preserves the legacy first/random behavior.  OCR mode drops
+    blank entries and joins them with ``ocr_separator``.  ``ocr_dedup=True``
+    removes duplicate NFKD-alphanumeric keys at first occurrence, preserving
+    the first spelling and source order.  ``ocr_max_tokens=0`` keeps all
+    entries; a positive value truncates after optional dedup and before the
+    model-tokenizer truncation.  This is transcription supervision, not OCR
+    detection or region alignment.
     """
     if text_mode == "ocr_tokens":
         if isinstance(text, (str, bytes)) or not isinstance(text, (list, tuple)):
             raise ValueError("text_mode=ocr_tokens requires a list/tuple text field")
         tokens = [str(x).strip() for x in text
                   if x is not None and str(x).strip()]
+        if ocr_lowercase:
+            tokens = [token.lower() for token in tokens]
+        if ocr_dedup:
+            seen = set()
+            unique = []
+            for token in tokens:
+                key = _ocr_dedup_key(token)
+                if not key or key in seen:
+                    continue
+                seen.add(key)
+                unique.append(token)
+            tokens = unique
         max_tokens = int(ocr_max_tokens)
         if max_tokens < 0:
             raise ValueError("ocr_max_tokens 必须 >=0（0=不截断）")
@@ -423,12 +468,87 @@ def _select_two_texts(text, rng, source_first=False):
     return value, value, False
 
 
+def _image_identity(ex, image):
+    """Return the original image path/id before HF decoding discards it.
+
+    ``datasets.Image(decode=True)`` returns PIL, and ``PIL.ImageOps.exif_transpose``
+    may return a copy without ``filename``.  The raw struct must therefore be read
+    before calling ``decode_example``.  Explicit path/id columns take precedence;
+    callers requiring identity must reject ``None`` rather than silently colliding.
+    """
+    for field in ("image_path", "image_id"):
+        path = ex.get(field)
+        if path is not None and str(path) != "":
+            return str(path)
+    if isinstance(image, dict):
+        for field in ("path", "filename"):
+            path = image.get(field)
+            if path is not None and str(path) != "":
+                return str(path)
+    else:
+        # Backward compatibility for custom decoders/PIL images that retain
+        # their source filename.  HF's EXIF copy may omit it; raw struct is the
+        # reliable path when require_image_path=True.
+        for field in ("path", "filename"):
+            path = getattr(image, field, None)
+            if path is not None and str(path) != "":
+                return str(path)
+    return None
+
+
+def _decode_stream_image(image, image_feature):
+    """Decode a raw HF image struct with the feature's original EXIF/mode rules."""
+    if isinstance(image, dict):
+        decode = getattr(image_feature, "decode_example", None)
+        if decode is None:
+            raise ValueError("图像身份流收到 dict，但数据集 Image feature 不支持 decode_example")
+        if bool(getattr(image_feature, "decode", True)) is False:
+            # Image(decode=False).decode_example deliberately raises; use the
+            # same mode/id with decoding enabled for the explicit stream decode.
+            from dataclasses import replace
+            image_feature = replace(image_feature, decode=True)
+        return image_feature.decode_example(image)
+    return image
+
+
+def _cast_raw_image_for_identity(ds, image_key):
+    """Keep ``image.path`` available before decoding while preserving Image.mode.
+
+    Even when an explicit identity column exists, retain the raw image struct so
+    an empty per-row identity can still fall back to ``image.path``.  Non-HF
+    image features are allowed only with an explicit identity column; each row
+    is then checked by ``_make_stream`` / ``real_batch_iterator``.
+    """
+    from dataclasses import replace
+
+    features = getattr(ds, "features", None)
+    feature = (features.get(image_key)
+               if features is not None and hasattr(features, "get") else None)
+    if feature is not None and hasattr(feature, "decode_example"):
+        if bool(getattr(feature, "decode", True)) is False:
+            return ds
+        return ds.cast_column(image_key, replace(feature, decode=False))
+    if features is None or _has_explicit_image_identity(ds):
+        return ds
+    raise ValueError(
+        f"require_image_path 需要 HF Image feature，实际 {image_key!r}={feature!r}；"
+        "请提供解码前含 path 的 image 结构，或显式 image_path/image_id 列")
+
+
+def _has_explicit_image_identity(ds):
+    features = getattr(ds, "features", None)
+    return bool(features is not None and (
+        "image_path" in features or "image_id" in features))
+
+
 def _make_stream(ds, image_key, text_key, tokenizer, pad_id, text_len, image_size,
                  augment=True, text_selection="first", seed=42,
                  good_view=False, good_view_data=True, good_view_target=False,
                  good_view_crop=None, good_view_random_caption=None,
                  crop_scale=(0.5, 1.0), crop_ratio=(0.75, 1.333),
-                 text_mode="caption", ocr_separator=" ", ocr_max_tokens=0):
+                 text_mode="caption", ocr_separator=" ", ocr_max_tokens=0,
+                 ocr_dedup=False, ocr_lowercase=False,
+                 require_image_path=False, repeat=True):
     """单个数据集的无限流式生成器：顺序遍历完一轮后自动重头再来。
 
     ``augment=False`` 关闭随机水平翻转，供只读 checkpoint 探针在不同模型间使用
@@ -462,13 +582,24 @@ def _make_stream(ds, image_key, text_key, tokenizer, pad_id, text_len, image_siz
         raise ValueError(f"unsupported text_selection={text_selection!r}")
     text_rng = random.Random(int(seed) + 104)
     image_rng = random.Random(int(seed) + 211)
+    _features = getattr(ds, "features", None)
+    _image_feature = (_features.get(image_key)
+                      if _features is not None and hasattr(_features, "get") else None)
 
     def gen():
         while True:
             for ex in ds:
-                img = ex.get(image_key)
-                if img is None:
+                raw_img = ex.get(image_key)
+                if raw_img is None:
                     continue
+                _image_path = _image_identity(ex, raw_img)
+                if require_image_path and not _image_path:
+                    raise ValueError(
+                        "require_image_path=True 但样本没有显式 image_path/image_id "
+                        "或解码前 image.path；不能用 caption 或空字符串代替图像身份")
+                img = _decode_stream_image(raw_img, _image_feature)
+                _identity_extra = ({"image_path": _image_path}
+                                   if _image_path else None)
                 if text_selection == "good_view":
                     text_a, text_b, distinct = _select_two_texts(
                         ex.get(text_key), text_rng,
@@ -490,6 +621,7 @@ def _make_stream(ds, image_key, text_key, tokenizer, pad_id, text_len, image_siz
                             "use_image": bool(good_view_target),
                             "use_text": bool(good_view_target),
                         }},
+                        *([_identity_extra] if _identity_extra else []),
                     )
                 elif text_selection in ("trim_first", "trim_first_keep_eos"):
                     caps = [x for x in (ex.get(text_key) or []) if x] \
@@ -513,19 +645,23 @@ def _make_stream(ds, image_key, text_key, tokenizer, pad_id, text_len, image_siz
                         eos_id=getattr(tokenizer, "eos_id", None),
                         keep_eos=text_selection == "trim_first_keep_eos")
                     yield (image_transform(img, image_size, train=augment),
-                           trimmed)
+                           trimmed, *([_identity_extra] if _identity_extra else []))
                 else:
                     text = _select_text(
                         ex.get(text_key), text_selection, text_rng,
                         text_mode=text_mode, ocr_separator=ocr_separator,
-                        ocr_max_tokens=ocr_max_tokens)
+                        ocr_max_tokens=ocr_max_tokens, ocr_dedup=ocr_dedup,
+                        ocr_lowercase=ocr_lowercase)
                     if not text:
                         continue
                     encoded = encode_text(tokenizer, text, text_len, pad_id)
                     if (text_mode == "ocr_tokens"
                             and all(int(token) == int(pad_id) for token in encoded)):
                         continue
-                    yield image_transform(img, image_size, train=augment), encoded
+                    yield (image_transform(img, image_size, train=augment),
+                           encoded, *([_identity_extra] if _identity_extra else []))
+            if not repeat:
+                return
 
     return gen()
 
@@ -643,11 +779,13 @@ def _imagefolder_stream(spec, tokenizer, pad_id, text_len, image_size, seed, led
     return gen()
 
 
-def _load_spec_dataset(spec, seed, shuffle_buffer):
+def _load_spec_dataset(spec, seed, shuffle_buffer, require_image_path=False):
     """按 spec 加载单个数据集的流式数据集（远程 HF / 本地 parquet）。
 
     ``spec.shuffle_buffer`` 可覆盖全局值；显式 0 关闭该源的 buffer，避免大图像
     数据源为了混流预读大量样本。未声明时保持全局默认，旧 manifest 不变。
+    ``require_image_path`` 在无显式身份列时保留原始 image struct，供 SNG
+    image_path 银行使用；默认关闭，不改变旧流的解码路径。
     """
     from datasets import load_dataset
 
@@ -661,6 +799,22 @@ def _load_spec_dataset(spec, seed, shuffle_buffer):
             spec["name"], spec.get("config") or None,
             split=spec.get("split", "train"), streaming=True,
         )
+    rows_file = str(spec.get("rows_file", "") or "")
+    if rows_file:
+        # JSON list[int] 或 {"rows": [int]}；行号是 parquet 原始 0-based 行号。
+        # 过滤发生在 shuffle 之前；shuffle_buffer=0 时保留 allowlist 顺序。
+        import json
+        from pathlib import Path
+
+        payload = json.loads(Path(rows_file).read_text(encoding="utf-8"))
+        rows = payload.get("rows") if isinstance(payload, dict) else payload
+        rows = sorted({int(r) for r in rows})
+        if not rows or any(r < 0 for r in rows):
+            raise ValueError(f"rows_file 必须包含非负行号: {rows_file}")
+        wanted = set(rows)
+        ds = ds.filter(lambda _row, index: index in wanted, with_indices=True)
+    if require_image_path:
+        ds = _cast_raw_image_for_identity(ds, spec.get("image_key", "image"))
     if shuffle_buffer > 0:
         ds = ds.shuffle(seed=seed, buffer_size=shuffle_buffer)
     limit = int(spec.get("limit") or 0)
@@ -673,7 +827,8 @@ def mixture_iterator(specs, tokenizer, pad_id, text_len, image_size, seed=42,
                      shuffle_buffer=10000, ledger=None, include_source=False,
                      augment=True, good_view=False, good_view_data=True,
                      good_view_target=False, good_view_crop=None,
-                     good_view_random_caption=None):
+                     good_view_random_caption=None, require_image_path=False,
+                     repeat=True):
     """多个数据集的加权混合流：每步按 weight 抽样选数据集，再从该数据集取一个样本，无限循环。
 
     等价于「有放回地按比例混合多个无限数据集」，而非顺序遍历各数据集。每个数据集各自维护
@@ -687,12 +842,18 @@ def mixture_iterator(specs, tokenizer, pad_id, text_len, image_size, seed=42,
     ``include_source=True`` 时 yield ``(image, ids, source_label)``，供训练记录实际
     数据源占比；默认 False，保持评估/探针的二元样本契约。
     """
+    if not repeat and len(specs) != 1:
+        raise ValueError("repeat=False 只允许单源完整遍历，避免多源耗尽语义歧义")
     rng = random.Random(seed)
     streams, weights, source_labels = [], [], []
     for source_index, spec in enumerate(specs):
         if good_view and spec.get("type") in ("imagefolder", "flickr_entities"):
             raise ValueError(
                 "good_view 目前只支持 parquet/HF 图文对，不支持 imagefolder/flickr_entities")
+        if require_image_path and spec.get("type") in ("imagefolder", "flickr_entities"):
+            raise ValueError(
+                "require_image_path 目前只支持通用 HF/parquet 图文流；"
+                "imagefolder/flickr_entities 尚未传播解码前身份")
         if spec.get("type") == "imagefolder":
             stream = _imagefolder_stream(spec, tokenizer, pad_id, text_len, image_size, seed,
                                          ledger=ledger, augment=augment)
@@ -704,11 +865,14 @@ def mixture_iterator(specs, tokenizer, pad_id, text_len, image_size, seed=42,
                 include_source=include_source,
                 include_region=bool(spec.get("include_region", False)))
         else:
-            ds = _load_spec_dataset(spec, seed, shuffle_buffer)
+            ds = _load_spec_dataset(
+                spec, seed, shuffle_buffer,
+                require_image_path=require_image_path)
             stream = _make_stream(
                 ds, spec.get("image_key", "image"), spec.get("text_key", "text"),
                 tokenizer, pad_id, text_len, image_size, augment=augment,
                 text_selection=spec.get("text_selection", "first"), seed=seed,
+                require_image_path=require_image_path,
                 good_view=good_view, good_view_data=good_view_data,
                 good_view_target=good_view_target,
                 good_view_crop=good_view_crop,
@@ -718,6 +882,9 @@ def mixture_iterator(specs, tokenizer, pad_id, text_len, image_size, seed=42,
                 text_mode=spec.get("text_mode", "caption"),
                 ocr_separator=spec.get("ocr_separator", " "),
                 ocr_max_tokens=int(spec.get("ocr_max_tokens", 0) or 0),
+                ocr_dedup=bool(spec.get("ocr_dedup", False)),
+                ocr_lowercase=bool(spec.get("ocr_lowercase", False)),
+                repeat=repeat,
             )
         streams.append(stream)
         weights.append(float(spec.get("weight", 1.0)))
@@ -730,7 +897,12 @@ def mixture_iterator(specs, tokenizer, pad_id, text_len, image_size, seed=42,
     def gen():
         while True:
             i = rng.choices(range(len(streams)), weights=weights, k=1)[0]
-            item = next(streams[i])
+            try:
+                item = next(streams[i])
+            except StopIteration:
+                if not repeat:
+                    return
+                raise
             image, text_ids = item[0], item[1]
             # flickr_entities may append its metadata after source.  Preserve
             # the legacy 2/3-item contract for all other stream types.

@@ -271,5 +271,144 @@ class BridgeDeviceTests(unittest.TestCase):
         self.assertLess(float((out_cpu - b.apply(x.to(dev)).cpu()).abs().max()), 1e-5)
 
 
+class BridgeFifoConfigTests(unittest.TestCase):
+    """§2.2.140：FIFO / CCA 开关的配置校验与模型接线。"""
+
+    def test_fifo_requires_capacity_ge_min_rows(self):
+        from model.config import build_config
+        with self.assertRaises(ValueError):
+            build_config("tiny", cross_modal_bridge_enabled=True,
+                         cross_modal_bridge_min_rows=64,
+                         cross_modal_bridge_fifo_capacity=16)
+
+    def test_cca_k_cannot_exceed_dim(self):
+        from model.config import build_config
+        with self.assertRaises(ValueError):
+            build_config("tiny", cross_modal_bridge_enabled=True,
+                         cross_modal_bridge_cca_k=100000)
+
+    def test_cca_ridge_must_be_finite_nonnegative(self):
+        from model.config import build_config
+        with self.assertRaises(ValueError):
+            build_config("tiny", cross_modal_bridge_enabled=True,
+                         cross_modal_bridge_cca_ridge=-1.0)
+
+    def test_model_wires_fifo_and_cca(self):
+        from model.config import build_config
+        from model.jepa import MultimodalJEPA
+        cfg = build_config(
+            "tiny", cross_modal_bridge_enabled=True,
+            cross_modal_bridge_min_rows=4, cross_modal_bridge_solve_every=1,
+            cross_modal_bridge_fifo_capacity=8,
+            cross_modal_bridge_cca_k=2,
+            shared_concept_weight=0.1,
+            shared_concept_lexicon_ids=tuple(range(1, 7)))
+        model = MultimodalJEPA(cfg, vocab_size=32)
+        bridge = model.cross_modal_bridge
+        self.assertEqual(bridge.fifo_capacity, 8)
+        self.assertEqual(bridge.cca_k, 2)
+        self.assertEqual(bridge.fifo_filled, 0)
+
+
+class PairedCrossMomentTests(unittest.TestCase):
+    """DEV §2.2.140：精确行 FIFO 与岭化 CCA 校准。"""
+
+    def test_fifo_matches_ema_when_no_eviction(self):
+        """P1：不驱逐时，从行重算与 beta=0 的累积矩是同一个估计量。"""
+        x, y = _paired(n=128, d=8, seed=11)
+        a = CrossModalBridge(8, beta=0.0, min_rows=8, solve_every=1,
+                             fifo_capacity=128)
+        b = CrossModalBridge(8, beta=0.0, min_rows=8, solve_every=1)
+        a.observe(x, y)
+        b.observe(x, y)
+        ia = a.solve()
+        ib = b.solve()
+        self.assertTrue(ia["from_fifo"])
+        self.assertFalse(ib["from_fifo"])
+        self.assertEqual(ia["fit_rows"], 128)
+        self.assertLess(float((a.rotation - b.rotation).abs().max()), 1e-6)
+        self.assertAlmostEqual(ia["rho"], ib["rho"], places=6)
+
+    def test_fifo_window_tracks_latest_rows(self):
+        """驱逐后窗口只含最新行：旋转必须与「只喂最后 cap 行」逐位一致。"""
+        x, y = _paired(n=64, d=8, seed=12)
+        cap = 8
+        a = CrossModalBridge(8, beta=0.0, min_rows=cap, solve_every=1,
+                             fifo_capacity=cap)
+        a.observe(x, y)
+        info = a.solve()
+        self.assertEqual(info["fit_rows"], cap)
+        b = CrossModalBridge(8, beta=0.0, min_rows=cap, solve_every=1,
+                             fifo_capacity=cap)
+        b.observe(x[-cap:], y[-cap:])
+        b.solve()
+        self.assertLess(float((a.rotation - b.rotation).abs().max()), 1e-6)
+
+    def test_cca_recovers_shared_directions(self):
+        g = torch.Generator().manual_seed(13)
+        n, d, r = 512, 8, 3
+        latent = torch.randn(n, r, generator=g)
+        ax = torch.randn(r, d, generator=g)
+        ay = torch.randn(r, d, generator=g)
+        x = latent @ ax + 0.02 * torch.randn(n, d, generator=g)
+        y = latent @ ay + 0.02 * torch.randn(n, d, generator=g)
+        b = CrossModalBridge(d, beta=0.0, min_rows=n, solve_every=1,
+                             fifo_capacity=n, cca_k=r, cca_ridge=0.01)
+        b.observe(x, y)
+        info = b.solve()
+        self.assertTrue(info["cca_ready"])
+        self.assertTrue(info["cca_valid"])
+        self.assertGreater(info["cca_top"], 0.8)
+        cx = b.canonical_image(x)
+        cy = b.canonical_text(y)
+        self.assertIsNotNone(cx)
+        self.assertIsNotNone(cy)
+        self.assertEqual(tuple(cx.shape), (n, r))
+        cc = (cx.t() @ cy) / n
+        off = cc - torch.diag(torch.diagonal(cc))
+        self.assertLess(float(off.abs().max()), 0.05)
+        self.assertGreater(float(torch.diagonal(cc).min()), 0.7)
+
+    def test_cca_disabled_is_noop(self):
+        x, y = _paired(n=64, d=8, seed=14)
+        b = CrossModalBridge(8, min_rows=8, solve_every=1, cca_k=0)
+        b.observe(x, y)
+        info = b.solve()
+        self.assertFalse(info["cca_ready"])
+        self.assertIsNone(b.canonical_image(x))
+        self.assertIsNone(b.canonical_text(y))
+        self.assertEqual(float(b.cca_proj_x.abs().sum()), 0.0)
+
+    def test_fifo_state_roundtrip(self):
+        x, y = _paired(n=32, d=8, seed=15)
+        a = CrossModalBridge(8, min_rows=16, solve_every=1, fifo_capacity=16)
+        a.observe(x[:20], y[:20])
+        a.observe(x[20:], y[20:])
+        a.solve()
+        b = CrossModalBridge(8, min_rows=16, solve_every=1, fifo_capacity=16)
+        b.load_state_dict(a.state_dict())
+        self.assertEqual(b.fifo_filled, a.fifo_filled)
+        self.assertLessEqual(float((b.rows_x - a.rows_x).abs().max()), 0.0)
+        self.assertLessEqual(float((b.rows_y - a.rows_y).abs().max()), 0.0)
+        self.assertLess(float((b.rotation - a.rotation).abs().max()), 1e-7)
+
+    def test_b1_microbatch_accumulation(self):
+        """B=1/g=4：四个单样本微批后 FIFO 记 4 行；g=1 逐行累积也可解。"""
+        b = CrossModalBridge(8, min_rows=4, solve_every=1, fifo_capacity=8,
+                             cca_k=2)
+        for _ in range(4):
+            b.observe(torch.randn(1, 8), torch.randn(1, 8))
+        self.assertEqual(b.fifo_filled, 4)
+        info = b.solve()
+        self.assertTrue(info["from_fifo"])
+        self.assertEqual(info["fit_rows"], 4)
+        # g=1 严格单行累积：先不够 min_rows，再补一行后可用
+        c = CrossModalBridge(8, min_rows=2, solve_every=1, fifo_capacity=4)
+        c.observe(torch.randn(1, 8), torch.randn(1, 8))
+        self.assertFalse(c.solve()["ready"])
+        c.observe(torch.randn(1, 8), torch.randn(1, 8))
+        self.assertTrue(c.solve()["ready"])
+
+
 if __name__ == "__main__":
     unittest.main()

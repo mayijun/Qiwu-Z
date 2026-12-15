@@ -35,6 +35,7 @@ sys.path.insert(0, str(ROOT))
 
 from dev.eval_anchor_gate import load_captions, load_siglip_tokenizer, tokenize  # noqa: E402
 from dev.eval_anchor_ap import ap_per_word  # noqa: E402
+from dev.common import gauge as gauge_buffer  # noqa: E402
 from model.shared_concept import concept_labels  # noqa: E402
 
 
@@ -515,7 +516,7 @@ def read_block(zi_fit, zt_fit, P_fit, zi_ev, zt_ev, P_ev, act_ev, keep, lam,
                mix_fractions=(), mix_null_seed=99, concept_cone=False,
                cone_pca_k=(), cone_pca_side="text", proto_frame=False,
                cone_kprotos=(), cone_cca_k=(), cone_cca_ridge=0.1,
-               cone_cca_null_seed=None):
+               cone_cca_null_seed=None, frame_R=None):
     """在 fit 上拟合词帧，在 ev 上读数；返回各口径 AP 与逐词数组。
 
     `frame_path` 给出一组 t ∈ [0,1]：用帧路径 R_t = polar((1-t)I + tR) 替换 Procrustes，
@@ -524,7 +525,8 @@ def read_block(zi_fit, zt_fit, P_fit, zi_ev, zt_ev, P_ev, act_ev, keep, lam,
     """
     Wt = ridge(zt_fit, P_fit, lam)
     Wi = ridge(zi_fit, P_fit, lam)
-    R = procrustes(zi_fit, zt_fit)
+    R = (procrustes(zi_fit, zt_fit) if frame_R is None
+         else frame_R.to(device=zi_fit.device, dtype=zi_fit.dtype))
     if frame_from == "random":
         g = torch.Generator().manual_seed(int(frame_seed))
         R = polar(torch.randn(zi_fit.size(1), zi_fit.size(1), generator=g))
@@ -629,7 +631,7 @@ def read_block(zi_fit, zt_fit, P_fit, zi_ev, zt_ev, P_ev, act_ev, keep, lam,
         # 因为这一列回答的是「把帧修对之后，零拟合词锥读数还剩多少缺口」。
         cone, cone_rows, cone_pw = concept_cone_block(
             zi_fit, zt_fit, P_fit, zi_ev, zt_ev, P_ev, act_ev, keep,
-            R=procrustes(zi_fit, zt_fit), cone_pca_k=cone_pca_k,
+            R=R, cone_pca_k=cone_pca_k,
             cone_pca_side=cone_pca_side, cone_kprotos=cone_kprotos,
             cca_ks=cone_cca_k, cca_ridge=cone_cca_ridge,
             cca_null_seed=cone_cca_null_seed)
@@ -688,6 +690,21 @@ def main(argv=None):
     p.add_argument("--proto-frame", action="store_true",
                    help="额外用**只用词身份**（不用配对）拟合帧：R=polar(U_IᵀU_T) 与只在 "
                         "span(U_I) 上生效的 R_sub；同报两者下的 AP 与 image_self")
+    p.add_argument("--instance", action="store_true",
+                   help="额外报实例级配对检索（identity / procrustes / cca_k 的 i2t/t2i "
+                        "top1/top5/中位排名）；需要 --split fit")
+    p.add_argument("--instance-null-seed", type=int, default=-1,
+                   help=">=0 时用打散 fit 配对重估正交帧，作为实例级 null")
+    p.add_argument("--frame-diag", action="store_true",
+                   help="报支撑秩、split-half 全帧弦距离与 top-r 子空间主角（诊断，不是门禁）")
+    p.add_argument("--frame-save-dir", default="",
+                   help="把每个臂在 fit 行上估的正交帧存成 <dir>/<name>.npz（含 n_fit/support_rank）")
+    p.add_argument("--frame-load", default="",
+                   help="加载外部帧 npz（只复用 R，均值仍由目标臂 fit 行估计；用于跨 ckpt 借帧反作弊）")
+    p.add_argument("--fit-max-rows", type=int, default=0,
+                   help="只用前/随机 n 行 fit 特征估计帧（预算曲线）；0=全部")
+    p.add_argument("--fit-subset-seed", type=int, default=2026,
+                   help="--fit-max-rows 的随机子集种子；<0 表示取前 n 行而非随机子集")
     p.add_argument("--bootstrap", type=int, default=1000)
     p.add_argument("--seed", type=int, default=2026)
     p.add_argument("--out", required=True)
@@ -699,6 +716,10 @@ def main(argv=None):
     kprotos_k = tuple(int(v) for v in a.cone_kprotos.split(",") if v.strip())
     cca_k = tuple(int(v) for v in a.cone_cca_k.split(",") if v.strip())
     cca_null = int(a.cone_cca_null_seed) if int(a.cone_cca_null_seed) >= 0 else None
+    if a.instance and a.split != "fit":
+        raise SystemExit("--instance 需要 --split fit（fit 行估帧、eval 行读实例）")
+    frame_R, frame_meta = (gauge_buffer.load_frame(Path(a.frame_load))
+                           if a.frame_load else (None, None))
 
     lex = json.loads(Path(a.lexicon).read_text(encoding="utf-8"))
     lex_ids = [int(v) for v in lex["ids"]]
@@ -706,7 +727,11 @@ def main(argv=None):
     tlen = int(lex.get("text_len") or 64)
     n_lex = len(lex_ids)
 
-    out = {"protocol": {"split": a.split, "lambda": a.lam, "arms": {}}, "arms": {}, "pairs": {}}
+    out = {"protocol": {"split": a.split, "lambda": a.lam,
+                        "instance": bool(a.instance), "frame_diag": bool(a.frame_diag),
+                        "frame_load": a.frame_load or None,
+                        "fit_max_rows": int(a.fit_max_rows),
+                        "arms": {}}, "arms": {}, "pairs": {}}
     words = {}
     if a.split == "fit":
         fit_map = {}
@@ -719,6 +744,14 @@ def main(argv=None):
             zi_e, zt_e = load_pair(Path(path), z_keys)
             zi_f, zt_f = fit_map[name]
             Pf, _ = word_labels(a.fit_captions, zi_f.size(0), lex_ids, tok, pad, tlen)
+            if int(a.fit_max_rows) > 0 and int(zi_f.size(0)) > int(a.fit_max_rows):
+                n_fit = int(a.fit_max_rows)
+                if int(a.fit_subset_seed) >= 0:
+                    g = torch.Generator().manual_seed(int(a.fit_subset_seed))
+                    idx = torch.randperm(zi_f.size(0), generator=g)[:n_fit].sort().values
+                else:
+                    idx = torch.arange(n_fit)
+                zi_f, zt_f, Pf = zi_f[idx], zt_f[idx], Pf[idx]
             Pe, act_e = word_labels(a.captions, zi_e.size(0), lex_ids, tok, pad, tlen)
             act = torch.where(act_e)[0]
             keep = [c for c in range(n_lex) if int(Pe[act][:, c].sum()) >= a.min_positives]
@@ -727,9 +760,47 @@ def main(argv=None):
                                  cone_pca_k=pca_ks, cone_pca_side=a.cone_pca_side,
                                  proto_frame=a.proto_frame, cone_kprotos=kprotos_k,
                                  cone_cca_k=cca_k, cone_cca_ridge=a.cone_cca_ridge,
-                                 cone_cca_null_seed=cca_null)
+                                 cone_cca_null_seed=cca_null, frame_R=frame_R)
             out["arms"][name] = res
             words[name] = pw
+            if a.instance:
+                R_inst = (frame_R if frame_R is not None
+                          else gauge_buffer.fit_procrustes(zi_f, zt_f)["R"])
+                inst = gauge_buffer.instance_metrics(
+                    zi_f, zt_f, zi_e, zt_e, frame_R=R_inst,
+                    cca_ks=cca_k, cca_ridge=a.cone_cca_ridge)
+                if int(a.instance_null_seed) >= 0:
+                    g = torch.Generator().manual_seed(int(a.instance_null_seed))
+                    perm = torch.randperm(zi_f.size(0), generator=g)
+                    R_null = gauge_buffer.fit_procrustes(zi_f, zt_f[perm])["R"]
+                    inst["null"] = gauge_buffer.instance_metrics(
+                        zi_f, zt_f, zi_e, zt_e, frame_R=R_null)["procrustes"]
+                res["instance"] = inst
+                vals = {k: v["i2t"]["top1"] for k, v in inst.items()
+                        if isinstance(v, dict) and "i2t" in v}
+                print(f"{name:14s} instance i2t top1 " +
+                      " ".join(f"{k}={v:.4f}" for k, v in vals.items()))
+            if a.frame_diag:
+                diag = gauge_buffer.frame_diagnostics(zi_f, zt_f)
+                if frame_meta is not None:
+                    diag["loaded_frame_meta"] = frame_meta
+                res["frame_diag"] = diag
+                sh = diag["split_half"][0]
+                print(f"{name:14s} frame diag support "
+                      f"{diag['singular_ratio_1e2']}/{diag['singular_ratio_1e3']} "
+                      f"| split-half chord {sh['full_frame_chord']:.3f} "
+                      f"| top64 right med {sh['subspace']['64']['right_median']:.1f}°")
+            if a.frame_save_dir:
+                fr = (gauge_buffer.fit_procrustes(zi_f, zt_f) if frame_R is None else
+                      {"R": frame_R, "s": None,
+                       "mu_x": zi_f.mean(0, keepdim=True),
+                       "mu_y": zt_f.mean(0, keepdim=True)})
+                meta = {
+                    "arm": name, "n_fit": int(zi_f.size(0)), "d": int(zi_f.size(1)),
+                    "split": a.split, "z_keys": list(z_keys), "lambda": float(a.lam),
+                    "instance": bool(a.instance), "frame_diag": bool(a.frame_diag),
+                }
+                gauge_buffer.save_frame(Path(a.frame_save_dir) / f"{name}.npz", fr, meta)
             if a.proto_frame and "proto_frame" in res:
                 ho = res.get("proto_frame_holdout", {})
                 print(f"{name:14s} proto_frame {res['proto_frame']:.4f} "
@@ -781,7 +852,7 @@ def main(argv=None):
                                      cone_pca_side=a.cone_pca_side,
                                      proto_frame=a.proto_frame, cone_kprotos=kprotos_k,
                                      cone_cca_k=cca_k, cone_cca_ridge=a.cone_cca_ridge,
-                                     cone_cca_null_seed=cca_null)
+                                     cone_cca_null_seed=cca_null, frame_R=frame_R)
                 per_dir.append(res)
                 per_word.append(pw)
             keys = ("identity", "procrustes", "linear_ridge", "text_self", "image_self",

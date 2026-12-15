@@ -17,6 +17,11 @@ from dev.common.retrieval_geometry import (
 )
 from dev.compare_paired_pooled_retrieval import per_row_values, subspace_overlap
 from dev.eval_anchor_gate import class_rsa
+from dev.probe import (
+    _hard_candidate_metrics,
+    hard_candidate_galleries,
+    hard_rank_matrices,
+)
 
 
 def _rows(n=96, d=16, seed=7):
@@ -74,6 +79,53 @@ class PairedPooledInvarianceTest(unittest.TestCase):
         mrr, top1 = per_row_values(m)
         self.assertAlmostEqual(float(mrr.mean()), m["mean_mrr"], places=12)
         self.assertAlmostEqual(float(top1.mean()), m["mean_top1"], places=12)
+
+
+class HardCandidateGalleryTest(unittest.TestCase):
+    def test_galleries_exclude_self_keep_gold_and_are_deterministic(self):
+        rows = [10, 20, 30, 40, 50]
+        caps = {r: "a b" for r in rows}
+        ti = torch.eye(5)
+        tt = torch.eye(5)
+        a = hard_candidate_galleries(rows, caps, [3, 2, 1, 4, 5], ti, tt,
+                                     "length", "i2t", 3, seed=9)
+        b = hard_candidate_galleries(rows, caps, [3, 2, 1, 4, 5], ti, tt,
+                                     "length", "i2t", 3, seed=9)
+        self.assertEqual(a, b)
+        for i, gallery in enumerate(a):
+            self.assertEqual(gallery[0], i)
+            self.assertEqual(len(gallery), 3)
+            self.assertEqual(len(set(gallery)), 3)
+            self.assertNotIn(i, gallery[1:])
+        lexical = hard_candidate_galleries(rows, caps, None, ti, tt,
+                                           "lexical", "t2i", 4, seed=9)
+        self.assertTrue(all(len(g) == 4 and g[0] == i for i, g in enumerate(lexical)))
+
+    def test_average_ties_and_pseudo_gold_rank(self):
+        # For row 0 scores [0.9, 0.8, 0.8]: gold 0 is unique first.  If either
+        # 0.8 candidate is designated gold, the two second-place scores tie.
+        # Row 1 has three equal maxima, so each candidate gets 1/3 top1 credit.
+        s = torch.tensor([[0.9, 0.8, 0.8], [0.5, 0.5, 0.5]], dtype=torch.float64)
+        rr, top1 = hard_rank_matrices(s)
+        self.assertAlmostEqual(float(rr[0, 0]), 1.0)
+        self.assertAlmostEqual(float(rr[0, 1]), 1 / 2.5)
+        self.assertAlmostEqual(float(top1[0, 0]), 1.0)
+        self.assertAlmostEqual(float(top1[0, 1]), 0.0)
+        self.assertTrue(torch.allclose(rr[1], torch.full((3,), 1 / 2.0, dtype=rr.dtype)))
+        self.assertTrue(torch.allclose(top1[1], torch.full((3,), 1 / 3.0, dtype=top1.dtype)))
+
+    def test_exact_null_for_perfect_and_constant_scores(self):
+        perfect = torch.tensor([[3.0, 2.0, 1.0], [3.0, 2.0, 1.0]])
+        m = _hard_candidate_metrics(perfect, reps=20, bootstrap=0)
+        self.assertAlmostEqual(m["mrr"], 1.0)
+        self.assertAlmostEqual(m["mrr_exact_null_mean"], (1 + 1 / 2 + 1 / 3) / 3)
+        self.assertAlmostEqual(m["mrr_permutation_p"], 1 / 21)
+        constant = torch.zeros(4, 5)
+        m0 = _hard_candidate_metrics(constant, reps=20, bootstrap=0)
+        self.assertAlmostEqual(m0["mrr"], 1 / 3)
+        self.assertAlmostEqual(m0["mrr_exact_null_mean"], 1 / 3)
+        self.assertAlmostEqual(m0["top1"], 1 / 5)
+        self.assertAlmostEqual(m0["top1_exact_null_mean"], 1 / 5)
 
 
 if __name__ == "__main__":

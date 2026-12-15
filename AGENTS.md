@@ -224,16 +224,6 @@ GPU 算力有限是本仓库的硬约束。所有模型架构设计方案（结�
 
 > 维护节奏：新增测试必须能单点运行（`pytest tests/<module>.py -q`）并通过。若一次改动的能力最终没有进入 `Architecture.md` 的已实现状态，对应测试必须同时删除，不得留作「以后可能有用」的存根；删除 `dev/` 脚本时，只服务于该脚本内部实现的测试一并删除。
 
-## 本机运行的内存安全限制
-
-本机工作站只有 30 GiB 内存，Trae 编辑器与**全部 agent 会话共享同一台机器**；agent 的 shell 子进程属于编辑器的 systemd app scope，一旦某个 python 进程吃满内存，内核对它做全局 OOM 击杀会连带清退整个编辑器及所有 agent 会话。历史上同一个约 42 GiB 的分配在 4 分钟内触发了三次全局 OOM。
-
-1. **启动期 cgroup 护栏（必须安装）**：`bash scripts/install_python_guard.sh`（幂等）。它把 [scripts/jepa_mem_guard.py](scripts/jepa_mem_guard.py) 以 `.pth` 注入项目 venv 与用户 site-packages，任何走这些解释器的 python 进程（CPU 冒烟、本地分析、pytest 同一口径）启动即进入自己的 cgroup `user@<uid>.service/jepa-guard-<pid>`：`memory.max` 默认 12 GiB（组内回收不动才 OOM，不触发整机 OOM）、`memory.swap.max` 默认 8 GiB（超额部分进虚拟内存）、`memory.high` 默认等于 max（提前节流会把进程卡在 D 状态，只有需要平滑降速时才设 `JEPA_MEM_HIGH_GB`）、`oom_score_adj=500`。**不设 `RLIMIT_AS`**：它限制虚拟地址空间，等于禁止 swap，且 0.3B 只读探针实测虚拟峰值已超 9 GiB；只有拿不到 cgroup 委派时才回退 `RLIMIT_AS=20 GiB`。不要改用 `sitecustomize.py`：`/usr/lib/python*/sitecustomize.py` 会抢先占位并遮蔽项目 hook。
-2. **分配前预估**：N×N 这类矩阵必须先按 `numel × itemsize` 估算再分配；[dev/common/memguard.py](dev/common/memguard.py) 的 `guard_bytes` / `guard_matrix` 读取自身 cgroup 的 `memory.max - memory.current` 作为预算，已在几何、检索、对应性等共享原语内内置，新分析代码直接复用，不重复实现、也不得绕过。
-3. **调整上限必须显式**：`JEPA_MEM_MAX_GB` / `JEPA_SWAP_MAX_GB` / `JEPA_MEM_HIGH_GB` 覆盖默认值（旧的 `JEPA_MEM_LIMIT_GB` 等价于 max，`JEPA_MEM_GUARD=off` 关闭）。本机默认保持开启；确需更大内存时优先把任务挪到远程 AutoDL，或至少用 `systemd-run --user --scope -p MemoryMax=<GiB>G -p MemorySwapMax=<GiB>G` 显式隔离。
-4. **不得在脚本内解除护栏**：不要 `os.environ.pop("JEPA_MEM_MAX_GB")` / `JEPA_MEM_GUARD=off`、不要用 `resource.setrlimit` 抬回上限或写 `cgroup.kill` 之外的 cgroup 文件绕过——那等于让单次分析重新具备拖垮全部 agent 会话的能力。
-5. **抓现行靠两个日志**：启动期护栏会把每次 python 启动（pid/ppid/cwd/argv）追加到 `/tmp/jepa-memguard/launch.log`；进程 RSS 越过 3/6/9/12 GiB 时，把**全部线程的 Python 调用栈与局部变量结构**（张量 shape/dtype、容器长度）写到 `/tmp/jepa-memguard/stack-<pid>-<步长>.log`。整机 OOM 前通常来不及留证据，排查本机内存爆炸先看这两个位置，不要凭分配大小猜。
-
 ## 远程 AutoDL 主机入口与实验租约
 
 

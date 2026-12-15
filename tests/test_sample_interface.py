@@ -136,6 +136,79 @@ class TinyEncoderReadoutTests(unittest.TestCase):
         self.assertFalse(report["readouts"]["teacher_bank"]["available"])
         self.assertTrue(report["readouts"]["content_final"]["available"])
 
+    def test_paired_only_scope_b1_and_default_full(self):
+        from model.jepa import MultimodalJEPA
+        from training.losses import forward_losses
+
+        torch.manual_seed(19)
+        cfg = _tiny_cfg(
+            loss_scope="paired_only", sample_contrast_weight=1.0,
+            sample_contrast_head_kind="identity", sample_contrast_proj_dim=16,
+            sample_pool_kind="mean", sample_contrast_min_queue=2,
+            sample_contrast_queue_size=8)
+        model = MultimodalJEPA(cfg, 32)
+        model.train()
+        with torch.no_grad():
+            model.sample_queue_image.enqueue(torch.randn(1, 16))
+            model.sample_queue_text.enqueue(torch.randn(1, 16))
+        image = torch.randn(1, 3, 16, 16)
+        ids = torch.tensor([[1, 2, 3, 4, 0, 0, 0, 0]])
+        total, parts, stats, contrib = forward_losses(
+            model, image, ids, pad_id=0, mask_id=4, step=1, total_steps=2,
+            diagnostics=False, return_contrib=True)
+        self.assertTrue(torch.isfinite(total))
+        self.assertGreater(float(total.detach()), 0.0)
+        self.assertEqual(stats["loss_scope"], "paired_only")
+        nonzero = [k for k, v in contrib.items()
+                   if k.startswith("loss_contrib_") and float(v.abs()) > 0.0]
+        self.assertEqual(nonzero, ["loss_contrib_sample_contrast"])
+        total.backward()
+        grads = [p.grad for p in model.image_online.parameters() if p.grad is not None]
+        self.assertTrue(grads and all(torch.isfinite(g).all() for g in grads))
+
+        cfg_full = _tiny_cfg(sample_contrast_weight=1.0,
+                             sample_contrast_min_queue=2)
+        model_full = MultimodalJEPA(cfg_full, 32)
+        model_full.train()
+        with torch.no_grad():
+            model_full.sample_queue_image.enqueue(torch.randn(1, 16))
+            model_full.sample_queue_text.enqueue(torch.randn(1, 16))
+        total_full, _, _, contrib_full = forward_losses(
+            model_full, image, ids, pad_id=0, mask_id=4, step=1, total_steps=2,
+            diagnostics=False, return_contrib=True)
+        self.assertTrue(torch.isfinite(total_full))
+        self.assertGreater(float(contrib_full["loss_contrib_jepa"].abs()), 0.0)
+        self.assertGreater(float(contrib_full["loss_contrib_recon"].abs()), 0.0)
+
+    def test_loss_scope_allowlist_recon_cross(self):
+        from model.jepa import MultimodalJEPA
+        from training.losses import forward_losses
+
+        torch.manual_seed(23)
+        cfg = _tiny_cfg(loss_scope="recon,cross", recon_weight=1.0,
+                        cross_weight=1.0)
+        model = MultimodalJEPA(cfg, 32)
+        model.train()
+        image = torch.randn(1, 3, 16, 16)
+        ids = torch.tensor([[1, 2, 3, 4, 0, 0, 0, 0]])
+        total, _, stats, contrib = forward_losses(
+            model, image, ids, pad_id=0, mask_id=4, step=1, total_steps=2,
+            diagnostics=False, return_contrib=True)
+        self.assertTrue(torch.isfinite(total))
+        self.assertEqual(stats["loss_scope"], "recon,cross")
+        nonzero = {k for k, v in contrib.items()
+                   if k.startswith("loss_contrib_") and float(v.abs()) > 0.0}
+        self.assertIn("loss_contrib_recon", nonzero)
+        self.assertLessEqual(nonzero,
+                             {"loss_contrib_recon", "loss_contrib_cross"})
+        self.assertEqual(float(contrib["loss_contrib_jepa"].abs()), 0.0)
+
+        cfg_bad = _tiny_cfg(loss_scope="recon,no_such_loss")
+        model_bad = MultimodalJEPA(cfg_bad, 32)
+        with self.assertRaises(ValueError):
+            forward_losses(model_bad, image, ids, pad_id=0, mask_id=4, step=1,
+                           total_steps=2, diagnostics=False)
+
     def test_cat_intersection_and_meta(self):
         fa = SampleFeatures(image={"x": torch.zeros(1, 2)}, text={"x": torch.zeros(1, 2)}, meta={"k": 1})
         fb = SampleFeatures(
