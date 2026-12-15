@@ -332,13 +332,29 @@ def real_batch_fn(gen, batch_size, device, pin_memory=False, non_blocking=False)
     return fn
 
 
-def _select_text(text, selection="first", rng=None):
-    """Select one caption without changing legacy first-caption behavior.
+def _select_text(text, selection="first", rng=None, text_mode="caption",
+                 ocr_separator=" ", ocr_max_tokens=0):
+    """Select caption text or join ordered OCR tokens for one sample.
 
-    ``random`` chooses uniformly from the complete string/list caption set and
-    requires a local RNG so data selection never consumes model RNG.  Invalid
-    selection modes fail loudly rather than silently falling back to first.
+    Caption mode preserves the legacy first/random behavior.  OCR mode uses the
+    source token order without deduplication, drops blank entries, and joins
+    them with ``ocr_separator``.  ``ocr_max_tokens=0`` keeps all entries; a
+    positive value truncates the token list before model-tokenizer truncation.
+    This is transcription supervision, not OCR detection or region alignment.
     """
+    if text_mode == "ocr_tokens":
+        if isinstance(text, (str, bytes)) or not isinstance(text, (list, tuple)):
+            raise ValueError("text_mode=ocr_tokens requires a list/tuple text field")
+        tokens = [str(x).strip() for x in text
+                  if x is not None and str(x).strip()]
+        max_tokens = int(ocr_max_tokens)
+        if max_tokens < 0:
+            raise ValueError("ocr_max_tokens 必须 >=0（0=不截断）")
+        if max_tokens > 0:
+            tokens = tokens[:max_tokens]
+        return str(ocr_separator).join(tokens)
+    if text_mode != "caption":
+        raise ValueError(f"unsupported text_mode={text_mode!r}")
     if selection not in ("first", "random"):
         raise ValueError(f"unsupported text_selection={selection!r}")
     if isinstance(text, (list, tuple)):
@@ -411,7 +427,8 @@ def _make_stream(ds, image_key, text_key, tokenizer, pad_id, text_len, image_siz
                  augment=True, text_selection="first", seed=42,
                  good_view=False, good_view_data=True, good_view_target=False,
                  good_view_crop=None, good_view_random_caption=None,
-                 crop_scale=(0.5, 1.0), crop_ratio=(0.75, 1.333)):
+                 crop_scale=(0.5, 1.0), crop_ratio=(0.75, 1.333),
+                 text_mode="caption", ocr_separator=" ", ocr_max_tokens=0):
     """单个数据集的无限流式生成器：顺序遍历完一轮后自动重头再来。
 
     ``augment=False`` 关闭随机水平翻转，供只读 checkpoint 探针在不同模型间使用
@@ -428,6 +445,13 @@ def _make_stream(ds, image_key, text_key, tokenizer, pad_id, text_len, image_siz
     use_random_caption = bool(
         good_view_data if good_view_random_caption is None
         else good_view_random_caption)
+    if text_mode not in ("caption", "ocr_tokens"):
+        raise ValueError(f"unsupported text_mode={text_mode!r}")
+    if text_mode == "ocr_tokens":
+        if good_view:
+            raise ValueError("text_mode=ocr_tokens 不支持 good_view 双 caption 目标")
+        if text_selection != "first":
+            raise ValueError("text_mode=ocr_tokens 只支持 text_selection=first")
     if good_view:
         # 即使只做 target-only，也要走该分支生成 B/full；source_first 由
         # use_random_caption=False 保证 A 固定首 caption。
@@ -491,11 +515,17 @@ def _make_stream(ds, image_key, text_key, tokenizer, pad_id, text_len, image_siz
                     yield (image_transform(img, image_size, train=augment),
                            trimmed)
                 else:
-                    text = _select_text(ex.get(text_key), text_selection, text_rng)
+                    text = _select_text(
+                        ex.get(text_key), text_selection, text_rng,
+                        text_mode=text_mode, ocr_separator=ocr_separator,
+                        ocr_max_tokens=ocr_max_tokens)
                     if not text:
                         continue
-                    yield (image_transform(img, image_size, train=augment),
-                           encode_text(tokenizer, text, text_len, pad_id))
+                    encoded = encode_text(tokenizer, text, text_len, pad_id)
+                    if (text_mode == "ocr_tokens"
+                            and all(int(token) == int(pad_id) for token in encoded)):
+                        continue
+                    yield image_transform(img, image_size, train=augment), encoded
 
     return gen()
 
@@ -614,9 +644,16 @@ def _imagefolder_stream(spec, tokenizer, pad_id, text_len, image_size, seed, led
 
 
 def _load_spec_dataset(spec, seed, shuffle_buffer):
-    """按 spec 加载单个数据集的流式数据集（远程 HF / 本地 parquet）。"""
+    """按 spec 加载单个数据集的流式数据集（远程 HF / 本地 parquet）。
+
+    ``spec.shuffle_buffer`` 可覆盖全局值；显式 0 关闭该源的 buffer，避免大图像
+    数据源为了混流预读大量样本。未声明时保持全局默认，旧 manifest 不变。
+    """
     from datasets import load_dataset
 
+    shuffle_buffer = int(spec.get("shuffle_buffer", shuffle_buffer))
+    if shuffle_buffer < 0:
+        raise ValueError(f"{spec.get('name', '<unnamed>')} shuffle_buffer 必须 >=0")
     if spec.get("data_files"):
         ds = load_dataset("parquet", data_files=spec["data_files"], split="train", streaming=True)
     else:
@@ -678,10 +715,14 @@ def mixture_iterator(specs, tokenizer, pad_id, text_len, image_size, seed=42,
                 good_view_random_caption=good_view_random_caption,
                 crop_scale=tuple(spec.get("good_view_crop_scale", (0.5, 1.0))),
                 crop_ratio=tuple(spec.get("good_view_crop_ratio", (0.75, 1.333))),
+                text_mode=spec.get("text_mode", "caption"),
+                ocr_separator=spec.get("ocr_separator", " "),
+                ocr_max_tokens=int(spec.get("ocr_max_tokens", 0) or 0),
             )
         streams.append(stream)
         weights.append(float(spec.get("weight", 1.0)))
-        label = str(spec.get("name") or spec.get("root") or f"source_{source_index}")
+        label = str(spec.get("label") or spec.get("name") or spec.get("root")
+                     or f"source_{source_index}")
         if spec.get("config"):
             label += f":{spec['config']}"
         source_labels.append(label)

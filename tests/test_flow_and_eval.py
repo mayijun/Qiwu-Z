@@ -1,5 +1,8 @@
-import contextlib; import io; import unittest; import torch; from evaluation.metrics import evaluate; from model.config import build_config
-from model.flow import cached_projection, euler_sample; from model.jepa import MultimodalJEPA; from training.train import StationarityTracker, train_flow_stage
+import contextlib; import io; import unittest; import torch; from dataclasses import asdict; from unittest import mock
+from evaluation.metrics import evaluate; from model.config import build_config, config_from_checkpoint
+from model.flow import cached_projection, euler_sample, flow_loss, conditional_flow_loss, _flow_mse
+from model.jepa import MultimodalJEPA; from training.train import StationarityTracker, train_flow_stage
+import model.flow as flow_mod
 class RecordingVelocity(torch.nn.Module):
     def __init__(self):
         super().__init__(); self.calls = []; self.proj = torch.nn.Linear(4, 4)
@@ -31,6 +34,127 @@ class ProjectionCacheTests(unittest.TestCase):
         weight = torch.randn(2, 8); projection = cached_projection({}, 'decoder', weight)
         for dtype in (torch.float32, torch.bfloat16):
             v = torch.randn(3, 4, 8, dtype=dtype); out = projection(v); self.assertEqual(out.dtype, dtype); self.assertEqual(out.shape, v.shape)
+class FlowDepthLoopTests(unittest.TestCase):
+    def _cfg(self, **overrides):
+        values = dict(dim=8, hidden_dim=8, depth=1, heads=2, image_size=8, patch_size=8,
+                      flow_depth=1, flow_heads=2, flow_cond_enabled=True,
+                      score_enabled=False, psi_enabled=False, cross_mask=False,
+                      anchor_frozen=False)
+        values.update(overrides)
+        return build_config('tiny', **values)
+
+    def test_loop_outputs_and_depth_embedding_gradient(self):
+        torch.manual_seed(0)
+        from model.flow import VelocityField
+        velocity = VelocityField(8, 1, 2, loop_depth=3)
+        z = torch.randn(2, 3, 8)
+        loops = velocity(z, torch.rand(2), return_loops=True)
+        self.assertEqual(len(loops), 3)
+        self.assertTrue(all(tuple(x.shape) == (2, 3, 8) for x in loops))
+        loss = flow_loss(velocity, z)
+        loss.backward()
+        self.assertIsNotNone(velocity.depth_embed[-1].weight.grad)
+        self.assertGreater(float(velocity.depth_embed[-1].weight.grad.abs().sum()), 0.0)
+
+    def test_loop_loss_is_equal_weight_mean_and_empty_mask_zero(self):
+        from model.flow import VelocityField
+        torch.manual_seed(1)
+        velocity = VelocityField(8, 1, 2, loop_depth=2)
+        z1 = torch.randn(1, 3, 8)
+        z0 = torch.randn_like(z1)
+        t = torch.rand(1)
+        zt = (1 - t.view(1, 1, 1)) * z0 + t.view(1, 1, 1) * z1
+        preds = [p.detach().requires_grad_(True) for p in velocity(zt, t, return_loops=True)]
+        target = z1 - z0
+        valid = torch.ones(1, 3, dtype=torch.bool)
+        expected = sum(_flow_mse(p, target, valid) for p in preds) / 2
+        with mock.patch.object(flow_mod, '_flow_path', return_value=(z0, t, zt)), \
+                mock.patch.object(velocity, 'forward', return_value=preds) as forward:
+            got = flow_loss(velocity, z1, target_valid=valid)
+        self.assertTrue(torch.allclose(got, expected))
+        self.assertTrue(forward.call_args.kwargs['return_loops'])
+        empty = torch.zeros(1, 3, dtype=torch.bool)
+        zero = flow_loss(velocity, z1, target_valid=empty)
+        self.assertEqual(float(zero.detach()), 0.0)
+        zero.backward()
+
+    def test_conditional_flow_uses_all_loop_outputs_and_source_mask(self):
+        from model.flow import VelocityField
+        velocity = VelocityField(8, 1, 2, loop_depth=2)
+        z1 = torch.randn(1, 3, 8)
+        c = torch.randn(1, 4, 8)
+        preds = [torch.randn(1, 3, 8, requires_grad=True) for _ in range(2)]
+        source_valid = torch.ones(1, 4, dtype=torch.bool)
+        with mock.patch.object(velocity, 'forward', return_value=preds) as forward:
+            loss = conditional_flow_loss(
+                velocity, c, z1, source_valid=source_valid,
+                target_valid=torch.ones(1, 3, dtype=torch.bool))
+        self.assertTrue(torch.isfinite(loss))
+        self.assertIs(forward.call_args.kwargs['source_valid'], source_valid)
+        self.assertTrue(forward.call_args.kwargs['return_loops'])
+
+    def test_k_one_has_no_depth_embedding_and_old_forward_signature(self):
+        from model.flow import VelocityField
+        velocity = VelocityField(8, 1, 2, loop_depth=1)
+        self.assertFalse(hasattr(velocity, 'depth_embed'))
+        out = velocity(torch.randn(1, 3, 8), torch.zeros(1), return_loops=True)
+        self.assertIsInstance(out, list)
+        self.assertEqual(len(out), 1)
+
+    def test_model_b1_g4_flow_update_and_checkpoint_restore(self):
+        cfg = self._cfg(flow_loop_depth=2)
+        torch.manual_seed(2)
+        model = MultimodalJEPA(cfg, 11)
+        images = torch.rand(1, 3, 8, 8)
+        ids = torch.full((1, 1), 2, dtype=torch.long)
+        opt = torch.optim.AdamW(model.velocity.parameters(), lr=1e-3)
+        losses = []
+        for _ in range(4):
+            loss, parts, _ = model(images, ids, mode='flow')
+            (loss / 4).backward()
+            losses.append(float(loss.detach()))
+        opt.step(); opt.zero_grad()
+        self.assertTrue(all(torch.isfinite(torch.tensor(x)) for x in losses))
+        blob = {'cfg': asdict(cfg), 'model': model.state_dict_for_save()}
+        restored_cfg = config_from_checkpoint(blob['cfg'])
+        self.assertEqual(restored_cfg.flow_loop_depth, 2)
+        rebuilt = MultimodalJEPA(restored_cfg, 11)
+        rebuilt.load_state_dict_for_restore(blob['model'])
+        self.assertEqual(rebuilt.velocity.loop_depth, 2)
+        for key, value in model.velocity.state_dict().items():
+            self.assertTrue(torch.equal(value, rebuilt.velocity.state_dict()[key]), key)
+
+    def test_strict_single_sample_g1_update_is_finite(self):
+        cfg = self._cfg(flow_loop_depth=2)
+        torch.manual_seed(3)
+        model = MultimodalJEPA(cfg, 11)
+        opt = torch.optim.AdamW(model.velocity.parameters(), lr=1e-3)
+        images = torch.rand(1, 3, 8, 8)
+        ids = torch.full((1, 1), 2, dtype=torch.long)
+        loss, _, _ = model(images, ids, mode='flow')
+        opt.zero_grad(); loss.backward()
+        grad_norm = torch.nn.utils.clip_grad_norm_(model.velocity.parameters(), 1.0)
+        opt.step()
+        self.assertTrue(torch.isfinite(loss))
+        self.assertTrue(torch.isfinite(grad_norm))
+
+    def test_high_k_checkpoint_can_initialize_k_one(self):
+        source_cfg = self._cfg(flow_loop_depth=2)
+        source = MultimodalJEPA(source_cfg, 11)
+        target_cfg = self._cfg(flow_loop_depth=1)
+        target = MultimodalJEPA(target_cfg, 11)
+        result = target.load_state_dict_for_restore(source.state_dict_for_save(), strict=True)
+        self.assertFalse(any('depth_embed' in k for k in result.unexpected_keys))
+        self.assertFalse(hasattr(target.velocity, 'depth_embed'))
+
+    def test_legacy_checkpoint_missing_depth_embedding_is_allowed(self):
+        cfg = self._cfg(flow_loop_depth=2)
+        model = MultimodalJEPA(cfg, 11)
+        state = model.state_dict_for_save()
+        state = {k: v for k, v in state.items() if not k.startswith('velocity.depth_embed.')}
+        result = model.load_state_dict_for_restore(state, strict=True)
+        self.assertTrue(any('velocity.depth_embed.' in k for k in result.missing_keys))
+
 class FlowCheckpointScheduleTests(unittest.TestCase):
     def test_intermediate_save_uses_interval_and_skips_final(self):
         cfg = build_config('tiny', dim=8, hidden_dim=8, depth=1, heads=2, image_size=8, patch_size=8, flow_depth=1, flow_heads=2, flow_cond_enabled=False, score_enabled=False, psi_enabled=False, cross_mask=False, anchor_frozen=False)

@@ -537,6 +537,1403 @@ def _reader_rank(argv=None):
     return 0
 
 
+@command("crop_locality")
+def _crop_locality(argv=None):
+    """crop 局部性诊断：区域内 token 对区域外内容的泄漏按到边界距离分层（DEV §2.2.126 E8）。"""
+    import json
+    import math
+    import os
+
+    import torch
+
+    ap = argparse.ArgumentParser(prog="dev/probe.py crop_locality")
+    ap.add_argument("--ckpt", required=True)
+    ap.add_argument("--eval-pt", required=True)
+    ap.add_argument("--samples", type=int, default=8)
+    ap.add_argument("--start", type=int, default=0)
+    ap.add_argument("--crop-frac", type=float, default=0.75,
+                    help="子网格边长占比；网格对齐且不 resize（§2.2.126 E7）")
+    ap.add_argument("--n-crops", type=int, default=5,
+                    help="每图采样数，顺序为四角 + 中心")
+    ap.add_argument("--edge-band", type=int, default=1,
+                    help="边界带宽度（token 数）；内部带取 dist > edge-band")
+    ap.add_argument("--by-layer", action="store_true",
+                    help="同时输出 patch/frontend/head/core 每个观察点的分层泄漏（§2.2.126 逐层定位）")
+    ap.add_argument("--image-frontend", default=None,
+                    help="覆盖 cfg.image_frontend 做结构对照（如 patch ↔ siglip2）；"
+                         "shape 不匹配的键被丢弃，其余权重照常加载")
+    ap.add_argument("--seed", type=int, default=0,
+                    help="随机初始化种子；仅 --image-frontend 覆盖时生效，"
+                         "保证随机前端对照可复现")
+    ap.add_argument("--mask-side", choices=["all", "center", "prefix", "suffix"], default="all",
+                    help="方向诊断：center=crop 外全掩但只用中心 crop；"
+                         "prefix 只掩行优先扫描的前序（上方条带）、suffix 只掩后继（下方条带）")
+    ap.add_argument("--device", default="cpu")
+    ap.add_argument("--allow-download", action="store_true",
+                    help="允许 HF 在线解析；默认离线，避免诊断卡在 Hub 重试")
+    ap.add_argument("--output", required=True)
+    args = ap.parse_args(argv)
+
+    if not args.allow_download:
+        os.environ.setdefault("HF_HUB_OFFLINE", "1")
+        os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
+    if not (0.5 <= float(args.crop_frac) <= 1.0):
+        raise SystemExit("--crop-frac 必须落在 [0.5, 1.0]（§2.2.126 E9 的面积下界）")
+
+    from dev.common import geometry
+    from dev.common.ckpt import build_model, load_blob
+    from dev.common.eval_set import load_fixed_eval
+
+    torch.set_num_threads(min(8, torch.get_num_threads()))
+    blob = load_blob(args.ckpt)
+    blob.pop("optimizer", None)
+    blob.pop("flow_optimizer", None)
+    dropped = 0
+    if args.image_frontend:
+        # 结构对照：只换前端类型，其余能对上的权重照常加载；shape 不匹配的键丢弃。
+        from model import MultimodalJEPA
+        from model.config import config_from_checkpoint as _cfg_from_ckpt
+        cfg = _cfg_from_ckpt(blob["cfg"])
+        cfg.image_frontend = str(args.image_frontend)
+        # 随机前端必须固定种子，否则不同运行的 patch_embed/pos_embed 不同、读数不可比。
+        torch.manual_seed(int(args.seed))
+        # 这些教师蒸馏头依赖 siglip2 前端；只做结构对照时关闭它们，不影响 image_online 前向。
+        for _f in ("native_pool_distill_weight", "native_pool_residual_weight",
+                   "native_token_distill_weight", "teacher_token_anchor_weight",
+                   "teacher_global_pred_anti_weight", "teacher_global_pred_weight"):
+            if hasattr(cfg, _f):
+                setattr(cfg, _f, 0.0)
+        for _f in ("native_pool_text_last_nomask", "teacher_global_token"):
+            if hasattr(cfg, _f):
+                setattr(cfg, _f, False)
+        model = MultimodalJEPA(cfg, int(blob["vocab_size"]))
+        _sd = model.state_dict()
+        _keep = {k: v for k, v in blob["model"].items()
+                 if k in _sd and tuple(_sd[k].shape) == tuple(v.shape)}
+        dropped = len(blob["model"]) - len(_keep)
+        model.load_state_dict(_keep, strict=False)
+        model.restore_missing_targets_from_online(_keep)
+        model.to(torch.device(args.device)).eval()
+        for _p in model.parameters():
+            _p.requires_grad_(False)
+    else:
+        cfg, _tok, model = build_model(blob, torch.device(args.device))
+    images, _ids, _caps, _meta = load_fixed_eval(args.eval_pt)
+
+    enc = model.image_online
+    frontend = str(getattr(cfg, "image_frontend", "patch"))
+    # siglip2 前端在冻结塔之前把被掩 patch 像素置零；patch 前端替换为 mask_token。
+    mask_semantics = "zero_fill" if frontend == "siglip2" else "mask_token"
+    dev = torch.device(args.device)
+    n_img = int(images.size(0))
+    per_sample, per_crop = [], []
+    dist_err, dist_energy, dist_n = {}, {}, {}
+    edge_err = edge_energy = int_err = int_energy = 0.0
+
+    # 逐层定位：hook 每个观察点，同一 crop mask 下比较 full 与 masked 两次前向。
+    captured: dict[str, torch.Tensor] = {}
+    layer_order: list[str] = []
+    hooks = []
+    layer_stat: dict[str, dict[str, float]] = {}
+
+    def _tap(name):
+        def _hook(_module, _inputs, output):
+            t = output[0] if isinstance(output, tuple) else output
+            if isinstance(t, torch.Tensor):
+                captured[name] = t.detach()
+        return _hook
+
+    if args.by_layer:
+        def _pre_hook(_module, inputs):
+            captured['pre'] = inputs[0].detach()
+        layer_order.append('pre')
+        hooks.append(enc.frontend.register_forward_pre_hook(_pre_hook))
+        for _k, _blk in enumerate(enc.frontend.blocks):
+            layer_order.append(f'f{_k}')
+            hooks.append(_blk.register_forward_hook(_tap(f'f{_k}')))
+        if hasattr(enc.frontend, 'norm'):
+            layer_order.append('fnorm')
+            hooks.append(enc.frontend.norm.register_forward_hook(_tap('fnorm')))
+        layer_order.append('head')
+        hooks.append(enc.head.register_forward_hook(_tap('head')))
+        for _k, _blk in enumerate(enc.core.blocks):
+            layer_order.append(f'c{_k}')
+            hooks.append(_blk.register_forward_hook(_tap(f'c{_k}')))
+        if hasattr(enc.core, 'norm'):
+            layer_order.append('cnorm')
+            hooks.append(enc.core.norm.register_forward_hook(_tap('cnorm')))
+        layer_order.append('final')
+
+    for i in range(args.start, min(args.start + args.samples, n_img)):
+        img = images[i].float().div(255.0).unsqueeze(0).to(dev)
+        with torch.no_grad():
+            z_full, _valid = enc(img)
+        full_layers = dict(captured) if args.by_layer else {}
+        captured.clear()
+        n_tok = int(z_full.size(1))
+        side = int(round(math.isqrt(n_tok)))
+        if side * side != n_tok:
+            raise SystemExit(f"token 数 {n_tok} 不是完全平方，无法按 2D 网格处理")
+        H = W = side
+        h = max(2, int(round(H * float(args.crop_frac))))
+        w = max(2, int(round(W * float(args.crop_frac))))
+        rmax, cmax = H - h, W - w
+        cand = [(0, 0), (0, cmax), (rmax, 0), (rmax, cmax), (rmax // 2, cmax // 2)]
+        if args.mask_side in ("center", "prefix", "suffix"):
+            crops = [cand[-1]]  # 三臂可比：只用中心 crop，保证上下条带面积对称
+        else:
+            crops = cand[:max(1, min(int(args.n_crops), len(cand)))]
+
+        zc = z_full[0] - z_full[0].mean(0, keepdim=True)
+        spec = geometry.spectrum_report(z_full[0], center=True)
+        per_sample.append({
+            "row": i,
+            "grid": [H, W],
+            "n_token": n_tok,
+            "token_seq_var": float(zc.pow(2).sum(-1).mean()),
+            "token_pr_over_d": spec.get("pr_over_d"),
+            "token_rank99": spec.get("rank99"),
+        })
+
+        for r0, c0 in crops:
+            rows = torch.arange(r0, r0 + h, device=dev).view(-1, 1).expand(h, w)
+            cols = torch.arange(c0, c0 + w, device=dev).view(1, -1).expand(h, w)
+            flat = (rows * W + cols).reshape(-1)
+            mask = torch.zeros(1, n_tok, dtype=torch.bool, device=dev)
+            if args.mask_side in ("all", "center"):
+                mask.fill_(True)
+                mask.view(-1)[flat] = False
+            elif args.mask_side == "prefix":
+                mask.view(-1)[: r0 * W] = True      # 行优先扫描的前序：上方条带
+            else:
+                mask.view(-1)[(r0 + h) * W:] = True  # 后继：下方条带
+            with torch.no_grad():
+                z_mask, _v = enc(img, mask=mask)
+            mask_layers = dict(captured) if args.by_layer else {}
+            captured.clear()
+            diff = (z_mask - z_full).pow(2).sum(-1)[0][flat]
+            energy = z_full.pow(2).sum(-1)[0][flat]
+            dist = torch.minimum(
+                torch.minimum(rows - r0, r0 + h - 1 - rows),
+                torch.minimum(cols - c0, c0 + w - 1 - cols),
+            ).reshape(-1)
+            denom = max(float(energy.sum()), 1e-12)
+            eps_loc = float(diff.sum()) / denom
+            e_sel = dist <= int(args.edge_band)
+            i_sel = ~e_sel
+            eps_edge = float(diff[e_sel].sum()) / max(float(energy[e_sel].sum()), 1e-12)
+            eps_int = (float(diff[i_sel].sum()) / max(float(energy[i_sel].sum()), 1e-12)
+                       if bool(i_sel.any()) else None)
+            edge_err += float(diff[e_sel].sum())
+            edge_energy += float(energy[e_sel].sum())
+            if eps_int is not None:
+                int_err += float(diff[i_sel].sum())
+                int_energy += float(energy[i_sel].sum())
+            for dd in range(int(dist.max().item()) + 1):
+                sel = dist == dd
+                dist_err[dd] = dist_err.get(dd, 0.0) + float(diff[sel].sum())
+                dist_energy[dd] = dist_energy.get(dd, 0.0) + float(energy[sel].sum())
+                dist_n[dd] = dist_n.get(dd, 0) + int(sel.sum())
+            if args.by_layer:
+                full_layers['final'] = z_full
+                mask_layers['final'] = z_mask
+                for _name in layer_order:
+                    _a = full_layers.get(_name)
+                    _b = mask_layers.get(_name)
+                    if _a is None or _b is None or _a.dim() != 3 or _a.shape != _b.shape:
+                        continue
+                    if int(_a.size(1)) != n_tok:
+                        continue
+                    _d = (_b - _a).pow(2).sum(-1)[0][flat]
+                    _e = _a.pow(2).sum(-1)[0][flat]
+                    _st = layer_stat.setdefault(_name, {
+                        "dim": int(_a.size(-1)),
+                        "err": 0.0, "energy": 0.0,
+                        "edge_err": 0.0, "edge_en": 0.0,
+                        "int_err": 0.0, "int_en": 0.0,
+                    })
+                    _st["err"] += float(_d.sum())
+                    _st["energy"] += float(_e.sum())
+                    _st["edge_err"] += float(_d[e_sel].sum())
+                    _st["edge_en"] += float(_e[e_sel].sum())
+                    _st["int_err"] += float(_d[i_sel].sum())
+                    _st["int_en"] += float(_e[i_sel].sum())
+            per_crop.append({
+                "row": i,
+                "crop": [r0, c0],
+                "eps_loc": eps_loc,
+                "eps_edge": eps_edge,
+                "eps_interior": eps_int,
+                "interior_over_edge": (eps_int / max(eps_edge, 1e-12)
+                                       if eps_int is not None else None),
+                "crop_energy": float(energy.sum()),
+            })
+
+    by_distance = [
+        {"dist": dd, "n_tokens": dist_n[dd],
+         "err": dist_err[dd], "energy": dist_energy[dd],
+         "rel": dist_err[dd] / max(dist_energy[dd], 1e-12)}
+        for dd in sorted(dist_err)
+    ]
+    total_err = sum(dist_err.values())
+    total_energy = sum(dist_energy.values())
+    agg = {
+        "eps_loc": total_err / max(total_energy, 1e-12),
+        "eps_edge": edge_err / max(edge_energy, 1e-12),
+        "eps_interior": (int_err / max(int_energy, 1e-12)) if int_energy > 0 else None,
+        "interior_over_edge": ((int_err / max(int_energy, 1e-12))
+                               / max(edge_err / max(edge_energy, 1e-12), 1e-12)
+                               if int_energy > 0 else None),
+        "n_tokens_interior": int_energy > 0,
+        "by_distance": by_distance,
+        "token_seq_var_mean": _mean_numeric(per_sample).get("token_seq_var"),
+        "token_pr_over_d_mean": _mean_numeric(per_sample).get("token_pr_over_d"),
+    }
+    by_layer = []
+    for _name in layer_order:
+        _st = layer_stat.get(_name)
+        if not _st:
+            continue
+        _el = _st["err"] / max(_st["energy"], 1e-12)
+        _ee = _st["edge_err"] / max(_st["edge_en"], 1e-12)
+        _ei = (_st["int_err"] / max(_st["int_en"], 1e-12)) if _st["int_en"] > 0 else None
+        by_layer.append({
+            "layer": _name,
+            "dim": _st["dim"],
+            "eps_loc": _el,
+            "eps_edge": _ee,
+            "eps_interior": _ei,
+            "interior_over_edge": (_ei / max(_ee, 1e-12) if _ei is not None else None),
+        })
+    for _h in hooks:
+        _h.remove()
+
+    report = {
+        "ckpt": str(args.ckpt),
+        "eval_pt": str(args.eval_pt),
+        "step": blob.get("step"),
+        "image_frontend": frontend,
+        "image_frontend_override": args.image_frontend,
+        "dropped_keys": dropped,
+        "mask_semantics": mask_semantics,
+        "grid": None if not per_sample else per_sample[0]["grid"],
+        "crop_frac": float(args.crop_frac),
+        "edge_band": int(args.edge_band),
+        "n_samples": len(per_sample),
+        "n_crop_pairs": len(per_crop),
+        "aggregate": agg,
+        "by_layer": by_layer,
+        "per_sample": per_sample,
+        "per_crop": per_crop,
+    }
+    Path(args.output).parent.mkdir(parents=True, exist_ok=True)
+    Path(args.output).write_text(json.dumps(report, ensure_ascii=False, indent=2))
+    print(json.dumps({
+        "output": args.output,
+        "frontend": frontend,
+        "grid": report["grid"],
+        "eps_loc": agg["eps_loc"],
+        "eps_edge": agg["eps_edge"],
+        "eps_interior": agg["eps_interior"],
+        "interior_over_edge": agg["interior_over_edge"],
+        "token_seq_var": agg["token_seq_var_mean"],
+        "token_pr_over_d": agg["token_pr_over_d_mean"],
+    }, ensure_ascii=False))
+    if by_layer:
+        print(f"{'layer':>7s} {'dim':>5s} {'eps_loc':>8s} {'edge':>8s} {'interior':>9s} {'int/edge':>9s}")
+        for r in by_layer:
+            ii = r["interior_over_edge"]
+            ei = r["eps_interior"]
+            print(f"{r['layer']:>7s} {r['dim']:5d} {r['eps_loc']:8.4f} {r['eps_edge']:8.4f} "
+                  f"{(ei if ei is not None else float('nan')):9.4f} "
+                  f"{(ii if ii is not None else float('nan')):9.3f}")
+    return 0
+
+
+@command("reliability_cka")
+def _reliability_cka(argv=None):
+    """重复观测 CKA 可靠性分解：单 caption 衰减、CKA*、两观测均值预测（只读）。"""
+    import json
+    import math
+    from pathlib import Path
+
+    import numpy as np
+    import torch
+
+    ap = argparse.ArgumentParser(
+        prog="dev/probe.py reliability_cka",
+        description=("arXiv:2611.37526 §3 的线性 CKA 测量分解；输入 scene×caption "
+                     "特征，不加载 ckpt、不训练。"))
+    ap.add_argument("--text-observations", default="",
+                    help=".npz/.pt，含 [N,R,d] 或 [N*R,d] 文本观测")
+    ap.add_argument("--text-key", default="text_final_mean")
+    ap.add_argument("--image-features", default="",
+                    help=".pt/.npz，含 [N,d] 或 [N,1,d] 图像特征")
+    ap.add_argument("--image-key", default="image_final_mean")
+    # 多图像观测（视频 views）需要双侧 Bx/Wx 分解；当前只实现了 COCO/Flickr
+    # 的 Ax=1 情形，因此不暴露会静默退化为“均值当单观测”的入口。
+    ap.add_argument("--n-obs", type=int, default=5, help="每个 scene 的文本观测数 R")
+    ap.add_argument("--group-key", default="image_row",
+                    help="flat 文本表中的 scene id 字段；空串表示按连续 N*R 行")
+    ap.add_argument("--obs-index-key", default="caption_index",
+                    help="flat 文本表中的观测序号字段；空串表示按行内顺序")
+    ap.add_argument("--pca-k", default="0",
+                    help="逗号分隔的去主成分维数，如 0,8；每个 k 单独出一份分解")
+    ap.add_argument("--bootstrap", type=int, default=1000)
+    ap.add_argument("--permutations", type=int, default=50)
+    ap.add_argument("--seed", type=int, default=403)
+    ap.add_argument("--shuffle-obs", action="store_true",
+                    help="每个 scene 用固定 seed 随机重排观测（论文 §4.1 的 exchangeability 协议）；"
+                         "关闭时保留输入顺序，仅用于诊断顺序异质性")
+    ap.add_argument("--shuffle-seed", type=int, default=40301)
+    ap.add_argument("--normalize-rows", action="store_true",
+                    help="敏感性视图：每个 scene/caption 向量先 L2 归一化；主分析不归一化")
+    ap.add_argument("--threads", type=int, default=1,
+                    help="torch CPU 线程；共享机器默认 1，避免 BLAS 超订")
+    ap.add_argument("--synthetic-control", action="store_true",
+                    help="额外运行已知 B/W 的合成恢复控制")
+    ap.add_argument("--synthetic-n", type=int, default=800)
+    ap.add_argument("--label", default="")
+    ap.add_argument("--output", required=True)
+    args = ap.parse_args(argv)
+
+    torch.set_num_threads(max(1, int(args.threads)))
+
+    from dev.common.reliability_cka import (
+        apply_pca_residuals,
+        audit_pair,
+        fit_pca_basis,
+    )
+
+    def load_blob(path):
+        if path.endswith(".npz"):
+            z = np.load(path, allow_pickle=True)
+            return {k: z[k] for k in z.files}
+        return torch.load(path, map_location="cpu", weights_only=False)
+
+    def get_array(blob, key, path):
+        if key not in blob:
+            raise SystemExit(f"{path} 缺少 {key}；可用键={sorted(blob.keys())[:30]}")
+        return blob[key]
+
+    def as_tensor(value):
+        if isinstance(value, torch.Tensor):
+            return value.detach().cpu().double()
+        return torch.as_tensor(np.asarray(value)).double()
+
+    def jsonable(value):
+        if isinstance(value, dict):
+            return {str(k): jsonable(v) for k, v in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [jsonable(v) for v in value]
+        if isinstance(value, (np.integer,)):
+            return int(value)
+        if isinstance(value, (np.floating,)):
+            value = float(value)
+        if isinstance(value, float):
+            return value if math.isfinite(value) else None
+        if isinstance(value, torch.Tensor):
+            return jsonable(value.tolist())
+        return value
+
+    report = {
+        "schema": "reliability-cka-audit/v1",
+        "paper": "arXiv:2611.37526v2 §3.1-3.5",
+        "label": args.label,
+        "text_observations": args.text_observations,
+        "text_key": args.text_key,
+        "image_features": args.image_features,
+        "image_key": args.image_key,
+        "bootstrap": args.bootstrap,
+        "permutations": args.permutations,
+        "seed": args.seed,
+        "shuffle_obs": bool(args.shuffle_obs),
+        "shuffle_seed": args.shuffle_seed if args.shuffle_obs else None,
+        "normalize_rows": bool(args.normalize_rows),
+        "boundary": (
+            "线性 CKA/HSIC 的测量分解，不是检索 top1、MI、语义正确性或训练收益；"
+            "CKA* 依赖 A1/A2 与有限 R 的 B/W 估计，b<=0 时为 null；"
+            "去 PC 视图是独立的描述性口径，不与 raw 混用。"),
+        "views": {},
+    }
+
+    if args.synthetic_control:
+        from dev.common.reliability_cka import linear_gram, modality_components_fast
+        gen = torch.Generator().manual_seed(args.seed + 101)
+        n, r, d = int(args.synthetic_n), 5, 4
+        mu = torch.randn(n, d, generator=gen)
+        noise = 0.5 * torch.randn(n, r, d, generator=gen)
+        yy = mu[:, None, :] + noise
+        gs = [linear_gram(yy[:, j]) for j in range(r)]
+        b, v = modality_components_fast(gs)
+        report["synthetic_control"] = {
+            "n": n, "r": r, "d": d,
+            "true_B_frob2": float(d),
+            "true_V_frob2": float(d * 1.25**2),
+            "b_hat": float(b), "v_hat": float(v),
+            "b_rel_err": abs(float(b) - d) / d,
+            "v_rel_err": abs(float(v) - d * 1.25**2) / (d * 1.25**2),
+            "note": "B=I, W=0.25I, V=1.25I；仅验证估计量实现，不是数据结论",
+        }
+
+    if not args.text_observations or not args.image_features:
+        if args.synthetic_control:
+            Path(args.output).parent.mkdir(parents=True, exist_ok=True)
+            Path(args.output).write_text(
+                json.dumps(jsonable(report), ensure_ascii=False, indent=2))
+            print(json.dumps(report["synthetic_control"], ensure_ascii=False))
+            return 0
+        raise SystemExit("需要 --text-observations 与 --image-features，或仅用 --synthetic-control")
+
+    tblob = load_blob(args.text_observations)
+    y_raw = as_tensor(get_array(tblob, args.text_key, args.text_observations))
+    iblob = load_blob(args.image_features)
+    x_raw = as_tensor(get_array(iblob, args.image_key, args.image_features))
+    if x_raw.dim() == 3 and x_raw.size(1) == 1:
+        x_raw = x_raw[:, 0, :]
+    if x_raw.dim() != 2:
+        raise SystemExit(f"image 需要 [N,d]/[N,1,d]，得到 {tuple(x_raw.shape)}")
+
+    r = int(args.n_obs)
+    if y_raw.dim() == 3:
+        if y_raw.size(1) != r:
+            raise SystemExit(f"文本张量 R={y_raw.size(1)} 与 --n-obs={r} 不一致")
+        y = y_raw
+        n = y.size(0)
+    elif y_raw.dim() == 2:
+        rows = y_raw.size(0)
+        if rows % r:
+            raise SystemExit(f"文本行数 {rows} 不能被 R={r} 整除")
+        n = rows // r
+        if args.group_key:
+            groups = np.asarray(get_array(tblob, args.group_key, args.text_observations))
+            obs_idx = (np.asarray(get_array(tblob, args.obs_index_key, args.text_observations))
+                       if args.obs_index_key else np.tile(np.arange(r), n))
+            if len(groups) != rows or len(obs_idx) != rows:
+                raise SystemExit("group/obs-index 字段长度与文本行数不一致")
+            # 以每个 scene 第一次出现的顺序为准；要求同一 scene 连续成组，
+            # 否则必须先在外部显式排序，避免图像行号被悄悄错配。
+            first_groups = []
+            seen = set()
+            for g in groups.tolist():
+                if g not in seen:
+                    seen.add(g)
+                    first_groups.append(g)
+            if len(first_groups) != n:
+                raise SystemExit(f"scene 数 {len(first_groups)} != N={n}")
+            expected = np.repeat(np.asarray(first_groups), r)
+            if not np.array_equal(groups, expected):
+                raise SystemExit(
+                    "同一 scene 的观测未连续成组；请先按 (scene, obs) 排序，"
+                    "并确保图像行顺序=scene 首次出现顺序")
+            obs_mat = obs_idx.reshape(n, r)
+            if not all(np.array_equal(obs_mat[i], np.arange(r)) for i in range(n)):
+                raise SystemExit("每个 scene 的 caption_index 必须恰为 0..R-1")
+        y = y_raw.reshape(n, r, -1)
+    else:
+        raise SystemExit(f"文本需要 [N,R,d]/[N*R,d]，得到 {tuple(y_raw.shape)}")
+
+    if x_raw.size(0) != n:
+        raise SystemExit(f"图像行数 {x_raw.size(0)} != scene 数 {n}")
+
+    order_digest = None
+    if args.shuffle_obs:
+        # 每个 scene 独立置换，使“第 j 条”在边际上可交换；不改变任何 caption
+        # 本身，也不跨 scene 搬动。记录置换矩阵哈希以便复现。
+        gen = torch.Generator().manual_seed(int(args.shuffle_seed))
+        perms = torch.stack([torch.randperm(r, generator=gen) for _ in range(n)])
+        y = torch.gather(y, 1, perms[:, :, None].expand(-1, -1, y.size(-1)))
+        import hashlib
+        order_digest = hashlib.sha256(perms.numpy().tobytes()).hexdigest()
+
+    if args.normalize_rows:
+        import torch.nn.functional as F
+        x_raw = F.normalize(x_raw, p=2, dim=1, eps=1e-12)
+        y = F.normalize(y, p=2, dim=2, eps=1e-12)
+
+    pca_ks = []
+    for part in str(args.pca_k).split(","):
+        part = part.strip()
+        if part:
+            pca_ks.append(int(part))
+
+    for k in pca_ks:
+        if k > 0:
+            xm = x_raw
+            ym = y.mean(dim=1)
+            bx = fit_pca_basis(xm, k)
+            by = fit_pca_basis(ym, k)
+            xk = apply_pca_residuals(xm, bx)
+            yk = torch.stack([apply_pca_residuals(y[:, j], by) for j in range(r)], dim=1)
+        else:
+            xk, yk = x_raw, y
+        result = audit_pair(
+            xk, yk,
+            bootstrap=int(args.bootstrap),
+            seed=int(args.seed),
+            permutations=int(args.permutations),
+        )
+        result["pca_k"] = k
+        result["n_scenes"] = n
+        result["n_obs"] = r
+        result["obs_order_sha256"] = order_digest
+        report["views"][f"pca{k}"] = result
+
+    Path(args.output).parent.mkdir(parents=True, exist_ok=True)
+    Path(args.output).write_text(
+        json.dumps(jsonable(report), ensure_ascii=False, indent=2))
+    summary = {}
+    for name, view in report["views"].items():
+        c = view["components_all_r"]
+        d = view["curve"]["disjoint_test"]
+        parts = view["curve"].get("all_disjoint_partitions")
+        summary[name] = {
+            "rho1": c["reliability1"],
+            "raw_mean_pairwise": c["raw_mean_pairwise"],
+            "raw_model": c["raw_model"],
+            "avg5": c["cka_mean_r"],
+            "cka_star": c["cka_star"],
+            "ratio": c["star_over_raw_model"],
+            "disjoint3_obs": None if d is None else d["observed"],
+            "disjoint3_p": None if d is None else d["p_matrix"],
+            "disjoint3_e": None if d is None else d["e_matrix"],
+            "partitions10_mae_matrix": None if not parts else parts["mae_matrix_mean"],
+            "partitions10_mean_e": None if not parts else parts["mean_e_matrix"],
+            "partitions10_mae_sb": None if not parts else parts["mae_sb_mean"],
+        }
+    print(json.dumps({"output": args.output, "n": n, "r": r,
+                      "views": summary,
+                      "synthetic": report.get("synthetic_control")},
+                     ensure_ascii=False, indent=2))
+    return 0
+
+
+@command("self_attention_stats")
+def _self_attention_stats(argv=None):
+    """encoder self-attention 的熵/最大权重/二维距离剖面（只读，DEV §2.2.126 机制核验）。"""
+    import json
+    import math
+    import os
+
+    import torch
+
+    ap = argparse.ArgumentParser(prog="dev/probe.py self_attention_stats")
+    ap.add_argument("--ckpt", required=True)
+    ap.add_argument("--eval-pt", required=True)
+    ap.add_argument("--samples", type=int, default=4)
+    ap.add_argument("--start", type=int, default=0)
+    ap.add_argument("--device", default="cpu")
+    ap.add_argument("--allow-download", action="store_true")
+    ap.add_argument("--output", required=True)
+    args = ap.parse_args(argv)
+
+    if not args.allow_download:
+        os.environ.setdefault("HF_HUB_OFFLINE", "1")
+        os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
+
+    from dev.common.ckpt import build_model, load_blob
+    from dev.common.eval_set import load_fixed_eval
+
+    torch.set_num_threads(min(8, torch.get_num_threads()))
+    blob = load_blob(args.ckpt)
+    blob.pop("optimizer", None)
+    blob.pop("flow_optimizer", None)
+    cfg, _tok, model = build_model(blob, torch.device(args.device))
+    images, _ids, _caps, _meta = load_fixed_eval(args.eval_pt)
+    enc = model.image_online
+    dev = torch.device(args.device)
+
+    # 只挂 SelfAttention；shared core 在 image encoder 内的名字是 core.*。
+    targets = []
+    for name, module in enc.named_modules():
+        if module.__class__.__name__ == "SelfAttention":
+            targets.append((name, module))
+    if not targets:
+        raise SystemExit("未找到 SelfAttention 模块；该 ckpt 可能全是 SSM")
+
+    stats: dict[str, dict] = {}
+    hooks = []
+    grid_geo = {}
+
+    def _geo(L):
+        if L in grid_geo:
+            return grid_geo[L]
+        side = int(round(math.isqrt(L)))
+        if side * side != L:
+            grid_geo[L] = None
+            return None
+        rr = torch.arange(L, device=dev).view(-1, 1) // side
+        cc = torch.arange(L, device=dev).view(-1, 1) % side
+        qr, qc = rr, cc
+        kr, kc = rr.t(), cc.t()
+        dist = torch.maximum((qr - kr).abs(), (qc - kc).abs())
+        grid_geo[L] = (side, dist)
+        return grid_geo[L]
+
+    def _make_hook(name, module):
+        def _hook(_module, inputs, _output):
+            x = inputs[0]
+            B, L, _ = x.shape
+            q, k, _v = module.qkv(x).chunk(3, dim=-1)
+            q = q.view(B, L, module.heads, module.head_dim).transpose(1, 2).float()
+            k = k.view(B, L, module.heads, module.head_dim).transpose(1, 2).float()
+            scores = torch.matmul(q, k.transpose(-1, -2)) / math.sqrt(module.head_dim)
+            p = torch.softmax(scores, dim=-1)  # [B,H,L,L]；图像有效位全为 True
+            ent = -(p * p.clamp_min(1e-12).log()).sum(-1)
+            rec = stats.setdefault(name, {
+                "heads": module.heads, "dim": module.dim, "L": L, "n": 0,
+                "entropy_ratio_sum": 0.0, "max_weight_sum": 0.0,
+                "self_weight_sum": 0.0, "distance_mass": {}, "distance_per_key": {},
+            })
+            rec["n"] += 1
+            rec["entropy_ratio_sum"] += float((ent / math.log(L)).mean())
+            rec["max_weight_sum"] += float(p.amax(-1).mean())
+            eye = torch.arange(L, device=dev)
+            rec["self_weight_sum"] += float(p[..., eye, eye].mean())
+            geo = _geo(L)
+            if geo is not None:
+                side, dist = geo
+                dmax = int(dist.max())
+                # 一次 scatter_add 聚合所有距离档，避免为每个 d 复制完整 [B,H,L,L]。
+                flat_dist = dist.reshape(-1)
+                flat_p = p.reshape(B, module.heads, L * L)
+                idx = flat_dist.view(1, 1, -1).expand(B, module.heads, -1)
+                n_dist = dmax + 1
+                sums = torch.zeros(B, module.heads, n_dist, dtype=p.dtype, device=dev)
+                sums.scatter_add_(2, idx, flat_p)
+                cnt = torch.bincount(flat_dist, minlength=n_dist).clamp_min(1).to(p.dtype)
+                mass = sums.mean(dim=(0, 1))             # [n_dist]
+                per_key = (sums / cnt.view(1, 1, -1)).mean(dim=(0, 1))
+                for d in range(n_dist):
+                    rec["distance_mass"][d] = rec["distance_mass"].get(d, 0.0) + float(mass[d])
+                    rec["distance_per_key"][d] = rec["distance_per_key"].get(d, 0.0) + float(per_key[d])
+        return _hook
+
+    for name, module in targets:
+        hooks.append(module.register_forward_hook(_make_hook(name, module)))
+
+    n_img = int(images.size(0))
+    try:
+        for i in range(args.start, min(args.start + args.samples, n_img)):
+            img = images[i].float().div(255.0).unsqueeze(0).to(dev)
+            with torch.no_grad():
+                enc(img)
+    finally:
+        for h in hooks:
+            h.remove()
+
+    layers = []
+    for name, _module in targets:
+        rec = stats.get(name)
+        if not rec or not rec["n"]:
+            continue
+        n = rec["n"]
+        dmax = max(rec["distance_mass"]) if rec["distance_mass"] else -1
+        L = int(rec["L"])
+        layers.append({
+            "layer": name,
+            "heads": rec["heads"],
+            "dim": rec["dim"],
+            "L": L,
+            "n_forwards": n,
+            "entropy_over_log_L": rec["entropy_ratio_sum"] / n,
+            "max_weight_mean": rec["max_weight_sum"] / n,
+            "self_weight_mean": rec["self_weight_sum"] / n,
+            "uniform_weight": 1.0 / float(L),
+            "distance": [
+                {"dist": d,
+                 "mass": rec["distance_mass"][d] / n,
+                 "per_key": rec["distance_per_key"][d] / n}
+                for d in range(dmax + 1)
+            ],
+        })
+
+    report = {
+        "ckpt": str(args.ckpt), "eval_pt": str(args.eval_pt), "step": blob.get("step"),
+        "n_samples": len(range(args.start, min(args.start + args.samples, n_img))),
+        "layers": layers,
+        "note": "显式 softmax(QK^T/sqrt(d_h)) 只读重算；图像 token 全有效，不含 pad mask。",
+    }
+    Path(args.output).parent.mkdir(parents=True, exist_ok=True)
+    Path(args.output).write_text(json.dumps(report, ensure_ascii=False, indent=2))
+
+    print(f"{'layer':>24s} {'H/logL':>7s} {'maxw':>8s} {'self':>8s} "
+          f"{'pk@1':>9s} {'pk@4':>9s} {'pk@8':>9s} {'uniform':>9s}")
+    for r in layers:
+        dist = {x["dist"]: x["per_key"] for x in r["distance"]}
+        uni = r.get("uniform_weight") or float("nan")
+        print(f"{r['layer']:>24s} {r['entropy_over_log_L']:7.4f} {r['max_weight_mean']:8.5f} "
+              f"{r['self_weight_mean']:8.5f} {dist.get(1, float('nan')):9.5f} "
+              f"{dist.get(4, float('nan')):9.5f} {dist.get(8, float('nan')):9.5f} {uni:9.5f}")
+    print(json.dumps({"output": args.output, "n_layers": len(layers)}, ensure_ascii=False))
+    return 0
+
+
+@command("setvalued_text")
+def _setvalued_text(argv=None):
+    """多 caption 的集合值文本读数（P3.6 代理）：类内离散度、caption→图像一致率、商上可分性、同词跨上下文。
+
+    语义：文本是有损压缩，同一图像的多个 caption 应落成一组相邻的 Z 坐标；
+    因此测「同图 caption 之间的余弦」是否显著高于「跨图」、以及每图 caption 的
+    最近邻图像是否一致。只读，不训练；不证因果，也不替代逐 token 对应。
+    """
+    import json
+    import random
+
+    import torch
+    import torch.nn.functional as F
+
+    from dev.common.ckpt import build_model, load_blob
+
+    ap = argparse.ArgumentParser(prog="dev/probe.py setvalued_text")
+    ap.add_argument("--ckpt", required=True, help="任意含 text_online/image_online 的 ckpt")
+    ap.add_argument("--parquet", required=True, help="含 caption 列的 parquet（list[str] 或 str）")
+    ap.add_argument("--samples-jsonl", default=None, help="可选：只测这些 row（与训练/评测同口径）")
+    ap.add_argument("--n-images", type=int, default=128)
+    ap.add_argument("--skip", type=int, default=0, help="跳过前 N 行（与其它探针的行段对齐）")
+    ap.add_argument("--captions-per-image", type=int, default=5)
+    ap.add_argument("--text-len", type=int, default=64)
+    ap.add_argument("--image-batch", type=int, default=16)
+    ap.add_argument("--text-batch", type=int, default=32)
+    ap.add_argument("--device", default="cpu")
+    ap.add_argument("--output", required=True)
+    args = ap.parse_args(argv)
+
+    import pyarrow.parquet as pq
+
+    wanted = None
+    if args.samples_jsonl:
+        wanted = set()
+        with open(args.samples_jsonl, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if line:
+                    wanted.add(int(json.loads(line)["row"]))
+
+    # 读 caption 列（list[str] 或 str），按行号收集多 caption
+    rows: dict[int, list[str]] = {}
+    pf = pq.ParquetFile(args.parquet)
+    col = "caption" if "caption" in pf.schema_arrow.names else "text"
+    seen = 0
+    for batch in pf.iter_batches(columns=[col], batch_size=256):
+        for payload in batch.column(0).to_pylist():
+            if seen >= args.skip and (wanted is None or seen in wanted):
+                caps = payload if isinstance(payload, (list, tuple)) else [payload]
+                caps = [c for c in caps if isinstance(c, str) and c.strip()]
+                if len(caps) >= 2:
+                    rows[seen] = caps[: args.captions_per_image]
+                    if len(rows) >= args.n_images:
+                        break
+            seen += 1
+        if len(rows) >= args.n_images:
+            break
+    if len(rows) < 2:
+        print("可用图像不足（需要 ≥2 张且有 ≥2 条 caption）", file=sys.stderr)
+        return 2
+    order = sorted(rows)
+    from dev.common.cloze import load_images
+    images = load_images(args.parquet, set(order))
+    order = [r for r in order if r in images]
+    if len(order) < 2:
+        print("可用图像不足（读图失败）", file=sys.stderr)
+        return 2
+
+    device = torch.device(args.device)
+    blob = load_blob(args.ckpt)
+    cfg, tok, model = build_model(blob, device, strict=False, eval_mode=True)
+    pad = int(tok.pad_id)
+    from data_prepare.hf_datasets import image_transform
+    from dev.common.cloze import encode_caption
+
+    def last_valid(x, valid):
+        idx = valid.to(torch.long).sum(dim=1).clamp_min(1) - 1
+        return x[torch.arange(x.shape[0], device=x.device), idx]
+
+    text_pooled, text_tokens, token_ids = [], [], []
+    with torch.no_grad():
+        buf, buf_ids = [], []
+
+        def flush():
+            if not buf:
+                return
+            ids = torch.tensor(buf, dtype=torch.long, device=device)
+            z, v = model.text_online(ids, pad_id=pad)
+            text_pooled.append(last_valid(z.float(), v).cpu())
+            text_tokens.append(z.float().cpu())
+            token_ids.append(ids.cpu())
+            buf.clear()
+            buf_ids.clear()
+
+        for r in order:
+            for cap in rows[r]:
+                buf.append(encode_caption(tok, cap, int(args.text_len)))
+                flush() if len(buf) >= args.text_batch else None
+
+        flush()
+        img_pooled = []
+        for i in range(0, len(order), args.image_batch):
+            chunk = order[i:i + args.image_batch]
+            px = torch.stack([image_transform(images[r], cfg.image_size, train=False)
+                              for r in chunk]).to(device)
+            z, v = model.image_online(px)
+            w = v.to(z.dtype).unsqueeze(-1)
+            img_pooled.append(((z.float() * w).sum(1) / w.sum(1).clamp_min(1.0)).cpu())
+
+    P = torch.cat(text_pooled)                 # [Nc, d]
+    I = torch.cat(img_pooled)                  # [Ni, d]
+    T = torch.cat(text_tokens)                 # [Nc, L, d]
+    IDS = torch.cat(token_ids)                 # [Nc, L]
+    owner = torch.tensor([i for i, r in enumerate(order) for _ in rows[r]])
+    Pn = F.normalize(P, dim=-1)
+    In = F.normalize(I, dim=-1)
+
+    sim = Pn @ Pn.T
+    same = owner[:, None] == owner[None, :]
+    off = ~torch.eye(sim.shape[0], dtype=torch.bool)
+    within = sim[same & off]
+    across_mask = (~same) & off
+    across_vals = sim[across_mask]
+    if across_vals.numel() > 4000:
+        g = torch.Generator().manual_seed(0)
+        across_vals = across_vals[torch.randperm(across_vals.numel(), generator=g)[:4000]]
+
+    cap2img = Pn @ In.T                       # [Nc, Ni]
+    top1 = cap2img.argmax(dim=1)
+    hit = (top1 == owner).float()
+    agree = [bool((top1[owner == i] == i).all()) for i in range(len(order))]
+    img_all_agree = float(sum(agree) / len(agree))
+
+    # 同词跨上下文：同一 token id 出现在不同图像 caption 里的 Z 余弦 vs 随机 token 对
+    flat = T.reshape(-1, T.shape[-1])
+    flat_ids = IDS.reshape(-1)
+    flat_img = owner[:, None].expand(-1, IDS.shape[1]).reshape(-1)
+    valid = flat_ids != pad
+    rng = random.Random(0)
+    same_token = []
+    by_id: dict[int, list[int]] = {}
+    for j in valid.nonzero().flatten().tolist():
+        by_id.setdefault(int(flat_ids[j]), []).append(j)
+    keys = [k for k, v in by_id.items() if len(v) >= 2]
+    rng.shuffle(keys)
+    for k in keys[:400]:
+        idx = by_id[k]
+        a, b = rng.sample(idx, 2)
+        if flat_img[a] != flat_img[b]:
+            same_token.append(float(F.cosine_similarity(flat[a], flat[b], dim=0).item()))
+    valid_idx = valid.nonzero().flatten()
+    rand_pairs = []
+    for _ in range(min(400, max(1, valid_idx.numel() // 2))):
+        a, b = rng.sample(valid_idx.tolist(), 2)
+        rand_pairs.append(float(F.cosine_similarity(flat[a], flat[b], dim=0).item()))
+
+    report = {
+        "n_images": len(order),
+        "n_captions": int(P.shape[0]),
+        "dim": int(P.shape[1]),
+        "within_caption_cos": float(within.mean().item()) if within.numel() else None,
+        "across_caption_cos": float(across_vals.mean().item()) if across_vals.numel() else None,
+        "separation": (float((across_vals.mean() - within.mean()).item())
+                       if within.numel() and across_vals.numel() else None),
+        "caption_top1": float(hit.mean().item()),
+        "image_all_captions_agree": img_all_agree,
+        "chance_top1": 1.0 / len(order),
+        "same_token_cos": float(sum(same_token) / len(same_token)) if same_token else None,
+        "random_token_cos": float(sum(rand_pairs) / len(rand_pairs)) if rand_pairs else None,
+        "n_same_token_pairs": len(same_token),
+        "ckpt": args.ckpt,
+        "parquet": args.parquet,
+        "text_len": int(args.text_len),
+        "note": "只读代理读数；多 caption 的集合性由解码纤维承载（P3.3–P3.13），本探针不证因果。",
+    }
+    Path(args.output).parent.mkdir(parents=True, exist_ok=True)
+    Path(args.output).write_text(json.dumps(report, ensure_ascii=False, indent=2))
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    return 0
+
+
+@command("minimal_pair_delta")
+def _minimal_pair_delta(argv=None):
+    """C407 只读门禁：单 token 词对覆盖率（coverage）与 g/δ 配对读数（delta），不训练不写 ckpt。
+
+    ``--mode coverage`` 不需要 ckpt：按 ``--lexicon`` 解析单 token 词对，在
+    ``--texts``/``--data-config`` 给的 caption 上统计「至少含一个可替换词」的样本
+    比例与每句平均可替换词数（同句 src 唯一、dst 不在同句，与损失过滤一致）。
+    ``--mode delta`` 需要 ckpt：在与训练相同的 mask 构造下取可编辑位，分别用
+    own / zero-attention / other（同窗口前一条）源算 CE(w)、CE(w')，给出
+    ``g_own``、``delta_zero``、``delta_other`` 的分位数与按行配对 bootstrap CI。
+    """
+    import json
+    from pathlib import Path
+    from unittest import mock
+
+    import torch
+    import torch.nn.functional as F
+
+    ap = argparse.ArgumentParser(
+        prog="dev/probe.py minimal_pair_delta",
+        description=(
+            "DEV §2.2.128 / C407 只读探针。coverage：数据门禁，测单 token 词对在真实 "
+            "caption 上的覆盖率（不需要 ckpt）。delta：在 held-out 流上按训练同口径 "
+            "mask 取可编辑位，对 own / zero-attention / other 三种源分别算 CE(w) 与 "
+            "CE(w')，输出 g 与 δ 的分位数和按行配对 bootstrap 95% CI。"
+            "退出码：0=通过；1=coverage 门禁未达 --min-coverage；2=输入不可用"
+            "（无存活词对、缺 ckpt、缺数据、ckpt 通路与 zero-attention 参考不兼容）。"))
+    ap.add_argument("--mode", choices=("coverage", "delta"), required=True)
+    ap.add_argument("--lexicon", default=None,
+                    help="同类单 token 词对，如 'cat:dog,red:blue'；delta 模式缺省读 ckpt cfg")
+    ap.add_argument("--ckpt", default=None,
+                    help="delta 必需；coverage 在 --tokenizer ckpt 时必需")
+    ap.add_argument("--tokenizer", choices=("ckpt", "char", "siglip_text"),
+                    default="ckpt", help="coverage 用哪种词表；delta 恒用 ckpt 词表")
+    ap.add_argument("--tokenizer-model", default="google/siglip2-base-patch16-224",
+                    help="--tokenizer siglip_text 的 HF 模型名")
+    ap.add_argument("--mask-id", type=int, default=None,
+                    help="--tokenizer siglip_text 的 mask id（默认 4）")
+    ap.add_argument("--texts", default=None,
+                    help="coverage：纯文本文件，每行一条 caption（离线小样本）")
+    ap.add_argument("--data-config", default=None,
+                    help="coverage/delta：manifest JSON（取 --split 段）；coverage 只读文本 id")
+    ap.add_argument("--split", default="eval", help="manifest 中的 split 名")
+    ap.add_argument("--num", type=int, default=50, help="coverage 统计的 caption 条数")
+    ap.add_argument("--min-coverage", type=float, default=0.15,
+                    help="coverage 门禁阈值（C407 预注册 .15）")
+    ap.add_argument("--skip", type=int, nargs="+", default=[0, 32],
+                    help="delta：held-out 流的窗口起点（每个起点一个短窗口）")
+    ap.add_argument("--samples", type=int, default=32, help="delta：每个窗口取多少条样本")
+    ap.add_argument("--seed", type=int, default=123, help="delta：流/掩码/共享元数据 seed")
+    ap.add_argument("--shuffle-buffer", type=int, default=0,
+                    help="delta：流 buffer shuffle；预注册口径为 0")
+    ap.add_argument("--mask-ratio", type=float, default=None,
+                    help="覆盖 cfg.mask_ratio；与训练 mask_text 同一 Bernoulli 口径")
+    ap.add_argument("--max-edits", type=int, default=256, help="delta：最多保留多少个编辑位")
+    ap.add_argument("--bootstrap", type=int, default=1000, help="配对 bootstrap 次数")
+    ap.add_argument("--margin", type=float, default=0.1, help="frac_gt_margin 用的 margin（nats）")
+    ap.add_argument("--text-len", type=int, default=None, help="覆盖 cfg.text_len")
+    ap.add_argument("--image-size", type=int, default=None, help="覆盖 cfg.image_size")
+    ap.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
+    ap.add_argument("--threads", type=int, default=4, help="torch CPU 线程；共享机器请保持小值")
+    ap.add_argument("--output", default="/tmp/minimal_pair_delta.json",
+                    help="唯一写入路径（默认 /tmp/）")
+    args = ap.parse_args(argv)
+    torch.set_num_threads(max(1, int(args.threads)))
+
+    from training.losses import mask_text, text_reconstruction_loss
+    from training.train import _parse_minimal_pair_lexicon
+
+    need_ckpt = args.mode == "delta" or args.tokenizer == "ckpt"
+    if need_ckpt and not args.ckpt:
+        print(f"[minimal_pair_delta] --mode {args.mode} 且 --tokenizer {args.tokenizer} "
+              "需要 --ckpt（或用 --tokenizer char/siglip_text 只跑覆盖率）", file=sys.stderr)
+        return 2
+
+    def load_state():
+        from dev.common.ckpt import build_model, load_blob
+        blob = load_blob(args.ckpt)
+        blob.pop("optimizer", None)
+        blob.pop("flow_optimizer", None)
+        dev = args.device
+        if dev == "auto":
+            dev = "cuda" if torch.cuda.is_available() else "cpu"
+        device = torch.device(dev)
+        cfg, tok, model = build_model(blob, device, eval_mode=True)
+        model.eval()
+        for p in model.parameters():
+            p.requires_grad_(False)
+        return cfg, tok, model, device
+
+    def build_tokenizer(corpus_text=""):
+        if args.tokenizer == "char":
+            from data_prepare.synthetic import CharTokenizer
+            # char 词表由语料字符并集决定；离线自测与词对解析共用同一构造，避免
+            # "词对里有、语料里没有"的字符被静默丢弃。
+            return CharTokenizer(corpus_text + str(args.lexicon or ""))
+        if args.tokenizer == "siglip_text":
+            from data_prepare.hf_datasets import SigLIPTokenizer
+            mask_id = 4 if args.mask_id is None else int(args.mask_id)
+            return SigLIPTokenizer(args.tokenizer_model, mask_id=mask_id)
+        return None
+
+    def partner_map(pairs):
+        partner = {int(a): int(b) for a, b in pairs.tolist()}
+        partner.update({int(b): int(a) for a, b in pairs.tolist()})
+        return partner
+
+    def eligible_positions(ids, partner, pad, scene_ids=None):
+        """与训练同口径的候选位：src 唯一、dst 不在同句、（可选）dst 不在同图其它 caption。"""
+        valid = ids != pad
+        clean = ids.tolist()
+        present = {int(x) for x in clean if int(x) != pad}
+        scene_present = None
+        if scene_ids is not None:
+            # 与 minimal_pair_target_loss 相同：同图全部 caption 的 id 集合（含本句）。
+            scene_present = set()
+            for seq in scene_ids:
+                scene_present.update(int(x) for x in seq if int(x) != pad)
+        out = []
+        for j, token in enumerate(clean):
+            if not bool(valid[j]):
+                continue
+            if token not in partner:
+                continue
+            dst = partner[token]
+            if int(((ids == token) & valid).sum()) != 1:
+                continue
+            if dst in present:
+                continue
+            if scene_present is not None and dst in scene_present:
+                continue
+            out.append((j, token, dst))
+        return out
+
+    # —— coverage：数据门禁（不需要模型）——————————————
+    if args.mode == "coverage":
+        if args.texts is None and args.data_config is None:
+            print("[minimal_pair_delta] coverage 需要 --texts 或 --data-config", file=sys.stderr)
+            return 2
+        if not args.lexicon:
+            print("[minimal_pair_delta] coverage 需要 --lexicon", file=sys.stderr)
+            return 2
+        corpus_text = ""
+        if args.texts is not None:
+            corpus_text = Path(args.texts).read_text(encoding="utf-8", errors="replace")
+        tok = build_tokenizer(corpus_text if args.tokenizer == "char" else "")
+        if tok is None:
+            cfg, tok, _model, device = load_state()
+        else:
+            cfg = None
+            device = None
+        pad, mask_id = int(tok.pad_id), int(tok.mask_id)
+        pairs, kept, dropped = _parse_minimal_pair_lexicon(tok, args.lexicon, pad, mask_id)
+        if int(pairs.size(0)) == 0:
+            print("[minimal_pair_delta] 无存活单 token 词对，数据门禁不成立："
+                  f"{dropped}", file=sys.stderr)
+            return 2
+        partner = partner_map(pairs)
+        text_len = int(args.text_len or (getattr(cfg, "text_len", None) or 64))
+
+        def caption_ids():
+            if args.texts is not None:
+                n = 0
+                for line in Path(args.texts).read_text(
+                        encoding="utf-8", errors="replace").splitlines():
+                    line = line.strip()
+                    if not line:
+                        continue
+                    yield torch.tensor(tok.encode(line, text_len), dtype=torch.long), None
+                    n += 1
+                    if n >= int(args.num):
+                        return
+            if args.data_config is not None:
+                from data_prepare.hf_datasets import mixture_iterator
+                manifest = json.loads(Path(args.data_config).read_text(encoding="utf-8"))
+                if args.split not in manifest or not manifest[args.split]:
+                    raise SystemExit(f"manifest 缺少非空 split={args.split!r}")
+                stream = mixture_iterator(
+                    manifest[args.split], tok, pad, text_len,
+                    int(args.image_size or 256), seed=args.seed,
+                    shuffle_buffer=args.shuffle_buffer, include_source=False,
+                    augment=False)
+                for _ in range(int(args.num)):
+                    item = next(stream)
+                    meta = item[2] if len(item) > 2 and isinstance(item[2], dict) else None
+                    scene = meta.get("scene_text_ids") if meta else None
+                    yield torch.as_tensor(item[1], dtype=torch.long), scene
+
+        n_captions = 0
+        n_raw = 0
+        n_eligible = 0
+        total_edits = 0
+        per_caption = []
+        for ids, scene in caption_ids():
+            n_captions += 1
+            valid = ids != pad
+            if bool(torch.isin(ids[valid], torch.tensor(sorted(partner))).any()):
+                n_raw += 1
+            edits = eligible_positions(ids, partner, pad, scene)
+            per_caption.append(len(edits))
+            total_edits += len(edits)
+            if edits:
+                n_eligible += 1
+        if n_captions == 0:
+            print("[minimal_pair_delta] 没有读到任何 caption", file=sys.stderr)
+            return 2
+        coverage = n_eligible / n_captions
+        gate_pass = coverage >= float(args.min_coverage)
+        report = {
+            "schema": "c407-minimal-pair-coverage/v1",
+            "mode": "coverage",
+            "ckpt": args.ckpt,
+            "tokenizer": args.tokenizer,
+            "tokenizer_model": args.tokenizer_model if args.tokenizer == "siglip_text" else None,
+            "lexicon": args.lexicon,
+            "kept_pairs": kept,
+            "dropped_pairs": dropped,
+            "n_pairs": int(pairs.size(0)),
+            "pair_ids": [[int(a), int(b)] for a, b in pairs.tolist()],
+            "texts": args.texts,
+            "data_config": args.data_config,
+            "split": args.split if args.data_config else None,
+            "seed": args.seed,
+            "shuffle_buffer": args.shuffle_buffer,
+            "text_len": text_len,
+            "n_captions": n_captions,
+            "captions_with_raw_pair_token": n_raw,
+            "raw_coverage": n_raw / n_captions,
+            "captions_with_eligible_edit": n_eligible,
+            "coverage": coverage,
+            "mean_editable_positions_per_caption": total_edits / n_captions,
+            "editable_positions_histogram": {
+                str(k): int(sum(1 for v in per_caption if v == k))
+                for k in sorted(set(per_caption))},
+            "gate": {
+                "pass": bool(gate_pass),
+                "min_coverage": float(args.min_coverage),
+                "coverage": coverage,
+                "rule": "captions_with_eligible_edit / n_captions >= min_coverage",
+            },
+            "filters": "src 在该句有效 token 中只出现一次；dst 不在同句；scene 元数据可用时 dst 不在同图其它 caption",
+            "boundary": (
+                "覆盖率高只说明词对在该数据流上可命中，不说明替换词在图中为假、"
+                "不说明 δ>0 或该位置可学；raw_coverage 只统计原词是否出现，不作门禁。"
+                "场景过滤依赖 spec 的 include_scene_text；缺失时与训练 scene_text_ids=None 同口径。"),
+        }
+        Path(args.output).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.output).write_text(
+            json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        print(json.dumps({k: v for k, v in report.items() if k != "editable_positions_histogram"},
+                         ensure_ascii=False, indent=2))
+        return 0 if gate_pass else 1
+
+    # —— delta：g 与 δ 的配对读数（需要 ckpt）——————————————
+    if args.data_config is None:
+        print("[minimal_pair_delta] delta 需要 --data-config（manifest 里的 held-out split）",
+              file=sys.stderr)
+        return 2
+    manifest_path = Path(args.data_config)
+    if not manifest_path.is_file():
+        print(f"[minimal_pair_delta] 找不到 manifest: {manifest_path}", file=sys.stderr)
+        return 2
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if args.split not in manifest or not manifest[args.split]:
+        print(f"[minimal_pair_delta] manifest 缺少非空 split={args.split!r}；"
+              f"可用 split={sorted(manifest)}", file=sys.stderr)
+        return 2
+    cfg, tok, model, device = load_state()
+    pad, mask_id = int(tok.pad_id), int(tok.mask_id)
+    lexicon_spec = args.lexicon if args.lexicon is not None else str(
+        getattr(cfg, "minimal_pair_lexicon", "") or "")
+    pairs, kept, dropped = _parse_minimal_pair_lexicon(tok, lexicon_spec, pad, mask_id)
+    if int(pairs.size(0)) == 0:
+        print("[minimal_pair_delta] 无存活单 token 词对，δ 无法定义：" f"{dropped}",
+              file=sys.stderr)
+        return 2
+    partner = partner_map(pairs)
+    if getattr(model, "txt_from_img", None) is None:
+        print("[minimal_pair_delta] 该 ckpt 没有 txt_from_img reader", file=sys.stderr)
+        return 2
+    # 与 training/losses.py 中 minimal_pair_delta_reference 的前置检查保持一致：
+    # 这些通路会改变 own/prior 两支的输入，zero-attention 参考就不再是同一 query。
+    if str(getattr(cfg, "cross_text_source_access", "off")) == "append" \
+            or float(getattr(cfg, "source_word_readout_weight", 0.0) or 0.0) > 0.0 \
+            or int(getattr(cfg, "cross_txt_extra_slots", 0) or 0) > 0:
+        print("[minimal_pair_delta] cfg 启用了 source_access=append / source-word-readout / "
+              "extra slots；zero-attention 参考通路未统一，δ 不可比（同 losses.py 门禁）",
+              file=sys.stderr)
+        return 2
+    if bool(getattr(cfg, "minimal_pair_require_scene_filter", False)):
+        print("[minimal_pair_delta] cfg 要求 scene 过滤；请确认 manifest 的 spec 打开了 "
+              "include_scene_text（本探针从 meta 读取 scene_text_ids）", file=sys.stderr)
+
+    mask_ratio = float(getattr(cfg, "mask_ratio", 0.5) if args.mask_ratio is None
+                       else args.mask_ratio)
+    param_dtype = next(model.image_online.parameters()).dtype
+    gen_point = str(getattr(cfg, "cross_text_gen_point", "reader"))
+    all_mask_query = bool(getattr(cfg, "cross_text_all_mask_query", False))
+    dense_ce = bool(getattr(cfg, "cross_text_dense_ce", False))
+    content_only = bool(getattr(cfg, "cross_text_content_only_ce", False))
+    special_ids = torch.tensor(
+        sorted({int(x) for x in (getattr(cfg, "text_special_token_ids", ()) or ())}),
+        dtype=torch.long) if content_only else None
+    decoder_valid = bool(getattr(cfg, "cross_text_decoder_valid", False))
+    text_len = int(args.text_len or cfg.text_len)
+    torch.manual_seed(int(args.seed))
+
+    def decode_caption(ids_row):
+        try:
+            return tok.decode(ids_row.tolist())
+        except TypeError:
+            return tok.decode(ids_row.tolist(), skip_special_tokens=True)
+
+    def decoder_logits(txt, txt_ctx, source_z, source_valid, valid, ce_targets,
+                       zero_attention=False):
+        reader = model.txt_from_img
+
+        def _zero_attend(_q, source, _source_valid):
+            # 与 losses.py 的 zero-attention 参考逐字一致：只把 attended 输出置零，
+            # 保留 query 残差与 MLP，且保留 query/source validity 语义。
+            return source.new_zeros((source.size(0), _q.size(1), reader.dim))
+
+        if zero_attention:
+            with mock.patch.object(reader, "_attend", side_effect=_zero_attend):
+                read_z = reader(txt_ctx, source_z, q_valid=valid, source_valid=source_valid)
+        else:
+            read_z = reader(txt_ctx, source_z, q_valid=valid, source_valid=source_valid)
+        if gen_point == "predictor":
+            read_z = model.predictor(read_z)
+        _loss, logits, ce_mask = text_reconstruction_loss(
+            model.text_decoder, read_z, txt, pad, source_is_text=False,
+            valid=valid if decoder_valid else None, loss_valid=ce_targets)
+        return logits, ce_mask
+
+    from data_prepare.hf_datasets import mixture_iterator
+
+    records = []
+    scene_available = False
+    for window_start in [int(x) for x in args.skip]:
+        stream = mixture_iterator(
+            manifest[args.split], tok, pad, text_len, int(args.image_size or cfg.image_size),
+            seed=int(args.seed), shuffle_buffer=int(args.shuffle_buffer),
+            include_source=False, augment=False)
+        for _ in range(window_start):
+            next(stream)
+        prev_source = None
+        for offset in range(int(args.samples)):
+            item = next(stream)
+            image, ids_raw = item[0], item[1]
+            meta = item[2] if len(item) > 2 and isinstance(item[2], dict) else None
+            scene_ids = meta.get("scene_text_ids") if meta else None
+            scene_available = scene_available or scene_ids is not None
+            ids = torch.as_tensor(ids_raw, dtype=torch.long)
+            row = window_start + offset
+            valid = (ids != pad).unsqueeze(0).to(device)
+            txt = ids.unsqueeze(0).to(device)
+            txt_masked = mask_text(txt, mask_id, mask_ratio, device, pad_id=pad)
+            replaced = valid & (txt != txt_masked)
+            ce_targets = valid if dense_ce else replaced
+            if content_only:
+                ce_targets = ce_targets & ~torch.isin(txt, special_ids.to(device))
+            ctx_ids = txt.masked_fill(valid, mask_id) if all_mask_query else txt_masked
+            with torch.no_grad():
+                img_in = image.unsqueeze(0).to(device=device, dtype=param_dtype)
+                own_tokens, own_valid = model.image_online(img_in)
+                txt_ctx, _ = model.text_online(ctx_ids, pad_id=pad)
+                own_logits, ce_mask = decoder_logits(
+                    txt, txt_ctx, own_tokens, own_valid, valid, ce_targets)
+                zero_logits, zero_mask = decoder_logits(
+                    txt, txt_ctx, own_tokens, own_valid, valid, ce_targets, zero_attention=True)
+                if not torch.equal(ce_mask, zero_mask):
+                    raise RuntimeError("zero-attention 支改变了 CE 位置掩码")
+                other_logits = None
+                if prev_source is not None:
+                    other_logits, other_mask = decoder_logits(
+                        txt, txt_ctx, prev_source[0], prev_source[1], valid, ce_targets)
+                    if not torch.equal(ce_mask, other_mask):
+                        raise RuntimeError("other 支改变了 CE 位置掩码")
+            positions = ce_mask[0].nonzero(as_tuple=False).flatten().tolist()
+            eligible = eligible_positions(ids, partner, pad, scene_ids)
+            caption = decode_caption(ids) if hasattr(tok, "decode") else ""
+            for j, src_id, dst_id in eligible:
+                if j not in positions:
+                    continue
+                k = positions.index(j)
+                targets = torch.tensor([src_id, dst_id], device=device)
+                row_own = own_logits[k].float()
+                row_zero = zero_logits[k].float()
+                ce_w, ce_v = [float(F.cross_entropy(row_own, t)) for t in targets]
+                z_w, z_v = [float(F.cross_entropy(row_zero, t)) for t in targets]
+                g_own = ce_v - ce_w
+                g_prior = z_v - z_w
+                record = {
+                    "window_skip": window_start, "row": row, "offset": offset,
+                    "position": int(j), "src": int(src_id), "dst": int(dst_id),
+                    "own_ce_w": ce_w, "own_ce_v": ce_v,
+                    "zero_ce_w": z_w, "zero_ce_v": z_v,
+                    "other_ce_w": None, "other_ce_v": None,
+                    "g_own": g_own, "g_prior": g_prior,
+                    "delta_zero": g_own - g_prior, "delta_other": None,
+                    "caption": caption,
+                }
+                if other_logits is not None:
+                    row_other = other_logits[k].float()
+                    o_w, o_v = [float(F.cross_entropy(row_other, t)) for t in targets]
+                    record.update({
+                        "other_ce_w": o_w, "other_ce_v": o_v,
+                        "g_other": o_v - o_w,
+                        "delta_other": (o_v - o_w) - g_prior,
+                    })
+                records.append(record)
+                if len(records) >= int(args.max_edits):
+                    break
+            prev_source = (own_tokens, own_valid)
+            if len(records) >= int(args.max_edits):
+                break
+        if len(records) >= int(args.max_edits):
+            break
+
+    from dev.common.stats import paired_effect_summary
+    summary = {}
+    if records:
+        for key in ("g_own", "g_prior", "delta_zero", "delta_other"):
+            vals = [(r[key], r["row"]) for r in records if r.get(key) is not None]
+            if not vals:
+                summary[key] = {"n": 0}
+                continue
+            stat = paired_effect_summary(
+                [v for v, _ in vals], [r for _, r in vals],
+                bootstrap=int(args.bootstrap), seed=int(args.seed) + 407,
+                margin=float(args.margin))
+            xs = torch.tensor([v for v, _ in vals], dtype=torch.float64)
+            stat["q25"] = float(torch.quantile(xs, 0.25))
+            stat["q75"] = float(torch.quantile(xs, 0.75))
+            stat["min"] = float(xs.min())
+            stat["max"] = float(xs.max())
+            stat["ci95"] = stat.get("mean_ci95_row_cluster_bootstrap")
+            summary[key] = stat
+    report = {
+        "schema": "c407-minimal-pair-delta/v2",
+        "mode": "delta",
+        "ckpt": args.ckpt,
+        "data_config": args.data_config,
+        "split": args.split,
+        "windows": [int(x) for x in args.skip],
+        "samples_per_window": int(args.samples),
+        "seed": int(args.seed),
+        "shuffle_buffer": int(args.shuffle_buffer),
+        "mask_ratio": mask_ratio,
+        "device": str(device),
+        "gen_point": gen_point,
+        "all_mask_query": all_mask_query,
+        "dense_cross_ce": dense_ce,
+        "content_only_ce": content_only,
+        "decoder_valid": decoder_valid,
+        "scene_filter_available": bool(scene_available),
+        "lexicon": lexicon_spec,
+        "kept_pairs": kept,
+        "dropped_pairs": dropped,
+        "n_records": len(records),
+        "n_rows_with_edits": len({r["row"] for r in records}),
+        "other_source_rule": "同窗口内前一条样本的图像（确定性，不用随机）；每个窗口首条无前驱",
+        "summary": summary,
+        "records": records,
+        "boundary": (
+            "单 seed / 两个短窗口 / 小样本，CI 只重采样本探针实际取到的行，不外推到整条 "
+            "held-out 流。δ 只相对 zero-attention 参考源（s0），不排除全局源均值、共模、"
+            "长度统计或 other 源也能产生的效应，也不证明 other-image 特异性、视觉真实性"
+            "或语义对齐；替换词 'w′ 不在标注中' ≠ '图中为假'（标注不完备）。"
+            "other 源是确定性前一条样本，并未审计为语义负例，且与 own 行共享一条样本，"
+            "行间不独立。掩码由探针自己的 torch RNG(seed) 现场生成，与训练某一步的掩码"
+            "不同；只覆盖与 cfg 一致的 mask 口径（mask_ratio / all_mask_query / dense_ce /"
+            " content_only / gen_point / decoder_valid）。训练每行只消费第一个合格编辑位，"
+            "本探针报出所有合格位，故每行可有多条记录。"),
+    }
+    Path(args.output).parent.mkdir(parents=True, exist_ok=True)
+    Path(args.output).write_text(
+        json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps({k: v for k, v in report.items() if k != "records"},
+                     ensure_ascii=False, indent=2))
+    return 0 if records else 2
+
+
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if not argv or argv[0] in ('-h', '--help'):

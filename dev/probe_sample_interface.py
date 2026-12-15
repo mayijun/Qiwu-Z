@@ -57,6 +57,8 @@ def main(argv=None):
     p.add_argument("--eval-pt", default=None, help="dev/export_eval_set.py 导出的固定 eval 集")
     p.add_argument("--split", default="eval")
     p.add_argument("--samples", type=int, default=512)
+    p.add_argument("--skip", type=int, default=0,
+                   help="流式路径先确定性丢弃前 skip 行；eval-pt 路径作为起始行偏移")
     p.add_argument("--seed", type=int, default=123)
     p.add_argument("--shuffle-buffer", type=int, default=0)
     p.add_argument("--batch-size", type=int, default=1, help="固定 eval 集可 >1；流式路径始终 B=1")
@@ -78,6 +80,7 @@ def main(argv=None):
 
     images = text_ids = None
     stream = None
+    skip = max(0, int(args.skip))
     if args.eval_pt:
         from dev.common.eval_set import load_fixed_eval
         images, text_ids, _captions, eval_meta = load_fixed_eval(args.eval_pt)
@@ -88,8 +91,15 @@ def main(argv=None):
             manifest[args.split], tokenizer, pad_id, cfg.text_len, cfg.image_size,
             seed=args.seed, shuffle_buffer=args.shuffle_buffer,
             include_source=False, augment=False)
-        eval_meta = {"manifest": args.manifest, "split": args.split}
+        eval_meta = {"manifest": args.manifest, "split": args.split, "skip": skip}
+        for _ in range(skip):
+            next(stream)
 
+    if images is not None:
+        if skip >= images.size(0):
+            raise SystemExit(f"--skip {skip} 超过 eval 行数 {images.size(0)}")
+        images = images[skip:]
+        text_ids = text_ids[skip:]
     n_total = min(int(args.samples), int(images.size(0)) if images is not None else int(args.samples))
     batch_size = max(1, int(args.batch_size)) if images is not None else 1
     chunks = []
@@ -153,6 +163,9 @@ def main(argv=None):
         "eval_meta": eval_meta,
         "eval_pt_sha256": hashlib.sha256(Path(args.eval_pt).read_bytes()).hexdigest() if args.eval_pt else None,
         "requested_samples": int(args.samples),
+        "skip": skip,
+        "seed": int(args.seed),
+        "shuffle_buffer": int(args.shuffle_buffer),
         "collected_samples": int(features.image["content_final"].size(0)),
         "fit_n": fit_n,
         "holdout_seed": int(args.holdout_seed),

@@ -71,6 +71,11 @@ class SequenceMeanFIFOTests(unittest.TestCase):
             validate_sequence_mean_memory_config(build_config('tiny', pooled_mean_pr_memory_capacity=4))
         with self.assertRaises(ValueError):
             validate_sequence_mean_memory_config(build_config('tiny', pooled_mean_pr_weight=0.1, pooled_mean_pr_memory_capacity=2))
+        validate_sequence_mean_memory_config(build_config('tiny', pooled_mean_pr_weight=0.2, pooled_mean_pr_target_r=10, pooled_mean_pr_side='image'))
+        with self.assertRaises(ValueError):
+            validate_sequence_mean_memory_config(build_config('tiny', pooled_mean_pr_weight=0.2, pooled_mean_pr_target_r=1))
+        with self.assertRaises(ValueError):
+            validate_sequence_mean_memory_config(build_config('tiny', pooled_mean_pr_weight=0.2, pooled_mean_pr_side='bothx'))
 class SequenceMeanFIFOForwardTests(unittest.TestCase):
     def _model(self, **overrides):
         cfg = build_config('tiny', image_size=16, patch_size=8, text_max_len=8, heads=2, dim=8, hidden_dim=8, depth=1, core_depth=1, core_attn_layers=1, share_trunk=True, anchor_frozen=False, flow_enabled=False, score_enabled=False, psi_enabled=False, curriculum_enabled=False, pooled_mean_pr_weight=0.2, **overrides)

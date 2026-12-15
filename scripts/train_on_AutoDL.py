@@ -750,6 +750,7 @@ def run_train(args, manifest_path, ckpt, logdir):
         ("--text-head-lowrank-rank", getattr(args, "text_head_lowrank_rank", None)),
         ("--text-head-dense-residual", getattr(args, "text_head_dense_residual", None)),
         ("--text-head-jl-seed", getattr(args, "text_head_jl_seed", None)),
+        ("--frontend-z-bypass", getattr(args, "frontend_z_bypass", None)),
         ("--freeze-text-head", getattr(args, "freeze_text_head", None)),
         ("--text-head-polar-retract", getattr(args, "text_head_polar_retract", None)),
         ("--depth", args.depth),
@@ -862,6 +863,14 @@ def run_train(args, manifest_path, ckpt, logdir):
         ("--cross-ms-other-detach", getattr(args, "cross_ms_other_detach", None)),
         ("--cross-zero-util-weight", getattr(args, "cross_zero_util_weight", None)),
         ("--cross-zero-util-margin", getattr(args, "cross_zero_util_margin", None)),
+        ("--minimal-pair-enable", getattr(args, "minimal_pair_enable", None)),
+        ("--minimal-pair-weight", getattr(args, "minimal_pair_weight", None)),
+        ("--minimal-pair-margin", getattr(args, "minimal_pair_margin", None)),
+        ("--minimal-pair-lexicon", getattr(args, "minimal_pair_lexicon", None)),
+        ("--minimal-pair-require-scene-filter",
+         getattr(args, "minimal_pair_require_scene_filter", None)),
+        ("--minimal-pair-delta-reference",
+         getattr(args, "minimal_pair_delta_reference", None)),
         ("--relation-norm-position", getattr(args, "relation_norm_position", None)),
         ("--modality-update-mode", getattr(args, "modality_update_mode", None)),
         ("--modality-update-pattern", getattr(args, "modality_update_pattern", None)),
@@ -1053,6 +1062,7 @@ def parse_args():
     p.add_argument("--text-head-lowrank-rank", type=int, default=None)
     p.add_argument("--text-head-dense-residual", type=lambda s: s.lower() in ("1", "true", "yes"), default=None)
     p.add_argument("--text-head-jl-seed", type=int, default=None)
+    p.add_argument("--frontend-z-bypass", type=lambda s: s.lower() in ("1", "true", "yes"), default=None)
     p.add_argument("--freeze-text-head", type=lambda s: s.lower() in ("1", "true", "yes"), default=None)
     p.add_argument("--text-head-polar-retract", type=lambda s: s.lower() in ("1", "true", "yes"), default=None)
     p.add_argument("--steps", type=int, default=10000)
@@ -1209,6 +1219,16 @@ def parse_args():
                    type=lambda s: s.lower() in ("1", "true", "yes"), default=None)
     p.add_argument("--cross-zero-util-weight", type=float, default=None)
     p.add_argument("--cross-zero-util-margin", type=float, default=None)
+    p.add_argument("--minimal-pair-enable", type=int, choices=[0, 1], default=None,
+                   help="C407：target-side minimal pair（同图像源换目标词），默认关闭")
+    p.add_argument("--minimal-pair-weight", type=float, default=None)
+    p.add_argument("--minimal-pair-margin", type=float, default=None)
+    p.add_argument("--minimal-pair-lexicon", default=None,
+                   help="同类单 token 词对，形如 'cat:dog,red:blue'")
+    p.add_argument("--minimal-pair-require-scene-filter", type=int,
+                   choices=[0, 1], default=None)
+    p.add_argument("--minimal-pair-delta-reference", type=int,
+                   choices=[0, 1], default=None)
     p.add_argument("--cross-txt-reader", choices=["attention", "relation_field", "linear"], default=None)
     p.add_argument("--relation-field-k", type=int, default=None)
     p.add_argument("--relation-field-rank", type=int, default=None)

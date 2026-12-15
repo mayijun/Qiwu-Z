@@ -11,5 +11,17 @@ class TextSelectionTests(unittest.TestCase):
         captions = ['first', 'second', 'third']; rng = random.Random(104); chosen = [_select_text(captions, 'random', rng) for _ in range(30)]
         self.assertTrue(set(chosen) <= set(captions)); self.assertEqual(set(chosen), set(captions))
         self.assertEqual(_select_text(['', None, 'only'], 'random', rng), 'only'); self.assertEqual(_select_text([], 'random', rng), '')
+    def test_ocr_tokens_preserve_order_and_apply_explicit_limits(self):
+        self.assertEqual(_select_text(['NOKIA', '', ' EC-AGG '], text_mode='ocr_tokens'), 'NOKIA EC-AGG')
+        self.assertEqual(_select_text(['a', 'b', 'c'], text_mode='ocr_tokens', ocr_max_tokens=2), 'a b')
+        self.assertEqual(_select_text(['a', 'b'], text_mode='ocr_tokens', ocr_separator=' | '), 'a | b')
+        self.assertEqual(_select_text([None, '  '], text_mode='ocr_tokens'), '')
+        for bad in ('not-a-list', None):
+            with self.assertRaises(ValueError):
+                _select_text(bad, text_mode='ocr_tokens')
+        with self.assertRaises(ValueError):
+            _select_text(['a'], text_mode='ocr_tokens', ocr_max_tokens=-1)
+        with self.assertRaises(ValueError):
+            _select_text(['a'], text_mode='unknown')
 if __name__ == '__main__':
     unittest.main()

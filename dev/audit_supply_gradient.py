@@ -58,10 +58,16 @@ def fexc_rows(h: torch.Tensor, gamma: float = 9.0) -> tuple[torch.Tensor, dict]:
     mu = hf.mean(dim=0, keepdim=True)
     hc = hf - mu
     e = (hf.pow(2).sum() / (n * d)).clamp_min(ENERGY_FLOOR)
-    # det(I_d + γΣ/e) = det(I_n + (γ/(n e)) Hc Hcᵀ)
-    k = (hc @ hc.t()) * (gamma / (n * e))
-    eye = torch.eye(n, device=hf.device, dtype=hf.dtype)
-    logdet = torch.linalg.slogdet(eye + k)[1]
+    # det(I_d + γΣ/e) = det(I_n + (γ/(n e)) Hc Hcᵀ)。
+    # 行数多于坐标数时走 d×d 原式，避免 token 级 n×n 临时矩阵。
+    if n <= d:
+        k = (hc @ hc.t()) * (gamma / (n * e))
+        eye = torch.eye(n, device=hf.device, dtype=hf.dtype)
+        logdet = torch.linalg.slogdet(eye + k)[1]
+    else:
+        sigma = (hc.t() @ hc) / n
+        eye = torch.eye(d, device=hf.device, dtype=hf.dtype)
+        logdet = torch.linalg.slogdet(eye + (gamma / e) * sigma)[1]
     denom = m * math.log1p(gamma * d / m)
     score = logdet / denom
     info = {

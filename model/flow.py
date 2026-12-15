@@ -93,18 +93,33 @@ class VelocityField(nn.Module):
     """
 
     def __init__(self, dim, depth, heads, mlp_ratio=4.0, use_adaln=False, grad_checkpoint=False,
-                 score_enabled=False, cond_heads=None):
+                 score_enabled=False, cond_heads=None, loop_depth=1):
         super().__init__()
+        loop_depth = int(loop_depth)
+        if loop_depth < 1:
+            raise ValueError("flow_loop_depth 必须 >= 1")
         self.dim = dim
         self.use_adaln = use_adaln
         self.grad_checkpoint = grad_checkpoint
         self.score_enabled = score_enabled
+        self.loop_depth = loop_depth
         self.time_embed = nn.Sequential(
             SinusoidalTimeEmbedding(dim),
             nn.Linear(dim, dim),
             nn.GELU(),
             nn.Linear(dim, dim),
         )
+        if loop_depth > 1:
+            # DEV §4.1.12：深度坐标 s 与 flow 时间 t 独立编码。末层零初始化使
+            # 新分支从“s 不影响条件”的状态开始，但各 loop 仍真实重复完整核心。
+            self.depth_embed = nn.Sequential(
+                SinusoidalTimeEmbedding(dim),
+                nn.Linear(dim, dim),
+                nn.GELU(),
+                nn.Linear(dim, dim),
+            )
+            nn.init.zeros_(self.depth_embed[-1].weight)
+            nn.init.zeros_(self.depth_embed[-1].bias)
         if score_enabled:
             # OT 插值时间 t 与 DSM 高斯噪声尺度 σ 是不同条件变量；只拆条件 MLP，
             # block/norm/速度头/score 头仍共享，不复制主干。
@@ -162,14 +177,67 @@ class VelocityField(nn.Module):
                       enabled=self.grad_checkpoint, training=self.training)
         return self.norm(h)
 
-    def forward(self, z_t, t, c=None, source_valid=None, target_valid=None):
+    def _run_depth_blocks(self, h, condition_embedding, target_valid):
+        """深度回环中的一次完整核心求值；所有 loop 共享同一组 blocks。"""
+        if self.use_adaln:
+            for blk in self.blocks:
+                h = _ckpt(blk, h, condition_embedding, target_valid,
+                          enabled=self.grad_checkpoint, training=self.training)
+        else:
+            for blk in self.blocks:
+                h = _ckpt(blk, h, target_valid,
+                          enabled=self.grad_checkpoint, training=self.training)
+        return h
+
+    def _forward_depth_loops(self, z_t, condition_emb, c=None, source_valid=None,
+                             target_valid=None, keep_all=False):
+        """DEV §4.1.12：均匀深度 s_k=k/K、α=1/K，返回 loop 隐藏状态。
+
+        深度坐标 s 与调用方条件变量（Flow t 或 DSM σ）独立编码。每次核心求值后
+        做松弛残差更新 h←h+α(R(h,cond,s,c)-h)，由调用方决定速度/score 输出头。
+        keep_all=False 时只保留最终状态，供推理/score 减少输出头与激活开销。
+        """
+        b = z_t.size(0)
+        cond = None
+        if c is not None:
+            cond = self.cond_reader(z_t, c, source_valid=source_valid)
+        h = z_t + cond if (self.use_adaln and cond is not None) else z_t
+        hidden = []
+        alpha = 1.0 / self.loop_depth
+        for k in range(1, self.loop_depth + 1):
+            s = torch.full((b,), k * alpha, device=z_t.device, dtype=torch.float32)
+            depth_emb = self.depth_embed(s)
+            if self.use_adaln:
+                loop_cond = condition_emb + depth_emb
+                block_in = h
+            else:
+                loop_cond = None
+                block_in = h + (condition_emb + depth_emb).unsqueeze(1)
+                if cond is not None:
+                    block_in = block_in + cond
+            core = self._run_depth_blocks(block_in, loop_cond, target_valid)
+            h = h + alpha * (core - h)
+            if keep_all:
+                hidden.append(h)
+        return hidden if keep_all else h
+
+    def forward(self, z_t, t, c=None, source_valid=None, target_valid=None,
+                return_loops=False):
         time_emb = self.time_embed(t)
+        if self.loop_depth > 1:
+            hidden = self._forward_depth_loops(
+                z_t, time_emb, c, source_valid=source_valid,
+                target_valid=target_valid, keep_all=return_loops)
+            if return_loops:
+                return [self.head(self.norm(h)) for h in hidden]
+            return self.head(self.norm(hidden))
         if source_valid is None and target_valid is None:
             h = self._trunk(z_t, time_emb, c)
         else:
             h = self._trunk(
                 z_t, time_emb, c, source_valid=source_valid, target_valid=target_valid)
-        return self.head(h)
+        out = self.head(h)
+        return [out] if return_loops else out
 
     def score(self, z_tilde, sigma, c=None, source_valid=None, target_valid=None):
         """EBReg 反塌缩 score 场（§2.2.9）：s_ψ(z̃, σ)，与速度头共享主干。
@@ -182,6 +250,11 @@ class VelocityField(nn.Module):
         if not self.score_enabled:
             raise RuntimeError("score 头未启用（构造 VelocityField 时需 score_enabled=True）")
         sigma_emb = self.sigma_embed(sigma)
+        if self.loop_depth > 1:
+            h = self._forward_depth_loops(
+                z_tilde, sigma_emb, c, source_valid=source_valid,
+                target_valid=target_valid)
+            return self.score_head(self.norm(h))
         if source_valid is None and target_valid is None:
             # 保留旧调用签名，兼容只接受三个位置参数的模块/测试替身。
             h = self._trunk(z_tilde, sigma_emb, c)
@@ -212,22 +285,40 @@ def _flow_mse(v_pred, target, target_valid=None):
     return torch.where(denom > 0, masked_mean, empty_zero)
 
 
+def _flow_path(z_1):
+    """共享同一微批的 z0/t 采样；返回插值状态与恒定速度目标。"""
+    b, _, _ = z_1.shape
+    device = z_1.device
+    z_0 = torch.randn_like(z_1)
+    t = torch.rand(b, device=device)
+    return z_0, t, (1.0 - t.view(b, 1, 1)) * z_0 + t.view(b, 1, 1) * z_1
+
+
+def _loop_flow_mse(v_preds, target, target_valid):
+    """所有 loop 等权监督；K 变化不会改变平均损失的自然尺度。"""
+    if not isinstance(v_preds, (list, tuple)):
+        v_preds = [v_preds]
+    terms = [_flow_mse(v, target, target_valid) for v in v_preds]
+    return torch.stack(terms).mean()
+
+
 def flow_loss(velocity, z_1, target_valid=None):
     """无条件 Flow Matching 损失（§4.1.2，欧氏 OT 直线基线）。
 
     z_0~N(0,I)，t~U[0,1]，z_t=(1-t)z_0+t z_1，回归 v_ψ(z_t,t)→z_1-z_0。
     z_1 应为冻结目标潜变量（§4.2(e)：Flow 阶段 E_ξ 冻结，只训 v_ψ）。
     ``target_valid`` 可选地排除 padding 目标 token；默认仍为全元素 mean。
+
+    ``flow_loop_depth>1`` 时一次采样路径会产生 K 个深度 loop 输出，所有 loop
+    使用同一目标等权监督（DEV §4.1.12 LF-2）；K=1 保持原调用与数值路径。
     """
-    b, _, _ = z_1.shape
-    device = z_1.device
-    z_0 = torch.randn_like(z_1)
-    t = torch.rand(b, device=device)
-    t_exp = t.view(b, 1, 1)
-    z_t = (1.0 - t_exp) * z_0 + t_exp * z_1
-    v_pred = velocity(z_t, t)
+    z_0, t, z_t = _flow_path(z_1)
     target = z_1 - z_0
-    return _flow_mse(v_pred, target, target_valid)
+    if getattr(velocity, "loop_depth", 1) > 1:
+        v_preds = velocity(z_t, t, return_loops=True)
+        loss = _loop_flow_mse(v_preds, target, target_valid)
+        return loss
+    return _flow_mse(velocity(z_t, t), target, target_valid)
 
 
 def conditional_flow_loss(velocity, c, z_1, source_valid=None, target_valid=None):
@@ -238,18 +329,22 @@ def conditional_flow_loss(velocity, c, z_1, source_valid=None, target_valid=None
     cross-attention 读取；``source_valid`` 标记 c 的有效源 token，
     ``target_valid`` 可选地排除 padding 目标 token 并按有效元素归一化。
     """
-    b, _, _ = z_1.shape
-    device = z_1.device
-    z_0 = torch.randn_like(z_1)
-    t = torch.rand(b, device=device)
-    t_exp = t.view(b, 1, 1)
-    z_t = (1.0 - t_exp) * z_0 + t_exp * z_1
+    z_0, t, z_t = _flow_path(z_1)
+    target = z_1 - z_0
+    return_loops = getattr(velocity, "loop_depth", 1) > 1
+    if return_loops:
+        if source_valid is None:
+            v_pred = velocity(z_t, t, c=c, return_loops=True)
+        else:
+            v_pred = velocity(z_t, t, c=c, source_valid=source_valid,
+                              return_loops=True)
+        loss = _loop_flow_mse(v_pred, target, target_valid)
+        return loss
     if source_valid is None:
         # 兼容只接受 (z,t,c) 的旧 velocity / 测试替身；真实字段默认行为不变。
         v_pred = velocity(z_t, t, c=c)
     else:
         v_pred = velocity(z_t, t, c=c, source_valid=source_valid)
-    target = z_1 - z_0
     return _flow_mse(v_pred, target, target_valid)
 
 

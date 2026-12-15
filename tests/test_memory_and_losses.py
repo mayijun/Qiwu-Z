@@ -524,6 +524,14 @@ class SmallBatchDiagnosticsTests(unittest.TestCase):
         C = (hd - mu).t() @ (hd - mu)
         ref = excitation_from_moments(80.0, mu, C)
         self.assertAlmostEqual(float(score), ref['score'], places=5)
+        from dev.common.stats import excitation_score
+        row_ref = excitation_score(hd)
+        self.assertAlmostEqual(
+            ref['sample_energy_fraction'], row_ref['sample_energy_fraction'], places=6)
+        self.assertAlmostEqual(
+            ref['mean_norm_sq_over_energy'], row_ref['mean_norm_sq_over_energy'], places=6)
+        self.assertAlmostEqual(
+            ref['sample_energy_fraction'] + ref['mean_norm_sq_over_energy'], 1.0, places=6)
         q, _ = q_from_rows(h)
         reg = regularizer_readouts(80.0, C)
         self.assertAlmostEqual(

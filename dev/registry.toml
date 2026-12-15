@@ -30,6 +30,51 @@ family = "ops"
 why = "远程主机租约登记与回收，与模型结构无关"
 
 [[tool]]
+name = "pooled_geometry"
+family = "geometry"
+why = "任意 export_eval_pooled_features npz 的逐模态 PR/top1/excitation/mean-share；反塌缩门禁共用，不绑定 run/ckpt/配方"
+
+[[tool]]
+name = "eval_instance_quotient"
+family = "metrics"
+why = "任意配对 pooled 特征导出的源必要性 / K 路实例识别读数（可开词集商空间），fit 行拟合、eval 行读数；支持 reference-arm 固定目标码本/残差器与 fixed-decoder 跨 ckpt 协议；不写死 ckpt、run、维度或行数，DEV §2.2.125"
+
+[[tool]]
+name = "probe_sample_interface"
+family = "metrics"
+why = "任意 ckpt + 任意配对 manifest/固定 eval 的只读样本级接口检索与 content/teacher 读出；支持流式/固定 eval 的 skip、seed、shuffle 与可选特征导出，不绑定特定 run、维度或数据集"
+
+[[tool]]
+name = "probe_minimal_pair_delta"
+family = "metrics"
+why = "任意 ckpt + 固定 eval 的 minimal-pair 真/负标签 CE、zero-attention 先验与源差分 delta 探针；词对、skip、mask、样本数均可配，不绑定特定 run、维度或实验编号，DEV §2.2.128"
+
+[[tool]]
+name = "build_instance_bank"
+family = "artifacts"
+why = "从任意配对 pooled 特征 + caption + 词表构建冻结实例码本（键=哈希、冻结商空间码），供实例保护项读取；不写死 ckpt、run、维度或行数，DEV §2.2.125"
+
+[[tool]]
 name = "monitor_remote"
 family = "ops"
 why = "任意远程 run 的轮询监控，run 名由参数传入"
+
+[[tool]]
+name = "probe:reliability_cka"
+family = "metrics"
+why = "任意 scene×重复观测特征的线性 CKA 可靠性分解（单观测 rho、CKA*、两观测均值预测、scene 级 weighted bootstrap）；通过 dev/probe.py 子命令派发，不写死 caption 数据、ckpt、维度或窗口；仅测量，不是训练目标"
+
+[[tool]]
+name = "export_eval_pooled_features"
+family = "export"
+why = "任意 ckpt 的固定 eval/train 流 pooled 特征导出（--ckpt/--data-config/--rows/--skip/--seed，可选 --with-teacher-pool 同序冻结教师）；供跨帧词读数、教师可达性与锥/帧精度分析；换模型只需换 ckpt，不写死 run、维度或词表"
+
+[[tool]]
+name = "probe_crossmodal_source"
+family = "metrics"
+why = "任意 ckpt + manifest/固定 eval 的只读跨模态源必要性、zero-attention、source-view 与可选 token/教师/先验反事实；ckpt、数据、窗口、mask、seed 和视图均参数化，不绑定特定 run、维度或实验编号；shuffle_within 只诊断最终 Z 顺序敏感性，不等价于 patch 位置消融"
+
+[[tool]]
+name = "cross_frame_split_probe"
+family = "metrics"
+why = "任意成对 (image,text) pooled 特征上的跨帧词读数：identity / Procrustes / 全线性 / 自容量 / 帧路径 / 锥混合反事实，以及 --concept-cone 的零拟合集合值词锥（含打散词 null、帧后 null、竞争式与 τ 标定）；--cone-cca-k/--cone-cca-ridge/--cone-cca-null-seed 另给配对 CCA 规范坐标里的跨模态/同模态/反向/null 读数（区分纯正交规范与方向重加权）；路径、词表、λ、行数与 split 全部参数化，不写死 ckpt/run/维度"

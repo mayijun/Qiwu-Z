@@ -63,7 +63,10 @@ def excitation_from_moments(n, mu, C, *, gamma=9.0, energy_floor=1e-12):
         energy=energy, centered_trace_per_dim=centered_trace_per_dim,
         sample_energy_fraction=centered_trace_per_dim / energy,
         mean_norm_sq=mean_norm_sq,
-        mean_norm_sq_over_energy=mean_norm_sq / energy,
+        # ``energy`` is per-coordinate uncentered energy; ``mean_norm_sq`` is
+        # the squared norm over all d coordinates.  Divide by d so this is the
+        # common-mean share and complements sample_energy_fraction to 1.
+        mean_norm_sq_over_energy=mean_norm_sq / (d * energy),
         top_eigenvalue=float(eig.max()),
     )
     return out

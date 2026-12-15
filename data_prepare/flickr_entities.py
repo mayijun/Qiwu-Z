@@ -173,7 +173,7 @@ def bind_region_train_spec(spec, *, vision_patch, max_groups):
 def without_region_metadata(specs):
     """Return eval specs that preserve the legacy two-item sample contract."""
     return [
-        {**spec, "include_region": False}
+        {**spec, "include_region": False, "include_scene_text": False}
         if spec.get("type") == "flickr_entities" else spec
         for spec in specs
     ]
@@ -204,6 +204,8 @@ def flickr_entities_stream(spec, tokenizer, pad_id, text_len, image_size,
         ids_t[:len(raw)] = torch.tensor(raw, dtype=torch.long)
         return ids_t.tolist(), encoded["offset_mapping"]
 
+    return_meta = bool(include_region or spec.get("include_scene_text", False))
+
     def gen():
         while True:
             order = list(ids)
@@ -220,6 +222,12 @@ def flickr_entities_stream(spec, tokenizer, pad_id, text_len, image_size,
                         continue
                     sentence = sentences[0]["sentence"]
                     ids_t, offsets = encode(sentence)
+                    scene_text_ids = None
+                    if spec.get("include_scene_text", False):
+                        # C407：同图全部 caption 的 token id，用于过滤“负词其实在
+                        # 同图另一句中出现”的伪负例。只作数据侧审计，不进模型。
+                        scene_text_ids = [
+                            encode(item["sentence"])[0] for item in sentences]
                     boxes = read_boxes(root / "Annotations" / f"{image_id}.xml")
                     with Image.open(path) as pil:
                         width, height = pil.size
@@ -231,14 +239,16 @@ def flickr_entities_stream(spec, tokenizer, pad_id, text_len, image_size,
                         image_id, sentence, sentences[0]["phrases"], boxes,
                         width, height, offsets, text_len, image_size, patch,
                         do_flip, max_groups)
+                    if scene_text_ids is not None:
+                        meta["scene_text_ids"] = scene_text_ids
                 except (OSError, ValueError, ET.ParseError, IndexError):
                     continue
                 source = str(spec.get("name") or "flickr_entities")
-                if include_source and include_region:
+                if include_source and return_meta:
                     yield image, ids_t, source, meta
                 elif include_source:
                     yield image, ids_t, source
-                elif include_region:
+                elif return_meta:
                     yield image, ids_t, meta
                 else:
                     yield image, ids_t

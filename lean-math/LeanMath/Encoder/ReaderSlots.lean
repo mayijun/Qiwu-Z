@@ -105,4 +105,18 @@ theorem appendRows_slot {L r d : ℕ} (main : Matrix (Fin L) (Fin d) ℝ)
     appendRows main slots (Fin.natAdd L i) j = slots i j := by
   simp [appendRows, Fin.addCases_right]
 
+/-- S4（固定长度 pad 模式）：把 slot 位并进 valid，不增加张量长度。 -/
+def padSlotValid {L : ℕ} (main slots : Fin L → Bool) : Fin L → Bool :=
+  fun i => main i || slots i
+
+/-- pad 模式：非 slot 位置保持原 valid。 -/
+theorem padSlotValid_of_not_slot {L : ℕ} (main slots : Fin L → Bool)
+    (i : Fin L) (h : slots i = false) : padSlotValid main slots i = main i := by
+  simp [padSlotValid, h]
+
+/-- pad 模式：slot 位置恒 valid。 -/
+theorem padSlotValid_slot {L : ℕ} (main slots : Fin L → Bool)
+    (i : Fin L) (h : slots i = true) : padSlotValid main slots i = true := by
+  simp [padSlotValid, h]
+
 end ReaderSlots

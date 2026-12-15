@@ -205,6 +205,17 @@ def build_param_groups(model, lr):
         _pool_scale = float(getattr(cfg, "sample_pool_lr_scale", 10.0))
         groups.append({"name": "sample_pool", "params": pool_params,
                        "lr": lr * _pool_scale, "base_lr": lr * _pool_scale})
+    # DEV §2.2.119.2：CPD 线性适配器是冻结教师目标的线性探针；它的收敛时标必须
+    # 显著短于帧移动时标，否则「适配器还没拟合」会伪装成「机制无定帧力」。
+    _cpd_mult = float(getattr(cfg, "cross_pool_distill_lr_mult", 1.0) or 1.0)
+    if _cpd_mult != 1.0 and getattr(model, "cross_pool_distill", None) is not None:
+        cpd_ids = {id(p) for p in model.cross_pool_distill.parameters()}
+        cpd_params = [p for p in model.parameters() if id(p) in cpd_ids and p.requires_grad]
+        if cpd_params:
+            groups = [dict(g, params=[p for p in g["params"] if id(p) not in cpd_ids])
+                      for g in groups]
+            groups.append({"name": "cross_pool_distill", "params": cpd_params,
+                           "lr": lr * _cpd_mult, "base_lr": lr * _cpd_mult})
     for source, params in readout_by_source.items():
         if not params:
             continue
@@ -321,6 +332,80 @@ def _restore_tokenizer(blob):
     if meta.get("type") == "char":
         return CharTokenizer.from_itos(meta["itos"])
     return None
+
+
+def _encode_word_ids(tokenizer, word):
+    """把一个词编码为 id 列表（不含 special/pad）；单 token 判定只用该结果。
+
+    训练包装器的 ``encode(text, length)`` 会 padding，因此优先读其 ``.tok``。
+    HF PreTrainedTokenizer 与底层 tokenizers.Tokenizer 都接受
+    ``add_special_tokens=False``；裸 tokenizer 的兼容回退仅用于旧测试替身。
+    """
+    text = str(word)
+    tok = getattr(tokenizer, "tok", None)
+    if tok is not None:
+        encoded = tok.encode(text, add_special_tokens=False)
+        ids = getattr(encoded, "ids", encoded)
+        return [int(i) for i in ids]
+    stoi = getattr(tokenizer, "stoi", None)
+    if isinstance(stoi, dict):
+        return [int(stoi[c]) for c in text if c in stoi]
+    try:
+        encoded = tokenizer.encode(text, add_special_tokens=False)
+    except TypeError:
+        encoded = tokenizer.encode(text, max(len(text) + 2, 2))
+    ids = getattr(encoded, "ids", encoded)
+    pad = int(getattr(tokenizer, "pad_id", -1))
+    out = []
+    for i in ids:
+        if int(i) == pad:
+            break
+        out.append(int(i))
+    return out
+
+
+def _parse_minimal_pair_lexicon(tokenizer, spec, pad_id, mask_id):
+    """解析 C407 词对串（``"cat:dog,red:blue"``）为 ``LongTensor[K,2]`` 与保留说明。
+
+    只保留两侧编码长度恰为 1、id 互不相同（含 pad/mask 排除、全部 id 全局唯一）
+    的词对；返回 ``(pairs, kept_desc, dropped_desc)``，pairs 为空时损失必须关闭。
+    """
+    kept, kept_desc, dropped_desc, seen, seen_pairs = [], [], [], set(), set()
+    for item in str(spec or "").split(","):
+        item = item.strip()
+        if not item:
+            continue
+        left, sep, right = item.partition(":")
+        left, right = left.strip(), right.strip()
+        if not sep or not left or not right:
+            dropped_desc.append(f"{item}(格式非 a:b)")
+            continue
+        # SentencePiece 对句首 "red" 与句中 " red" 使用不同 id（SigLIP 实测
+        # 854 vs 3118）。两种边界形式都要登记，否则会替换到错误 token。
+        for prefix in ("", " "):
+            a_ids = _encode_word_ids(tokenizer, prefix + left)
+            b_ids = _encode_word_ids(tokenizer, prefix + right)
+            variant = "句首" if not prefix else "句中"
+            if len(a_ids) != 1 or len(b_ids) != 1:
+                dropped_desc.append(
+                    f"{item}/{variant}(非单 token {len(a_ids)}/{len(b_ids)})")
+                continue
+            a, b = int(a_ids[0]), int(b_ids[0])
+            if (a, b) in seen_pairs:
+                continue
+            if a == b or a in (pad_id, mask_id) or b in (pad_id, mask_id):
+                dropped_desc.append(f"{item}/{variant}(同 id 或特殊 token)")
+                continue
+            if a in seen or b in seen:
+                dropped_desc.append(f"{item}/{variant}(id 重复)")
+                continue
+            seen_pairs.add((a, b))
+            seen.update((a, b))
+            kept.append((a, b))
+            kept_desc.append(f"{prefix}{left}={a}:{prefix}{right}={b}")
+    pairs = (torch.tensor(kept, dtype=torch.long) if kept
+             else torch.zeros((0, 2), dtype=torch.long))
+    return pairs, kept_desc, dropped_desc
 
 
 def _spec_source(spec):
@@ -978,6 +1063,7 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
                 stats[f"pooled_mean_pr_invalid_committed_{_mod}"] = int(
                     raw.sequence_mean_memory.last_invalid_rows[_mod])
         raw.commit_native_pool_means()
+        raw.commit_semantic_cone_means()
         if response_after is not None and rank == 0:
             import json
             response_record = {"step": step, "before": response_before,
@@ -1419,7 +1505,8 @@ def apply_c111_resume_overrides(cfg, args):
     # C127 是可在旧 ckpt 上显式开启的实验开关；None 保留 resume cfg。
     for name in ("pooled_mean_pr_weight", "pooled_mean_pr_eps",
                  "pooled_mean_pr_memory_capacity",
-                 "pooled_mean_pr_memory_max_age"):
+                 "pooled_mean_pr_memory_max_age",
+                 "pooled_mean_pr_target_r", "pooled_mean_pr_side"):
         value = getattr(args, name, None)
         if value is not None:
             setattr(cfg, name, value)
@@ -1656,6 +1743,9 @@ def main():
                         help="C304：冻结 JL 基 + 稠密零初始化残差 W=base+delta（行空间可学习）；默认关闭")
     parser.add_argument("--text-head-jl-seed", type=int, default=None,
                         help="C195：固定 JL 残差/固定头种子；默认 20261211")
+    parser.add_argument("--frontend-z-bypass", type=lambda s: s.lower() in ("1", "true", "yes"),
+                        default=None,
+                        help="C431/DEV §3.19.10：core(head(h))+零初始化 B h；不绕过 Z，默认关闭")
     parser.add_argument("--freeze-text-head", type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
                         help="C195：冻结文本 head（配合固定 JL 头 ckpt）；默认 0")
     parser.add_argument("--text-head-polar-retract", type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
@@ -1744,6 +1834,20 @@ def main():
     parser.add_argument("--cross-zero-util-weight", type=float, default=None,
                         help="C25：own CE 相对 detached zero-attention 基线的 utility 权重，默认 0")
     parser.add_argument("--cross-zero-util-margin", type=float, default=None)
+    parser.add_argument("--minimal-pair-enable", type=int, choices=[0, 1],
+                        default=None,
+                        help="C407：target-side minimal pair（同图像源换目标词），默认关闭")
+    parser.add_argument("--minimal-pair-weight", type=float, default=None)
+    parser.add_argument("--minimal-pair-margin", type=float, default=None,
+                        help="softplus(m - (CE_neg - CE_own)) 的 margin，单位 nats")
+    parser.add_argument("--minimal-pair-lexicon", type=str, default=None,
+                        help="同类单 token 词对，形如 'cat:dog,red:blue'；只在启动时解析一次")
+    parser.add_argument("--minimal-pair-require-scene-filter", type=int,
+                        choices=[0, 1], default=None,
+                        help="1=负词不得出现在同图其他 caption；缺 scene 元数据即报错")
+    parser.add_argument("--minimal-pair-delta-reference", type=int,
+                        choices=[0, 1], default=None,
+                        help="1=相对零注意力先验计算图像差分 delta（M1'，默认 1）")
     parser.add_argument("--cross-txt-reader", choices=["attention", "relation_field", "linear"], default=None,
                         help="C28：文本 query 的图像源读取基元，默认 attention")
     parser.add_argument("--cross-txt-attn-topk", type=int, default=None,
@@ -1753,6 +1857,15 @@ def main():
     parser.add_argument("--cross-txt-attn-temp-learnable",
                         type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
                         help="DEV §2.2.121：逐 head 可学习 log 温度；初始 0=旧行为")
+    parser.add_argument("--cross-txt-extra-slots", type=int, default=None,
+                        help="C397：reader 的 source-only extra readout slots 数；0=关闭")
+    parser.add_argument("--cross-txt-slot-specific",
+                        type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
+                        help="§2.2.135：每个 slot 使用独立低秩输出残差")
+    parser.add_argument("--cross-txt-slot-rank", type=int, default=None,
+                        help="slot 专用低秩投影 rank（默认 8）")
+    parser.add_argument("--cross-txt-slot-gamma", type=float, default=None,
+                        help="slot 专用输出残差缩放（默认 .1）")
     parser.add_argument("--relation-field-k", type=int, default=None)
     parser.add_argument("--relation-field-rank", type=int, default=None)
     parser.add_argument("--relation-field-lambda", type=float, default=None)
@@ -1773,6 +1886,35 @@ def main():
     parser.add_argument("--native-token-distill-weight", type=float, default=None)
     parser.add_argument("--native-pool-shared-adapter", type=int, default=None,
                         help="§2.2.29(b)：image/text 教师适配器共享同一线性映射")
+    parser.add_argument("--native-pool-adapter-kind", type=str, default=None,
+                        help="DEV §2.2.119(9k)：learned（默认）|closed_form")
+    parser.add_argument("--native-pool-adapter-ridge", type=float, default=None,
+                        help="闭式适配器的相对岭系数（λ=ridge·mean(diag(XᵀX))）")
+    parser.add_argument("--native-pool-adapter-warmup", type=int, default=None,
+                        help="闭式适配器首次拟合所需 FIFO 行数（须 > dim）")
+    parser.add_argument("--native-pool-adapter-refit", type=int, default=None,
+                        help="闭式适配器重估间隔（新增行数；0=只拟合一次）")
+    parser.add_argument("--native-pool-adapter-capacity", type=int, default=None,
+                        help="闭式适配器 FIFO 容量（行）")
+    parser.add_argument("--shared-subspace-distill-weight", type=float, default=None,
+                        help="DEV §2.2.132 教师共享子空间非对称蒸馏权重（默认 0）")
+    parser.add_argument("--shared-subspace-distill-k", type=int, default=None,
+                        help="教师 CCA 共享坐标维数（默认 16）")
+    parser.add_argument("--shared-subspace-distill-fifo", type=int, default=None,
+                        help="教师对与学生 pooled 的 FIFO 容量（默认 512 行）")
+    parser.add_argument("--shared-subspace-distill-warmup-rows", type=int, default=None,
+                        help="首次 CCA 拟合所需行数（默认 320）")
+    parser.add_argument("--shared-subspace-distill-refit-rows", type=int, default=None,
+                        help="CCA/适配器重估间隔（新增行数；0=只拟合一次）")
+    parser.add_argument("--shared-subspace-distill-cca-ridge", type=float, default=None,
+                        help="CCA 相对岭（λ=ridge·mean(diag(cov))，默认 10）")
+    parser.add_argument("--shared-subspace-distill-adapter-ridge", type=float, default=None,
+                        help="学生适配器相对岭（默认 1e-2）")
+    parser.add_argument("--shared-subspace-distill-side", type=str, default=None,
+                        help="被训练的侧：text（默认）|image")
+    parser.add_argument("--shared-subspace-distill-target", type=str, default=None,
+                        choices=["paired", "average"],
+                        help="目标坐标：paired=对侧共享坐标（默认）|average=两侧均值")
     parser.add_argument("--teacher-token-anchor-weight", type=float, default=None,
                         help="§2.2.29 token 级教师锚定权重（固定共享投影，默认 0）")
     parser.add_argument("--teacher-token-anchor-seed", type=int, default=None,
@@ -1923,6 +2065,11 @@ def main():
                         help="C127：跨step序列均值FIFO容量；0=旧step内前缀，仅单rank")
     parser.add_argument("--pooled-mean-pr-memory-max-age", type=int, default=None,
                         help="C127：历史行最大step年龄；0=不额外按年龄淘汰")
+    parser.add_argument("--pooled-mean-pr-target-r", type=int, default=None,
+                        help="DEV §2.2.119.4(10f)：固定 PR 目标 r；0=旧口径 min(d,G-1)")
+    parser.add_argument("--pooled-mean-pr-side", default=None,
+                        choices=["both", "image", "text"],
+                        help="DEV §2.2.119.4(10f)：PR 守卫作用侧；默认 both")
     parser.add_argument("--token-pos-spectral-weight", type=float, default=None,
                         help="按内容位置跨 microbatch 中心化的 pooled 谱；ν=N-Q，默认 0")
     parser.add_argument("--token-within-pr-weight", type=float, default=None,
@@ -2067,9 +2214,50 @@ def main():
     parser.add_argument("--class-gram-eps", type=float, default=None)
     parser.add_argument("--class-gram-spectral-balance", type=float, default=None,
                         help="§2.2.109：目标 Gram 逆二阶谱加权的相对地板 ρ（0=平权，默认 0）")
+    parser.add_argument("--instance-retention-weight", type=float, default=None,
+                        help="DEV §2.2.125：实例保护（语义商空间 FIFO 码本 CE）权重，默认 0")
+    parser.add_argument("--instance-retention-tau", type=float, default=None,
+                        help="实例保护的余弦温度，默认 0.07")
+    parser.add_argument("--instance-retention-capacity", type=int, default=None,
+                        help="实例码本 FIFO 容量，默认 256")
+    parser.add_argument("--instance-retention-seed", type=int, default=None,
+                        help="负例抽样的固定种子，默认 1234")
+    parser.add_argument("--instance-retention-ckpt", type=str, default=None,
+                        help="dev/export_instance_quotient.py 导出的 jepa.instance_quotient/v1 制品")
     parser.add_argument("--cross-pool-distill-weight", type=float, default=None,
                         help="逐样本跨模态教师蒸馏；B=1 有定义（默认 0）")
     parser.add_argument("--cross-pool-distill-eps", type=float, default=None)
+    parser.add_argument("--cross-pool-distill-shared", type=int, choices=[0, 1],
+                        default=None,
+                        help="两模态共用同一个无 bias 线性教师适配器（DEV §2.2.119.2）")
+    parser.add_argument("--cross-pool-distill-lr-mult", type=float, default=None,
+                        help="CPD 适配器的 lr 倍率（默认 1.0；短训里 10–30 可让它先拟合）")
+    parser.add_argument("--semantic-cone-weight", type=float, default=None,
+                        help="语义锥 hinge（DEV §2.2.119.4）；默认 0")
+    parser.add_argument("--semantic-cone-tau", type=float, default=None,
+                        help="锥阈值 τ∈(0,1]：中心化配对余弦低于 τ 才施力（默认 .5）")
+    parser.add_argument("--semantic-cone-text-weight", type=float, default=None,
+                        help="文本侧 hinge 权重；0=文本 stop-grad（默认 0）")
+    parser.add_argument("--semantic-cone-eps", type=float, default=None)
+    parser.add_argument("--semantic-cone-anchor-project", type=lambda v: str(v).lower() in ("1", "true", "yes"), default=None,
+                        help="DEV §2.2.119.4(10k)：锥只作用在冻结锚行空间的正交补；默认关")
+    parser.add_argument("--semantic-cone-mean-alpha", type=float, default=None,
+                        help="锥的 masked-mean EMA 率（1=每个 optimizer step 直接用该 step "
+                             "全部 microbatch 均值；默认 .1，过大滞后会自废 hinge）")
+    # DEV §2.2.119.4(9c) 跨模态词原型对齐（WPA，默认关闭）
+    parser.add_argument("--word-proto-weight-img", type=float, default=None,
+                        help="图像样本对文本词原型的多正例 softmax 权重（0=关）")
+    parser.add_argument("--word-proto-weight-text", type=float, default=None,
+                        help="文本样本对图像词原型的多正例 softmax 权重（0=关）")
+    parser.add_argument("--word-proto-tau", type=float, default=None,
+                        help="WPA 余弦温度（默认 0.1）")
+    parser.add_argument("--word-proto-momentum", type=float, default=None,
+                        help="词原型 EMA 动量（默认 0.99）")
+    parser.add_argument("--word-proto-min-count", type=float, default=None,
+                        help="某词命中数达到该值后才作为原型使用（默认 1）")
+    parser.add_argument("--word-proto-holdout-groups", type=str, default=None,
+                        help="留出词类别（逗号分隔，取 lexicon JSON 的 groups 键，如 color,nature）；"
+                             "这些词只从 WPA 的 softmax 键与正例中移除，用于留出词验收")
     parser.add_argument("--teacher-memory-distill-weight", type=float, default=None,
                         help="冻结教师记忆检索蒸馏；B=1 有定义（默认 0）")
     parser.add_argument("--teacher-memory-capacity", type=int, default=None)
@@ -2318,6 +2506,8 @@ def main():
     parser.add_argument("--psi-nontriv-eps", type=float, default=None)    # 防线 5：首步位移下界阈值
     parser.add_argument("--flow", type=lambda s: s.lower() in ("1", "true", "yes"), default=None)
     parser.add_argument("--flow-depth", type=int, default=None)
+    parser.add_argument("--flow-loop-depth", type=int, default=None,
+                        help="DEV §4.1.12：共享 flow block 的深度回环次数；1=旧路径")
     parser.add_argument("--flow-heads", type=int, default=None)
     parser.add_argument("--flow-steps", type=int, default=None)
     parser.add_argument("--flow-weight", type=float, default=None)
@@ -2513,11 +2703,33 @@ def main():
     _scon_prior: tuple[float, ...] = ()
     _scon_bias: tuple[float, ...] = ()
     _scon_path = getattr(args, "shared_concept_lexicon", None)
+    _scon_groups: dict[str, list[int]] = {}
     if _scon_path:
         _scon_data = json.loads(Path(_scon_path).read_text(encoding="utf-8"))
         if isinstance(_scon_data, dict):
+            _g = _scon_data.get("groups")
+            if isinstance(_g, dict):
+                _scon_groups = {str(k): [int(v) for v in vs]
+                                for k, vs in _g.items() if isinstance(vs, (list, tuple))}
             _scon_data = _scon_data.get("ids", [])
         _scon_ids = tuple(int(x) for x in _scon_data)
+    # WPA 留出词（DEV §2.2.119.4(9b)）：按 lexicon 的语义类别取下标；只影响
+    # softmax 键与正例，不改变原型更新，因此留出词仍可被事后评估。
+    _wp_holdout: tuple[int, ...] = ()
+    _ho_spec = getattr(args, "word_proto_holdout_groups", None)
+    if _ho_spec:
+        if not _scon_groups:
+            raise ValueError(
+                "--word-proto-holdout-groups 需要 lexicon JSON 含 groups 字段")
+        _names = [s.strip() for s in str(_ho_spec).split(",") if s.strip()]
+        _missing = [n for n in _names if n not in _scon_groups]
+        if _missing:
+            raise ValueError(f"--word-proto-holdout-groups 未知类别: {_missing}")
+        _idx = sorted({i for n in _names for i in _scon_groups[n]})
+        if _scon_ids and _idx and max(_idx) >= len(_scon_ids):
+            raise ValueError(
+                "word-proto-holdout-groups 的下标超出 lexicon ids 长度")
+        _wp_holdout = tuple(_idx)
     _scon_prior_path = getattr(args, "shared_concept_class_prior", None)
     if _scon_prior_path:
         _prior_blob = json.loads(Path(_scon_prior_path).read_text(encoding="utf-8"))
@@ -2583,6 +2795,7 @@ def main():
         text_head_lowrank_rank=args.text_head_lowrank_rank,
         text_head_dense_residual=args.text_head_dense_residual,
         text_head_jl_seed=args.text_head_jl_seed,
+        frontend_z_bypass=args.frontend_z_bypass,
         freeze_text_head=args.freeze_text_head,
         text_head_polar_retract=args.text_head_polar_retract,
         anchor_frozen=args.anchor_frozen,
@@ -2608,6 +2821,8 @@ def main():
         pooled_mean_pr_eps=args.pooled_mean_pr_eps,
         pooled_mean_pr_memory_capacity=args.pooled_mean_pr_memory_capacity,
         pooled_mean_pr_memory_max_age=args.pooled_mean_pr_memory_max_age,
+        pooled_mean_pr_target_r=args.pooled_mean_pr_target_r,
+        pooled_mean_pr_side=args.pooled_mean_pr_side,
         token_pos_spectral_weight=args.token_pos_spectral_weight,
         token_within_pr_weight=args.token_within_pr_weight,
         token_pos_pr_weight=args.token_pos_pr_weight,
@@ -2697,8 +2912,28 @@ def main():
         class_gram_shrink=args.class_gram_shrink,
         class_gram_eps=args.class_gram_eps,
         class_gram_spectral_balance=args.class_gram_spectral_balance,
+        instance_retention_weight=args.instance_retention_weight,
+        instance_retention_tau=args.instance_retention_tau,
+        instance_retention_capacity=args.instance_retention_capacity,
+        instance_retention_seed=args.instance_retention_seed,
+        instance_retention_ckpt=(args.instance_retention_ckpt or None),
         cross_pool_distill_weight=args.cross_pool_distill_weight,
         cross_pool_distill_eps=args.cross_pool_distill_eps,
+        cross_pool_distill_shared=(None if args.cross_pool_distill_shared is None
+                                   else bool(args.cross_pool_distill_shared)),
+        cross_pool_distill_lr_mult=args.cross_pool_distill_lr_mult,
+        semantic_cone_weight=args.semantic_cone_weight,
+        semantic_cone_tau=args.semantic_cone_tau,
+        semantic_cone_text_weight=args.semantic_cone_text_weight,
+        semantic_cone_eps=args.semantic_cone_eps,
+        semantic_cone_mean_alpha=args.semantic_cone_mean_alpha,
+        semantic_cone_anchor_project=args.semantic_cone_anchor_project,
+        word_proto_weight_img=args.word_proto_weight_img,
+        word_proto_weight_text=args.word_proto_weight_text,
+        word_proto_tau=args.word_proto_tau,
+        word_proto_momentum=args.word_proto_momentum,
+        word_proto_min_count=args.word_proto_min_count,
+        word_proto_holdout=_wp_holdout,
         teacher_memory_distill_weight=args.teacher_memory_distill_weight,
         teacher_memory_capacity=args.teacher_memory_capacity,
         teacher_memory_min_size=args.teacher_memory_min_size,
@@ -2938,10 +3173,26 @@ def main():
         cross_ms_other_detach=args.cross_ms_other_detach,
         cross_zero_util_weight=args.cross_zero_util_weight,
         cross_zero_util_margin=args.cross_zero_util_margin,
+        minimal_pair_enable=(
+            None if args.minimal_pair_enable is None
+            else bool(args.minimal_pair_enable)),
+        minimal_pair_weight=args.minimal_pair_weight,
+        minimal_pair_margin=args.minimal_pair_margin,
+        minimal_pair_lexicon=(args.minimal_pair_lexicon or None),
+        minimal_pair_require_scene_filter=(
+            None if args.minimal_pair_require_scene_filter is None
+            else bool(args.minimal_pair_require_scene_filter)),
+        minimal_pair_delta_reference=(
+            None if args.minimal_pair_delta_reference is None
+            else bool(args.minimal_pair_delta_reference)),
         cross_txt_reader=args.cross_txt_reader,
         cross_txt_attn_topk=args.cross_txt_attn_topk,
         cross_txt_attn_temp=args.cross_txt_attn_temp,
         cross_txt_attn_temp_learnable=args.cross_txt_attn_temp_learnable,
+        cross_txt_extra_slots=args.cross_txt_extra_slots,
+        cross_txt_slot_specific=args.cross_txt_slot_specific,
+        cross_txt_slot_rank=args.cross_txt_slot_rank,
+        cross_txt_slot_gamma=args.cross_txt_slot_gamma,
         relation_field_k=args.relation_field_k,
         relation_field_rank=args.relation_field_rank,
         relation_field_lambda=args.relation_field_lambda,
@@ -2959,6 +3210,20 @@ def main():
         native_pool_residual_alpha=args.native_pool_residual_alpha,
         native_token_distill_weight=args.native_token_distill_weight,
         native_pool_shared_adapter=args.native_pool_shared_adapter,
+        native_pool_adapter_kind=args.native_pool_adapter_kind,
+        native_pool_adapter_ridge=args.native_pool_adapter_ridge,
+        native_pool_adapter_warmup=args.native_pool_adapter_warmup,
+        native_pool_adapter_refit=args.native_pool_adapter_refit,
+        native_pool_adapter_capacity=args.native_pool_adapter_capacity,
+        shared_subspace_distill_weight=args.shared_subspace_distill_weight,
+        shared_subspace_distill_k=args.shared_subspace_distill_k,
+        shared_subspace_distill_fifo=args.shared_subspace_distill_fifo,
+        shared_subspace_distill_warmup_rows=args.shared_subspace_distill_warmup_rows,
+        shared_subspace_distill_refit_rows=args.shared_subspace_distill_refit_rows,
+        shared_subspace_distill_cca_ridge=args.shared_subspace_distill_cca_ridge,
+        shared_subspace_distill_adapter_ridge=args.shared_subspace_distill_adapter_ridge,
+        shared_subspace_distill_side=args.shared_subspace_distill_side,
+        shared_subspace_distill_target=args.shared_subspace_distill_target,
         teacher_token_anchor_weight=args.teacher_token_anchor_weight,
         teacher_token_anchor_seed=args.teacher_token_anchor_seed,
         teacher_global_token=args.teacher_global_token,
@@ -3015,6 +3280,7 @@ def main():
         psi_nontriv_eps=args.psi_nontriv_eps,
         flow_enabled=args.flow,
         flow_depth=args.flow_depth,
+        flow_loop_depth=args.flow_loop_depth,
         flow_heads=args.flow_heads,
         flow_steps=args.flow_steps,
         flow_weight=args.flow_weight,
@@ -3078,6 +3344,12 @@ def main():
         # 旧 ckpt 的未知字段过滤与 align_var_weight → escape_loss_weight 迁移
         # 统一由 config_from_checkpoint 完成，推理/诊断共用同一入口。
         cfg = config_from_checkpoint(resume_blob["cfg"])
+        if (args.flow_loop_depth is not None
+                and int(args.flow_loop_depth) != int(cfg.flow_loop_depth)):
+            raise ValueError(
+                "resume 不允许切换 flow_loop_depth（"
+                f"{cfg.flow_loop_depth} → {args.flow_loop_depth}）；"
+                "请用 --init-from 开始新实验")
         apply_relation_norm_resume_guard(cfg, args.relation_norm_position)
         apply_ssm_readout_resume_guard(cfg, args.ssm_readout)
         cfg = apply_modality_update_resume_guard(cfg, args)
@@ -3106,6 +3378,20 @@ def main():
             cfg.image_flow_weight = float(args.image_flow_weight)
         # 纯损失标量 / 布尔开关不影响权重形状，resume 时允许 CLI 覆盖对照。
         # 反塌缩逃逸损失（math.md §2.2.8.3）：旧 ckpt 里 weight=0，对照需可开
+        if args.minimal_pair_enable is not None:
+            cfg.minimal_pair_enable = bool(args.minimal_pair_enable)
+        if args.minimal_pair_weight is not None:
+            cfg.minimal_pair_weight = float(args.minimal_pair_weight)
+        if args.minimal_pair_margin is not None:
+            cfg.minimal_pair_margin = float(args.minimal_pair_margin)
+        if args.minimal_pair_lexicon:
+            cfg.minimal_pair_lexicon = args.minimal_pair_lexicon
+        if args.minimal_pair_require_scene_filter is not None:
+            cfg.minimal_pair_require_scene_filter = bool(
+                args.minimal_pair_require_scene_filter)
+        if args.minimal_pair_delta_reference is not None:
+            cfg.minimal_pair_delta_reference = bool(
+                args.minimal_pair_delta_reference)
         if args.escape_loss_weight is not None:
             cfg.escape_loss_weight = args.escape_loss_weight
         if args.escape_loss_tau is not None:
@@ -3269,6 +3555,18 @@ def main():
                         max_groups=_region_groups)
                     for spec in train_specs
                 ]
+            if cfg.minimal_pair_weight > 0 and cfg.minimal_pair_require_scene_filter:
+                # 同图全部 caption 只作负例过滤，不参与模型前向；显式绑定到
+                # Entities 流，避免其他数据源静默缺少审核信息。
+                unsupported = [str(spec.get("name") or spec.get("type") or "<unnamed>")
+                               for spec in train_specs
+                               if spec.get("type") != "flickr_entities"]
+                if unsupported:
+                    raise ValueError(
+                        "minimal_pair_require_scene_filter=1 要求每个训练源都提供"
+                        f"同图全部 caption；不支持的源: {unsupported}")
+                train_specs = [dict(spec, include_scene_text=True)
+                               for spec in train_specs]
             eval_specs = data_cfg.get("eval") or train_specs
             # In-training evaluation always uses the legacy 2-item contract.
             # If no separate eval block exists, do not reuse the region side
@@ -3339,6 +3637,28 @@ def main():
                 "shared_concept_lexicon_ids 不能包含 pad/mask token")
     validate_cross_modal_config(cfg)
     validate_tokenizer_frontend(cfg, tokenizer)
+    # —— DEV §2.2.128 / C407：target-side minimal pair 词对（默认关闭）——
+    # 词对只在启动时解析一次并挂到模型；存活词对为 0 时该损失自动关闭并告警一次，
+    # 不静默训练一个恒为零的项（也保证 weight>0 但无词对时不产生额外前向）。
+    minimal_pair_map = None
+    if bool(getattr(cfg, "minimal_pair_enable", False)):
+        minimal_pair_map, _mp_kept, _mp_dropped = _parse_minimal_pair_lexicon(
+            tokenizer, getattr(cfg, "minimal_pair_lexicon", ""), pad_id, mask_id)
+        if int(minimal_pair_map.size(0)) == 0:
+            if rank == 0:
+                print("[minimal_pair] 警告：无存活单 token 词对，C407 损失已自动关闭 "
+                      f"(lexicon={getattr(cfg, 'minimal_pair_lexicon', '')!r}"
+                      + (f", dropped={_mp_dropped}" if _mp_dropped else "") + ")",
+                      flush=True)
+            cfg.minimal_pair_weight = 0.0
+            minimal_pair_map = None
+        elif rank == 0:
+            print(f"[minimal_pair] 存活词对 {int(minimal_pair_map.size(0))} 个："
+                  + ", ".join(_mp_kept)
+                  + (f" | dropped={_mp_dropped}" if _mp_dropped else ""), flush=True)
+    elif rank == 0 and (getattr(cfg, "minimal_pair_lexicon", "") or "").strip():
+        print("[minimal_pair] 已给 lexicon 但 minimal_pair_enable=0，忽略", flush=True)
+
     use_good_data = bool(getattr(cfg, "good_view_data", None)) if getattr(
         cfg, "good_view_data", None) is not None else bool(
             getattr(cfg, "good_view_enabled", False))
@@ -3376,6 +3696,15 @@ def main():
         print(f"effective cfg dumped: {config_dump}")
     model = MultimodalJEPA(cfg, vocab_size).to(device)
     raw = _unwrap(model)
+    # WPA bank 是 opt-in 的 buffer 状态。必须在 load_state_dict_for_restore
+    # 之前挂载，否则 resume 时 checkpoint 中的 proto/mean/count 会被当作
+    # unexpected keys；旧 ckpt 缺这些键时由恢复过滤器允许从零开始。
+    if (float(getattr(cfg, "word_proto_weight_img", 0.0) or 0.0) > 0.0
+            or float(getattr(cfg, "word_proto_weight_text", 0.0) or 0.0) > 0.0):
+        from model.word_prototype_align import attach_word_prototype_bank
+        attach_word_prototype_bank(raw, cfg).to(device)
+    # C407：词对表是纯数据（无参数、无 buffer），放在模型上供 forward_losses 读取。
+    raw.minimal_pair_map = minimal_pair_map
     if cfg.text_frontend == "siglip2_text":
         tower_limit = raw.text_online.patch_embed.max_length
         if tower_limit and cfg.text_len > tower_limit:

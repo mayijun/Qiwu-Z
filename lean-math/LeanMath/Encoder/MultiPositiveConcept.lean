@@ -152,4 +152,17 @@ theorem uniform_positive_crossEntropy_ge_log_card
   · intro c _hc
     exact (Real.rpow_pos_of_pos (hqpos c) _).ne'
 
+omit [DecidableEq ι] in
+/-- W3：所有 logits 类共用同一原型向量 `v` 时，多正例 CE 的原型加权和为 0。
+`p` 是 softmax 分布，`t=multiTarget P` 是多正例目标；两者总质量都为 1。
+因此 `Σ_j (p_j-t_j) u_j = 0`，与共同方向是否为零无关。该定理只描述梯度
+关于 logits/原型的代数系数，不证明优化不会到达该驻点，也不涉及 query 梯度
+之外的编码器动力学。 -/
+theorem common_prototype_gradient_zero
+    {V : Type*} [AddCommGroup V] [Module ℝ V]
+    (p t : ι → ℝ) (v : V)
+    (hp : ∑ j, p j = 1) (ht : ∑ j, t j = 1) :
+    ∑ j, (p j - t j) • v = 0 := by
+  rw [← Finset.sum_smul, Finset.sum_sub_distrib, hp, ht, sub_self, zero_smul]
+
 end MultiPositiveConcept

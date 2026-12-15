@@ -143,6 +143,9 @@ import LeanMath.Encoder.FrozenAnchorCandidate
 import LeanMath.Encoder.AnchorBiasEma
 import LeanMath.Encoder.SemanticMetricDiscipline
 import LeanMath.Encoder.WhitenedCrossSpectrum
+import LeanMath.Encoder.CrossCovarianceFrame
+import LeanMath.Encoder.MinimalPairGap
+import LeanMath.Encoder.OwnDonorContrast
 import LeanMath.Encoder.OrthogonalBridge
 import LeanMath.Encoder.ReadoutBias
 import LeanMath.Encoder.CosineReadoutTangent
@@ -151,8 +154,21 @@ import LeanMath.Encoder.SetValuedMIL
 import LeanMath.Encoder.RelationalMatch
 import LeanMath.Encoder.ReaderTopK
 import LeanMath.Encoder.ReaderSlots
+import LeanMath.Encoder.ReaderSlotProjection
+import LeanMath.Encoder.SlotKVDecoderPath
 import LeanMath.Encoder.SymmetricAnchorFrame
 import LeanMath.Encoder.GaugeFreedom
+import LeanMath.Encoder.CropIsometry
+import LeanMath.Encoder.CenteredAlignment
+import LeanMath.Encoder.ConeAlignment
+import LeanMath.Encoder.AnchorComplementCone
+import LeanMath.Encoder.FrontendZBypass
+import LeanMath.Encoder.PatchColorObjective
+import LeanMath.Encoder.PatchColorStationarity
+import LeanMath.Encoder.ZeroSpaceInfoNCE
+import LeanMath.Encoder.TwoPhaseWeight
+import LeanMath.Encoder.SetCentroid
+import LeanMath.Encoder.SharedReadoutLeastSquares
 import LeanMath.Encoder.DynamicsGauge
 import LeanMath.Encoder.TokenAnchorResidual
 import LeanMath.Encoder.SoftTokenAnchor
@@ -168,6 +184,7 @@ import LeanMath.Encoder.MultiPositiveConcept
 import LeanMath.Encoder.ResidualQueueContrastive
 import LeanMath.Encoder.ResidualVICReg
 import LeanMath.Encoder.SourceSwapMargin
+import LeanMath.Encoder.SourceNecessity
 import LeanMath.Encoder.SourceAccess
 import LeanMath.Encoder.ReadoutDistill
 import LeanMath.Encoder.PairedRidgeBridge
@@ -208,6 +225,14 @@ import LeanMath.Encoder.TextDecoderFreeze
 import LeanMath.Encoder.HeadRowSpace
 import LeanMath.Encoder.HeadSpectrum
 import LeanMath.Encoder.UniversalZCore
+import LeanMath.Encoder.ReliabilityCKA
+import LeanMath.Encoder.ReliabilityRetrieval
+import LeanMath.Encoder.MultiPositiveInfoNCE
+import LeanMath.Encoder.WordPrototypeConsensus
+import LeanMath.Encoder.WhiteningMetricSuppression
+import LeanMath.Encoder.FrameGauge
+import LeanMath.Encoder.ClosedFormDistill
+import LeanMath.Encoder.SharedSubspaceDistill
 
 -- 阶段二·对齐与推理 / 算子谱系
 import LeanMath.Reasoning.CaptionBagObjective
@@ -236,7 +261,10 @@ import LeanMath.Reasoning.ActionFeedbackCore
 
 -- 阶段三·解码 / 生成
 import LeanMath.Decoder.ImageReconReduction
+import LeanMath.Decoder.SemanticSlotRank
+import LeanMath.Decoder.SemanticRegion
 import LeanMath.Decoder.ImageConditionalFlow
+import LeanMath.Decoder.LoopedFlowDepth
 import LeanMath.Decoder.CrossModalGeneration
 import LeanMath.Decoder.SamePointGeneration
 import LeanMath.Decoder.SourceConditionedResidual
@@ -247,6 +275,9 @@ import LeanMath.Decoder.AttentionReadoutBound
 import LeanMath.Decoder.Retraction
 import LeanMath.Decoder.PullbackGeometry
 import LeanMath.Decoder.FiberTolerance
+import LeanMath.Decoder.FrozenFeatureTarget
+import LeanMath.Decoder.PooledTeacherTransfer
 
 -- 读出接口 / 记忆 bank
 import LeanMath.Readout.WordReadoutBank
+import LeanMath.Readout.SetVsMeanReadout

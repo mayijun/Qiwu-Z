@@ -11,12 +11,24 @@ import torch.nn.functional as F
 
 
 class CrossPoolDistill(nn.Module):
-    """image→text、text→image 两个线性适配器；B=1 逐样本有定义。"""
+    """image→text、text→image 两个线性适配器；B=1 逐样本有定义。
 
-    def __init__(self, dim, image_teacher_dim, text_teacher_dim):
+    `shared=True` 时两个方向共用**同一个**无 bias 线性端（DEV §2.2.119.2）：
+    逐模态端可以精确吸收两塔之间的帧变换（命题 A），共用端不能（命题 B），
+    因此只有共用端才可能把两模态拉进同一坐标。共享要求两个教师维度一致。
+    """
+
+    def __init__(self, dim, image_teacher_dim, text_teacher_dim, shared=False):
         super().__init__()
-        self.image_to_text = nn.Linear(dim, text_teacher_dim, bias=False)
-        self.text_to_image = nn.Linear(dim, image_teacher_dim, bias=False)
+        self.shared = bool(shared)
+        if self.shared:
+            if int(image_teacher_dim) != int(text_teacher_dim):
+                raise ValueError(
+                    "cross_pool_distill shared 要求 image/text 教师维度一致")
+            self.shared_proj = nn.Linear(dim, image_teacher_dim, bias=False)
+        else:
+            self.image_to_text = nn.Linear(dim, text_teacher_dim, bias=False)
+            self.text_to_image = nn.Linear(dim, image_teacher_dim, bias=False)
 
     def forward(self, pool_i, pool_t, teacher_i, teacher_t, valid, eps=1e-6,
                 student_mean_i=None, student_mean_t=None,
@@ -39,8 +51,11 @@ class CrossPoolDistill(nn.Module):
             raise ValueError("cross_pool_distill 要求学生/教师 batch 一致")
         valid = valid.to(device=pool_i.device, dtype=torch.bool)
         n = int(valid.sum())
-        zero = (pool_i.sum() + pool_t.sum() + self.image_to_text.weight.sum()
-                + self.text_to_image.weight.sum()) * 0.0
+        if self.shared:
+            zero = (pool_i.sum() + pool_t.sum() + self.shared_proj.weight.sum()) * 0.0
+        else:
+            zero = (pool_i.sum() + pool_t.sum() + self.image_to_text.weight.sum()
+                    + self.text_to_image.weight.sum()) * 0.0
         centered = all(x is not None for x in (
             student_mean_i, student_mean_t, teacher_mean_i, teacher_mean_t))
         info = {
@@ -67,8 +82,8 @@ class CrossPoolDistill(nn.Module):
         ut = F.normalize(pt, dim=-1, eps=float(eps))
         ti = F.normalize(ti_raw, dim=-1, eps=float(eps))
         tt = F.normalize(tt_raw, dim=-1, eps=float(eps))
-        pred_t = self.image_to_text(ui)
-        pred_i = self.text_to_image(ut)
+        pred_t = (self.shared_proj(ui) if self.shared else self.image_to_text(ui))
+        pred_i = (self.shared_proj(ut) if self.shared else self.text_to_image(ut))
         cos_t = F.cosine_similarity(pred_t, tt, dim=-1, eps=float(eps))
         cos_i = F.cosine_similarity(pred_i, ti, dim=-1, eps=float(eps))
         loss = 0.5 * ((1.0 - cos_t[valid]).mean() + (1.0 - cos_i[valid]).mean())

@@ -72,6 +72,9 @@ class MJEPAConfig:
     # 默认关闭，开启时优先于 lowrank_rank，且与 residual_scale 互斥。
     text_head_dense_residual: bool = False
     text_head_jl_seed: int = 20261211
+    # C431/DEV §3.19.10：core 输出后的零初始化 frontend→Z 线性残差旁路。
+    # 默认 False；不绕过 Z 给 decoder 另送 hidden，也不引入 batch 统计。
+    frontend_z_bypass: bool = False
     freeze_text_head: bool = False
     # C196：每个 optimizer step 后把在线文本 head 回拉到行正交 polar 因子；
     # 默认关闭。只约束 W 的 Gram，不保持能量/PR/语义，也不重置 Adam 状态。
@@ -205,6 +208,17 @@ class MJEPAConfig:
     # 不需要跨 batch 负源，B=1/g=1 有定义；不证明样本特异性或 grounding。
     cross_zero_util_weight: float = 0.0
     cross_zero_util_margin: float = 0.1
+    # C407 / DEV §2.2.128：target-side minimal pair（默认关闭）。与 C1/C100 一族
+    # （同目标换源）对偶：同一图像源 + 同一已被 mask 的目标位置把内容词换成语义同类
+    # 单 token 词，用 softplus(m - (CE_neg - CE_own)) 拉开逐行 CE。不新增参数、不使用
+    # 批内负例/队列，B=1 精确可算；lexicon 形如 "cat:dog,red:blue"，启动时只保留
+    # 编码长度恰为 1 且 id 互不相同的词对。
+    minimal_pair_enable: bool = False
+    minimal_pair_weight: float = 0.0
+    minimal_pair_margin: float = 0.1
+    minimal_pair_lexicon: str = ""
+    minimal_pair_require_scene_filter: bool = False
+    minimal_pair_delta_reference: bool = True
     # C28/DEV §2.14：文本 query 读取图像 source 的 reader 基元。
     # attention=原 SDPA reader；relation_field=低秩多通道乘性门控消息；
     # linear=masked mean(source)+单线性映射的诊断瓶颈（§2.2.25）。
@@ -217,6 +231,12 @@ class MJEPAConfig:
     cross_txt_attn_temp: float = 1.0
     # 可学习逐 head 温度：log_temp 初始 0（严格等价 temp=1），训练可选择锐化。
     cross_txt_attn_temp_learnable: bool = False
+    # C397：reader 的 source-only extra readout slots；r=0 不创建参数。
+    cross_txt_extra_slots: int = 0
+    # §2.2.135：每个 slot 独立的 d->k->d 输出残差；默认关闭。
+    cross_txt_slot_specific: bool = False
+    cross_txt_slot_rank: int = 8
+    cross_txt_slot_gamma: float = 0.1
     relation_field_k: int = 4
     relation_field_rank: int = 16
     relation_field_lambda: float = 1.0
@@ -255,6 +275,31 @@ class MJEPAConfig:
     # 吸收模态；共享映射迫使两个模态落在同一教师坐标系（A(p_i)≈t_i、A(p_t)≈t_t，
     # t_i/t_t 已跨模态对齐），是“硬对齐=共享坐标系”的最小实现。
     native_pool_shared_adapter: bool = False
+    # DEV §2.2.119 (9k)：C42 适配器类型。learned=旧的可训练 nn.Linear（逐位等价）；
+    # closed_form=按 FIFO (学生 pooled, 教师 pooled) 行闭式岭回归的 non-trainable buffer。
+    # 只用 pooled 行拟合，故与 native_token_distill_weight>0 互斥（见 validate）。
+    native_pool_adapter_kind: str = "learned"  # learned | closed_form
+    native_pool_adapter_ridge: float = 1e-3   # 相对岭：λ = ridge · mean(diag(XᵀX))
+    native_pool_adapter_warmup: int = 512     # 首次拟合所需行数；须 > dim（(9k)(d)）
+    native_pool_adapter_refit: int = 0        # 0=只拟合一次；>0=每新增 K 行重估
+    native_pool_adapter_capacity: int = 1024  # FIFO 容量（行）
+    # DEV §2.2.132：教师共享子空间的非对称蒸馏（SSD）。FIFO 存教师跨模态 pooler
+    # 对与同行学生 pooled Z；每 refit 行闭式求岭化 CCA 的 top-k 共享坐标，学生侧
+    # 经 non-trainable 闭式适配器对齐到该坐标（锚 = 共享坐标对均值）。默认关闭，
+    # 关闭时逐位等价旧路径。
+    shared_subspace_distill_weight: float = 0.0
+    shared_subspace_distill_k: int = 16
+    shared_subspace_distill_fifo: int = 512
+    shared_subspace_distill_warmup_rows: int = 320
+    shared_subspace_distill_refit_rows: int = 128
+    shared_subspace_distill_cca_ridge: float = 10.0   # 相对岭：λ = ridge·mean(diag(cov))
+    shared_subspace_distill_adapter_ridge: float = 1e-2  # 相对岭：λ' = ridge·mean(diag(XᵀX/n))
+    shared_subspace_distill_side: str = "text"  # text | image
+    # 目标坐标口径：average=(s_i+s_t)/2（预注册臂；两侧噪声估计的均值，held-out
+    # 可读性更高：C436 k=16 text cos .429/top1 .093），paired=被训练侧对齐教师对侧
+    # 共享坐标（文本→s_i、图像→s_t；C436 text→s_i .322/.025），供后续「度量对齐」
+    # 臂使用。默认 average 与预注册一致。
+    shared_subspace_distill_target: str = "average"  # average | paired
     # §2.2.29 token 级教师锚定：固定共享随机投影 R（教师 hidden D -> 共同 d，
     # 行正交并乘 sqrt(D/d)）把冻结教师 token 投到 Z 空间，逐有效 token 余弦。
     # 与 C46 的区别是 R 固定、不可学习，避免适配器吸收；默认 0。
@@ -404,11 +449,49 @@ class MJEPAConfig:
     class_gram_eps: float = 1e-6
     # §2.2.109 D6：目标 Gram 的逆二阶谱加权（0=平权旧行为；0.01=相对地板 ρ=1% λ_max）
     class_gram_spectral_balance: float = 0.0
+    # DEV §2.2.125：实例保护（opt-in，默认关闭）。语义商空间 z−P(z)·A 上的
+    # FIFO 码本绝对 log-loss；A 由 dev/export_instance_quotient.py 从 fit 行导出。
+    # 0=关闭并逐位等价旧路径；本项不产生语义监督，也不改 decoder 的 Z-only 契约。
+    instance_retention_weight: float = 0.0
+    instance_retention_tau: float = 0.07
+    instance_retention_capacity: int = 256
+    instance_retention_seed: int = 1234
+    instance_retention_ckpt: str = ""
     # 逐样本跨模态教师蒸馏（math/active.md §2.2.20；默认关闭）。
     # image pooled Z -> 配对 teacher text、text pooled Z -> 配对 teacher image，
     # 两个无 bias 线性适配器 + 余弦损失；B=1 逐样本有定义，无队列/负样本。
     cross_pool_distill_weight: float = 0.0
     cross_pool_distill_eps: float = 1e-6
+    # DEV §2.2.119.2：两模态共用同一个无 bias 线性端（秩满时才可能定帧）。
+    # 默认 False = 逐模态 adapter（旧行为，逐位等价）。
+    cross_pool_distill_shared: bool = False
+    # DEV §2.2.119.2：CPD 线性适配器的独立 lr 倍率（1.0=旧行为）。
+    # 适配器是冻结教师目标的线性探针；短训里它若没拟合，帧力会被掩盖。
+    cross_pool_distill_lr_mult: float = 1.0
+    # DEV §2.2.119.4 语义锥（默认关闭）：中心化 pooled 配对余弦低于 τ 时对图像侧施
+    # hinge，锥内不施力；文本侧默认 stop-grad（只把图像拉进文本帧）。目标不是教师
+    # （§2.2.119.3 已证 pooled 级教师目标不可达），而是另一模态自身的内容方向。
+    semantic_cone_weight: float = 0.0
+    semantic_cone_tau: float = 0.5
+    semantic_cone_text_weight: float = 0.0
+    semantic_cone_eps: float = 1e-6
+    # 锥的专用 M̄（masked-mean pooled Z）EMA 率；与 native_pool_residual_alpha 独立，
+    # 因为两者中心化的是不同 pooled 空间（§2.2.119.4）。
+    semantic_cone_mean_alpha: float = 0.1
+    # DEV §2.2.119.4(10k)：把锥作用在冻结锚行空间的正交补（Lean
+    # AnchorComplementCone.anchor_complement_stationary）。默认关，逐位旧路径。
+    semantic_cone_anchor_project: bool = False
+    # DEV §2.2.119.4(9c) 跨模态词原型对齐（WPA，默认关闭）：两模态各维护 EMA 词原型，
+    # 损失=以对方模态原型为分类权重的多正例 softmax（不用逐样本配对，无新参数）。
+    # 只修 rank≤C 的词子空间；验收必须用**留出词**（同词表读数可被记忆通过）。
+    word_proto_weight_img: float = 0.0
+    word_proto_weight_text: float = 0.0
+    word_proto_tau: float = 0.1
+    word_proto_momentum: float = 0.99
+    word_proto_min_count: float = 1.0
+    # 留出词（词表内下标）：这些词**不作为 softmax 的键**、也不进正例，用于
+    # 「同词表记忆」与「真正学会词方向」的分离（DEV §2.2.119.4(9b)）。
+    word_proto_holdout: tuple[int, ...] = ()
     # 冻结教师记忆检索蒸馏（math/active.md §2.2.21；默认关闭）。
     # FIFO 保存历史配对学生 pooled Z + 冻结 SigLIP2 teacher pooler；当前
     # query 的 student profile 匹配 teacher profile。M=64、min_size=8 前旁路。
@@ -626,6 +709,12 @@ class MJEPAConfig:
     # 仅rank-local/world_size=1；max_age=0表示不按step年龄额外淘汰。
     pooled_mean_pr_memory_capacity: int = 0
     pooled_mean_pr_memory_max_age: int = 0
+    # 2026-12-15 秩守卫扩展（DEV §2.2.119.4(10e)）：把 C103 的 r=min(d,G-1)
+    # 显式化到接近惰性臂的自然窗口 PR，并可选只约束图像侧（对称平均会让文本侧
+    # 的高 PR 掩盖图像侧塌缩）。0/"both" 与旧路径逐位相同。
+    # Lean：MinimumParticipationRatio.loss_eq_zero_iff_pr_ge 对任意 r>0 成立。
+    pooled_mean_pr_target_r: int = 0
+    pooled_mean_pr_side: str = "both"
     # 按内容位置 q 跨 microbatch 中心化的 pooled 谱（dev §2.2.14.18 P8–P11）。
     # 使用 W/ν、ν=N-Q 与 r=min(d,ν)；rank-local、不入 M̄ checkpoint，默认 0。
     token_pos_spectral_weight: float = 0.0
@@ -855,6 +944,7 @@ class MJEPAConfig:
     # —— Flow Matching（§4.1）：潜空间速度场 v_ψ，欧氏 OT 直线基线（测地整流/RFM 后续阶段）——
     flow_enabled: bool = True        # 启用速度场（§4.1.2 无条件生成，z_0=噪声 → z_1=冻结目标 Z）
     flow_depth: int = 2              # v_ψ 主干层数（位置混合）
+    flow_loop_depth: int = 1         # DEV §4.1.12：同一组 flow_depth block 的深度回环次数；1=旧路径
     flow_heads: int = 4              # v_ψ 注意力头数（需整除 d）
     flow_steps: int = 8              # Euler 采样步数（§4.1.4）
     flow_weight: float = 0.1         # 流匹配损失权重（§4.1.2）
@@ -999,6 +1089,13 @@ PRESETS = {
 
 def validate_sequence_mean_memory_config(cfg, *, distributed=False):
     """Validate the opt-in C127 exact-row FIFO without changing C103 defaults."""
+    target_r = int(getattr(cfg, "pooled_mean_pr_target_r", 0) or 0)
+    side = str(getattr(cfg, "pooled_mean_pr_side", "both") or "both")
+    if side not in ("both", "image", "text"):
+        raise ValueError(
+            "pooled_mean_pr_side 必须是 both/image/text 之一")
+    if target_r < 0 or target_r == 1:
+        raise ValueError("pooled_mean_pr_target_r 必须为 0（旧口径）或 >=2")
     capacity = int(getattr(cfg, "pooled_mean_pr_memory_capacity", 0) or 0)
     max_age = int(getattr(cfg, "pooled_mean_pr_memory_max_age", 0) or 0)
     if capacity < 0 or max_age < 0:
@@ -1027,6 +1124,54 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
     center = float(getattr(cfg, "ssm_token_center", 0.0))
     if not math.isfinite(center) or not 0.0 <= center <= 1.0:
         raise ValueError("ssm_token_center 必须是 [0,1] 内的有限数")
+    # DEV §2.2.119.4 语义锥：中心化复用 native_pool_residual 的 M̄ 均值。
+    _cone_w = float(getattr(cfg, "semantic_cone_weight", 0.0) or 0.0)
+    if not math.isfinite(_cone_w) or _cone_w < 0.0:
+        raise ValueError("semantic_cone_weight 必须是非负有限数")
+    if _cone_w > 0.0:
+        _tau = float(getattr(cfg, "semantic_cone_tau", 0.5))
+        if not math.isfinite(_tau) or not 0.0 < _tau <= 1.0:
+            raise ValueError("semantic_cone_tau 必须在 (0,1] 内")
+        _cone_tw = float(getattr(cfg, "semantic_cone_text_weight", 0.0) or 0.0)
+        if not math.isfinite(_cone_tw) or _cone_tw < 0.0:
+            raise ValueError("semantic_cone_text_weight 必须是非负有限数")
+        _cone_eps = float(getattr(cfg, "semantic_cone_eps", 1e-6))
+        if not math.isfinite(_cone_eps) or _cone_eps <= 0.0:
+            raise ValueError("semantic_cone_eps 必须为正有限数")
+        _alpha = float(getattr(cfg, "semantic_cone_mean_alpha", 0.1))
+        if not 0.0 < _alpha <= 1.0:
+            raise ValueError("semantic_cone_mean_alpha 必须在 (0,1]")
+        if bool(getattr(cfg, "semantic_cone_anchor_project", False)):
+            if not str(getattr(cfg, "shared_concept_anchor_ckpt", "") or ""):
+                raise ValueError(
+                    "semantic_cone_anchor_project 需要 shared_concept_anchor_ckpt"
+                    "（冻结锚行空间）")
+            if float(getattr(cfg, "shared_concept_weight", 0.0) or 0.0) <= 0.0:
+                raise ValueError(
+                    "semantic_cone_anchor_project 需要 shared_concept_weight>0"
+                    "（创建冻结锚读出头）")
+    # DEV §2.2.119.4(9c) WPA：只要求非负有限；τ 是余弦温度的倒数口径，必须 >0。
+    _wp_i = float(getattr(cfg, "word_proto_weight_img", 0.0) or 0.0)
+    _wp_t = float(getattr(cfg, "word_proto_weight_text", 0.0) or 0.0)
+    for _name, _v in (("word_proto_weight_img", _wp_i),
+                      ("word_proto_weight_text", _wp_t)):
+        if not math.isfinite(_v) or _v < 0.0:
+            raise ValueError(f"{_name} 必须是非负有限数")
+    if _wp_i > 0.0 or _wp_t > 0.0:
+        _wp_tau = float(getattr(cfg, "word_proto_tau", 0.1))
+        if not math.isfinite(_wp_tau) or _wp_tau <= 0.0:
+            raise ValueError("word_proto_tau 必须为正有限数")
+        _wp_m = float(getattr(cfg, "word_proto_momentum", 0.99))
+        if not math.isfinite(_wp_m) or not 0.0 <= _wp_m < 1.0:
+            raise ValueError("word_proto_momentum 必须在 [0,1) 内")
+        _wp_mc = float(getattr(cfg, "word_proto_min_count", 1.0))
+        if not math.isfinite(_wp_mc) or _wp_mc < 0.0:
+            raise ValueError("word_proto_min_count 必须是非负有限数")
+        _wp_ho = tuple(int(v) for v in (getattr(cfg, "word_proto_holdout", ()) or ()))
+        if any(v < 0 for v in _wp_ho):
+            raise ValueError("word_proto_holdout 只能是非负词表下标")
+        if len(set(_wp_ho)) != len(_wp_ho):
+            raise ValueError("word_proto_holdout 不能重复")
     if (getattr(cfg, "cross_text_dense_ce", False)
             and not getattr(cfg, "cross_text_all_mask_query", False)):
         raise ValueError("cross_text_dense_ce=True 要求 cross_text_all_mask_query=True")
@@ -1206,6 +1351,49 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
     if (getattr(cfg, "native_pool_text_last_nomask", False)
             and float(getattr(cfg, "native_pool_distill_weight", 0.0) or 0.0) <= 0.0):
         raise ValueError("native_pool_text_last_nomask=1 要求 native_pool_distill_weight>0")
+    _np_kind = str(getattr(cfg, "native_pool_adapter_kind", "learned"))
+    if _np_kind not in ("learned", "closed_form"):
+        raise ValueError("native_pool_adapter_kind 只支持 learned|closed_form")
+    if _np_kind == "closed_form":
+        _np_active = max(float(getattr(cfg, "native_pool_distill_weight", 0.0) or 0.0),
+                         float(getattr(cfg, "native_pool_residual_weight", 0.0) or 0.0))
+        if _np_active <= 0.0:
+            raise ValueError(
+                "native_pool_adapter_kind=closed_form 要求 native_pool_distill_weight"
+                " 或 native_pool_residual_weight >0（否则适配器不会创建）")
+        if float(getattr(cfg, "native_token_distill_weight", 0.0) or 0.0) > 0.0:
+            raise ValueError(
+                "closed_form 适配器只在 pooled 行上拟合，"
+                "native_token_distill_weight>0 会把它套到 token 行（禁止）")
+        if not 0.0 <= float(getattr(cfg, "native_pool_adapter_ridge", 1e-3)):
+            raise ValueError("native_pool_adapter_ridge 必须非负")
+        _np_warm = int(getattr(cfg, "native_pool_adapter_warmup", 512))
+        _np_cap = int(getattr(cfg, "native_pool_adapter_capacity", 1024))
+        if _np_warm < 1 or _np_cap < _np_warm:
+            raise ValueError("native_pool_adapter_warmup 必须 >=1 且不超过 capacity")
+        if int(getattr(cfg, "native_pool_adapter_refit", 0)) < 0:
+            raise ValueError("native_pool_adapter_refit 必须非负")
+    _ssd_w = float(getattr(cfg, "shared_subspace_distill_weight", 0.0) or 0.0)
+    if _ssd_w > 0.0:
+        if int(getattr(cfg, "shared_subspace_distill_k", 16)) < 1:
+            raise ValueError("shared_subspace_distill_k 必须 >=1")
+        _ssd_warm = int(getattr(cfg, "shared_subspace_distill_warmup_rows", 320))
+        _ssd_cap = int(getattr(cfg, "shared_subspace_distill_fifo", 512))
+        if _ssd_warm < 1 or _ssd_cap < _ssd_warm:
+            raise ValueError(
+                "shared_subspace_distill_warmup_rows 必须 >=1 且不超过 fifo")
+        if int(getattr(cfg, "shared_subspace_distill_refit_rows", 128)) < 0:
+            raise ValueError("shared_subspace_distill_refit_rows 必须非负")
+        if float(getattr(cfg, "shared_subspace_distill_cca_ridge", 10.0)) < 0.0:
+            raise ValueError("shared_subspace_distill_cca_ridge 必须非负")
+        if float(getattr(cfg, "shared_subspace_distill_adapter_ridge", 1e-2)) < 0.0:
+            raise ValueError("shared_subspace_distill_adapter_ridge 必须非负")
+        if str(getattr(cfg, "shared_subspace_distill_side", "text")) not in (
+                "text", "image"):
+            raise ValueError("shared_subspace_distill_side 只支持 text|image")
+        if str(getattr(cfg, "shared_subspace_distill_target", "average")) not in (
+                "paired", "average"):
+            raise ValueError("shared_subspace_distill_target 只支持 paired|average")
     reader = str(getattr(cfg, "cross_txt_reader", "attention"))
     if reader not in ("attention", "relation_field", "linear"):
         raise ValueError("cross_txt_reader 只支持 attention|relation_field|linear")
@@ -1215,9 +1403,32 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
         raise ValueError("cross_txt_attn_topk 必须 >=0")
     if not math.isfinite(_attn_temp) or _attn_temp <= 0.0:
         raise ValueError("cross_txt_attn_temp 必须为正有限数")
+    _extra_slots = int(getattr(cfg, "cross_txt_extra_slots", 0) or 0)
+    if _extra_slots < 0:
+        raise ValueError("cross_txt_extra_slots 必须 >=0")
+    if int(getattr(cfg, "cross_txt_slot_rank", 8)) <= 0:
+        raise ValueError("cross_txt_slot_rank 必须 >0")
+    if not math.isfinite(float(getattr(cfg, "cross_txt_slot_gamma", 0.1))):
+        raise ValueError("cross_txt_slot_gamma 必须有限")
+    if bool(getattr(cfg, "cross_txt_slot_specific", False)) and _extra_slots <= 0:
+        raise ValueError("cross_txt_slot_specific 需要 cross_txt_extra_slots>0")
+    if _extra_slots > 0:
+        # 第一版 slots 只接主 cross CE；任何仍然直接调用 txt_from_img 的可选
+        # 分支都会与 slots 的 forward 接口冲突，先显式拒绝而不是运行时静默。
+        if str(getattr(cfg, "cross_text_source_access", "off")) != "off":
+            raise ValueError("cross_txt_extra_slots 目前要求 cross_text_source_access=off")
+        if str(getattr(cfg, "cross_text_gen_point", "reader")) != "reader":
+            raise ValueError("cross_txt_extra_slots 目前要求 cross_text_gen_point=reader")
+        for _name in ("source_swap_margin_weight", "cross_ms_weight", "cross_cf_weight",
+                      "cross_target_logit_weight", "cross_zero_util_weight",
+                      "hard_pair_token_weight", "minimal_pair_weight"):
+            if float(getattr(cfg, _name, 0.0) or 0.0) > 0.0:
+                raise ValueError(
+                    f"cross_txt_extra_slots 目前不支持 {_name}>0（仍调用 txt_from_img）")
     if (_attn_topk > 0 or _attn_temp != 1.0
-            or bool(getattr(cfg, "cross_txt_attn_temp_learnable", False))) and reader != "attention":
-        raise ValueError("cross_txt_attn_topk/temp 只支持 cross_txt_reader=attention")
+            or bool(getattr(cfg, "cross_txt_attn_temp_learnable", False))
+            or _extra_slots > 0) and reader != "attention":
+        raise ValueError("cross_txt_attn_topk/temp/extra_slots 只支持 cross_txt_reader=attention")
     q_adapter = str(getattr(cfg, "cross_txt_q_adapter", "none"))
     if q_adapter not in ("none", "lif", "gelu"):
         raise ValueError("cross_txt_q_adapter 只支持 none|lif|gelu")
@@ -1256,6 +1467,8 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
         raise ValueError("image_flow_weight 必须为有限数")
     if int(getattr(cfg, "image_flow_sample_steps", 8)) <= 0:
         raise ValueError("image_flow_sample_steps 必须为正数")
+    if int(getattr(cfg, "flow_loop_depth", 1)) < 1:
+        raise ValueError("flow_loop_depth 必须 >= 1")
     from model.image_recon import validate_image_recon_config
     validate_image_recon_config(cfg)
     validate_sequence_mean_memory_config(cfg)
@@ -1495,6 +1708,15 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
         _hpt_margin = float(getattr(cfg, "hard_pair_text_token_margin", 0.0))
         if not math.isfinite(_hpt_margin) or _hpt_margin < 0.0:
             raise ValueError("hard_pair_text_token_margin 必须为有限非负数")
+    # C407 / DEV §2.2.128：target-side minimal pair（默认关闭，纯损失标量）。
+    _mp_w = float(getattr(cfg, "minimal_pair_weight", 0.0) or 0.0)
+    if not math.isfinite(_mp_w) or _mp_w < 0.0:
+        raise ValueError("minimal_pair_weight 必须为有限非负数")
+    _mp_margin = float(getattr(cfg, "minimal_pair_margin", 0.1))
+    if not math.isfinite(_mp_margin) or _mp_margin < 0.0:
+        raise ValueError("minimal_pair_margin 必须为有限非负数")
+    if _mp_w > 0.0 and not bool(getattr(cfg, "minimal_pair_enable", False)):
+        raise ValueError("minimal_pair_weight>0 需要 minimal_pair_enable=True")
     fb_w = float(getattr(cfg, "frozen_bank_weight", 0.0) or 0.0)
     if not math.isfinite(fb_w) or fb_w < 0.0:
         raise ValueError("frozen_bank_weight 必须为有限非负数")

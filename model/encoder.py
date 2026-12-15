@@ -702,7 +702,7 @@ class ImageEncoder(nn.Module):
                  ssm_delta_max=1.0, ssm_spec_gamma=0.05, ssm_token_center=0.0,
                  ssm_scan_residual_scale=1.0, ssm_readout="state",
                  ssm_readout_init_std=0.0, shared_vision=None, frontend_depth=None, core_depth=0, core_attn_layers=1,
-                 core_norm_position="pre"):
+                 core_norm_position="pre", frontend_z_bypass=False):
         super().__init__()
         hidden_dim = hidden_dim or dim
         self.frontend_name = image_frontend
@@ -739,6 +739,9 @@ class ImageEncoder(nn.Module):
             attn_layers, grad_checkpoint, **ssm_kw,
         )
         self.head = nn.Linear(hidden_dim, dim) if hidden_dim != dim else nn.Identity()
+        self.z_bypass = nn.Linear(hidden_dim, dim, bias=False) if frontend_z_bypass else None
+        if self.z_bypass is not None:
+            nn.init.zeros_(self.z_bypass.weight)
         self.core = (
             shared_encoder if shared_encoder is not None
             else build_backbone(backbone, dim, heads, core_depth, mlp_ratio,
@@ -759,6 +762,8 @@ class ImageEncoder(nn.Module):
         # 无 CLS / pooled readout：保留完整 patch token 序列供关系核心与后续任务读取。
         h = self.frontend(tokens + self.pos_embed)
         z = self.core(self.head(h))
+        if self.z_bypass is not None:
+            z = z + self.z_bypass(h)
         valid = torch.ones(z.shape[:2], dtype=torch.bool, device=z.device)
         # §2.2.106 谱带证书：开启后前向输出即满足 PR/d ≥ rel²（含 eval）。
         rel = float(getattr(self, "spectral_floor_rel", 0.0) or 0.0)
@@ -846,7 +851,8 @@ class TextEncoder(nn.Module):
                  native_text_no_mask=False, core_norm_position="pre",
                  text_head_input_norm="none", text_head_norm_momentum=0.01,
                  text_head_residual_scale=0.0, text_head_jl_seed=20261211,
-                 text_head_lowrank_rank=0, text_head_dense_residual=False):
+                 text_head_lowrank_rank=0, text_head_dense_residual=False,
+                 frontend_z_bypass=False):
         super().__init__()
         hidden_dim = hidden_dim or dim
         self.frontend_name = text_frontend
@@ -905,6 +911,9 @@ class TextEncoder(nn.Module):
                 self.head = nn.Linear(hidden_dim, dim)
         else:
             self.head = nn.Identity()
+        self.z_bypass = nn.Linear(hidden_dim, dim, bias=False) if frontend_z_bypass else None
+        if self.z_bypass is not None:
+            nn.init.zeros_(self.z_bypass.weight)
         self.core = (
             shared_encoder if shared_encoder is not None
             else build_backbone(backbone, dim, heads, core_depth, mlp_ratio,
@@ -943,6 +952,8 @@ class TextEncoder(nn.Module):
             if self.head_norm is not None:
                 h = self.head_norm(h, valid=valid)
             z = self.core(self.head(h), valid=valid)
+            if self.z_bypass is not None:
+                z = z + self.z_bypass(h)
             return z, valid
         x = self.embedding(ids)
         if self.embed_proj is not None:
@@ -960,4 +971,6 @@ class TextEncoder(nn.Module):
         if self.head_norm is not None:
             h = self.head_norm(h, valid=valid)
         z = self.core(self.head(h), valid=valid)
+        if self.z_bypass is not None:
+            z = z + self.z_bypass(h)
         return z, valid

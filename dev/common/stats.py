@@ -39,3 +39,26 @@ def crossfit_transmission(h,z,*,folds=4,seed=1729,ridge=.01,ridge_eps=1e-12,gamm
 		if A:D.append(U)
 	if not B:return{**G,'valid':False,'reason':'NO_VALID_FOLDS'}
 	return{**G,'valid':True,'score':sum(row['score']for row in B)/len(B),'r_squared_mean':sum(A*A for A in C)/len(C),'r_mean_abs':sum(abs(A)for A in C)/len(C),'permuted_score_mean':sum(D)/len(D)if D else None,'folds_detail':B,'scope':'held-out fixed-direction linear canonical correlation; not full Jacobian/nonlinear information'}
+def paired_effect_summary(values, rows, *, bootstrap=500, seed=0, margin=.1):
+	'Finite-sample effect descriptives with position and image-row cluster bootstrap.\n\n\t``rows`` supplies the image/sample identity for each scalar effect.  Position\n\tresampling treats edits as independent; cluster resampling resamples whole rows\n\tand recomputes the mean over all selected edits.  Neither CI expands the sampled\n\tpopulation, proves semantic correctness, or handles donors shared across rows.\n\t'
+	x=torch.tensor(values,dtype=torch.float64)
+	if x.ndim!=1 or x.numel()==0:raise ValueError('values must be a nonempty 1D sequence')
+	if len(rows)!=x.numel():raise ValueError('rows must align with values')
+	out={'n':int(x.numel()),'mean':float(x.mean()),'median':float(x.median()),
+	     'q10':float(torch.quantile(x,.1)),'q90':float(torch.quantile(x,.9)),
+	     'positive':int((x>0).sum()),f'frac_gt_{margin:g}':float((x>margin).double().mean())}
+	unique_rows=sorted(set(rows)); row_index={r:i for i,r in enumerate(unique_rows)}
+	sums=torch.zeros(len(unique_rows),dtype=torch.float64)
+	counts=torch.zeros(len(unique_rows),dtype=torch.float64)
+	for value,row in zip(values,rows):
+		i=row_index[row]; sums[i]+=float(value); counts[i]+=1
+	out['n_rows']=len(unique_rows)
+	if bootstrap>0:
+		gen=torch.Generator().manual_seed(seed)
+		idx=torch.randint(0,x.numel(),(bootstrap,x.numel()),generator=gen)
+		means=x[idx].mean(1)
+		out['mean_ci95_position_bootstrap']=[float(means.quantile(.025)),float(means.quantile(.975))]
+		pick=torch.randint(0,len(unique_rows),(bootstrap,len(unique_rows)),generator=gen)
+		cluster_means=sums[pick].sum(1)/counts[pick].sum(1).clamp_min(1)
+		out['mean_ci95_row_cluster_bootstrap']=[float(cluster_means.quantile(.025)),float(cluster_means.quantile(.975))]
+	return out

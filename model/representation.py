@@ -186,7 +186,9 @@ class CrossModalReader(nn.Module):
                  q_adapter="none", q_adapter_ratio=0.25, q_adapter_beta=0.9,
                  q_adapter_threshold=0.5, q_adapter_steps=4, q_adapter_gamma=1.0,
                  norm_position="pre", query_residual_scale=1.0,
-                 attn_topk=0, attn_temp=1.0, attn_temp_learnable=False):
+                 attn_topk=0, attn_temp=1.0, attn_temp_learnable=False,
+                 extra_slots=0, slot_specific=False, slot_rank=8,
+                 slot_gamma=0.1):
         super().__init__()
         if norm_position not in ("pre", "post"):
             raise ValueError("norm_position 只支持 pre|post")
@@ -196,6 +198,43 @@ class CrossModalReader(nn.Module):
             raise ValueError("attn_topk 必须 >=0")
         if not math.isfinite(float(attn_temp)) or float(attn_temp) <= 0.0:
             raise ValueError("attn_temp 必须为正有限数")
+        if int(extra_slots) < 0:
+            raise ValueError("extra_slots 必须 >=0")
+        self.extra_slots = int(extra_slots)
+        if self.extra_slots > 0:
+            # C397：source-only learnable readout slots；r=0 时不创建参数。
+            # std=1e-3 会让 slots 被共同消息淹没、槽间余弦≈1（P1 实测）；
+            # std=1 改善有限。这里用正交行初始化并缩放到 sqrt(d)，使 slots
+            # 在初始化时方向互不共线、范数与 q 同量级（P1b）。
+            if self.extra_slots <= dim:
+                _x = torch.randn(self.extra_slots, dim)
+                _q, _ = torch.linalg.qr(_x.t())
+                _slot = _q.t().contiguous() * math.sqrt(float(dim))
+            else:
+                _slot = torch.randn(self.extra_slots, dim)
+            self.slot_q = nn.Parameter(_slot)
+        else:
+            self.slot_q = None
+        if bool(slot_specific) and self.extra_slots <= 0:
+            raise ValueError("slot_specific 需要 extra_slots>0")
+        self.slot_specific = bool(slot_specific)
+        self.slot_rank = int(slot_rank)
+        self.slot_gamma = float(slot_gamma)
+        if self.slot_specific:
+            if self.slot_rank <= 0:
+                raise ValueError("slot_rank 必须 >0")
+            # 每个 slot 独立的低秩 d->k->d 残差；无逐 slot 常数 bias。
+            self.slot_v = nn.Parameter(torch.empty(self.extra_slots, self.slot_rank, dim))
+            self.slot_u = nn.Parameter(torch.empty(self.extra_slots, dim, self.slot_rank))
+            # 与 q_adapter 同样隔离随机流：开启残差不应重新初始化后续共享模块，
+            # 使同 seed 的 off/on 对照只增加 U/V 及其扰动。
+            with torch.random.fork_rng():
+                nn.init.normal_(self.slot_v, std=1.0 / math.sqrt(float(dim)))
+                nn.init.normal_(self.slot_u, std=1.0 / math.sqrt(float(self.slot_rank)))
+        else:
+            self.slot_v = None
+            self.slot_u = None
+        self._slot_call = False
         self.attn_topk = int(attn_topk)
         self.attn_temp = float(attn_temp)
         self.attn_temp_learnable = bool(attn_temp_learnable)
@@ -284,6 +323,8 @@ class CrossModalReader(nn.Module):
         return h
 
     def forward(self, q, source, q_valid=None, source_valid=None):
+        # 普通 txt_from_img 路径不使用 slots；slots 只在显式
+        # forward_with_slots / forward_with_slot_positions 中生效。
         if self.q_adapter is not None:
             q = self.q_adapter(q)
         h = _ckpt(self._attend, q, source, source_valid,
@@ -300,6 +341,90 @@ class CrossModalReader(nn.Module):
         if q_valid is not None:
             x = x * q_valid.to(device=q.device, dtype=x.dtype).unsqueeze(-1)
         return x
+
+    def _apply_slot_specific(self, x, slot_positions):
+        """P1b'：只改写 slot 行；主 query 行保持共享 reader 输出。
+
+        ``slot_positions[b]`` 是第 b 行的 slot 位置列表，第 i 个位置使用
+        第 i 套独立的 d->k->d 低秩残差。无逐 slot 常数 bias。
+        """
+        if not self.slot_specific:
+            return x
+        y = x.clone()
+        for b, positions in enumerate(slot_positions):
+            n = min(len(positions), self.extra_slots)
+            if n <= 0:
+                continue
+            idx = torch.as_tensor(positions[:n], dtype=torch.long, device=x.device)
+            h = x[b, idx]  # [n,d]
+            v = torch.einsum("nd,nkd->nk", h, self.slot_v[:n])
+            delta = torch.einsum("nk,ndk->nd", v, self.slot_u[:n])
+            y[b, idx] = h + self.slot_gamma * delta.to(h.dtype)
+        return y
+
+    def forward_with_slots(self, q, source, q_valid=None, source_valid=None,
+                           *, n_slots=None):
+        """C397：返回 ``(主 Lq 行, 扩展 Lq+r 行, 扩展 valid)``。
+
+        slots 是 source-only 的可学习 query；主行仍由原 q 计算。r=0 时三者退化为
+        普通 ``forward``，逐位等价旧路径。
+        """
+        def _call(qq, vv):
+            self._slot_call = True
+            try:
+                return self.forward(qq, source, q_valid=vv, source_valid=source_valid)
+            finally:
+                self._slot_call = False
+
+        if self.slot_q is None:
+            out = _call(q, q_valid)
+            return out, out, q_valid
+        r = self.extra_slots if n_slots is None else min(int(n_slots), self.extra_slots)
+        if r <= 0:
+            out = _call(q, q_valid)
+            return out, out, q_valid
+        B, Lq, _ = q.shape
+        slots = self.slot_q[:r].unsqueeze(0).expand(B, r, -1)
+        q_ext = torch.cat([q, slots.to(dtype=q.dtype)], dim=1)
+        if q_valid is None:
+            qv_ext = None
+        else:
+            valid_slots = torch.ones(B, r, dtype=q_valid.dtype, device=q.device)
+            qv_ext = torch.cat([q_valid.to(torch.bool), valid_slots.to(torch.bool)], dim=1)
+        full = _call(q_ext, qv_ext)
+        full = self._apply_slot_specific(
+            full, [list(range(Lq, Lq + r)) for _ in range(B)])
+        return full[:, :Lq], full, qv_ext
+
+    def forward_with_slot_positions(self, q, source, q_valid, slot_positions,
+                                    source_valid=None):
+        """C397：把 slots 写入指定位置（通常是被 pad 的空位），不增加张量长度。
+
+        ``slot_positions[b]`` 是第 b 行的 slot 位置列表；只在该行写入前
+        ``min(len(...), extra_slots)`` 个 slot。返回 ``(full, valid_ext, slot_mask)``；
+        主位置的值不被改写。
+        """
+        if self.slot_q is None:
+            out = self.forward(q, source, q_valid=q_valid, source_valid=source_valid)
+            mask = (torch.zeros(q.size(0), q.size(1), dtype=torch.bool, device=q.device)
+                    if q_valid is None else torch.zeros_like(q_valid, dtype=torch.bool))
+            return out, q_valid, mask
+        B, L, _ = q.shape
+        q_ext = q.clone()
+        slot_mask = torch.zeros(B, L, dtype=torch.bool, device=q.device)
+        for b in range(B):
+            for k, pos in enumerate(slot_positions[b][:self.extra_slots]):
+                q_ext[b, pos] = self.slot_q[k].to(dtype=q.dtype)
+                slot_mask[b, pos] = True
+        valid_ext = q_valid.to(torch.bool) | slot_mask if q_valid is not None else slot_mask
+        self._slot_call = True
+        try:
+            full = self.forward(q_ext, source, q_valid=valid_ext,
+                                source_valid=source_valid)
+        finally:
+            self._slot_call = False
+        full = self._apply_slot_specific(full, slot_positions)
+        return full, valid_ext, slot_mask
 
 
 class LinearSourceReader(nn.Module):
