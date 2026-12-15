@@ -198,6 +198,11 @@ def cross_spectrum_null(x, y, *, k=8, permutations=200, seed=0, quantile=0.95,
 
     只看 ``shared_rank`` 会把 1.1× 的噪声级方向也算成共享维；只看 ratio 会丢掉
     “哪些方向确实非零”。报告必须两者并列，并附 split-half 迁移。
+
+    **阈值边界（实测）**：``effect_ratio=2`` 是经验值，对“弱第二维”会漏检——
+    合成数据（n=2000、d=768、真值 2 维共享、噪声 0.6）给出 ratio ≈ [2.12, 1.94, 0.93]，
+    即真值 2 维却被判为 ``effect_rank=1``。因此**判定“某一组是否比另一组多一个维度”
+    必须用同 n 对照的相对差**（含打乱分组对照），不能只依赖绝对阈值。
     """
     a, b = _paired_rows(x, y, "cross_spectrum_null")
     n = int(a.shape[0])

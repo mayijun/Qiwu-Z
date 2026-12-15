@@ -4,6 +4,7 @@
 生成路径。队列表示是历史 replay 统计，不是当前编码器分布的独立同分布样本。
 """
 
+import math
 import os
 
 import torch
@@ -36,6 +37,33 @@ def _all_gather_flags(flags):
     out = [torch.empty_like(local) for _ in range(world)]
     dist.all_gather(out, local)
     return torch.cat(out, dim=0).to(torch.bool)
+
+
+def init_log_spectrum_(weight, condition=10.0, generator=None):
+    """把 `[r,d]`（r≤d）线性权重重初始化为对数等距谱（§2.2.119.8）。
+
+    r<d 时这是**子空间限制读出**：$W\\in\\mathbb R^{r\\times d}$ 的行张成共享子空间
+    $S$，损失只通过 $Wz$ 依赖 $Z$，$S^\\bot$ 的私有内容对该项梯度为零。
+    $\\kappa=1$ 时奇异值全等、行正交（随机 r-子空间）；$\\kappa>1$ 时谱展布
+    决定各模式速率（§2.2.119.7 C3）。$\\|W\\|_F^2=r$。
+    """
+    if weight.ndim != 2 or weight.size(0) > weight.size(1):
+        raise ValueError("init_log_spectrum_ 只接受 [r,d] 且 r<=d 的权重")
+    if not math.isfinite(condition) or condition < 1.0:
+        raise ValueError("condition 必须是 >=1 的有限数")
+    r, d = int(weight.size(0)), int(weight.size(1))
+    u, _ = torch.linalg.qr(torch.randn(r, r, generator=generator,
+                                       dtype=torch.float64))
+    v, _ = torch.linalg.qr(torch.randn(d, r, generator=generator,
+                                       dtype=torch.float64))
+    lo = 1.0 / math.sqrt(condition)
+    hi = math.sqrt(condition)
+    lam = torch.logspace(math.log10(lo), math.log10(hi), r, dtype=torch.float64)
+    s = lam.sqrt()
+    s = s * math.sqrt(r / float((s * s).sum()))
+    with torch.no_grad():
+        weight.copy_(((u * s) @ v.t()).to(weight.dtype))
+    return weight
 
 
 class SampleProjectionHead(nn.Module):

@@ -83,6 +83,13 @@ class MJEPAConfig:
     # DEV §8.12：零初始化 post-core 旁路的输入源；frontend=connector 输出（旧行为），
     # tower=冻结塔原始 hidden（需 siglip2_text）。tower 源在文本侧有更高共享内容。
     frontend_z_bypass_source: str = "frontend"
+    # DEV §2.2.163 / README §3.36：池化侧**坐标分配**（保护 k 维 head 输出、其余维仍走 core）。
+    # `z = A z_head + (I - A) z_core`，A 是秩 k 斜投影（`A^2=A`），由标定 npz 现场构造：
+    # 保护维逐位等于 head 输出、core 写不进（`split_readout_exact`/`split_protected_coords`）。
+    # 0=关闭（逐位旧路径）；>0 需要 `pooled_protect_basis` 指向含
+    # `{image,text}_basis`/`_std_head`/`_std_core` 的 npz。非持久 buffer ⇒ 不进 state_dict。
+    pooled_protect_rank: int = 0
+    pooled_protect_basis: str = ""
     freeze_text_head: bool = False
     # C196：每个 optimizer step 后把在线文本 head 回拉到行正交 polar 因子；
     # 默认关闭。只约束 W 的 Gram，不保持能量/PR/语义，也不重置 Adam 状态。
@@ -105,6 +112,39 @@ class MJEPAConfig:
     # C57/DEV §2.2.16-c57：只取消 SigLIP 原生文本塔内部的 key mask；
     # 下游 frontend/core 仍使用 valid。固定长度协议消融，默认 False。
     native_text_no_mask: bool = False
+    # DEV §2.2.152：让 EMA 文本 target 也使用原生 no-mask 协议（anchor 复制 online 自动跟随）。
+    # 默认 False = 旧行为（target 仍 masked-valid）。平方损失下两协议不一致时，逐点最优解
+    # 是中点，恰好把协议差方向压低一半（Lean ProtocolConsistency P1–P6）；只有 online 与
+    # target 同步 no-mask 才满足协议一致条件。
+    native_text_no_mask_target: bool = False
+    # DEV §2.2.154：学习式 pooled 帧。文本 pooled y 经线性 W 投到图像坐标，
+    # 逐样本平方损失 E‖x − W y‖²/d（image 侧 stop-grad）。W 恒等初始化，
+    # B=1 精确可算；推理时把 W 作用在文本 pooled Z 上（gauge 内化）。
+    # 0=关闭（不建模块、逐位旧路径）。Lean G1–G3 已过（PooledFrame.lean）。
+    pooled_frame_weight: float = 0.0
+    # DEV §2.2.155 流式最小二乘 pooled 帧（buffer，非参数）：把配对二阶矩当记忆累加，
+    # 闭式解 W=Σxy(Σyy+λ·tr/d·I)^{-1} 读出帧。B=1 精确、不产生梯度、不进优化器。
+    # 为什么不训练 W：P1 的有限步球给出 100 步只能移动 ‖ΔW‖_∞≤T·lr=0.02，远小于帧
+    # 起作用所需的 RMS(ΔW)≳0.05（C540 预注册的 B 臂因此不可达，见 §2.2.155 起点）。
+    pooled_stream_frame: bool = False
+    pooled_stream_frame_lam: float = 1e-3      # 相对 tr(Σyy)/d 的岭系数
+    pooled_stream_frame_decay: float = 1.0     # 1=精确和（短程）；<1=EMA（跟踪漂移，有偏）
+    pooled_stream_frame_refresh: int = 10      # 每多少次 observe 闭式 refresh 一次
+    pooled_stream_frame_min_rows: int = 64     # 少于该累计行数时保持恒等帧
+    # DEV §2.2.156 教师锚定流式帧（buffer，非参数）：把两侧 pooled Z 各映到冻结教师
+    # pooler 空间，闭式 ridge 读出，再做跨模态检索。默认关闭（不建模块、逐位旧路径）。
+    # 只在**校准**阶段需要教师；不产生梯度、不改 Z、不进优化器。
+    # 目标协议必须与部署一致：`native_text_no_mask` + `native_pool_text_last_nomask`。
+    teacher_anchor_frame: bool = False
+    teacher_anchor_lam: float = 0.01           # 相对 tr(Σzz)/d 的岭系数
+    teacher_anchor_decay: float = 1.0          # 1=精确和；<1=EMA（有效窗口≈1/(1-ρ)）
+    teacher_anchor_refresh: int = 10           # 每多少次 observe 闭式 refresh 一次
+    teacher_anchor_min_rows: int = 64          # 少于该累计行数时 fitted=False
+    teacher_anchor_dim: int = 0                # 0=从教师 pooler 推断（首次 observe）
+    # 可选方差下界守卫（对 W y 逐维 EMA 方差；B=1 用 running 统计）。0=关闭。
+    pooled_frame_var_weight: float = 0.0
+    pooled_frame_var_gamma: float = 0.5
+    pooled_frame_beta: float = 0.05
     ema_decay: float = 0.99    # 目标编码器的 EMA 系数 μ。
     # P3（§2.2.31）：目标 EMA 的 cosine 调度 μ_t=μ0+(μ1-μ0)(1-cos(πt/T))/2。
     # 默认 constant（旧行为）；cosine 要求 0<μ0≤μ1≤1，μ1=1 时末步目标完全冻结。
@@ -302,6 +342,19 @@ class MJEPAConfig:
     # 学生 Z/投影与教师 pooler；不是当前 batch 中心化，B=1 有定义。
     native_pool_residual_weight: float = 0.0
     native_pool_residual_alpha: float = 0.1
+    # DEV §2.2.159：关系度量蒸馏（Gram 匹配，默认关闭）。
+    # 与 §2.2.16-c42/c43 的点积式蒸馏不同：这里匹配**成对相似度的 Gram**，对正交变换与
+    # 正尺度不变（保留 Z 自己的 gauge），且只要教师行不全同，塌缩解损失严格为正
+    # （Lean RelationDistill R1–R3）⇒ 对齐与反塌缩是同一项。FIFO 只存 detach 配对行，
+    # 梯度只经当前 microbatch 的 pooled Z 回传（B=1 可行）。weight=0 时不建模块。
+    relational_metric_weight: float = 0.0
+    relational_metric_queue: int = 256
+    relational_metric_min_rows: int = 32
+    relational_metric_image_weight: float = 1.0
+    relational_metric_text_weight: float = 1.0
+    # 0 = 单位范数 Gram（与 Lean R1–R3 的前提一致）；1 = 先去配对均值再算 Gram
+    # （§2.2.157 的共模去除，但离开 Lean 前提，只作诊断开关）。
+    relational_metric_center: int = 0
     # C46/DEV §2.2.16-c46：同模态逐有效 token 的原生 hidden 方向保持。
     native_token_distill_weight: float = 0.0
     # §2.2.29(b)：C42 的 image/text 教师适配器共享同一映射。分开的适配器可以各自
@@ -583,6 +636,15 @@ class MJEPAConfig:
     # §2.2.27：投影头类型。linear=无 bias 单线性，限制对比特征只能来自 Z 的
     # 线性几何；mlp=旧两层 GELU MLP。
     sample_contrast_head_kind: str = "mlp"
+    # §2.2.119.7/§2.2.119.8：冻结共享读出。True 时把 shared+linear 头按对数
+    # 等距谱重新初始化并置 requires_grad=False。可训练的共用端定帧力精确为零
+    # （命题 A′，W'=W·R⁻¹ 逐位吸收）；冻结端对**相对**帧有力。proj_dim<dim 为
+    # 子空间限制读出（S^⊥ 的私有内容不受该项约束），proj_dim=dim 为全空间
+    # 度量读出；谱展布只决定各模式速率（§2.2.119.7 C3，§2.2.119.8）。
+    # 默认关，逐位旧路径。
+    sample_contrast_freeze_head: bool = False
+    sample_contrast_head_condition: float = 10.0  # 冻结臂的 λmax/λmin = κ≥1
+    sample_contrast_head_seed: int = 20261215
     # §2.2.28 / §2.2.40：样本级池化读出。mean=旧 masked token mean；
     # attn=共享 query 的单 query attention；crossattn=样本条件 latent query
     # 多头 cross-attention（C205；用户明确选择的工程默认，非对齐有效性结论）。
@@ -1011,6 +1073,12 @@ class MJEPAConfig:
     psi_nontriv_weight: float = 0.1  # 首步位移下界惩罚权重
     psi_nontriv_eps: float = 0.1     # 首步位移下界阈值（设计断言，须实测标定）
 
+    # —— 动作条件转移（DEV §2.2.123 / G1）：动力学定帧参考 F(z,a)，默认关闭 ——
+    dynamics_gauge_enable: bool = False
+    dynamics_gauge_kind: str = "linear"   # linear（z+(A-I)z+Ba）/ mlp（z+net([z,a_enc])）
+    dynamics_gauge_action_dim: int = 0    # enable 时必须 > 0
+    dynamics_gauge_hidden: int = 0        # mlp 隐层；0 => 4*dim
+
     # —— Flow Matching（§4.1）：潜空间速度场 v_ψ，欧氏 OT 直线基线（测地整流/RFM 后续阶段）——
     flow_enabled: bool = True        # 启用速度场（§4.1.2 无条件生成，z_0=噪声 → z_1=冻结目标 Z）
     flow_depth: int = 2              # v_ψ 主干层数（位置混合）
@@ -1246,6 +1314,22 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
         raise ValueError(
             "frontend_z_bypass_source=tower 需要 frontend_z_bypass=1 且 "
             "text_frontend=siglip2_text")
+    # DEV §2.2.163：池化侧坐标分配（0=关闭）。
+    _ppr = int(getattr(cfg, "pooled_protect_rank", 0) or 0)
+    if _ppr < 0 or _ppr > int(cfg.dim):
+        raise ValueError("pooled_protect_rank 必须在 [0, dim] 内")
+    if _ppr > 0 and not str(getattr(cfg, "pooled_protect_basis", "") or ""):
+        raise ValueError("pooled_protect_rank>0 需要 pooled_protect_basis（npz 路径）")
+    if _ppr > 0 and bool(getattr(cfg, "image_gauge_fix", False)):
+        raise ValueError(
+            "pooled_protect_rank 与 image_gauge_fix 不能同时开启（保护维会被换基混掉）")
+    if _ppr > 0 and bool(getattr(cfg, "frontend_z_bypass", False)):
+        raise ValueError(
+            "pooled_protect_rank 与 frontend_z_bypass 不能同时开启：旁路会往保护维里加内容")
+    if _ppr > 0 and float(getattr(cfg, "token_spectral_floor_rel", 0.0) or 0.0) > 0.0:
+        raise ValueError(
+            "pooled_protect_rank 与 token_spectral_floor_rel 不能同时开启："
+            "谱地板是全局缩放，会破坏保护维的逐位等式")
     center = float(getattr(cfg, "ssm_token_center", 0.0))
     if not math.isfinite(center) or not 0.0 <= center <= 1.0:
         raise ValueError("ssm_token_center 必须是 [0,1] 内的有限数")
@@ -1701,6 +1785,27 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
             # proj_dim 必须等于 dim，否则不是恒等映射，零空间会重新出现。
             raise ValueError(
                 "sample_contrast_head_kind=identity 需要 sample_contrast_proj_dim == dim")
+        if bool(getattr(cfg, "sample_contrast_freeze_head", False)):
+            # §2.2.119.7：冻结（否则 W'=W·R⁻¹ 吸收）与满秩（否则 ker 方向无约束）
+            # 是必要条件；κ=1 允许，等价于 identity 头/普通配对余弦（M2 对照）。
+            if sc_w <= 0.0:
+                raise ValueError(
+                    "sample_contrast_freeze_head 需要 sample_contrast_weight>0")
+            if not bool(getattr(cfg, "sample_contrast_shared", False)):
+                raise ValueError(
+                    "sample_contrast_freeze_head 需要 sample_contrast_shared=True")
+            if _head_kind != "linear":
+                raise ValueError(
+                    "sample_contrast_freeze_head 需要 sample_contrast_head_kind=linear")
+            if int(getattr(cfg, "sample_contrast_proj_dim", 128)) > int(cfg.dim):
+                raise ValueError(
+                    "sample_contrast_freeze_head 需要 proj_dim<=dim"
+                    "（r<d 为子空间限制读出，r=d 为全空间度量读出）")
+            _cond = float(getattr(cfg, "sample_contrast_head_condition", 10.0))
+            if not math.isfinite(_cond) or _cond < 1.0:
+                raise ValueError(
+                    "sample_contrast_head_condition 必须 >=1（λmax/λmin；"
+                    "κ=1 即正交端/M2 对照）")
         _pool_kind = str(getattr(cfg, "sample_pool_kind", "crossattn"))
         if _pool_kind not in ("mean", "attn", "crossattn"):
             raise ValueError("sample_pool_kind 只支持 mean|attn|crossattn")

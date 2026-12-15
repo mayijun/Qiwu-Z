@@ -113,6 +113,8 @@ class MultimodalJEPA(nn.Module):
             core_norm_kind=str(getattr(cfg, "core_norm_kind", "layernorm")),
             core_ema_blocks=int(getattr(cfg, "core_ema_blocks", 0) or 0),
             gauge_position=str(getattr(cfg, "image_gauge_fix_position", "post_core")),
+            pooled_protect_rank=int(getattr(cfg, "pooled_protect_rank", 0) or 0),
+            pooled_protect_basis=str(getattr(cfg, "pooled_protect_basis", "") or ""),
             **ssm_kw,
         )
         self.text_online = TextEncoder(
@@ -138,6 +140,8 @@ class MultimodalJEPA(nn.Module):
             text_head_dense_residual=cfg.text_head_dense_residual,
             text_head_jl_seed=cfg.text_head_jl_seed,
             frontend_z_bypass=bool(getattr(cfg, "frontend_z_bypass", False)),
+            pooled_protect_rank=int(getattr(cfg, "pooled_protect_rank", 0) or 0),
+            pooled_protect_basis=str(getattr(cfg, "pooled_protect_basis", "") or ""),
             grad_checkpoint=cfg.grad_checkpoint, shared_encoder=self.shared_online,
             core_backbone=str(getattr(cfg, "core_backbone", "") or ""),
             core_norm_kind=str(getattr(cfg, "core_norm_kind", "layernorm")),
@@ -198,6 +202,8 @@ class MultimodalJEPA(nn.Module):
             core_norm_kind=str(getattr(cfg, "core_norm_kind", "layernorm")),
             core_ema_blocks=int(getattr(cfg, "core_ema_blocks", 0) or 0),
             gauge_position=str(getattr(cfg, "image_gauge_fix_position", "post_core")),
+            pooled_protect_rank=int(getattr(cfg, "pooled_protect_rank", 0) or 0),
+            pooled_protect_basis=str(getattr(cfg, "pooled_protect_basis", "") or ""),
             **ssm_kw,
         )
         self.text_target = TextEncoder(
@@ -209,9 +215,12 @@ class MultimodalJEPA(nn.Module):
             embed_factor=cfg.embed_factor,
             text_frontend=cfg.text_frontend, siglip2_text_model=cfg.siglip2_text_model,
             freeze_text_tower=cfg.freeze_text_tower, shared_text_tower=shared_text,
-            # C57：只改变在线学生的原生塔 mask；target/anchor 继续提供
+            # C57：只改变在线学生的原生塔 mask；target/anchor 默认继续提供
             # masked-valid JEPA 目标、Gram 锚和 C42/C43/C46 教师。
-            native_text_no_mask=False,
+            # DEV §2.2.152：`native_text_no_mask_target=1` 时 target 同步 no-mask，
+            # 与 online 构成协议一致（平方损失下不一致会把协议差方向压到中点）。
+            native_text_no_mask=bool(
+                getattr(cfg, "native_text_no_mask_target", False)),
             text_connector_adapter_rank=int(
                 getattr(cfg, "text_connector_adapter_rank", 0) or 0),
             text_connector_adapter_scale=float(
@@ -225,6 +234,8 @@ class MultimodalJEPA(nn.Module):
             text_head_dense_residual=cfg.text_head_dense_residual,
             text_head_jl_seed=cfg.text_head_jl_seed,
             frontend_z_bypass=bool(getattr(cfg, "frontend_z_bypass", False)),
+            pooled_protect_rank=int(getattr(cfg, "pooled_protect_rank", 0) or 0),
+            pooled_protect_basis=str(getattr(cfg, "pooled_protect_basis", "") or ""),
             grad_checkpoint=cfg.grad_checkpoint, shared_encoder=self.shared_target,
             core_backbone=str(getattr(cfg, "core_backbone", "") or ""),
             core_norm_kind=str(getattr(cfg, "core_norm_kind", "layernorm")),
@@ -360,8 +371,11 @@ class MultimodalJEPA(nn.Module):
             else:
                 self.anchor_text = copy.deepcopy(self.text_online)
             if cfg.text_frontend == "siglip2_text":
-                # deepcopy 继承 online 的标志；锚必须保持 masked-valid 协议。
-                self.anchor_text.patch_embed.native_no_mask = False
+                # deepcopy 继承 online 的标志；锚点默认保持 masked-valid（旧行为）。
+                # DEV §2.2.152：`native_text_no_mask_target=1` 时锚点随 target 同步
+                # no-mask，使 online/target/anchor/NP 教师协议一致。
+                self.anchor_text.patch_embed.native_no_mask = bool(
+                    getattr(cfg, "native_text_no_mask_target", False))
             if cfg.share_trunk:
                 # deepcopy 会各自复制一份 trunk；文本锚点复用图像锚点的主干，避免重复两份。
                 self.anchor_text.core = self.anchor_image.core
@@ -396,6 +410,26 @@ class MultimodalJEPA(nn.Module):
                     cfg.dim, int(getattr(cfg, "sample_contrast_proj_dim", 128)),
                     shared=bool(getattr(cfg, "sample_contrast_shared", False)),
                     kind=str(getattr(cfg, "sample_contrast_head_kind", "mlp")))
+                if bool(getattr(cfg, "sample_contrast_freeze_head", False)):
+                    # §2.2.119.7/§2.2.119.8：冻结共享读出。config 已保证
+                    # shared+linear+proj_dim<=dim；r<d 是子空间限制读出（保护
+                    # S^⊥ 私有内容），r=d 是全空间度量读出；这里 fail-closed 校验满秩。
+                    from .sample_contrast import init_log_spectrum_
+                    _w0 = self.sample_contrast.shared_proj.net.weight
+                    _gen = torch.Generator(device="cpu").manual_seed(
+                        int(getattr(cfg, "sample_contrast_head_seed", 20261215)))
+                    init_log_spectrum_(
+                        _w0, float(getattr(cfg, "sample_contrast_head_condition", 10.0)),
+                        _gen)
+                    self.sample_contrast.requires_grad_(False)
+                    with torch.no_grad():
+                        _rank = int(torch.linalg.matrix_rank(_w0.detach().float()))
+                        _r = int(_w0.size(0))
+                    if _rank != _r:
+                        raise ValueError(
+                            "sample_contrast_freeze_head 的 W_0 不满秩："
+                            f"rank={_rank}/{_r}，ker 方向无法定帧"
+                            "（见 math/dev.md §2.2.119.8）")
             self.sample_pool = (
                 build_sample_pool(cfg, cfg.dim) if _sc_w > 0.0 else None)
             _qsize = int(getattr(cfg, "sample_contrast_queue_size", 1024))
@@ -895,6 +929,17 @@ class MultimodalJEPA(nn.Module):
             if cfg.psi_enabled else None
         )
 
+        # —— 动作条件转移（DEV §2.2.123 / G1）：默认关闭；只构造，不参与前向/损失 ——
+        self.dynamics_gauge = None
+        if bool(getattr(cfg, "dynamics_gauge_enable", False)):
+            from model.dynamics import ActionConditionedTransition
+            self.dynamics_gauge = ActionConditionedTransition(
+                cfg.dim,
+                int(getattr(cfg, "dynamics_gauge_action_dim", 0) or 0),
+                kind=str(getattr(cfg, "dynamics_gauge_kind", "linear")),
+                hidden=int(getattr(cfg, "dynamics_gauge_hidden", 0) or 0),
+            )
+
         # —— Flow Matching 速度场（§4.1）：潜空间 v_ψ，欧氏 OT 直线基线 ——
         self.velocity = (
             VelocityField(cfg.dim, cfg.flow_depth, cfg.flow_heads, cfg.mlp_ratio,
@@ -1033,15 +1078,17 @@ class MultimodalJEPA(nn.Module):
                     raise ValueError(
                         "teacher_token_anchor 需要 cfg.dim <= teacher hidden；"
                         "否则固定投影没有正交行")
-                # §2.2.29：固定共享 R（行正交 × sqrt(D/d)），把教师 token 投到
-                # 共同 Z 空间；不学习，避免适配器吸收。种子独立于训练 seed。
+                # §2.2.29：固定共享 R（行正交），把教师 token 投到共同 Z 空间；
+                # 不学习，避免适配器吸收。种子独立于训练 seed。
+                # 行尺度在余弦下严格无影响（正标量被分子分母同时约掉），故不乘
+                # sqrt(D/d)：那个因子对 loss/梯度逐位无贡献，只增加一个无用常量。
                 gen = torch.Generator(device="cpu").manual_seed(
                     int(getattr(cfg, "teacher_token_anchor_seed", 20261211)))
                 q, _ = torch.linalg.qr(torch.randn(
                     teacher_dim, cfg.dim, generator=gen, dtype=torch.float64))
                 self.register_buffer(
                     "teacher_token_proj",
-                    q.float().t() * (teacher_dim / int(cfg.dim)) ** 0.5,
+                    q.float().t(),
                     persistent=True)
             if _tgt_w > 0.0:
                 if int(cfg.dim) > teacher_dim:
@@ -1123,6 +1170,57 @@ class MultimodalJEPA(nn.Module):
             self._semantic_cone_pending = []
         else:
             self._semantic_cone_pending = None
+        # DEV §2.2.154 学习式 pooled 帧：文本 pooled y → 图像坐标的线性映射。
+        # 恒等初始化；0 权重时不建模块、不新增 buffer，逐位旧路径。
+        self.pooled_frame = None
+        if float(getattr(cfg, "pooled_frame_weight", 0.0) or 0.0) > 0.0:
+            if float(getattr(cfg, "pooled_frame_var_weight", 0.0) or 0.0) > 0.0:
+                raise ValueError(
+                    "pooled_frame_var_weight 暂未实现（B=1 的 EMA 方差梯度口径未定）")
+            self.pooled_frame = torch.nn.Linear(cfg.dim, cfg.dim, bias=False)
+            with torch.no_grad():
+                self.pooled_frame.weight.copy_(torch.eye(cfg.dim))
+        elif bool(getattr(cfg, "pooled_stream_frame", False)):
+            # §2.2.155：帧来自配对二阶矩的闭式读出（buffer，非参数），不参与优化。
+            from model.pooled_frame import StreamingPooledFrame
+            self.pooled_frame = StreamingPooledFrame(
+                cfg.dim,
+                lam=float(getattr(cfg, "pooled_stream_frame_lam", 1e-3)),
+                decay=float(getattr(cfg, "pooled_stream_frame_decay", 1.0)),
+                refresh_every=int(getattr(cfg, "pooled_stream_frame_refresh", 10)),
+                min_rows=int(getattr(cfg, "pooled_stream_frame_min_rows", 64)))
+        # DEV §2.2.156 教师锚定流式帧：两侧 pooled Z 各映到冻结教师 pooler 空间。
+        # 与 pooled_frame 相同：buffer 非参数；关闭时不建模块、不加 buffer。
+        self.teacher_anchor = None
+        if bool(getattr(cfg, "teacher_anchor_frame", False)):
+            from model.teacher_anchor import StreamingTeacherAnchor
+            _ta_dim = int(getattr(cfg, "teacher_anchor_dim", 0) or 0)
+            if _ta_dim <= 0:
+                # 本仓库教师为 SigLIP2-base（768 维 pooler）；换主干时用
+                # --teacher-anchor-dim 显式覆盖，不按学生 dim 猜。
+                _ta_dim = 768
+            self.teacher_anchor = StreamingTeacherAnchor(
+                cfg.dim, _ta_dim,
+                lam=float(getattr(cfg, "teacher_anchor_lam", 0.01)),
+                decay=float(getattr(cfg, "teacher_anchor_decay", 1.0)),
+                refresh_every=int(getattr(cfg, "teacher_anchor_refresh", 10)),
+                min_rows=int(getattr(cfg, "teacher_anchor_min_rows", 64)))
+        # DEV §2.2.159 关系度量蒸馏：FIFO 存 detach 的配对 (pooled Z, 教师 pooler)，
+        # 损失匹配两侧的 Gram（对正交变换不变）。关闭时不建模块、不加 buffer。
+        self.relational_metric = None
+        _rm_w = float(getattr(cfg, "relational_metric_weight", 0.0) or 0.0)
+        if _rm_w > 0.0:
+            from model.relational_metric import RelationalMetricMemory
+            _rm_tdim = int(getattr(cfg, "teacher_anchor_dim", 0) or 0)
+            if _rm_tdim <= 0:
+                _rm_tdim = 768      # 本仓库教师为 SigLIP2-base pooler；换主干时显式覆盖
+            self.relational_metric = RelationalMetricMemory(
+                cfg.dim, _rm_tdim,
+                capacity=int(getattr(cfg, "relational_metric_queue", 256)),
+                min_rows=int(getattr(cfg, "relational_metric_min_rows", 32)),
+                image_weight=float(getattr(cfg, "relational_metric_image_weight", 1.0)),
+                text_weight=float(getattr(cfg, "relational_metric_text_weight", 1.0)),
+                center=int(getattr(cfg, "relational_metric_center", 0)))
         # 逐样本跨模态教师蒸馏（§2.2.20）；两个线性适配器只用于损失侧。
         self.cross_pool_distill = None
         self._cpd_text_pending = None
@@ -1605,6 +1703,27 @@ class MultimodalJEPA(nn.Module):
             else:
                 buffer.copy_(value)
         initialized.fill_(True)
+
+    def apply_pooled_frame(self, z):
+        """DEV §2.2.154/§2.2.155：把文本 pooled Z 投到图像坐标；未启用时逐位返回输入。
+
+        流式帧（§2.2.155）的 `weight` 是 buffer：导出/推理前若矩已更新但未重算，
+        先做一次闭式 refresh，保证 ckpt 里的帧与累计矩一致。
+        """
+        pf = getattr(self, "pooled_frame", None)
+        if pf is None:
+            return z
+        refresh = getattr(pf, "refresh_if_dirty", None)
+        if refresh is not None:
+            refresh()
+        return z @ pf.weight.t()
+
+    def apply_teacher_anchor(self, z_image, z_text):
+        """§2.2.156：把两侧 pooled Z 投到教师空间；未启用/未拟合时返回 ``None``。"""
+        ta = getattr(self, "teacher_anchor", None)
+        if ta is None:
+            return None
+        return ta.apply(z_image, z_text)
 
     def commit_cpd_text_nomask_mean(self):
         """Commit the separate no-mask CPD text-teacher EMA once per step."""
@@ -2296,6 +2415,17 @@ class MultimodalJEPA(nn.Module):
             # 新锥实验从旧 ckpt init 时没有专用 EMA；首步用真实 masked-mean
             # batch 和初始化，不伪造历史。新 ckpt resume 时按键恢复，不清零。
             allowed_missing += ("cone_z_mean_", "cone_mean_initialized")
+        if getattr(self, "pooled_frame", None) is not None:
+            # DEV §2.2.154：旧 ckpt 没有帧；从恒等初始化开始（frame 是坐标变换，
+            # 恒等起步不会破坏已有读出）。
+            allowed_missing += ("pooled_frame.",)
+        if getattr(self, "relational_metric", None) is not None:
+            # DEV §2.2.159：关系度量的 FIFO/计数是新运行状态；旧 ckpt（含 p0h）没有这些键时
+            # 从空队列开始，行数未达 min_rows 前损失为连接零（不污染日志分母、不伪造历史）。
+            allowed_missing += ("relational_metric.",)
+        if getattr(self, "teacher_anchor", None) is not None:
+            # §2.2.156：旧 ckpt 没有锚定帧；从零矩/未拟合开始，不伪造历史。
+            allowed_missing += ("teacher_anchor.",)
         if (getattr(self, "cpd_text_nomask_teacher_mean", None) is not None):
             # C229: old checkpoints predate this separate teacher statistic.
             allowed_missing += ("cpd_text_nomask_teacher_mean",

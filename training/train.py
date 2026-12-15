@@ -35,7 +35,8 @@ from data_prepare.hf_datasets import (
     real_batch_fn,
     real_batch_iterator,
 )
-from data_prepare.synthetic import CharTokenizer, build_dataset, synthetic_batch_fn
+from data_prepare.synthetic import (
+    CharTokenizer, build_count_dataset, build_dataset, synthetic_batch_fn)
 from evaluation.health import assert_health, collect_health_stats
 from evaluation.metrics import evaluate, evaluate_real
 from model import PRESETS, MultimodalJEPA, build_config
@@ -1643,10 +1644,13 @@ def save_checkpoint(path, model, cfg, vocab_size, tokenizer_meta=None, save_dtyp
     flow_optimizer_state = flow_optimizer.state_dict() if flow_optimizer is not None else None
     if save_dtype == "bf16":
         # 逐张量转到 CPU 再降精度，避免在 GPU 上额外驻留一份权重。
+        # §2.2.155 流式帧的矩与读出 W 是统计量（不是可训练权重）：bf16 存档也保留 fp32，
+        # 否则 s_yy 的 8 位尾数会让闭式解在加载后产生可见漂移。
         native_mean_state = {
             k: (v.float() if v.is_floating_point() else v)
             for k, v in state.items()
-            if k.startswith("np_") or k.startswith("cpd_text_nomask_")}
+            if k.startswith("np_") or k.startswith("cpd_text_nomask_")
+            or k.startswith("pooled_frame.") or k.startswith("teacher_anchor.")}
         state = _cast_floating(
             {k: v for k, v in state.items() if k not in native_mean_state},
             torch.bfloat16)
@@ -1787,6 +1791,9 @@ def main():
                         help="C53：冻结图像 frontend 时仅训练 SigLIP patch_embed.proj；默认 0")
     parser.add_argument("--native-text-no-mask", type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
                         help="C57：仅取消 SigLIP 原生文本塔内部 key mask，下游 valid 不变；默认 0")
+    parser.add_argument("--native-text-no-mask-target", type=lambda s: s.lower() in ("1", "true", "yes"),
+                        default=None,
+                        help="DEV §2.2.152：EMA 文本 target 也使用 no-mask 协议（协议一致臂）；默认 0")
     parser.add_argument("--text-head-input-norm", choices=["none", "running_std"], default=None,
                         help="C195：文本 head 前逐维 running 标准化；默认 none")
     parser.add_argument("--text-head-norm-momentum", type=float, default=None,
@@ -1803,6 +1810,12 @@ def main():
     parser.add_argument("--frontend-z-bypass", type=lambda s: s.lower() in ("1", "true", "yes"),
                         default=None,
                         help="C431/DEV §3.19.10：core(head(h))+零初始化 B h；不绕过 Z，默认关闭")
+    parser.add_argument("--pooled-protect-rank", type=int, default=None,
+                        help="DEV §2.2.163 / README §3.36：池化侧坐标分配的保护维数 k；"
+                             "0=关闭（逐位旧路径）")
+    parser.add_argument("--pooled-protect-basis", type=str, default=None,
+                        help="保护基 npz（含 {image,text}_basis/_std_head/_std_core）；"
+                             "k>0 时必填")
     parser.add_argument("--freeze-text-head", type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
                         help="C195：冻结文本 head（配合固定 JL 头 ckpt）；默认 0")
     parser.add_argument("--text-head-polar-retract", type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
@@ -1956,8 +1969,42 @@ def main():
     parser.add_argument("--cross-txt-q-adapter-steps", type=int, default=None)
     parser.add_argument("--cross-txt-q-adapter-gamma", type=float, default=None)
     parser.add_argument("--native-pool-distill-weight", type=float, default=None)
+    parser.add_argument("--relational-metric-weight", type=float, default=None,
+                        help="DEV §2.2.159：关系度量蒸馏（Gram 匹配）权重；默认 0（不建模块）")
+    parser.add_argument("--relational-metric-queue", type=int, default=None)
+    parser.add_argument("--relational-metric-min-rows", type=int, default=None)
+    parser.add_argument("--relational-metric-image-weight", type=float, default=None)
+    parser.add_argument("--relational-metric-text-weight", type=float, default=None)
+    parser.add_argument("--relational-metric-center", type=int, default=None)
     parser.add_argument("--native-pool-text-last-nomask",
                         type=lambda s: s.lower() in ("1", "true", "yes"), default=None)
+    parser.add_argument("--pooled-frame-weight", type=float, default=None,
+                        help="DEV §2.2.154：学习式 pooled 帧（text→image 线性）平方对齐"
+                             "权重；默认 0（不建模块）")
+    parser.add_argument("--pooled-stream-frame", type=float, default=None,
+                        help="DEV §2.2.155：流式最小二乘 pooled 帧（配对二阶矩记忆 + "
+                             "闭式读出；buffer 非参数，无梯度）。1=开启，0/缺省=关闭")
+    parser.add_argument("--pooled-stream-frame-lam", type=float, default=None,
+                        help="流式帧的岭系数（相对 tr(Σyy)/d），默认 1e-3")
+    parser.add_argument("--pooled-stream-frame-decay", type=float, default=None,
+                        help="二阶矩 EMA 衰减；1=精确和（短程），<1=跟踪漂移（有偏）")
+    parser.add_argument("--pooled-stream-frame-refresh", type=int, default=None,
+                        help="每多少次 observe 闭式 refresh 一次，默认 10")
+    parser.add_argument("--pooled-stream-frame-min-rows", type=int, default=None,
+                        help="累计行数低于该值时保持恒等帧，默认 64")
+    parser.add_argument("--teacher-anchor-frame", type=float, default=None,
+                        help="DEV §2.2.156：教师锚定流式帧（两侧 pooled Z → 冻结教师"
+                             "空间；buffer 非参数，无梯度）。1=开启，0/缺省=关闭")
+    parser.add_argument("--teacher-anchor-lam", type=float, default=None,
+                        help="锚定帧的岭系数（相对 tr(Σzz)/d），默认 0.01")
+    parser.add_argument("--teacher-anchor-decay", type=float, default=None,
+                        help="二阶矩 EMA 衰减；1=精确和，<1=跟踪漂移（有偏）")
+    parser.add_argument("--teacher-anchor-refresh", type=int, default=None,
+                        help="每多少次 observe 闭式 refresh 一次，默认 10")
+    parser.add_argument("--teacher-anchor-min-rows", type=int, default=None,
+                        help="累计行数低于该值时 fitted=False，默认 64")
+    parser.add_argument("--teacher-anchor-dim", type=int, default=None,
+                        help="教师 pooler 维度；缺省 768（SigLIP2-base）")
     parser.add_argument("--native-pool-distill-eps", type=float, default=None)
     parser.add_argument("--native-pool-residual-weight", type=float, default=None)
     parser.add_argument("--native-pool-residual-alpha", type=float, default=None)
@@ -2400,6 +2447,15 @@ def main():
                         help="linear=无 bias 单线性投影（§2.2.27）；identity=无投影（需 "
                              "--sample-contrast-proj-dim==dim，判别项直接落在 pooled Z 上，"
                              "§2.2.137）；默认 mlp")
+    parser.add_argument("--sample-contrast-freeze-head", type=int, choices=[0, 1],
+                        default=None,
+                        help="§2.2.119.7：冻结 shared+linear 头并按对数等距谱初始化。"
+                             "可训练的共用端定帧力精确为零（命题 A′），只有冻结且"
+                             "谱展布足够大才有定帧力；默认 0（逐位旧路径）")
+    parser.add_argument("--sample-contrast-head-condition", type=float, default=None,
+                        help="冻结臂的谱条件数 κ≥2（默认 10）；定帧力幅度 ∝ 相对谱展布")
+    parser.add_argument("--sample-contrast-head-seed", type=int, default=None,
+                        help="冻结臂 W_0 的初始化种子（进 checkpoint）")
     parser.add_argument("--sample-pool-kind", choices=["mean", "attn", "crossattn"], default=None,
                         help="mean=masked mean；attn=单 query；crossattn=样本条件 latent cross-attention（新建默认）")
     parser.add_argument("--sample-pool-lr-scale", type=float, default=None,
@@ -2775,7 +2831,10 @@ def main():
     parser.add_argument("--health-expect-collapse", action="store_true",
                         help="反转健康断言语义（负向测试：确认关闭反塌缩后确实塌缩）")
     # 数据源：synthetic（内置合成图文对，离线） / real（HF datasets 真实图文对）
-    parser.add_argument("--data", choices=["synthetic", "real"], default=None)
+    parser.add_argument("--data", choices=["synthetic", "synthetic_count", "real"],
+                        default=None)
+    parser.add_argument("--count-seed-base", type=int, default=None,
+                        help="synthetic_count 的图像 seed 基数（默认 700000，与 C529 评估网格不相交）")
     # 文本 tokenizer：llada（现成词表，内置 mask id，见 math.md §2.2.7） / char（字符级，离线冒烟）
     parser.add_argument("--tokenizer", choices=["char", "llada", "siglip_text"], default=None)
     parser.add_argument("--llada-model", type=str, default=None)
@@ -2933,6 +2992,21 @@ def main():
             args.frontend_z_bypass_source
             if args.frontend_z_bypass_source is not None else "frontend"),
         native_text_no_mask=args.native_text_no_mask,
+        native_text_no_mask_target=args.native_text_no_mask_target,
+        pooled_frame_weight=args.pooled_frame_weight,
+        pooled_stream_frame=bool(args.pooled_stream_frame
+                                 if args.pooled_stream_frame is not None else 0.0),
+        pooled_stream_frame_lam=args.pooled_stream_frame_lam,
+        pooled_stream_frame_decay=args.pooled_stream_frame_decay,
+        pooled_stream_frame_refresh=args.pooled_stream_frame_refresh,
+        pooled_stream_frame_min_rows=args.pooled_stream_frame_min_rows,
+        teacher_anchor_frame=bool(args.teacher_anchor_frame
+                                  if args.teacher_anchor_frame is not None else 0.0),
+        teacher_anchor_lam=args.teacher_anchor_lam,
+        teacher_anchor_decay=args.teacher_anchor_decay,
+        teacher_anchor_refresh=args.teacher_anchor_refresh,
+        teacher_anchor_min_rows=args.teacher_anchor_min_rows,
+        teacher_anchor_dim=args.teacher_anchor_dim,
         text_head_input_norm=args.text_head_input_norm,
         text_head_norm_momentum=args.text_head_norm_momentum,
         text_head_residual_scale=args.text_head_residual_scale,
@@ -2940,6 +3014,8 @@ def main():
         text_head_dense_residual=args.text_head_dense_residual,
         text_head_jl_seed=args.text_head_jl_seed,
         frontend_z_bypass=args.frontend_z_bypass,
+        pooled_protect_rank=args.pooled_protect_rank,
+        pooled_protect_basis=args.pooled_protect_basis,
         freeze_text_head=args.freeze_text_head,
         text_head_polar_retract=args.text_head_polar_retract,
         anchor_frozen=args.anchor_frozen,
@@ -3105,6 +3181,10 @@ def main():
         sample_contrast_shared=(None if args.sample_contrast_shared is None
                                 else bool(args.sample_contrast_shared)),
         sample_contrast_head_kind=args.sample_contrast_head_kind,
+        sample_contrast_freeze_head=(None if args.sample_contrast_freeze_head is None
+                                     else bool(args.sample_contrast_freeze_head)),
+        sample_contrast_head_condition=args.sample_contrast_head_condition,
+        sample_contrast_head_seed=args.sample_contrast_head_seed,
         sample_pool_kind=args.sample_pool_kind,
         sample_pool_lr_scale=args.sample_pool_lr_scale,
         sample_pool_num_queries=args.sample_pool_num_queries,
@@ -3379,6 +3459,12 @@ def main():
         native_pool_distill_eps=args.native_pool_distill_eps,
         native_pool_residual_weight=args.native_pool_residual_weight,
         native_pool_residual_alpha=args.native_pool_residual_alpha,
+        relational_metric_weight=args.relational_metric_weight,
+        relational_metric_queue=args.relational_metric_queue,
+        relational_metric_min_rows=args.relational_metric_min_rows,
+        relational_metric_image_weight=args.relational_metric_image_weight,
+        relational_metric_text_weight=args.relational_metric_text_weight,
+        relational_metric_center=args.relational_metric_center,
         native_token_distill_weight=args.native_token_distill_weight,
         native_pool_shared_adapter=args.native_pool_shared_adapter,
         native_pool_adapter_kind=args.native_pool_adapter_kind,
@@ -3822,9 +3908,19 @@ def main():
         print(f"数据: 真实图文对（{source}） | tokenizer: {tok_name} | "
               f"vocab={vocab_size} pad={pad_id} mask={mask_id}")
     else:
-        images, caption_ids, captions, tokenizer = build_dataset(
-            args.dataset_size, cfg.image_size, cfg.text_len, seed=args.seed + rank, tokenizer=tokenizer
-        )
+        if args.data == "synthetic_count":
+            # DEV §2.2.149：计数任务（SNC 的第一臂）。渲染器与 C529 只读评估共用
+            # `data_prepare.synthetic.draw_count_image`；训练 seed 基数与评估网格
+            # （529000..）不相交，保证评估是 held-out。
+            images, caption_ids, captions, tokenizer = build_count_dataset(
+                args.dataset_size, cfg.image_size, cfg.text_len,
+                seed=args.seed + rank, tokenizer=tokenizer,
+                seed_base=int(getattr(args, "count_seed_base", 700000) or 700000),
+            )
+        else:
+            images, caption_ids, captions, tokenizer = build_dataset(
+                args.dataset_size, cfg.image_size, cfg.text_len, seed=args.seed + rank, tokenizer=tokenizer
+            )
         pad_id, mask_id = tokenizer.pad_id, tokenizer.mask_id
         vocab_size = tokenizer.vocab_size
         if tokenizer_meta is None:

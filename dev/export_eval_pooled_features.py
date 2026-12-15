@@ -84,6 +84,11 @@ def parse_args(argv=None):
     p.add_argument("--save-image-stage-means", action="store_true",
                    help="同上，对 image_online 保存 image_frontend_mean / "
                         "image_precore_mean，用于与文本侧做对称的分层对照")
+    p.add_argument("--save-embed-means", action="store_true",
+                   help="保存 patch_embed 输出（冻结塔 + 随机 MLP 连接器）的 masked-mean："
+                        "image_embed_mean / text_embed_mean。该层比 frontend 少 pos_embed + "
+                        "frontend 块，在 p0h 上读出高 +2.0pp（图像方向）/+5.8pp（文本方向），"
+                        "且与训练无关（§6y.22）")
     p.add_argument("--save-tower-means", action="store_true",
                    help="随 --with-teacher-pool 一并保存冻结塔原始 last_hidden_state 的 "
                         "masked-mean（text_tower_mean/image_tower_mean，含 last/max），"
@@ -97,6 +102,25 @@ def parse_args(argv=None):
     p.add_argument("--disable-gauge", action="store_true",
                    help="DEV (10p)：忽略 ckpt 里的 image_gauge_frame，导出编码器原始坐标"
                         "（用于分离「内容对齐」与「外部正交帧」的贡献）")
+    p.add_argument("--model-frame", action="store_true",
+                   help="用模型自带的 pooled_frame（§2.2.154）导出 "
+                        "text_final_mean_model_framed；要求 ckpt 启用该模块")
+    p.add_argument("--teacher-anchor", action="store_true",
+                   help="用 ckpt 里的教师锚定流式帧（§2.2.156）导出 image_anchor/"
+                        "text_anchor（教师空间 768 维）；要求启用 teacher_anchor_frame")
+    p.add_argument("--native-pool-readout", action="store_true",
+                   help="用 ckpt 自带的 native_pool 适配器（native_pool_image/text，"
+                        "native_pool_distill 直接训练的那个 256→教师维线性读出）导出 "
+                        "image_np_readout/text_np_readout（教师维空间）。"
+                        "这是**零拟合**读出：适配器权重来自 ckpt，不再用 eval 行估计任何映射")
+    p.add_argument("--frame", default="",
+                   help="跨模态定帧 npz（dev/probe.py cross_modal_frame --save-frame）；"
+                        "额外导出 *_final_mean_framed 键，默认不写旧键")
+    p.add_argument("--text-protocol", choices=("auto", "nomask", "masked"),
+                   default="auto",
+                   help="覆盖在线学生文本塔的 attention_mask 协议（只影响本次导出，"
+                        "不改 ckpt/权重）；auto=沿用 ckpt cfg。用于把「读出协议」"
+                        "与「训练改变权重」分离")
     return p.parse_args(argv)
 
 
@@ -121,6 +145,13 @@ def main(argv=None):
     elif args.dtype == "bfloat16":
         model.bfloat16()
     dtype = next(model.parameters()).dtype
+    text_protocol_effective = None
+    if args.text_protocol != "auto":
+        _front = getattr(getattr(model, "text_online", None), "patch_embed", None)
+        if _front is None or not hasattr(_front, "native_no_mask"):
+            raise SystemExit("--text-protocol 只支持带 native_no_mask 的 SigLIP 文本前端")
+        _front.native_no_mask = (args.text_protocol == "nomask")
+        text_protocol_effective = bool(_front.native_no_mask)
     image_size = int(args.image_size or cfg.image_size)
     text_len = int(args.text_max_len or cfg.text_len)
     manifest_path = Path(args.data_config)
@@ -160,6 +191,7 @@ def main(argv=None):
 
     img_feats, txt_feats, lengths = [], [], []
     front_feats, precore_feats = [], []
+    img_embed_feats, txt_embed_feats = [], []
     front_last_feats, front_max_feats = [], []
     tower_t_feats, tower_t_last, tower_t_max = [], [], []
     tower_i_feats = []
@@ -169,6 +201,7 @@ def main(argv=None):
     text_ids_rows, text_id_valids = [], []
     image_paths = []
     stage, img_stage = {}, {}
+    embed_stage = {}
     handles, img_handles = [], []
     if args.save_text_stage_means:
         def _mk_stage_hook(name):
@@ -188,6 +221,15 @@ def main(argv=None):
             model.image_online.head.register_forward_hook(_mk_img_stage_hook("head")),
             model.image_online.core.register_forward_hook(_mk_img_stage_hook("core")),
         ]
+    if args.save_embed_means:
+        def _mk_embed_hook(name):
+            def _hook(_module, _inputs, output):
+                embed_stage[name] = output.detach()
+            return _hook
+        handles.append(model.text_online.patch_embed.register_forward_hook(
+            _mk_embed_hook("text")))
+        img_handles.append(model.image_online.patch_embed.register_forward_hook(
+            _mk_embed_hook("image")))
     rows_done = 0
     with torch.no_grad():
         while args.all_rows or rows_done < int(args.rows):
@@ -259,6 +301,15 @@ def main(argv=None):
                 img_front_feats.append(masked_mean(h_in.float(), valid_i).cpu())
                 img_precore_feats.append(masked_mean(h_out.float(), valid_i).cpu())
                 img_stage.clear()
+            if args.save_embed_means:
+                if "image" not in embed_stage or "text" not in embed_stage:
+                    raise RuntimeError(
+                        "embed hooks 未触发；检查 patch_embed 是否被调用")
+                img_embed_feats.append(
+                    masked_mean(embed_stage["image"].float(), valid_i).cpu())
+                txt_embed_feats.append(
+                    masked_mean(embed_stage["text"].float(), valid_t).cpu())
+                embed_stage.clear()
             lengths.append(int(valid_t.sum().item()))
             if args.save_text_tokens:
                 text_tokens.append(txt_z.float().cpu())
@@ -276,9 +327,103 @@ def main(argv=None):
         _handle.remove()
 
     _gauge_frame = getattr(model, "_gauge_R", None)
+    _frame_meta = {}
+    _model_framed_t = None
+    if getattr(args, "model_frame", False):
+        _pf = getattr(model, "pooled_frame", None)
+        if _pf is None:
+            raise SystemExit("--model-frame 要求模型启用 pooled_frame（§2.2.154）")
+        _refresh = getattr(_pf, "refresh_if_dirty", None)
+        if _refresh is not None:
+            # §2.2.155 流式帧：矩已更新但未重算时先闭式 refresh，保证导出用当前帧。
+            _refresh()
+        _w = _pf.weight.detach().float().cpu()
+        _model_framed_t = torch.cat(txt_feats, dim=0).float() @ _w.t()
+        _frame_meta = {"model_frame": True}
+    _anchor_i = _anchor_t = None
+    if getattr(args, "teacher_anchor", False):
+        _ta = getattr(model, "teacher_anchor", None)
+        if _ta is None:
+            raise SystemExit(
+                "--teacher-anchor 要求 ckpt 启用 teacher_anchor_frame（§2.2.156）")
+        _ta.refresh_if_dirty()
+        _res = _ta.apply(torch.cat(img_feats, dim=0).float(),
+                         torch.cat(txt_feats, dim=0).float())
+        if _res is None:
+            print("[warn] teacher_anchor 未拟合（rows<min_rows），不写 anchor 键",
+                  flush=True)
+        else:
+            _anchor_i, _anchor_t = (x.cpu() for x in _res)
+            _frame_meta.update({"teacher_anchor": True,
+                                "teacher_anchor_rows": int(_ta.rows.item())})
+    _np_i = _np_t = None
+    if getattr(args, "native_pool_readout", False):
+        # 零拟合读出：直接用 ckpt 里的 native_pool 适配器（被 native_pool_distill
+        # 训练的那个线性映射），不在 eval 行上估计任何东西。
+        _npi = getattr(model, "native_pool_image", None)
+        _npt = getattr(model, "native_pool_text", None)
+        if _npi is None or _npt is None:
+            raise SystemExit(
+                "--native-pool-readout 要求 ckpt 含 native_pool_image/text 适配器"
+                "（训练时 native_pool_distill_weight>0）")
+        # 特征累积在 CPU 上，而模型可能在 cuda/bf16；按适配器自身的 device/dtype 对齐，
+        # 再搬回 CPU。否则会 "Expected all tensors to be on the same device"。
+        # ClosedFormAdapter（§2.2.119 9k）没有可训练参数、W 在 buffer 里，故参数取不到时
+        # 退回 weight buffer / 首个 buffer，否则会误判成 cpu+fp32 而与前向权重设备不匹配。
+        _np_p = next(_npi.parameters(), None)
+        if _np_p is None:
+            _np_p = getattr(_npi, "weight", None)
+            if not isinstance(_np_p, torch.Tensor):
+                _np_p = next(_npi.buffers(), None)
+        _np_dev = _np_p.device if _np_p is not None else torch.device("cpu")
+        _np_dt = _np_p.dtype if _np_p is not None else torch.float32
+        with torch.no_grad():
+            _np_i = _npi(torch.cat(img_feats, dim=0).float().to(
+                device=_np_dev, dtype=_np_dt)).float().cpu()
+            _np_t = _npt(torch.cat(txt_feats, dim=0).float().to(
+                device=_np_dev, dtype=_np_dt)).float().cpu()
+        _frame_meta.update({"native_pool_readout": True,
+                            "native_pool_readout_dim": int(_np_i.size(1))})
+        if hasattr(_npi, "fitted") and not bool(_npi.fitted):
+            # 闭式适配器在 warmup 前 weight 恒为 0；此时读出=全零，检索必然落在 chance，
+            # 不能让这种"未拟合"被误读成"Z 里没有身份"。
+            print("WARN native_pool adapter fitted=False（读出为全零，读数不可解释）",
+                  flush=True)
+    if args.frame:
+        import numpy as _np
+        with _np.load(args.frame) as _fr:
+            _method = str(_fr["method"])
+            _mx = torch.from_numpy(_fr["mx"]).float()
+            _sx = torch.from_numpy(_fr["sx"]).float()
+            _my = torch.from_numpy(_fr["my"]).float()
+            _sy = torch.from_numpy(_fr["sy"]).float()
+            _xt = (torch.cat(txt_feats, dim=0).float() - _mx) / _sx
+            _yi = (torch.cat(img_feats, dim=0).float() - _my) / _sy
+            if _method == "cca":
+                _a = torch.from_numpy(_fr["a"]).float()
+                _b = torch.from_numpy(_fr["b"]).float()
+                _framed_t = _xt @ _a
+                _framed_i = _yi @ _b
+            else:
+                _w = torch.from_numpy(_fr["w"]).float()
+                _framed_t = _xt @ _w
+                _framed_i = None
+            _frame_meta.update({"frame": str(args.frame), "frame_method": _method})
     out = {
         "image_final_mean": torch.cat(img_feats, dim=0),
         "text_final_mean": torch.cat(txt_feats, dim=0),
+        # 可选：按已标定的跨模态帧导出对齐后的 pooled 特征（只增加值，不改旧键）。
+        **({"text_final_mean_framed": _framed_t} if args.frame else {}),
+        **({"text_final_mean_model_framed": _model_framed_t}
+           if _model_framed_t is not None else {}),
+        **({"text_final_mean_model_framed": _model_framed_t}
+           if _model_framed_t is not None else {}),
+        **({"image_final_mean_framed": _framed_i}
+           if (args.frame and _framed_i is not None) else {}),
+        **({"image_anchor": _anchor_i, "text_anchor": _anchor_t}
+           if (_anchor_i is not None and _anchor_t is not None) else {}),
+        **({"image_np_readout": _np_i, "text_np_readout": _np_t}
+           if (_np_i is not None and _np_t is not None) else {}),
         # DEV (10p)：导出实际生效的 gauge 帧，供离线反事实（raw@R0 vs raw@R_t）与
         # 帧角核验；ckpt 已删时仍可复核，避免把「帧是否被维护」绑在 ckpt 留存的运气上。
         **({"image_gauge_frame": _gauge_frame.detach().cpu().to(torch.float32)}
@@ -292,6 +437,9 @@ def main(argv=None):
         **({"image_frontend_mean": torch.cat(img_front_feats, dim=0).to(torch.float16),
             "image_precore_mean": torch.cat(img_precore_feats, dim=0).to(torch.float16)}
            if args.save_image_stage_means else {}),
+        **({"image_embed_mean": torch.cat(img_embed_feats, dim=0).to(torch.float16),
+            "text_embed_mean": torch.cat(txt_embed_feats, dim=0).to(torch.float16)}
+           if args.save_embed_means else {}),
         **({"text_z": torch.cat(text_tokens, dim=0).to(torch.float16),
             "text_valid": torch.cat(text_valids, dim=0).bool()}
            if args.save_text_tokens else {}),
@@ -323,6 +471,7 @@ def main(argv=None):
             "save_text_ids": bool(args.save_text_ids),
             "save_text_stage_means": bool(args.save_text_stage_means),
             "save_image_stage_means": bool(args.save_image_stage_means),
+            "save_embed_means": bool(args.save_embed_means),
             "save_tower_means": bool(args.save_tower_means),
             "require_image_path": bool(args.require_image_path),
             "rows": int(rows_done),
@@ -338,6 +487,10 @@ def main(argv=None):
                          "不训练、不证明对齐。"),
             "gauge_frame_exported": _gauge_frame is not None,
             "gauge_disabled": bool(args.disable_gauge),
+            "native_pool_readout": bool(getattr(args, "native_pool_readout", False)),
+            "text_protocol": str(args.text_protocol),
+            "text_protocol_effective": text_protocol_effective,
+            **_frame_meta,
         },
     }
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)

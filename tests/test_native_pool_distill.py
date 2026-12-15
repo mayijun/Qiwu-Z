@@ -124,7 +124,7 @@ class NativePoolMeanLifecycleTests(unittest.TestCase):
     def test_teacher_token_anchor_buffer_and_forward(self):
         model = self._model(teacher_token_anchor_weight=0.1); proj = model.teacher_token_proj; self.assertIsNotNone(proj)
         self.assertEqual(tuple(proj.shape), (int(model.cfg.dim), 16)); self.assertFalse(proj.requires_grad); gram = proj @ proj.t()
-        expected = torch.eye(int(model.cfg.dim)) * (16 / int(model.cfg.dim)); torch.testing.assert_close(gram, expected, atol=1e-05, rtol=1e-05); model.train()
+        expected = torch.eye(int(model.cfg.dim)); torch.testing.assert_close(gram, expected, atol=1e-05, rtol=1e-05); model.train()
         batch = (torch.randn(1, 3, 32, 32), torch.tensor([[2, 7, 8, 3]])); model._reset_ac_buffer(); loss, _, stats = model(*batch, pad_id=0, mask_id=4, step=1)
         self.assertTrue(torch.isfinite(loss)); self.assertEqual(int(stats['teacher_token_anchor_valid']), 1)
         self.assertGreater(float(stats['teacher_token_anchor_cos_image']), -1.0); loss.backward(); self.assertIsNone(self._model().teacher_token_proj)

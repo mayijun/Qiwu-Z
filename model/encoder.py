@@ -7,6 +7,7 @@ E^I 与 E^T 各自把模态编译进同一个连续潜空间 Z = [B, L, d]，并
 import logging
 import math
 
+import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -49,6 +50,47 @@ def masked_token_mean(x, valid):
     """沿 token 维做有效位均值；全 pad 行返回与 x 同 dtype 的零向量。"""
     weights = valid.unsqueeze(-1).to(dtype=x.dtype)
     return (x * weights).sum(dim=1) / weights.sum(dim=1).clamp_min(1.0)
+
+
+def _pooled_protect_matrix(path, side, rank, dim):
+    """读保护基与两条支路的逐维 std，构造**斜投影** ``A``（``[dim, dim]``）。
+
+    ``A = D_y U (U^T D_x^{-1} D_y U)^{-1} U^T D_x^{-1}``，``U`` 是 ``[dim, rank]``
+    正交列。``A^2 = A``、``rank(A) = rank`` ⇒ ``z' = A z_head + (I - A) z_core``
+    的保护维逐位只来自 head、core 写不进（math/dev.md §2.2.163 S2/S3；README §3.36
+    的 `--split-modes obl`；斜投影在这里是必需的——正交投影只能在原始坐标里保护
+    "raw 子空间"，读数比标准化坐标的同一子空间低 5–10%）。
+
+    npz 需要 ``{side}_basis``（[dim, k]，前置正交列）、``{side}_std_head``、
+    ``{side}_std_core``（各 [dim]，标定行上的逐维 std）。
+    """
+    z = np.load(path)
+    keys = (f"{side}_basis", f"{side}_std_head", f"{side}_std_core")
+    missing = [k for k in keys if k not in z]
+    if missing:
+        raise ValueError(f"{path} 缺少 {missing}（现有：{list(z.keys())}）")
+    u = torch.from_numpy(np.asarray(z[f"{side}_basis"])).float()
+    sx = torch.from_numpy(np.asarray(z[f"{side}_std_head"])).float().clamp_min(1e-6)
+    sy = torch.from_numpy(np.asarray(z[f"{side}_std_core"])).float().clamp_min(1e-6)
+    if u.dim() != 2 or int(u.size(0)) != int(dim):
+        raise ValueError(f"{side}_basis 形状 {tuple(u.shape)} 与 dim={dim} 不符")
+    if int(u.size(1)) < int(rank):
+        raise ValueError(f"{side}_basis 列数 {u.size(1)} < pooled_protect_rank={rank}")
+    if int(sx.numel()) != int(dim) or int(sy.numel()) != int(dim):
+        raise ValueError(f"{side}_std_* 长度必须等于 dim={dim}")
+    u = u[:, :int(rank)]
+    ux = u / sx.unsqueeze(1)
+    uy = u * sy.unsqueeze(1)
+    m_inv = torch.linalg.inv(ux.t() @ uy)
+    return (uy @ m_inv @ ux.t()).contiguous()
+
+
+def _pooled_protect_split(z_head, z_core, a):
+    """``A z_head + (I - A) z_core``；``a`` 为 None 时逐位返回 ``z_core``。"""
+    if a is None:
+        return z_core
+    a = a.to(dtype=z_core.dtype)
+    return z_head @ a + z_core - z_core @ a
 
 
 def _sdpa_key_mask(valid):
@@ -794,7 +836,8 @@ class ImageEncoder(nn.Module):
                  ssm_readout_init_std=0.0, shared_vision=None, frontend_depth=None, core_depth=0, core_attn_layers=1,
                  core_norm_position="pre", frontend_z_bypass=False,
                  core_backbone="", core_norm_kind="layernorm", core_ema_blocks=0,
-                 gauge_position="post_core"):
+                 gauge_position="post_core", pooled_protect_rank=0,
+                 pooled_protect_basis=""):
         super().__init__()
         hidden_dim = hidden_dim or dim
         self.frontend_name = image_frontend
@@ -847,6 +890,14 @@ class ImageEncoder(nn.Module):
         self.gauge_position = str(gauge_position or "post_core")
         if self.gauge_position not in ("pre_core", "post_core"):
             raise ValueError("gauge_position 只支持 pre_core|post_core")
+        # DEV §2.2.163 / README §3.36：池化侧坐标分配。非持久 buffer ⇒ 不进
+        # state_dict（由 npz 在现场重建），因此 `--init-from` 与 target/EMA 复制都不受影响。
+        self.register_buffer("pooled_protect", None, persistent=False)
+        if int(pooled_protect_rank) > 0:
+            if not pooled_protect_basis:
+                raise ValueError("pooled_protect_rank>0 需要 pooled_protect_basis（npz 路径）")
+            self.pooled_protect = _pooled_protect_matrix(
+                pooled_protect_basis, "image", int(pooled_protect_rank), dim)
         nn.init.trunc_normal_(self.pos_embed, std=0.02)
         nn.init.trunc_normal_(self.mask_token, std=0.02)
 
@@ -866,6 +917,12 @@ class ImageEncoder(nn.Module):
         if gauge_R is not None and _pos == "pre_core":
             z_in = z_in @ gauge_R.to(device=z_in.device, dtype=z_in.dtype)
         z = self.core(z_in)
+        if self.pooled_protect is not None:
+            if gauge_R is not None:
+                raise RuntimeError(
+                    "pooled_protect 与 image_gauge_fix 不能同时开启：保护维是固定坐标，"
+                    "post_core 换基会把它混掉（DEV §2.2.163）")
+            z = _pooled_protect_split(z_in, z, self.pooled_protect)
         if self.z_bypass is not None:
             z = z + self.z_bypass(h)
         valid = torch.ones(z.shape[:2], dtype=torch.bool, device=z.device)
@@ -977,7 +1034,8 @@ class TextEncoder(nn.Module):
                  text_head_residual_scale=0.0, text_head_jl_seed=20261211,
                  text_head_lowrank_rank=0, text_head_dense_residual=False,
                  frontend_z_bypass=False, text_connector_adapter_rank=0,
-                 text_connector_adapter_scale=1.0, frontend_z_bypass_source="frontend"):
+                 text_connector_adapter_scale=1.0, frontend_z_bypass_source="frontend",
+                 pooled_protect_rank=0, pooled_protect_basis=""):
         super().__init__()
         hidden_dim = hidden_dim or dim
         self.frontend_name = text_frontend
@@ -1060,6 +1118,13 @@ class TextEncoder(nn.Module):
         )
         if self.pos_embed is not None:
             nn.init.trunc_normal_(self.pos_embed, std=0.02)
+        # DEV §2.2.163 / README §3.36：池化侧坐标分配（非持久 buffer，不进 state_dict）。
+        self.register_buffer("pooled_protect", None, persistent=False)
+        if int(pooled_protect_rank) > 0:
+            if not pooled_protect_basis:
+                raise ValueError("pooled_protect_rank>0 需要 pooled_protect_basis（npz 路径）")
+            self.pooled_protect = _pooled_protect_matrix(
+                pooled_protect_basis, "text", int(pooled_protect_rank), dim)
 
     def forward(self, ids, pad_id=None, valid=None, position_ids=None):
         """ids ``[B,L]``；``valid=True`` 表示真实内容（mask token 仍有效）。
@@ -1093,7 +1158,9 @@ class TextEncoder(nn.Module):
             h = self.frontend(x, valid=valid)
             if self.head_norm is not None:
                 h = self.head_norm(h, valid=valid)
-            z = self.core(self.head(h), valid=valid)
+            z_in = self.head(h)
+            z = self.core(z_in, valid=valid)
+            z = _pooled_protect_split(z_in, z, self.pooled_protect)
             if self.z_bypass is not None:
                 z = z + self.z_bypass(
                     _tower_feat if self.z_bypass_source == "tower" else h)
@@ -1113,7 +1180,9 @@ class TextEncoder(nn.Module):
         h = self.frontend(x + pos, valid=valid)
         if self.head_norm is not None:
             h = self.head_norm(h, valid=valid)
-        z = self.core(self.head(h), valid=valid)
+        z_in = self.head(h)
+        z = self.core(z_in, valid=valid)
+        z = _pooled_protect_split(z_in, z, self.pooled_protect)
         if self.z_bypass is not None:
             z = z + self.z_bypass(h)
         return z, valid

@@ -13,6 +13,28 @@ import LeanMath.InfoTheory.DataProcessing
 import LeanMath.InfoTheory.ConditionalDPI
 import LeanMath.InfoTheory.ReconInformationGap
 import LeanMath.InfoTheory.CapacityBudget
+import LeanMath.InfoTheory.DataRankCeiling
+import LeanMath.InfoTheory.ProtocolConsistency
+import LeanMath.InfoTheory.PooledFrame
+import LeanMath.InfoTheory.StreamFrame
+import LeanMath.InfoTheory.PooledCone
+import LeanMath.InfoTheory.RelationDistill
+import LeanMath.InfoTheory.TeacherAnchor
+import LeanMath.InfoTheory.TeacherAnchorReadout
+import LeanMath.InfoTheory.ReferenceMajority
+import LeanMath.InfoTheory.DegradedTakeover
+import LeanMath.InfoTheory.SelectionRisk
+import LeanMath.InfoTheory.FrameNonIdentifiability
+import LeanMath.InfoTheory.GaugeCycle
+import LeanMath.InfoTheory.MaskCost
+import LeanMath.InfoTheory.TrunkRegauge
+import LeanMath.InfoTheory.FrameSampleBudget
+import LeanMath.InfoTheory.FeedbackFrameSlack
+import LeanMath.InfoTheory.HeadBasisEnergy
+import LeanMath.InfoTheory.FrameGap
+import LeanMath.InfoTheory.ScaleFrameFloor
+import LeanMath.InfoTheory.ReadoutScope
+import LeanMath.InfoTheory.PooledSubspaceSplit
 
 -- 反塌缩：二阶族
 import LeanMath.AntiCollapse.SecondOrder.AntiCollapse
@@ -164,6 +186,7 @@ import LeanMath.Encoder.ReaderSlotProjection
 import LeanMath.Encoder.SlotKVDecoderPath
 import LeanMath.Encoder.SymmetricAnchorFrame
 import LeanMath.Encoder.GaugeFreedom
+import LeanMath.Encoder.PairingGauge
 import LeanMath.Encoder.CropIsometry
 import LeanMath.Encoder.CenteredAlignment
 import LeanMath.Encoder.ConeAlignment
@@ -181,6 +204,8 @@ import LeanMath.Encoder.SetCentroid
 import LeanMath.Encoder.AbsoluteMarginPool
 import LeanMath.Encoder.SharedReadoutLeastSquares
 import LeanMath.Encoder.DynamicsGauge
+import LeanMath.Encoder.DynamicsLoss
+import LeanMath.Encoder.ClosedLoopGate
 import LeanMath.Encoder.TokenAnchorResidual
 import LeanMath.Encoder.SoftTokenAnchor
 import LeanMath.Encoder.FixedReadoutDistill
@@ -251,6 +276,7 @@ import LeanMath.Encoder.CenteredClosedFormDistill
 import LeanMath.Encoder.ScalarFrameTrunk
 import LeanMath.Encoder.SharedSubspaceDistill
 import LeanMath.Encoder.TextConnectorAdapter
+import LeanMath.Encoder.PooledBypassDistill
 import LeanMath.Encoder.ReadoutAbsorption
 
 -- 阶段二·对齐与推理 / 算子谱系

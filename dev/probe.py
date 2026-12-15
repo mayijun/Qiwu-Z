@@ -264,6 +264,11 @@ def _shared_rank(argv=None):
     与键名，不绑定 ckpt / run / 数据集，因此对任意新模态对、token 级或区域级
     特征都可用。判定量刻意不用 CCA：n 与 d 同量级时 ridge-CCA 的 s₁ 恒为 1.0，
     会产生“第 2 方向才是真信号”的假象。
+
+    **跨表示比较的硬约束**：``ratio``/``effect_rank`` 依赖协方差结构，**不能**
+    用在不同压缩/白化方式的表示之间（实测：教师 PCA→256 后 top1 从 .616 只降到
+    .611，但 effect_rank 从 4 掉到 0）。跨表示/跨层比较只能看 ``split_half``
+    的 top1 或 MRR；``ratio`` 仅用于同一表示内的剂量、分组与控制变量比较。
     """
     import json
     from pathlib import Path
@@ -310,14 +315,31 @@ def _shared_rank(argv=None):
                                         seed=int(args.seed))
         indep = cca.cross_spectrum_null(xi_i, xt_i, k=8, permutations=200,
                                         seed=int(args.seed))
+        # 弱第二维边界：n=2000、d=768、噪声 0.6 时 p 判据应检出 2 维，
+        # 但 ratio 可能落在 1.8–2.0 而让 effect_rank 只报 1。该用例只断言
+        # shared_rank，并把 effect_rank 与 ratio 一并打印，提醒不要用绝对阈值
+        # 判断“某一组是否多一个维度”（见 README §6m）。
+        n2, d2, r2 = 2000, 768, 2
+        s2 = torch.randn(n2, r2, generator=gen)
+        a2 = torch.linalg.qr(torch.randn(d2, r2, generator=gen)).Q[:, :r2]
+        b2 = torch.linalg.qr(torch.randn(d2, r2, generator=gen)).Q[:, :r2]
+        xw = s2 @ a2.t() + 0.6 * torch.randn(n2, d2, generator=gen)
+        yw = s2 @ b2.t() + 0.6 * torch.randn(n2, d2, generator=gen)
+        weak = cca.cross_spectrum_null(xw, yw, k=8, permutations=200,
+                                       seed=int(args.seed))
         ok = (shared["shared_rank"] == r and shared["effect_rank"] == r
-              and indep["shared_rank"] == 0)
+              and indep["shared_rank"] == 0 and weak["shared_rank"] == r2)
         print(json.dumps({
             "self_test": "PASS" if ok else "FAIL",
             "expected_shared_rank": r,
             "shared_rank_dependent": shared["shared_rank"],
             "effect_rank_dependent": shared["effect_rank"],
             "shared_rank_independent": indep["shared_rank"],
+            "weak_2d_shared_rank": weak["shared_rank"],
+            "weak_2d_effect_rank": weak["effect_rank"],
+            "weak_2d_ratio": [round(v, 2) for v in weak["ratio"][:3]],
+            "boundary_note": "weak_2d_effect_rank<2 是阈值边界，不是检测失败；"
+                             "组间比较必须用同 n 相对差",
             "dependent_ratio": [round(v, 2) for v in shared["ratio"]],
             "dependent_p_values": [round(v, 4) for v in shared["p_values"]],
             "independent_p_values": [round(v, 4) for v in indep["p_values"]],
@@ -389,6 +411,448 @@ def _shared_rank(argv=None):
         "common_image": round(report["image"]["common_mean_energy"], 3),
         "common_text": round(report["text"]["common_mean_energy"], 3),
     }, ensure_ascii=False))
+    return 0
+
+
+@command("cross_modal_frame")
+def _cross_modal_frame(argv=None):
+    """跨模态定帧：fit 行拟合逐侧可逆线性帧，eval 行测检索（只读）。
+
+    为什么需要它：C536（`experiments/2026-12-15_c536-text-nomask-100/`）里 p0h 的
+    raw pooled cosine 检索在 chance（1/1024），但在 fit 行上估计的 CCA 帧把 held-out
+    top1 抬到 24–27%。这说明内容在 Z 里、缺的是跨模态坐标系。本命令把这套标定与
+    held-out 评估变成通用工具：参数只有两个配对特征文件与键名，不绑定 ckpt/run。
+
+    口径：
+    - 逐侧标准化（fit 均值/标准差）后做 CCA（whitening + 旋转）或 ridge（text→image）；
+    - **只用 fit 行估计**，所有检索读数都在 eval 行上算，避免 in-sample 虚高；
+    - `--stability` 额外把 fit 行劈成两半分别拟合，报告帧的半样本稳定性。
+
+    边界：线性二阶方法；需要配对标定数据；不证明语义，也不改变模型内部 Z。
+    """
+    import json
+    from pathlib import Path
+
+    import torch
+
+    torch.set_num_threads(min(4, torch.get_num_threads()))
+
+    ap = argparse.ArgumentParser(prog="dev/probe.py cross_modal_frame")
+    ap.add_argument("--fit", required=True, help="拟合用的配对特征文件（.pt/.npz，含两个键）")
+    ap.add_argument("--eval", required=True, help="留出评估用的配对特征文件")
+    ap.add_argument("--image-key", default="image_final_mean")
+    ap.add_argument("--text-key", default="text_final_mean")
+    ap.add_argument("--method", choices=("cca", "ridge"), default="cca")
+    ap.add_argument("--lam", type=float, default=1e-2, help="ridge 的相对正则")
+    ap.add_argument("--k", type=int, default=64, help="CCA 保留的共享维数")
+    ap.add_argument("--stability", action="store_true", help="把 fit 劈两半分别拟合再评估")
+    ap.add_argument("--save-frame", default="", help="把帧保存成 npz（含均值/标准差/变换）")
+    ap.add_argument("--output", default="")
+    args = ap.parse_args(argv)
+
+    def load(path):
+        p = Path(path)
+        if p.suffix == ".npz":
+            import numpy as np
+            b = np.load(p)
+            return (torch.from_numpy(b[args.image_key]).float(),
+                    torch.from_numpy(b[args.text_key]).float())
+        b = torch.load(p, map_location="cpu", weights_only=False)
+        return b[args.image_key].float(), b[args.text_key].float()
+
+    def fit_frame(zt, zi):
+        mx, sx = zt.mean(0, keepdim=True), zt.std(0, keepdim=True).clamp_min(1e-6)
+        my, sy = zi.mean(0, keepdim=True), zi.std(0, keepdim=True).clamp_min(1e-6)
+        xt, yi = (zt - mx) / sx, (zi - my) / sy
+        cxx = xt.t() @ xt / xt.size(0)
+        cyy = yi.t() @ yi / yi.size(0)
+        cxy = xt.t() @ yi / xt.size(0)
+        ex, vx = torch.linalg.eigh(cxx)
+        ey, vy = torch.linalg.eigh(cyy)
+        wx = vx @ torch.diag((ex.clamp_min(1e-8) + args.lam).rsqrt()) @ vx.t()
+        wy = vy @ torch.diag((ey.clamp_min(1e-8) + args.lam).rsqrt()) @ vy.t()
+        u, s, vh = torch.linalg.svd((xt @ wx).t() @ (yi @ wy))
+        k = min(int(args.k), int(s.numel()))
+        return {"mx": mx, "sx": sx, "my": my, "sy": sy,
+                "a": wx @ u[:, :k], "b": wy @ vh[:k].t(),
+                "sv": s[:k]}
+
+    def fit_ridge(zt, zi):
+        mx, sx = zt.mean(0, keepdim=True), zt.std(0, keepdim=True).clamp_min(1e-6)
+        my, sy = zi.mean(0, keepdim=True), zi.std(0, keepdim=True).clamp_min(1e-6)
+        xt, yi = (zt - mx) / sx, (zi - my) / sy
+        gram = xt.t() @ xt
+        lam_abs = args.lam * float(torch.diagonal(gram).mean())
+        w = torch.linalg.solve(gram + lam_abs * torch.eye(xt.size(1)), xt.t() @ yi)
+        return {"mx": mx, "sx": sx, "my": my, "sy": sy, "w": w}
+
+    def apply_frame(fr, zt, zi):
+        xt = (zt - fr["mx"]) / fr["sx"]
+        yi = (zi - fr["my"]) / fr["sy"]
+        if "w" in fr:
+            return yi, xt @ fr["w"]
+        return yi @ fr["b"], xt @ fr["a"]
+
+    def metrics(zi, zt):
+        from dev.common.retrieval_geometry import cosine_scores, retrieval_metrics
+        m = retrieval_metrics(cosine_scores(zi, zt), include_ranks=False)
+        return {s: {"top1": round(float(m[s]["top1"]), 4),
+                    "top5": round(float(m[s]["top5"]), 4),
+                    "median_rank": round(float(m[s]["median_rank"]), 1)}
+                for s in ("i2t", "t2i")}, round(float(m["chance_top1"]), 5)
+
+    zi_f, zt_f = load(args.fit)
+    zi_e, zt_e = load(args.eval)
+    raw, chance = metrics(zi_e, zt_e)
+    fr = fit_frame(zt_f, zi_f) if args.method == "cca" else fit_ridge(zt_f, zi_f)
+    ie, te = apply_frame(fr, zt_e, zi_e)
+    framed, _ = metrics(ie, te)
+    # 线性可解码上限：无论用哪种帧，都额外用 ridge 估一次 text→image 的 R²
+    # （这是"内容上限"的读数；CCA 的自投影 R² 只是典型相关，不是同一量）。
+    ridge_ref = fit_ridge(zt_f, zi_f)
+    lin_pred = (zt_f - ridge_ref["mx"]) / ridge_ref["sx"] @ ridge_ref["w"]
+    lin_tgt = (zi_f - ridge_ref["my"]) / ridge_ref["sy"]
+    fit_r2_linear = 1.0 - float(((lin_tgt - lin_pred) ** 2).sum()
+                                / ((lin_tgt - lin_tgt.mean(0)) ** 2).sum())
+    if args.method == "cca":
+        pred = (zt_f - fr["mx"]) / fr["sx"] @ fr["a"]
+        tgt = (zi_f - fr["my"]) / fr["sy"] @ fr["b"]
+        r2 = 1.0 - float(((tgt - pred) ** 2).sum() / ((tgt - tgt.mean(0)) ** 2).sum())
+    else:
+        r2 = fit_r2_linear
+    out = {"fit": str(args.fit), "eval": str(args.eval), "method": args.method,
+           "n_fit": int(zi_f.size(0)), "n_eval": int(zi_e.size(0)), "chance": chance,
+           "raw": raw, "framed": framed, "fit_r2": round(r2, 4),
+           "fit_r2_linear": round(fit_r2_linear, 4)}
+    if args.stability:
+        n = zi_f.size(0)
+        halves = {}
+        for label, sl in (("half0", slice(0, n // 2)), ("half1", slice(n // 2, n))):
+            f2 = (fit_frame(zt_f[sl], zi_f[sl]) if args.method == "cca"
+                  else fit_ridge(zt_f[sl], zi_f[sl]))
+            i2, t2 = apply_frame(f2, zt_e, zi_e)
+            halves[label], _ = metrics(i2, t2)
+        out["stability"] = halves
+    if args.save_frame:
+        import numpy as np
+        payload = {k: v.detach().cpu().numpy() for k, v in fr.items()}
+        payload.update({"method": args.method, "image_key": args.image_key,
+                        "text_key": args.text_key, "fit": str(args.fit)})
+        np.savez(args.save_frame, **payload)
+        out["saved_frame"] = str(args.save_frame)
+    print(json.dumps(out, ensure_ascii=False, indent=2))
+    if args.output:
+        Path(args.output).write_text(json.dumps(out, ensure_ascii=False, indent=2) + "\n",
+                                     encoding="utf-8")
+    return 0
+
+
+@command("teacher_frame")
+def _teacher_frame(argv=None):
+    """教师锚定帧的 post-hoc 标定与单侧可部署读数（只读）。
+
+    为什么需要它：§6y（`experiments/2026-12-15_three-view-frame-audit`）把这条线收敛到
+    “帧 + CSLS、主读数用**单侧**”——图像 Z 经一个 ridge 映射投到**冻结教师 pooler 空间**，
+    再去查**离线教师文本库**（文本库可离线预计算，图像不可）。该读数在 5 个 ckpt 上稳定在
+    .58–.61，frontend 层 + CSLS 到 .81（p0h 教师上限的 98%）。本命令把这条部署链路做成
+    通用工具：参数只有特征文件、四个键名、标定行预算、λ 与 CSLS 的 k，不绑定 ckpt/run/维度。
+
+    口径：
+    - 帧只用 fit 行估计（`--features` 单文件时内部切分，eval 行不参与）；
+    - 单侧读数 = 学生一侧帧 vs **真教师另一侧**（离线库）；双侧 = 两侧帧互查；
+    - 教师上限 = 真教师两侧互查，用来报“占上限比例”；
+    - CSLS 复用 `dev/common/retrieval_geometry.csls_scores`（transductive、无标签）。
+
+    边界：线性二阶方法，需要配对标定行；单侧读数要求另一模态的教师特征可离线预计算；
+    不证明语义，不改模型内部 Z，不证明 reader/decoder 可消费（它们只收 d 维 Z）。
+    """
+    import json
+    from pathlib import Path
+
+    import torch
+
+    from dev.common.frame_calibration import apply_teacher_anchor, fit_teacher_anchor
+    from dev.common.retrieval_geometry import (cosine_scores, csls_scores,
+                                               retrieval_metrics)
+
+    torch.set_num_threads(min(4, torch.get_num_threads()))
+
+    ap = argparse.ArgumentParser(prog="dev/probe.py teacher_frame")
+    ap.add_argument("--features", default="", help="单一特征文件（内部切 fit/eval）")
+    ap.add_argument("--fit", default="", help="拟合用特征文件（与 --eval 同时给）")
+    ap.add_argument("--eval", default="", help="留出评估用特征文件")
+    ap.add_argument("--image-key", default="image_final_mean")
+    ap.add_argument("--text-key", default="text_final_mean")
+    ap.add_argument("--image-teacher-key", default="image_pool")
+    ap.add_argument("--text-teacher-key", default="text_pool")
+    ap.add_argument("--fit-rows", type=int, default=1024)
+    ap.add_argument("--eval-rows", type=int, default=1024)
+    ap.add_argument("--splits", type=int, default=1)
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--lam", type=float, default=1e-2)
+    ap.add_argument("--lam-select", default="",
+                    help="逗号分隔的 λ 候选；非空时先从 fit 行切出一部分做内层验证选 λ，"
+                         "再用全部 fit 行按选中值重拟合（无需 eval 标签）")
+    ap.add_argument("--lam-select-frac", type=float, default=0.25,
+                    help="内层验证占 fit 行的比例（默认 1/4）")
+    ap.add_argument("--center-by", choices=("fit", "gallery"), default="fit",
+                    help="教师侧中心化用 fit 行均值（严格，默认）还是 gallery 自身均值"
+                         "（可离线预计算，数值略高）")
+    ap.add_argument("--concat-image-keys", default="",
+                    help="逗号分隔的多个图像侧键，按维拼接后当作 image-key"
+                         "（测跨层互补信息，如 frontend+precore+final）")
+    ap.add_argument("--concat-text-keys", default="",
+                    help="同上，用于文本侧")
+    ap.add_argument("--rect-query-rows", type=int, default=0,
+                    help=">0 时启用矩形检索：eval 文件的前 N 行作 query、整个 eval 文件作库"
+                         "（用于大库 G_l 门；0=方阵）")
+    ap.add_argument("--csls-ks", default="5,10,30")
+    ap.add_argument("--self-test", action="store_true",
+                    help="用合成数据自检：图像侧教师由学生 Z 生成 ⇒ 单侧应高、双侧应 chance")
+    ap.add_argument("--save-frame", default="",
+                    help="把两侧帧（mz/sz/w/lam + 键名）存成 npz，供部署侧直接加载")
+    ap.add_argument("--output", default="")
+    args = ap.parse_args(argv)
+    ks = [int(x) for x in args.csls_ks.split(",") if x.strip()]
+    keys = (args.image_key, args.text_key, args.image_teacher_key, args.text_teacher_key)
+    ks_img = [x.strip() for x in args.concat_image_keys.split(",") if x.strip()]
+    ks_txt = [x.strip() for x in args.concat_text_keys.split(",") if x.strip()]
+    lams_sel = [float(x) for x in args.lam_select.split(",") if x.strip()]
+    need = list(dict.fromkeys(list(keys) + ks_img + ks_txt))
+
+    synth = None
+    if args.self_test:
+        g = torch.Generator().manual_seed(0)
+        n, d, m = 1024, 32, 64
+        perm = torch.randperm(n, generator=g)
+        fi, ei = perm[:512], perm[512:]
+        zi = torch.randn(n, d, generator=g)
+        zt = torch.randn(n, d, generator=g)
+        # 教师两侧共享一个由**图像**学生特征生成的正分量（配对相似度系统性地高），
+        # 文本学生特征与教师无关 ⇒ 单侧应有强信号、双侧应接近 chance。
+        # 注意：若两侧教师是**独立**随机线性像，配对相似度没有系统性优势，检索会落在
+        # chance（本自检第一版就踩了这个，值得保留为注释）。
+        common = zi @ torch.randn(d, m, generator=g)
+        ti = common + 0.05 * torch.randn(n, m, generator=g)
+        tt = common + 0.05 * torch.randn(n, m, generator=g)
+        synth = (fi, ei, {"zi": zi, "zt": zt, "ti": ti, "tt": tt})
+        args.splits = 1
+        args.lam = 1e-6
+
+    def load(path):
+        b = torch.load(Path(path), map_location="cpu", weights_only=False)
+        missing = [k for k in need if k not in b]
+        if missing:
+            raise SystemExit(f"{path} 缺少键 {missing}")
+        d = {k: b[k].float() for k in need}
+        if ks_img:
+            d[args.image_key] = torch.cat([d[k] for k in ks_img], dim=1)
+        if ks_txt:
+            d[args.text_key] = torch.cat([d[k] for k in ks_txt], dim=1)
+        return d
+
+    def top1(zi, zt):
+        """返回 (i2t, t2i, chance)：单侧主读数只用 i2t（Z_query → 库），不取 max。"""
+        m = retrieval_metrics(cosine_scores(zi, zt), include_ranks=False)
+        return (round(float(m["i2t"]["top1"]), 4), round(float(m["t2i"]["top1"]), 4),
+                round(float(m["chance_top1"]), 5))
+
+    def top1_csls(zi, zt, k):
+        s = cosine_scores(zi, zt)
+        corr, _ = csls_scores(s, k)
+        m = retrieval_metrics(corr, include_ranks=False)
+        return (round(float(m["i2t"]["top1"]), 4),
+                max(float(m["i2t"]["top1"]), float(m["t2i"]["top1"])))
+
+    def top1_at(sim, pos):
+        """矩形检索：sim [Q,G]，第 j 个 query 的正例在 gallery 的 pos[j]。"""
+        idx = torch.arange(sim.size(0))
+        hit = sim[idx, pos] >= sim.max(dim=1).values
+        return round(float(hit.float().mean()), 4)
+
+    rows = []
+    saved_idx = None
+    for sp in range(max(1, args.splits)):
+        if synth is not None:
+            fi, ei, d = synth
+            f = {keys[0]: d["zi"][fi], keys[1]: d["zt"][fi],
+                 keys[2]: d["ti"][fi], keys[3]: d["tt"][fi]}
+            e = {keys[0]: d["zi"][ei], keys[1]: d["zt"][ei],
+                 keys[2]: d["ti"][ei], keys[3]: d["tt"][ei]}
+        elif args.fit and args.eval:
+            f, e = load(args.fit), load(args.eval)
+        else:
+            if not args.features:
+                raise SystemExit("需要 --features，或同时给 --fit/--eval")
+            d = load(args.features)
+            n = int(d[args.image_key].size(0))
+            need_rows = args.fit_rows + args.eval_rows
+            if n < need_rows:
+                raise SystemExit(f"行数不足：{n} < {need_rows}")
+            g = torch.Generator().manual_seed(args.seed + sp)
+            perm = torch.randperm(n, generator=g)
+            fi = perm[: args.fit_rows]
+            ei = perm[args.fit_rows: args.fit_rows + args.eval_rows]
+            if sp == 0:
+                saved_idx = (fi.clone(), ei.clone())
+            f = {k: d[k][fi] for k in keys}
+            e = {k: d[k][ei] for k in keys}
+        # λ 的内层无监督选择：只用标定行（切出一部分做验证），不碰 eval
+        lam_i = args.lam
+        inner_log = None
+        if lams_sel and int(f[args.image_key].size(0)) >= 8:
+            nf = int(f[args.image_key].size(0))
+            cut = max(1, int(round(nf * (1.0 - args.lam_select_frac))))
+            sub, vsub = slice(0, cut), slice(cut, nf)
+            inner_log = {}
+            for lam in lams_sel:
+                fin = fit_teacher_anchor(f[args.image_key][sub],
+                                         f[args.image_teacher_key][sub], lam=lam)
+                pin = apply_teacher_anchor(fin, f[args.image_key][vsub])
+                lib_in = (f[args.text_teacher_key][vsub]
+                          - f[args.text_teacher_key][sub].mean(0, keepdim=True))
+                inner_log[str(lam)] = top1_csls(pin, lib_in, ks[0])[0]
+            lam_i = max(lams_sel, key=lambda l: (inner_log[str(l)], -l))
+        fr_i = fit_teacher_anchor(f[args.image_key], f[args.image_teacher_key], lam=lam_i)
+        fr_t = fit_teacher_anchor(f[args.text_key], f[args.text_teacher_key], lam=lam_i)
+        p_i = apply_teacher_anchor(fr_i, e[args.image_key])
+        p_t = apply_teacher_anchor(fr_t, e[args.text_key])
+        # 教师侧中心化口径：fit=标定行均值（严格）；gallery=库自身均值（可离线预计算）
+        base_i = (f[args.image_teacher_key].mean(0, keepdim=True) if args.center_by == "fit"
+                  else e[args.image_teacher_key].mean(0, keepdim=True))
+        base_t = (f[args.text_teacher_key].mean(0, keepdim=True) if args.center_by == "fit"
+                  else e[args.text_teacher_key].mean(0, keepdim=True))
+        t_i = e[args.image_teacher_key] - base_i
+        t_t = e[args.text_teacher_key] - base_t
+        bil, bil_rev, chance = top1(p_i, p_t)
+        # raw 双侧只在两侧同维时可比（如 final 256 vs final 256）；跨层维度不同则留空
+        raw_bil = (round(top1(e[args.image_key], e[args.text_key])[0], 4)
+                   if e[args.image_key].size(1) == e[args.text_key].size(1) else None)
+        raw_i2t, raw_t2i, _ = (top1(e[args.image_key], e[args.text_key])
+                               if raw_bil is not None else (None, None, None))
+        s_img, s_img_rev, _ = top1(p_i, t_t)
+        s_txt, _, _ = top1(p_t, t_i)
+        ceil_i2t, ceil_t2i, _ = top1(t_i, t_t)
+        single_i_csls = {f"k{k}": top1_csls(p_i, t_t, k)[0] for k in ks}
+        ceil_i_csls = {f"k{k}": top1_csls(t_i, t_t, k)[0] for k in ks}
+        if args.rect_query_rows > 0:
+            # 矩形口径：query=e 文件前 Q 行，库=e 全部行（G>Q），正例位置 [0,Q)
+            q = min(int(args.rect_query_rows), int(p_i.size(0)))
+            pos = torch.arange(q)
+            s_img = top1_at(cosine_scores(p_i[:q], t_t), pos)
+            ceil_i2t = top1_at(cosine_scores(t_i[:q], t_t), pos)
+            single_i_csls = {}
+            ceil_i_csls = {}
+            for k in ks:
+                corr, _ = csls_scores(cosine_scores(p_i[:q], t_t), k)
+                single_i_csls[f"k{k}"] = top1_at(corr, pos)
+                corr_t, _ = csls_scores(cosine_scores(t_i[:q], t_t), k)
+                ceil_i_csls[f"k{k}"] = top1_at(corr_t, pos)
+        row = {
+            "chance": chance,
+            "bilateral_i2t": bil,
+            "bilateral_t2i": bil_rev,
+            "bilateral_best": max(bil, bil_rev),
+            "bilateral_csls_i2t": {f"k{k}": top1_csls(p_i, p_t, k)[0] for k in ks},
+            "raw_i2t": raw_i2t,
+            "raw_t2i": raw_t2i,
+            "single_image_to_teacher_text": s_img,
+            "single_text_to_teacher_image": s_txt,
+            "single_image_csls": single_i_csls,
+            "single_text_csls": {f"k{k}": top1_csls(p_t, t_i, k)[0] for k in ks},
+            "teacher_ceiling": ceil_i2t,
+            "teacher_ceiling_best": max(ceil_i2t, ceil_t2i),
+            # 教师上限也要吃同样 CSLS，否则“占上限比例”会被低估
+            "teacher_ceiling_csls": ceil_i_csls,
+            "gallery_rows": int(t_t.size(0)),
+            "query_rows": int(p_i.size(0)) if args.rect_query_rows == 0
+            else int(min(args.rect_query_rows, p_i.size(0))),
+            "lam_used": float(lam_i),
+            "lam_inner": inner_log,
+        }
+        rows.append(row)
+
+    if args.save_frame:
+        import numpy as np
+        payload = {}
+        for tag, fr in (("image", fr_i), ("text", fr_t)):
+            for k in ("mz", "sz", "w"):
+                payload[f"{tag}_{k}"] = fr[k].detach().cpu().numpy()
+            payload[f"{tag}_lam"] = np.array(fr["lam"])
+            payload[f"{tag}_n_fit"] = np.array(fr["n_fit"])
+        payload["meta"] = np.array(json.dumps({
+            "image_key": args.image_key, "text_key": args.text_key,
+            "image_teacher_key": args.image_teacher_key,
+            "text_teacher_key": args.text_teacher_key,
+            "center_by": args.center_by, "lam": args.lam, "fit_rows": args.fit_rows,
+            "seed": args.seed, "splits": args.splits,
+            "source": args.features or args.fit,
+        }, ensure_ascii=False))
+        if saved_idx is not None:
+            # 保存所用标定/评估行索引，保证“同一个帧”可被逐位复现（否则划分不同会给出不同读数）
+            payload["fit_index"] = saved_idx[0].numpy().astype(np.int32)
+            payload["eval_index"] = saved_idx[1].numpy().astype(np.int32)
+        np.savez(args.save_frame, **payload)
+
+    def agg(key):
+        vals = []
+        for r in rows:
+            v = r[key]
+            vals.append(v if isinstance(v, (int, float)) else None)
+        vals = [v for v in vals if v is not None]
+        return round(sum(vals) / len(vals), 4) if vals else None
+
+    def agg_nested(key):
+        out = {}
+        for k in rows[0][key]:
+            out[k] = round(sum(r[key][k] for r in rows) / len(rows), 4)
+        return out
+
+    out = {
+        "schema": "teacher-frame-probe/v1",
+        "config": {k: v for k, v in vars(args).items()},
+        "n_splits": len(rows),
+        "chance": rows[0]["chance"],
+        "query_rows": rows[0].get("query_rows"),
+        "gallery_rows": rows[0].get("gallery_rows"),
+        "lam_used": agg("lam_used"),
+        "lam_selected_per_split": [r["lam_used"] for r in rows],
+        "lam_inner": rows[0].get("lam_inner"),
+        "raw_i2t": agg("raw_i2t"),
+        "raw_t2i": agg("raw_t2i"),
+        "bilateral_i2t": agg("bilateral_i2t"),
+        "bilateral_t2i": agg("bilateral_t2i"),
+        "bilateral_best": agg("bilateral_best"),
+        "bilateral_csls_i2t": agg_nested("bilateral_csls_i2t"),
+        "single_image_to_teacher_text": agg("single_image_to_teacher_text"),
+        "single_text_to_teacher_image": agg("single_text_to_teacher_image"),
+        "single_image_csls": agg_nested("single_image_csls"),
+        "single_text_csls": agg_nested("single_text_csls"),
+        "teacher_ceiling": agg("teacher_ceiling"),
+        "teacher_ceiling_best": agg("teacher_ceiling_best"),
+        "teacher_ceiling_csls": agg_nested("teacher_ceiling_csls"),
+    }
+    if out["teacher_ceiling"]:
+        out["share_of_ceiling_single_image"] = round(
+            out["single_image_to_teacher_text"] / out["teacher_ceiling"], 4)
+    # 公平口径：学生与教师都吃同一 k 的 CSLS
+    out["share_of_ceiling_csls"] = {
+        f"k{k}": round(out["single_image_csls"][f"k{k}"]
+                       / out["teacher_ceiling_csls"][f"k{k}"], 4)
+        for k in ks if out["teacher_ceiling_csls"].get(f"k{k}")
+    }
+    txt = json.dumps(out, ensure_ascii=False, indent=2)
+    print(txt)
+    if args.self_test:
+        s_img = out["single_image_to_teacher_text"]
+        bil = out["bilateral_i2t"]
+        ok = (s_img is not None and bil is not None
+              and s_img > 5 * out["chance"] and s_img > 0.3 and bil < 0.1)
+        print(f"self_test={'PASS' if ok else 'FAIL'} "
+              f"single={s_img} bilateral={bil} chance={out['chance']}")
+        return 0 if ok else 1
+    if args.output:
+        Path(args.output).write_text(txt + "\n", encoding="utf-8")
     return 0
 
 
@@ -2364,6 +2828,142 @@ def _hard_candidates(argv=None):
                       f"x{metrics['mrr_ratio_over_null']:.2f} "
                       f"p={metrics['mrr_permutation_p']:.4f} "
                       f"top1 {metrics['top1']:.3f}")
+
+    out = Path(args.output)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(report, ensure_ascii=False, indent=1) + "\n",
+                   encoding="utf-8")
+    print(f"[done] {out}")
+    return 0
+
+
+@command("frame_ratio")
+def _frame_ratio(argv=None):
+    """"共同帧 / 每模态帧"比值：两个模态的线性畸变有多不同（只读）。
+
+    对每个 stage（如 frontend/precore/final）分别做：
+      per  —— 各模态一个闭式岭帧 W_img、W_txt（学生 pooled → 教师 pooler），
+               用教师**另一模态**做库读跨模态检索；
+      shared —— 一个 W 同时拟合两模态行（两模态被迫共用同一线性帧）；
+      ratio —— shared / per（= 1 表示"一个共同线性帧就够"，即两模态在 Z 里线性同向）。
+    另给 cross_use（text 行用 W_img 读出）作为"错配即 chance"的对照，以及**帧缺口**
+    `ls_gap = min f_sh − (f_i + f_t)` 与归一化 `ls_gap_rel`（§2.2.161；三个拟合共用同一 λ）。
+    注意 `ls_gap_rel` 随 λ、d、n 变化，只能同 stage / 同 d / 同 λ 做前后对比。
+    还报**读出天花板**（§2.2.162）：`proj_resid_rel_*`（col(X) 的投影残差占目标能量）、
+    `ey_floor_rel_*`（任意秩 ≤ d 线性码的 Eckart–Young 下界）与 `ceiling_ratio_*`；
+    `d ≥ n` 时下界为 0（可插值），比值记 None。
+
+    输入是 `dev/export_eval_pooled_features.py` 导出的 eval/fit 特征（含
+    `image_pool`/`text_pool` 教师池与 `image_<stage>_mean`/`text_<stage>_mean`）。
+    """
+    import json
+    from pathlib import Path
+
+    import torch
+
+    ap = argparse.ArgumentParser(prog="dev/probe.py frame_ratio")
+    ap.add_argument("--fit-features", required=True,
+                    help="fit 导出 .pt（需含 image_pool/text_pool 与各 stage 均值）")
+    ap.add_argument("--eval-features", required=True, help="eval 导出 .pt（键同上）")
+    ap.add_argument("--stages", default="frontend,precore,final")
+    ap.add_argument("--rows", type=int, default=352,
+                    help="拟合行数（默认 352 = warmup96/refit64 下 100 步的末次拟合行数）")
+    ap.add_argument("--ridge", type=float, default=1e-3, help="相对岭系数")
+    ap.add_argument("--teacher-image-key", default="image_pool")
+    ap.add_argument("--teacher-text-key", default="text_pool")
+    ap.add_argument("--output", required=True)
+    args = ap.parse_args(argv)
+
+    from dev.common.retrieval_geometry import retrieval_metrics
+
+    torch.set_num_threads(4)
+    fit = torch.load(args.fit_features, map_location="cpu", weights_only=False)
+    eva = torch.load(args.eval_features, map_location="cpu", weights_only=False)
+
+    def top1(pred, lib):
+        p = torch.nn.functional.normalize(pred.float(), dim=1)
+        q = torch.nn.functional.normalize(lib.float(), dim=1)
+        m = retrieval_metrics(p @ q.t(), include_ranks=False)
+        return {"i2t_top1": round(float(m["i2t"]["top1"]), 4),
+                "t2i_top1": round(float(m["t2i"]["top1"]), 4),
+                "chance_top1": round(float(m["chance_top1"]), 5)}
+
+    def fit_ridge(x, y, lam):
+        xtx = x.t() @ x
+        eye = torch.eye(xtx.size(0), dtype=xtx.dtype)
+        w = torch.linalg.solve(xtx + lam * eye, x.t() @ y)
+        res = x @ w - y
+        obj = float((res * res).sum() + lam * (w * w).sum())
+        return w, obj
+
+    ti_k, tt_k = args.teacher_image_key, args.teacher_text_key
+    for k in (ti_k, tt_k):
+        if k not in fit or k not in eva:
+            raise SystemExit(f"缺教师键 {k}（先导出 --with-teacher-pool）")
+    Ti, Tt = fit[ti_k].float(), fit[tt_k].float()
+    Yie, Yte = eva[ti_k].float(), eva[tt_k].float()
+    report = {"rows": int(args.rows), "ridge": float(args.ridge), "stages": {}}
+    print(f"{'stage':12s} {'d_in':>5s} | {'image per':>9s} {'shared':>7s} "
+          f"{'ratio':>5s} | {'text per':>8s} {'shared':>7s} {'ratio':>5s} "
+          f"{'gap_rel':>8s}", flush=True)
+    for stage in [s.strip() for s in str(args.stages).split(",") if s.strip()]:
+        ki, kt = f"image_{stage}_mean", f"text_{stage}_mean"
+        if ki not in fit or kt not in fit or ki not in eva or kt not in eva:
+            report["stages"][stage] = {"missing": [k for k in (ki, kt)
+                                                   if k not in fit or k not in eva]}
+            print(f"{stage:12s} 缺键，跳过", flush=True)
+            continue
+        n = min(int(args.rows), fit[ki].size(0), fit[kt].size(0))
+        Xi, Xt = fit[ki][:n].float(), fit[kt][:n].float()
+        Yi, Yt = Ti[:n], Tt[:n]
+        Xie, Xte = eva[ki].float(), eva[kt].float()
+        # 缺口必须用**同一个** λ 定义（f_sh = f_i + f_t），故 λ 由拼接设计定标；
+        # 逐模态帧与共享帧都用这个 λ（与 §2.2.161 的 f_m 定义一致）。
+        xall = torch.cat([Xi, Xt])
+        lam = float(args.ridge) * float((xall.t() @ xall).diagonal().mean())
+        wi, fi = fit_ridge(Xi, Yi, lam)
+        wt, ft = fit_ridge(Xt, Yt, lam)
+        ws, fsh = fit_ridge(xall, torch.cat([Yi, Yt]), lam)
+        gap = fsh - (fi + ft)
+        gap_rel = gap / max(fi + ft, 1e-12)
+        per_i, per_t = top1(Xie @ wi, Yte), top1(Xte @ wt, Yie)
+        sh_i, sh_t = top1(Xie @ ws, Yte), top1(Xte @ ws, Yie)
+        cross_t = top1(Xte @ wi, Yie)
+        best = lambda cell: max(cell["i2t_top1"], cell["t2i_top1"])
+        ri = best(sh_i) / max(best(per_i), 1e-9)
+        rt = best(sh_t) / max(best(per_t), 1e-9)
+
+        # 读出天花板（§2.2.162 / C547 §1.5）：col(X) 的投影残差 vs 任意秩-≤d 线性码的
+        # Eckart–Young 下界。d ≥ n 时下界为 0（可插值），比值无意义 ⇒ 只报残差。
+        def ceiling(x, t):
+            q = torch.linalg.qr(x.float()).Q
+            res = float((((t - q @ (q.t() @ t))) ** 2).sum())
+            tot = float((t ** 2).sum())
+            k = min(x.size(1), t.size(0))
+            s = torch.linalg.svdvals(t.float())
+            floor = float((s ** 2).sum() - (s[:k] ** 2).sum())
+            return (round(res / max(tot, 1e-12), 4),
+                    round(floor / max(tot, 1e-12), 4) if k < t.size(0) else None)
+
+        ci, ct = ceiling(Xi, Yi), ceiling(Xt, Yt)
+        report["stages"][stage] = {
+            "d_in": int(Xi.size(1)), "rows_used": int(n), "lambda": lam,
+            "image_per_modality": per_i, "image_shared": sh_i,
+            "text_per_modality": per_t, "text_shared": sh_t,
+            "ratio_image": round(ri, 3), "ratio_text": round(rt, 3),
+            "cross_use_text_on_image_frame": cross_t,
+            "ls_obj_per_image": round(fi, 4), "ls_obj_per_text": round(ft, 4),
+            "ls_obj_shared": round(fsh, 4), "ls_gap": round(gap, 4),
+            "ls_gap_rel": round(gap_rel, 4),
+            # proj_resid_rel = col(X) 投影残差占目标能量；ey_floor_rel = 任意秩-≤d 码的下界
+            "proj_resid_rel_image": ci[0], "ey_floor_rel_image": ci[1],
+            "proj_resid_rel_text": ct[0], "ey_floor_rel_text": ct[1],
+            "ceiling_ratio_image": (round(ci[0] / ci[1], 2) if ci[1] else None),
+            "ceiling_ratio_text": (round(ct[0] / ct[1], 2) if ct[1] else None)}
+        print(f"{stage:12s} {Xi.size(1):5d} | {best(per_i):9.4f} {best(sh_i):7.4f} "
+              f"{ri:5.2f} | {best(per_t):8.4f} {best(sh_t):7.4f} {rt:5.2f} "
+              f"{gap_rel:8.3f} | 天花板 image {ci[0]:.3f}/{ci[1] if ci[1] else float('nan'):.3f} "
+              f"text {ct[0]:.3f}/{ct[1] if ct[1] else float('nan'):.3f}", flush=True)
 
     out = Path(args.output)
     out.parent.mkdir(parents=True, exist_ok=True)

@@ -53,6 +53,55 @@ def make_caption(color, shape, pos, text_len):
     return s
 
 
+# —— C534 / DEV §2.2.149：计数任务（SNC 的第一臂；训练与只读评估共用同一渲染）——
+COUNTS = (2, 3, 4)
+COUNT_WORDS = {2: "two", 3: "three", 4: "four"}
+
+
+def draw_count_image(count, seed, size):
+    """`count` 个同色同形的圆，等距 x + 每图抖动；背景噪声由该图 seed 决定。
+
+    这是 C529 只读评估与 SNC 训练**唯一**的计数渲染实现（`data_prepare` 为准），
+    评估脚本从这里 import，避免训练/评估两份渲染器漂移。
+    """
+    rng = np.random.default_rng(int(seed))
+    h = w = int(size)
+    bg = rng.uniform(0.05, 0.2, size=(h, w)).astype(np.float32)
+    yy, xx = np.mgrid[0:h, 0:w]
+    r = max(2, size // 12)
+    cy = h // 2
+    jitter = size // 40
+    mask = np.zeros((h, w), dtype=bool)
+    for i in range(int(count)):
+        cx = int((i + 1) / (count + 1) * w + rng.integers(-jitter, jitter + 1))
+        mask |= (xx - cx) ** 2 + (yy - cy) ** 2 <= r * r
+    img = np.repeat(bg[None, :, :], 3, axis=0)
+    img[0, mask] = 1.0
+    img[1, mask] = 0.0
+    img[2, mask] = 0.0
+    return torch.from_numpy(img)
+
+
+def build_count_dataset(n, image_size, text_len, seed=0, tokenizer=None,
+                        seed_base=700000):
+    """计数图文对：图像是 2/3/4 个圆，caption 是 `there are {two|three|four} circles`。
+
+    答案词单 token（SigLIP 下 two/three/four）；计数本身不能从模板猜出，因此该任务
+    对 decoder 的文本先验不友好，正是 SNC 需要的「内容决定答案」数据。
+    图像 seed 取 `seed_base + i`：与 C529 只读评估网格（529000..）不相交，评估是 held-out。
+    """
+    rng = random.Random(seed)
+    images, captions = [], []
+    for i in range(int(n)):
+        count = rng.choice(list(COUNTS))
+        images.append(draw_count_image(count, int(seed_base) + i, image_size))
+        captions.append(f"there are {COUNT_WORDS[count]} circles")
+    if tokenizer is None:
+        tokenizer = CharTokenizer("".join(captions))
+    ids_list = [tokenizer.encode(s, text_len) for s in captions]
+    return torch.stack(images), torch.tensor(ids_list, dtype=torch.long), captions, tokenizer
+
+
 class CharTokenizer:
     """字符级词表。保留 0=PAD、1=MASK 两个特殊 token。"""
 

@@ -3676,6 +3676,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     # —— 目标（EMA、无梯度）——
     _np_w = float(getattr(cfg, "native_pool_distill_weight", 0.0) or 0.0)
     _np_rw = float(getattr(cfg, "native_pool_residual_weight", 0.0) or 0.0)
+    _rm_w = float(getattr(cfg, "relational_metric_weight", 0.0) or 0.0)
     _nt_w = float(getattr(cfg, "native_token_distill_weight", 0.0) or 0.0)
     _tta_w = float(getattr(cfg, "teacher_token_anchor_weight", 0.0) or 0.0)
     _tgt_w = 1.0 if bool(getattr(cfg, "teacher_global_token", False)) else 0.0
@@ -3690,10 +3691,11 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     _tk_tokens = _tk_w > 0.0 and _tk_src == "tokens"
     _fb_w = float(getattr(cfg, "frozen_bank_weight", 0.0) or 0.0)
     _ssd_w = float(getattr(cfg, "shared_subspace_distill_weight", 0.0) or 0.0)
+    _ta_on = bool(getattr(cfg, "teacher_anchor_frame", False))
     global_i = global_t = None
     if (_np_w > 0.0 or _np_rw > 0.0 or _nt_w > 0.0
             or _tcg_w > 0.0 or _cpd_w > 0.0 or _tmd_w > 0.0 or _tgt_w > 0.0
-            or _tk_w > 0.0 or _fb_w > 0.0 or _ssd_w > 0.0):
+            or _tk_w > 0.0 or _fb_w > 0.0 or _ssd_w > 0.0 or _ta_on):
         native_teachers = {}
         global_i = global_t = None
 
@@ -3712,7 +3714,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         if (_np_w > 0.0 or _np_rw > 0.0 or _nt_w > 0.0
                 or _tta_w > 0.0 or _tgt_w > 0.0
                 or _tcg_w > 0.0 or _cpd_w > 0.0 or _tmd_w > 0.0
-                or _ssd_w > 0.0):
+                or _ssd_w > 0.0 or _ta_on or _rm_w > 0.0):
             h_i.remove()
             h_t.remove()
             required_teachers = (
@@ -3721,7 +3723,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                 {"image", "text", "image_tokens", "text_tokens"})
             if not required_teachers.issubset(native_teachers):
                 raise RuntimeError("native pooler hook 未捕获 image/text 教师输出")
-            if ((_np_w > 0.0 or _ssd_w > 0.0)
+            if ((_np_w > 0.0 or _ssd_w > 0.0 or _ta_on)
                     and bool(getattr(cfg, "native_pool_text_last_nomask", False))):
                 # C56：HF SigLIP 末位 pooler 的“sticky EOS”前提与当前 right-pad
                 # 适配器不同。这里显式复现固定长度、无 mask 的经验强读出，用于
@@ -4136,7 +4138,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     # —— DEV §2.2.149：源必要内容对比 SNC（默认关闭）——
     # 每个样本一个内容答案位；donor≠（答案不同）与 donor=（答案相同）来自队列，
     # 三支共用同一 query 与候选对，梯度经 reader/decoder 回传（donor 源 detach）。
-    snc_loss_val = torch.zeros((), device=device)
+    snc_loss_val = txt_cross_z.sum() * 0.0  # 冷启动零：与 reader 计算图相连
     snc_info = {"valid": False, "pairs": 0, "delta": None, "delta_ctl": None,
                 "own_margin": None, "diff_margin": None, "same_margin": None,
                 "tau": float(getattr(cfg, "snc_tau", 0.5)),
@@ -4670,7 +4672,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     native_pool_info = {"valid": False, "image_cos": None, "text_cos": None}
     np_pairs = {}
     _np_cf_adapters = None
-    if _np_w > 0.0 or _np_rw > 0.0:
+    if _np_w > 0.0 or _np_rw > 0.0 or _ta_on:
         teachers = getattr(model, "_native_pool_teachers", None) or {}
         # §2.2.28 item 6：C42/C43 必须复用样本级读出，否则 attention query
         # 收不到任何稠密教师梯度；sample_pool_kind=mean 时与旧行为逐位等价。
@@ -4689,6 +4691,22 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         _np_text_teacher = teachers["text"]
         if _np_cf_adapters is not None and "text_last_nomask" in teachers:
             _np_text_teacher = teachers["text_last_nomask"]
+        # DEV §2.2.156：教师锚定流式帧只观测 detach 的配对行；无梯度、不进优化器。
+        if _ta_on and model.training:
+            _ta = getattr(model, "teacher_anchor", None)
+            if _ta is None:
+                raise RuntimeError(
+                    "teacher_anchor_frame 打开但模型未创建 teacher_anchor")
+            if bool(paired_active.any()):
+                _ta_text_teacher = teachers.get("text_last_nomask", teachers["text"])
+                # 锚定帧的导出/评测口径是 masked token mean（与 image_final_mean/
+                # text_final_mean 一致），不跟随 sample_pool（attn/crossattn）；
+                # 否则训练目标与部署读出不是同一个 pooled 量。
+                _ta_pi = masked_token_mean(img_tokens.float(), valid_i)
+                _ta_pt = masked_token_mean(txt_tokens.float(), valid_t)
+                _ta.observe(_ta_pi[paired_active], _ta_pt[paired_active],
+                            teachers["image"][paired_active],
+                            _ta_text_teacher[paired_active])
         if _np_cf_ready:
             proj_i = model.native_pool_image(pool_i.float())
             proj_t = model.native_pool_text(pool_t.float())
@@ -4764,6 +4782,28 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                 else:
                     pending[mod] = (z_sum, p_sum, t_sum, count)
         native_pool_residual_loss = 0.5 * sum(terms)
+    # —— DEV §2.2.159 关系度量蒸馏（Gram 匹配；默认关闭）——
+    # 匹配「我们的 pooled Z」与「冻结教师 pooler」的**成对相似度矩阵**，对正交变换与正尺度
+    # 不变；只要教师行不全同，塌缩解损失严格为正（Lean RelationDistill R1–R3）。先用旧记忆
+    # 算损失，再把当前行写入 FIFO，避免同一行在 Gram 里出现两次。
+    relational_loss = torch.zeros((), device=device)
+    relational_info: dict = {"valid": False, "rows": 0}
+    if _rm_w > 0.0 and model.training:
+        _rm = getattr(model, "relational_metric", None)
+        if _rm is None:
+            raise RuntimeError("relational_metric_weight>0 但模型未创建 relational_metric")
+        _rm_teachers = getattr(model, "_native_pool_teachers", None) or {}
+        if "image" in _rm_teachers and "text" in _rm_teachers:
+            _rm_pi = sample_pooled(model, img_tokens, valid_i)
+            _rm_pt = sample_pooled(model, txt_tokens, valid_t)
+            _rm_paired = valid_i.any(dim=1) & valid_t.any(dim=1)
+            _rm_text_teacher = _rm_teachers.get("text_last_nomask", _rm_teachers["text"])
+            if bool(_rm_paired.any()):
+                relational_loss, relational_info = _rm.loss(
+                    _rm_pi[_rm_paired], _rm_teachers["image"][_rm_paired],
+                    _rm_pt[_rm_paired], _rm_text_teacher[_rm_paired])
+                _rm.observe(_rm_pi[_rm_paired], _rm_teachers["image"][_rm_paired],
+                            _rm_pt[_rm_paired], _rm_text_teacher[_rm_paired])
     if _np_cf_adapters is not None:
         # (9k) 可审计的三元组：是否已拟合、拟合用了多少行、拟合行余弦。
         native_pool_info = dict(native_pool_info)
@@ -4912,6 +4952,35 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
             cone_active, tau=_cone_tau, text_weight=_cone_tw,
             eps=float(getattr(cfg, "semantic_cone_eps", 1e-6)),
             proj=cone_proj)
+    # —— DEV §2.2.154：学习式 pooled 帧；§2.2.155：流式最小二乘帧（均默认关闭）——
+    # §2.2.154：文本 pooled y 经线性帧 W 投到图像坐标，逐样本平方损失；image 侧 stop-grad。
+    # §2.2.155：不训练 W，而是把配对二阶矩当记忆累加（`observe`），闭式 refresh 读出帧；
+    #   帧是 buffer，故这条路径不产生任何梯度，只增加 O(d²) 记忆与每 N 步一次 O(d³) 解。
+    pooled_frame = torch.zeros((), device=device)
+    pf_info = {"valid": False}
+    _pf_w = float(getattr(cfg, "pooled_frame_weight", 0.0) or 0.0)
+    _pf_stream = bool(getattr(cfg, "pooled_stream_frame", False))
+    if (_pf_w > 0.0 or _pf_stream) and model.training:
+        _pf = getattr(model, "pooled_frame", None)
+        if _pf is None:
+            raise RuntimeError("pooled_frame 配置打开但模型未创建 pooled_frame")
+        _pf_i = masked_token_mean(img_tokens, valid_i)
+        _pf_t = masked_token_mean(txt_tokens, valid_t)
+        _pf_use = valid_i.any(dim=1) & valid_t.any(dim=1)
+        if _pf_stream and bool(_pf_use.any()):
+            _observe = getattr(_pf, "observe", None)
+            if _observe is None:
+                raise RuntimeError("pooled_stream_frame 要求 StreamingPooledFrame")
+            _observe(_pf_t[_pf_use], _pf_i[_pf_use])
+            pf_info = {"valid": True, "rows": int(_pf_use.sum()), "stream": True}
+        if _pf_w > 0.0 and bool(_pf_use.any()):
+            _pf_pred = _pf_t @ _pf.weight.t()
+            _pf_d = _pf_pred.size(1)
+            _pf_err = ((_pf_pred - _pf_i.detach()) ** 2).sum(dim=1) / _pf_d
+            pooled_frame = _pf_err[_pf_use].mean()
+            pf_info = {"valid": True, "rows": int(_pf_use.sum()),
+                       "mse": float(pooled_frame.detach()),
+                       "stream": _pf_stream}
     # —— 跨模态词原型对齐（WPA，DEV §2.2.119.4(9c)；默认关闭）——
     # 只用「caption 里出现过哪些词」：两模态各维护 EMA 词原型，损失=以对方模态原型
     # 为分类权重的多正例 softmax。刻意**不用**逐样本完整配对（配对 identity 会把
@@ -6659,6 +6728,9 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         "cross_zero_util": _zero_util_w * zero_util_loss,
         "native_pool": _np_w * native_pool_loss,
         "native_pool_residual": _np_rw * native_pool_residual_loss,
+        # DEV §2.2.159：weight=0 时不加键，旧日志与 contrib 集合逐字不变。
+        **({"relational_metric": _rm_w * relational_loss}
+           if _rm_w > 0.0 else {}),
         "shared_subspace": _ssd_w * shared_subspace_loss,
         "native_token": _nt_w * native_token_loss,
         "teacher_token_anchor": _tta_w * teacher_token_anchor,
@@ -6696,6 +6768,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         "residual_queue": _rq_w * residual_queue,
         "residual_vicreg": _rv_w * residual_vicreg,
         "cross_spectrum": _cs_w * cross_spectrum,
+        "pooled_frame": _pf_w * pooled_frame,  # DEV §2.2.154：pooled 帧，rank-local
         "sample_contrast": _sc_w * sample_contrast,
         "sample_slot": sample_slot,
         "source_margin": _sm_w * source_margin,
@@ -6859,6 +6932,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         + text_gate * base["cross_zero_util"]
         + base["native_pool"]
         + base["native_pool_residual"]
+        + base.get("relational_metric", 0.0)  # DEV §2.2.159：默认关闭
         + base["shared_subspace"]  # DEV §2.2.132：默认关闭；开启时必须进入 total/backward
         + base["native_token"]
         + base["teacher_token_anchor"]
@@ -6883,6 +6957,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         + base["residual_queue"]   # DEV §2.2.84：残差队列 InfoNCE，rank-local
         + base["residual_vicreg"]  # DEV §2.2.85：残差 VICReg，rank-local
         + base["cross_spectrum"]  # DEV §2.2.93：白化跨模态谱，rank-local
+        + base["pooled_frame"]    # DEV §2.2.154：pooled 帧对齐，rank-local
         + base["sample_contrast"]  # 样本级对比；DDP 只平均 local query 梯度
         + base["sample_slot"]      # §2.2.52 共享槽级 InfoNCE；rank-local
         + base["source_margin"]    # 反事实源 margin；错误源 detach，rank-local
@@ -7028,12 +7103,12 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         "shared_concept_token_mil": shared_concept_token_mil.detach(),
         "instance_retention": instance_retention,
         "source_swap_margin": source_swap_loss.detach(),
-        **({"snc": snc_loss_val.detach()} if _snc_w > 0.0 else {}),
         "shared_concept_img": shared_concept_i.detach(),
         "shared_concept_txt": shared_concept_t.detach(),
         "residual_queue": residual_queue.detach(),
         "residual_vicreg": residual_vicreg.detach(),
         "cross_spectrum": cross_spectrum.detach(),
+        "pooled_frame": pooled_frame.detach(),
         "sample_contrast": sample_contrast,
         "sample_slot": sample_slot,
         "source_margin": source_margin,
@@ -7592,6 +7667,8 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
             "minimal_pair": 1.0,
             # DEV §2.2.130：base 里的人头项已含 _cwh_w，且未乘 text_gate。
             "content_word_head": 1.0,
+            # DEV §2.2.149：base["snc"] 已含 _snc_w 与 text_gate，不得二次门控。
+            "snc": 1.0,
             "cross_ms": 1.0,
             "cross_zero_util": text_gate,
             "native_pool": 1.0,
@@ -7626,6 +7703,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
             "residual_queue": 1.0,
             "residual_vicreg": 1.0,
             "cross_spectrum": 1.0,
+            "pooled_frame": 1.0,  # DEV §2.2.154：rank-local，已含权重
             "sample_contrast": 1.0, "sample_slot": 1.0, "source_margin": 1.0,
             "sample_contrast_anti": 1.0, "sample_anti": 1.0,
             "sample_window_anti": 1.0,
@@ -7659,6 +7737,8 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
             "psi_consist": gates["psi_change"], "psi_nontriv": gates["psi_change"],
             "psi_gen": gates["psi_change"], "flow": 1.0, "flow_cond": 1.0,
             "score_dsm": 1.0, "score_anchor": gates["score_anchor"],
+            # DEV §2.2.159：关系度量蒸馏是全局项（不按 token 门控）。
+            "relational_metric": 1.0,
         }
         contrib = {
             f"loss_contrib_{key}": (value * gate_factor[key]).detach()
