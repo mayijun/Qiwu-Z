@@ -1,5 +1,6 @@
 """模型组装：双在线/目标编码器 + 表征层（预测器） + 共享双解码器。"""
 
+import contextlib
 import copy
 
 import torch
@@ -115,6 +116,7 @@ class MultimodalJEPA(nn.Module):
             gauge_position=str(getattr(cfg, "image_gauge_fix_position", "post_core")),
             pooled_protect_rank=int(getattr(cfg, "pooled_protect_rank", 0) or 0),
             pooled_protect_basis=str(getattr(cfg, "pooled_protect_basis", "") or ""),
+            pooled_protect_mode=str(getattr(cfg, "pooled_protect_mode", "head") or "head"),
             **ssm_kw,
         )
         self.text_online = TextEncoder(
@@ -142,6 +144,7 @@ class MultimodalJEPA(nn.Module):
             frontend_z_bypass=bool(getattr(cfg, "frontend_z_bypass", False)),
             pooled_protect_rank=int(getattr(cfg, "pooled_protect_rank", 0) or 0),
             pooled_protect_basis=str(getattr(cfg, "pooled_protect_basis", "") or ""),
+            pooled_protect_mode=str(getattr(cfg, "pooled_protect_mode", "head") or "head"),
             grad_checkpoint=cfg.grad_checkpoint, shared_encoder=self.shared_online,
             core_backbone=str(getattr(cfg, "core_backbone", "") or ""),
             core_norm_kind=str(getattr(cfg, "core_norm_kind", "layernorm")),
@@ -204,6 +207,7 @@ class MultimodalJEPA(nn.Module):
             gauge_position=str(getattr(cfg, "image_gauge_fix_position", "post_core")),
             pooled_protect_rank=int(getattr(cfg, "pooled_protect_rank", 0) or 0),
             pooled_protect_basis=str(getattr(cfg, "pooled_protect_basis", "") or ""),
+            pooled_protect_mode=str(getattr(cfg, "pooled_protect_mode", "head") or "head"),
             **ssm_kw,
         )
         self.text_target = TextEncoder(
@@ -236,6 +240,7 @@ class MultimodalJEPA(nn.Module):
             frontend_z_bypass=bool(getattr(cfg, "frontend_z_bypass", False)),
             pooled_protect_rank=int(getattr(cfg, "pooled_protect_rank", 0) or 0),
             pooled_protect_basis=str(getattr(cfg, "pooled_protect_basis", "") or ""),
+            pooled_protect_mode=str(getattr(cfg, "pooled_protect_mode", "head") or "head"),
             grad_checkpoint=cfg.grad_checkpoint, shared_encoder=self.shared_target,
             core_backbone=str(getattr(cfg, "core_backbone", "") or ""),
             core_norm_kind=str(getattr(cfg, "core_norm_kind", "layernorm")),
@@ -895,7 +900,10 @@ class MultimodalJEPA(nn.Module):
                 extra_slots=int(getattr(cfg, "cross_txt_extra_slots", 0) or 0),
                 slot_specific=bool(getattr(cfg, "cross_txt_slot_specific", False)),
                 slot_rank=int(getattr(cfg, "cross_txt_slot_rank", 8)),
-                slot_gamma=float(getattr(cfg, "cross_txt_slot_gamma", 0.1)))
+                slot_gamma=float(getattr(cfg, "cross_txt_slot_gamma", 0.1)),
+                bypass=str(getattr(cfg, "cross_txt_bypass", "none")),
+                bypass_scale=float(getattr(cfg, "cross_txt_bypass_scale", 0.0)),
+                bypass_rank=int(getattr(cfg, "cross_txt_bypass_rank", 8)))
         elif _txt_reader == "linear":
             # 诊断用线性 reader（§2.2.25）：源信息只经 masked mean + 一次线性映射。
             self.txt_from_img = LinearSourceReader(
@@ -1051,28 +1059,36 @@ class MultimodalJEPA(nn.Module):
             if teacher_dim != int(self.text_online.patch_embed.text.config.hidden_size):
                 raise ValueError("image/text native pooler 维度必须一致")
             _np_kind = str(getattr(cfg, "native_pool_adapter_kind", "learned"))
-            if _np_kind == "closed_form":
-                from .closed_form_adapter import ClosedFormAdapter
-                _np_kw = dict(
-                    capacity=int(getattr(cfg, "native_pool_adapter_capacity", 1024)),
-                    ridge=float(getattr(cfg, "native_pool_adapter_ridge", 1e-3)),
-                    warmup=int(getattr(cfg, "native_pool_adapter_warmup", 512)),
-                    refit=int(getattr(cfg, "native_pool_adapter_refit", 0)),
-                    center=bool(int(getattr(cfg, "native_pool_adapter_center", 0) or 0)))
-                self.native_pool_image = ClosedFormAdapter(
-                    cfg.dim, teacher_dim, **_np_kw)
-            else:
-                self.native_pool_image = nn.Linear(cfg.dim, teacher_dim, bias=False)
-            if bool(getattr(cfg, "native_pool_shared_adapter", False)):
-                # §2.2.29(b)：共享同一适配器对象；两个属性指向同一模块，
-                # parameters() 去重，state_dict 保留两个键但共享存储。
-                # closed_form 下共享 FIFO 是刻意的：一个 W 必须同时解释两模态的行。
-                self.native_pool_text = self.native_pool_image
-            elif _np_kind == "closed_form":
-                self.native_pool_text = ClosedFormAdapter(
-                    cfg.dim, teacher_dim, **_np_kw)
-            else:
-                self.native_pool_text = nn.Linear(cfg.dim, teacher_dim, bias=False)
+            _np_init_seed = int(getattr(cfg, "native_pool_init_seed", 0) or 0)
+            # C560 配对对照：seed>0 时只隔离适配器构造的随机流，退出后恢复
+            # 调用前 RNG；默认 0 完全保留旧初始化顺序。
+            _np_rng = (torch.random.fork_rng(devices=[]) if _np_init_seed > 0
+                       else contextlib.nullcontext())
+            with _np_rng:
+                if _np_init_seed > 0:
+                    torch.manual_seed(_np_init_seed)
+                if _np_kind == "closed_form":
+                    from .closed_form_adapter import ClosedFormAdapter
+                    _np_kw = dict(
+                        capacity=int(getattr(cfg, "native_pool_adapter_capacity", 1024)),
+                        ridge=float(getattr(cfg, "native_pool_adapter_ridge", 1e-3)),
+                        warmup=int(getattr(cfg, "native_pool_adapter_warmup", 512)),
+                        refit=int(getattr(cfg, "native_pool_adapter_refit", 0)),
+                        center=bool(int(getattr(cfg, "native_pool_adapter_center", 0) or 0)))
+                    self.native_pool_image = ClosedFormAdapter(
+                        cfg.dim, teacher_dim, **_np_kw)
+                else:
+                    self.native_pool_image = nn.Linear(cfg.dim, teacher_dim, bias=False)
+                if bool(getattr(cfg, "native_pool_shared_adapter", False)):
+                    # §2.2.29(b)：共享同一适配器对象；两个属性指向同一模块，
+                    # parameters() 去重，state_dict 保留两个键但共享存储。
+                    # closed_form 下共享 FIFO 是刻意的：一个 W 必须同时解释两模态的行。
+                    self.native_pool_text = self.native_pool_image
+                elif _np_kind == "closed_form":
+                    self.native_pool_text = ClosedFormAdapter(
+                        cfg.dim, teacher_dim, **_np_kw)
+                else:
+                    self.native_pool_text = nn.Linear(cfg.dim, teacher_dim, bias=False)
             if _tta_w > 0.0:
                 if int(cfg.dim) > teacher_dim:
                     raise ValueError(
@@ -1189,6 +1205,30 @@ class MultimodalJEPA(nn.Module):
                 decay=float(getattr(cfg, "pooled_stream_frame_decay", 1.0)),
                 refresh_every=int(getattr(cfg, "pooled_stream_frame_refresh", 10)),
                 min_rows=int(getattr(cfg, "pooled_stream_frame_min_rows", 64)))
+        # DEV §2.2.171 语义锚定块：把冻结教师 pooler 用**同一个**固定 JL 投到共享锚定空间。
+        # 与 §2.2.30 的 teacher_global_token 区别：本块**不归一化**（实测 LN/逐维标准化更差），
+        # 且维数可独立选（k=教师维时 P 为方阵、余弦逐位不变 = A1 的精确情形）。
+        # 非持久 buffer：不进 state_dict、不参与 --init-from/EMA/target 复制；
+        # 只服务样本级语义读出，**不得**进入 JEPA 预测/重建/decoder（教师看完整输入 ⇒ 泄漏）。
+        self.semantic_anchor_block = bool(
+            getattr(cfg, "semantic_anchor_block", False))
+        if self.semantic_anchor_block:
+            _sa_dim = int(getattr(cfg, "semantic_anchor_teacher_dim", 768) or 768)
+            _sa_k = int(getattr(cfg, "semantic_anchor_block_dim", 0) or 0)
+            if _sa_k <= 0:
+                _sa_k = _sa_dim
+            if not 0 < _sa_k <= _sa_dim:
+                raise ValueError(
+                    f"semantic_anchor_block_dim 必须在 (0,{_sa_dim}]，得到 {_sa_k}")
+            _sa_gen = torch.Generator(device="cpu").manual_seed(
+                int(getattr(cfg, "semantic_anchor_block_seed", 20261211)))
+            _sa_q, _ = torch.linalg.qr(torch.randn(
+                _sa_dim, _sa_k, generator=_sa_gen, dtype=torch.float64))
+            self.register_buffer("semantic_anchor_proj", _sa_q.float().t(),
+                                 persistent=False)
+        else:
+            # 关闭时的显式属性（不进 _buffers/state_dict），与旧路径逐位一致。
+            self.semantic_anchor_proj = None
         # DEV §2.2.156 教师锚定流式帧：两侧 pooled Z 各映到冻结教师 pooler 空间。
         # 与 pooled_frame 相同：buffer 非参数；关闭时不建模块、不加 buffer。
         self.teacher_anchor = None
@@ -1209,7 +1249,9 @@ class MultimodalJEPA(nn.Module):
         # 损失匹配两侧的 Gram（对正交变换不变）。关闭时不建模块、不加 buffer。
         self.relational_metric = None
         _rm_w = float(getattr(cfg, "relational_metric_weight", 0.0) or 0.0)
-        if _rm_w > 0.0:
+        # §2.2.170：只开 InfoNCE 时也需要队列（负例来自教师行），故一并建模块。
+        _rm_nce = float(getattr(cfg, "relational_metric_nce_weight", 0.0) or 0.0)
+        if _rm_w > 0.0 or _rm_nce > 0.0:
             from model.relational_metric import RelationalMetricMemory
             _rm_tdim = int(getattr(cfg, "teacher_anchor_dim", 0) or 0)
             if _rm_tdim <= 0:
@@ -1220,7 +1262,10 @@ class MultimodalJEPA(nn.Module):
                 min_rows=int(getattr(cfg, "relational_metric_min_rows", 32)),
                 image_weight=float(getattr(cfg, "relational_metric_image_weight", 1.0)),
                 text_weight=float(getattr(cfg, "relational_metric_text_weight", 1.0)),
-                center=int(getattr(cfg, "relational_metric_center", 0)))
+                center=int(getattr(cfg, "relational_metric_center", 0)),
+                joint=int(getattr(cfg, "relational_metric_joint", 0)),
+                paired_weight=float(getattr(
+                    cfg, "relational_metric_paired_weight", 0.0) or 0.0))
         # 逐样本跨模态教师蒸馏（§2.2.20）；两个线性适配器只用于损失侧。
         self.cross_pool_distill = None
         self._cpd_text_pending = None
@@ -1805,6 +1850,24 @@ class MultimodalJEPA(nn.Module):
         self.image_target.gauge_R = Rt
         self._gauge_cache = key
 
+    def semantic_block(self, teacher_i, teacher_t):
+        """DEV §2.2.171：把冻结教师 pooler 投到共享锚定空间（detach，无梯度）。
+
+        两侧用**同一个** `semantic_anchor_proj`；k=教师维时 P 为方阵，余弦逐位不变。
+        该块的用途只有样本级语义读出（检索/探针），**不得**进入 JEPA 预测/重建/decoder。
+        """
+        if getattr(self, "semantic_anchor_proj", None) is None:
+            raise RuntimeError(
+                "semantic_block 需要 semantic_anchor_block=True")
+        proj = self.semantic_anchor_proj
+        ti = teacher_i.detach().float()
+        tt = teacher_t.detach().float()
+        if ti.size(-1) != proj.size(1) or tt.size(-1) != proj.size(1):
+            raise ValueError(
+                f"教师维与 semantic_anchor_teacher_dim 不一致："
+                f"{ti.size(-1)}/{tt.size(-1)} vs {proj.size(1)}")
+        return ti @ proj.t(), tt @ proj.t()
+
     def forward(self, img, txt, pad_id=None, mask_id=None, step=None, total_steps=None,
                 mode="pretrain", drift=None, mbar_delta=None, diagnostics=True,
                 return_contrib=False, return_weighted=False, global_micro_step=None,
@@ -1951,6 +2014,9 @@ class MultimodalJEPA(nn.Module):
             _drop_prefixes.extend(("native_pool_image.", "native_pool_text."))
         if getattr(self, "native_pool_text", None) is None:
             _drop_prefixes.append("native_pool_text.")
+        if getattr(getattr(self, "txt_from_img", None), "bypass_gate", None) is None:
+            # DEV §2.2.165：旁路关闭时不创建参数，ckpt 里的旁路键不属于当前模型。
+            _drop_prefixes.append("txt_from_img.bypass_")
         if getattr(self, "shared_subspace_distill", None) is None:
             _drop_prefixes.append("shared_subspace_distill.")
         if getattr(self, "sample_contrast", None) is None:
@@ -2441,6 +2507,10 @@ class MultimodalJEPA(nn.Module):
             # WPA 是 opt-in 的惰性记忆。旧 ckpt 没有原型/均值/计数时从空 bank
             # 开始；新 ckpt resume 时这些键存在并按原名恢复，不能清零。
             allowed_missing += ("_word_prototype_bank.",)
+        if getattr(getattr(self, "txt_from_img", None), "bypass_gate", None) is not None:
+            # DEV §2.2.165：旧 ckpt 没有旁路参数；gate 零初始化 ⇒ 逐位等价旧路径。
+            allowed_missing += ("txt_from_img.bypass_gate", "txt_from_img.bypass_gain",
+                                "txt_from_img.bypass_u", "txt_from_img.bypass_v")
         def _allowed_new_ssm_readout(key):
             # C282：旧 ckpt 没有 cd_rms 的 c_proj/d/gamma；它们使用零门控初始化。
             # 仅当前结构确实为 cd_rms 时放行，不能吞掉其他缺失张量。

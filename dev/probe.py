@@ -2973,6 +2973,141 @@ def _frame_ratio(argv=None):
     return 0
 
 
+@command("gram_mismatch")
+def _gram_mismatch(argv=None):
+    """成对余弦 Gram 失配：学生各 stage 的行间几何与教师差多远（§2.2.159 同口径，只读）。
+
+    训练项 `L_rel`（`model/relational_metric.py`）匹配的是**单位范数 Gram**：
+
+        L_rel = mean_{i, j≠i} ( <z_i,z_j>/|z_i||z_j| - <t_i,t_j>/|t_i||t_j| )²
+
+    本探针在导出的特征上算同一个量（逐模态计算，与训练一致），并额外给出跨模态块
+    （检索真正依赖的部分）。同时报**塌缩罚** `mean (1-g_t)²`：把学生行全塌缩成同一行时的
+    损失值，故 `ratio = L_rel / collapse_penalty` 是 0–1 的归一化失配（0 = 完美，1 = 与全塌缩
+    一样差）。这样不同 stage 的行数/维数/尺度都能横向比。
+
+    典型用途：定位"共享主干是帮助还是破坏"——同一 ckpt 的 frontend / precore / final
+    三个阶段分别在哪个 stage 上 Gram 失配最小。
+
+    输入是 `dev/export_eval_pooled_features.py` 的导出（需 `image_pool`/`text_pool`）。
+    """
+    import json
+    from pathlib import Path
+
+    import torch
+    import torch.nn.functional as F
+
+    ap = argparse.ArgumentParser(prog="dev/probe.py gram_mismatch")
+    ap.add_argument("--features", required=True,
+                    help="导出 .pt（需含教师池 image_pool/text_pool 与各 stage 均值）")
+    ap.add_argument("--stages", default="frontend_mean,precore_mean,final_mean",
+                    help="stage 后缀列表；对应键为 image_<stage>/text_<stage>")
+    ap.add_argument("--teacher-image-key", default="image_pool")
+    ap.add_argument("--teacher-text-key", default="text_pool")
+    ap.add_argument("--row-norm-eps", type=float, default=1e-3,
+                    help="与训练同口径：两侧范数低于该值的行整体剔除")
+    ap.add_argument("--max-rows", type=int, default=0,
+                    help="只用前 N 行（0=全部）；用于控制 n² Gram 的内存")
+    ap.add_argument("--output", required=True)
+    args = ap.parse_args(argv)
+
+    torch.set_num_threads(4)
+    blob = torch.load(args.features, map_location="cpu", weights_only=False)
+
+    def _unit(x):
+        x = x.float()
+        return F.normalize(x, dim=1, eps=1e-6)
+
+    def _block(a, b):
+        return float((_unit(a) @ _unit(b).t()).mean())
+
+    def _cross_stats(a, b):
+        """跨模态块的三个量：全矩阵均值（共模）、配对均值（信号）、非配对均值。"""
+        c = _unit(a) @ _unit(b).t()
+        n = c.size(0)
+        off = ~torch.eye(n, dtype=torch.bool)
+        paired = c.diagonal()
+        return {"mean_all": float(c.mean()),
+                "mean_paired": float(paired.mean()),
+                "sd_paired": float(paired.std()),
+                "mean_off": float(c[off].mean()),
+                "sd_off": float(c[off].std()),
+                "margin": float(paired.mean() - c[off].mean())}
+
+    def _pair_stats(z, t, name):
+        """单模态：L_rel（与训练同式）、塌缩罚、归一化比值、within 均值。"""
+        zn, tn = z.norm(dim=1), t.norm(dim=1)
+        keep = (zn > args.row_norm_eps) & (tn > args.row_norm_eps)
+        keep &= torch.isfinite(zn) & torch.isfinite(tn)
+        idx = keep.nonzero(as_tuple=False).flatten()
+        z, t = z[idx], t[idx]
+        n = int(z.size(0))
+        if n < 3:
+            return {"valid": False, "n": n, "d": int(z.size(1))}
+        gz = _unit(z) @ _unit(z).t()
+        gt = _unit(t) @ _unit(t).t()
+        off = ~torch.eye(n, dtype=torch.bool)
+        diff = (gz - gt) ** 2
+        l_rel = float(diff[off].mean())
+        collapse = float(((1.0 - gt) ** 2)[off].mean())
+        return {"valid": True, "n": n, "d": int(z.size(1)),
+                "dropped": int(keep.numel() - n),
+                "l_rel": l_rel,
+                "teacher_within_mean": float(gt[off].mean()),
+                "student_within_mean": float(gz[off].mean()),
+                "collapse_penalty": collapse,
+                "ratio": (l_rel / collapse) if collapse > 0 else None,
+                "teacher_within_sd": float(gt[off].std()),
+                "student_within_sd": float(gz[off].std())}
+
+    report = {"schema": "gram-mismatch/v1", "args": vars(args), "stages": {}}
+    ti, tt = blob[args.teacher_image_key].float(), blob[args.teacher_text_key].float()
+    n_rows = ti.size(0)
+    if args.max_rows:
+        n_rows = min(n_rows, int(args.max_rows))
+    ti, tt = ti[:n_rows], tt[:n_rows]
+    tc = _cross_stats(ti, tt)
+    report["teacher_cross"] = {
+        "n": n_rows, **tc,
+        "student_note": "跨模态块：mean_all=共模，margin=配对信号（检索依赖量）", }
+    for stage in [s.strip() for s in args.stages.split(",") if s.strip()]:
+        ki, kt = f"image_{stage}", f"text_{stage}"
+        if ki not in blob or kt not in blob:
+            continue
+        zi = blob[ki].float()[:n_rows]
+        zt = blob[kt].float()[:n_rows]
+        entry = {
+            "image": _pair_stats(zi, ti, "image"),
+            "text": _pair_stats(zt, tt, "text"),
+            "cross": {"student": _cross_stats(zi, zt), "teacher": tc},
+        }
+        # 联合 Gram 的跨模态块损失（与训练同式）：C550 的机制目标就是这个量是否下降。
+        _cz = _unit(zi) @ _unit(zt).t()
+        _ct = _unit(ti) @ _unit(tt).t()
+        entry["cross"]["l_rel"] = float(((_cz - _ct) ** 2).mean())
+        entry["joint_l_rel"] = (
+            entry["image"].get("l_rel", 0.0) + entry["text"].get("l_rel", 0.0)
+            + entry["cross"]["l_rel"]) / 3.0
+        report["stages"][stage] = entry
+        ii, ss = entry["image"], entry["text"]
+        cz = entry["cross"]["student"]
+        print(f"{stage:16s} d={ii.get('d')}/{ss.get('d')} | "
+              f"L_rel img {ii.get('l_rel', float('nan')):.4f} txt {ss.get('l_rel', float('nan')):.4f} | "
+              f"ratio img {ii.get('ratio') if ii.get('ratio') is None else round(ii['ratio'], 3)} "
+              f"txt {ss.get('ratio') if ss.get('ratio') is None else round(ss['ratio'], 3)} | "
+              f"cross all {cz['mean_all']:+.4f} paired {cz['mean_paired']:+.4f} "
+              f"off {cz['mean_off']:+.4f} margin {cz['margin']:+.4f} "
+              f"(teacher margin {tc['margin']:+.4f})",
+              flush=True)
+
+    out = Path(args.output)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(report, ensure_ascii=False, indent=1) + "\n",
+                   encoding="utf-8")
+    print(f"[done] {out}")
+    return 0
+
+
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if not argv or argv[0] in ('-h', '--help'):

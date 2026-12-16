@@ -67,4 +67,15 @@ theorem exact_fit_of_right_inverse {A : Matrix (Fin k) (Fin d) ℝ}
     A *ᵥ ((B * R) *ᵥ m) = R *ᵥ m := by
   rw [Matrix.mulVec_mulVec, ← Matrix.mul_assoc, hB, Matrix.one_mul]
 
+/-- J5：固定适配器 A 时，加性塔旁路把池化读出精确分解为原 Z 项与塔项：
+`A(z + Wm) = Az + A(Wm)`；若 `W = BR` 且 `AB=1`，塔项等于 `Rm`。
+这是 §8.15「从第 0 步起使用同一离线标定」的首步/固定目标恒等式；
+不涉及 FIFO、在线重估、优化可达性或 held-out 泛化。 -/
+theorem fixed_adapter_bypass_decomp
+    {A : Matrix (Fin k) (Fin d) ℝ} {B : Matrix (Fin d) (Fin k) ℝ}
+    (hB : A * B = 1) (R : Matrix (Fin k) (Fin n) ℝ)
+    (z : Fin d → ℝ) (m : Fin n → ℝ) :
+    A *ᵥ (z + ((B * R) *ᵥ m)) = A *ᵥ z + R *ᵥ m := by
+  rw [Matrix.mulVec_add, exact_fit_of_right_inverse hB R m]
+
 end PooledBypassDistill

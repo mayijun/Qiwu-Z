@@ -52,16 +52,18 @@ def masked_token_mean(x, valid):
     return (x * weights).sum(dim=1) / weights.sum(dim=1).clamp_min(1.0)
 
 
-def _pooled_protect_matrix(path, side, rank, dim):
-    """读保护基与两条支路的逐维 std，构造**斜投影** ``A``（``[dim, dim]``）。
+def _pooled_protect_matrix(path, side, rank, dim, mode="head"):
+    """构造行向量前向使用的斜投影 ``R``（``[dim, dim]``）。
 
-    ``A = D_y U (U^T D_x^{-1} D_y U)^{-1} U^T D_x^{-1}``，``U`` 是 ``[dim, rank]``
-    正交列。``A^2 = A``、``rank(A) = rank`` ⇒ ``z' = A z_head + (I - A) z_core``
-    的保护维逐位只来自 head、core 写不进（math/dev.md §2.2.163 S2/S3；README §3.36
-    的 `--split-modes obl`；斜投影在这里是必需的——正交投影只能在原始坐标里保护
-    "raw 子空间"，读数比标准化坐标的同一子空间低 5–10%）。
+    令 ``Ux = D_x^{-1}U``、``Uy = D_yU``、``M = Ux^T Uy``。两种口径均幂等，
+    且 ``z = xR + y(I-R)``：
 
-    npz 需要 ``{side}_basis``（[dim, k]，前置正交列）、``{side}_std_head``、
+    - ``head``：``R = Ux M^{-T} Uy^T``，故 ``zUx = xUx``，保护标准化
+      head 读出泛函；对应 DEV §2.2.163 列向量公式的转置。
+    - ``core``：``R = Uy M^{-1} Ux^T``，故 ``zUy = xUy``；这是
+      2026-12-16 已跑训练臂的旧实现，不保护 ``Ux``。
+
+    npz 需要 ``{side}_basis``（[dim, k]）、``{side}_std_head``、
     ``{side}_std_core``（各 [dim]，标定行上的逐维 std）。
     """
     z = np.load(path)
@@ -82,7 +84,11 @@ def _pooled_protect_matrix(path, side, rank, dim):
     ux = u / sx.unsqueeze(1)
     uy = u * sy.unsqueeze(1)
     m_inv = torch.linalg.inv(ux.t() @ uy)
-    return (uy @ m_inv @ ux.t()).contiguous()
+    if mode == "head":
+        return (ux @ m_inv.t() @ uy.t()).contiguous()
+    if mode == "core":
+        return (uy @ m_inv @ ux.t()).contiguous()
+    raise ValueError(f"未知 pooled_protect_mode={mode!r}（只支持 head|core）")
 
 
 def _pooled_protect_split(z_head, z_core, a):
@@ -837,7 +843,7 @@ class ImageEncoder(nn.Module):
                  core_norm_position="pre", frontend_z_bypass=False,
                  core_backbone="", core_norm_kind="layernorm", core_ema_blocks=0,
                  gauge_position="post_core", pooled_protect_rank=0,
-                 pooled_protect_basis=""):
+                 pooled_protect_basis="", pooled_protect_mode="head"):
         super().__init__()
         hidden_dim = hidden_dim or dim
         self.frontend_name = image_frontend
@@ -897,7 +903,8 @@ class ImageEncoder(nn.Module):
             if not pooled_protect_basis:
                 raise ValueError("pooled_protect_rank>0 需要 pooled_protect_basis（npz 路径）")
             self.pooled_protect = _pooled_protect_matrix(
-                pooled_protect_basis, "image", int(pooled_protect_rank), dim)
+                pooled_protect_basis, "image", int(pooled_protect_rank), dim,
+                mode=pooled_protect_mode)
         nn.init.trunc_normal_(self.pos_embed, std=0.02)
         nn.init.trunc_normal_(self.mask_token, std=0.02)
 
@@ -1035,7 +1042,8 @@ class TextEncoder(nn.Module):
                  text_head_lowrank_rank=0, text_head_dense_residual=False,
                  frontend_z_bypass=False, text_connector_adapter_rank=0,
                  text_connector_adapter_scale=1.0, frontend_z_bypass_source="frontend",
-                 pooled_protect_rank=0, pooled_protect_basis=""):
+                 pooled_protect_rank=0, pooled_protect_basis="",
+                 pooled_protect_mode="head"):
         super().__init__()
         hidden_dim = hidden_dim or dim
         self.frontend_name = text_frontend
@@ -1124,7 +1132,8 @@ class TextEncoder(nn.Module):
             if not pooled_protect_basis:
                 raise ValueError("pooled_protect_rank>0 需要 pooled_protect_basis（npz 路径）")
             self.pooled_protect = _pooled_protect_matrix(
-                pooled_protect_basis, "text", int(pooled_protect_rank), dim)
+                pooled_protect_basis, "text", int(pooled_protect_rank), dim,
+                mode=pooled_protect_mode)
 
     def forward(self, ids, pad_id=None, valid=None, position_ids=None):
         """ids ``[B,L]``；``valid=True`` 表示真实内容（mask token 仍有效）。

@@ -83,13 +83,22 @@ class MJEPAConfig:
     # DEV §8.12：零初始化 post-core 旁路的输入源；frontend=connector 输出（旧行为），
     # tower=冻结塔原始 hidden（需 siglip2_text）。tower 源在文本侧有更高共享内容。
     frontend_z_bypass_source: str = "frontend"
+    # DEV §8.14：可选 .pt（含 W0:[dim,768]，nn.Linear 权重方向）用于 init-from 之后
+    # 热启动文本塔旁路；空=保持零初始化/ckpt 值。仅 source=tower 时允许。
+    frontend_z_bypass_init: str = ""
     # DEV §2.2.163 / README §3.36：池化侧**坐标分配**（保护 k 维 head 输出、其余维仍走 core）。
-    # `z = A z_head + (I - A) z_core`，A 是秩 k 斜投影（`A^2=A`），由标定 npz 现场构造：
-    # 保护维逐位等于 head 输出、core 写不进（`split_readout_exact`/`split_protected_coords`）。
+    # 行向量前向 `z = z_head R + z_core (I-R)`，R 是秩 k 斜投影（`R^2=R`），由 npz 构造。
+    # mode=head 时保护标准化 head 读出泛函 Ux；mode=core 时保护 Uy（历史臂）。
+    # 两者都让被保护泛函逐位等于 head 输出、core 写不进（split_readout_exact）。
     # 0=关闭（逐位旧路径）；>0 需要 `pooled_protect_basis` 指向含
     # `{image,text}_basis`/`_std_head`/`_std_core` 的 npz。非持久 buffer ⇒ 不进 state_dict。
     pooled_protect_rank: int = 0
     pooled_protect_basis: str = ""
+    # 行向量前向 `z @ A` 的实际口径：
+    # head = 保护标准化 head 读出泛函 Ux=D_x^-1 U（DEV §2.2.163 的列公式转置）；
+    # core = 保护 Uy=D_y U（2026-12-16 旧实现/已跑训练臂）。
+    # 新建配置默认 head；config_from_checkpoint 对缺字段旧 ckpt 迁移为 core。
+    pooled_protect_mode: str = "head"
     freeze_text_head: bool = False
     # C196：每个 optimizer step 后把在线文本 head 回拉到行正交 polar 因子；
     # 默认关闭。只约束 W 的 Gram，不保持能量/PR/语义，也不重置 Adam 状态。
@@ -152,6 +161,17 @@ class MJEPAConfig:
     ema_decay_start: float | None = None  # None → ema_decay
     ema_decay_end: float = 1.0
     mask_ratio: float = 0.5    # JEPA 掩码比例。
+    # 文本侧单独的掩码比例；<0 表示沿用 mask_ratio（逐位旧路径）。文本只有 ~20 个内容
+    # token，50% 掩码下"从另一半预测干净目标"接近无解，是文本侧有效秩随训练下降的
+    # 首要嫌疑（C555 §5 的秩曲线：22.3→12.4→10.6→9.4）。
+    text_mask_ratio: float = -1.0
+    # DEV §2.2.171 语义锚定块：冻结教师 pooler 经**同一个**固定 JL 投到共享锚定空间。
+    # 默认关闭；开启时模型持有非持久 buffer `semantic_anchor_proj`（不进 state_dict），
+    # 只服务样本级语义读出，**不得**进入 JEPA 预测/重建/decoder。
+    semantic_anchor_block: bool = False
+    semantic_anchor_block_dim: int = 0      # 0 = 教师维（P 为方阵 ⇒ 余弦逐位不变）
+    semantic_anchor_teacher_dim: int = 768  # 本仓库教师为 SigLIP2-base pooler
+    semantic_anchor_block_seed: int = 20261211
     # 损失权重
     jepa_weight: float = 1.0
     # JEPA 逐 token 目标：cosine=旧行为；ln_l1/ln_l2=V-JEPA 式先 LayerNorm
@@ -326,6 +346,12 @@ class MJEPAConfig:
     # source attention 输出）。G0 显示 query 旁路主导 reader 输出，调低它可让
     # donor margin 的源差从 ~.0003 升到 ~.014 CE；默认 1 保持逐位等价。
     cross_txt_query_residual_scale: float = 1.0
+    # DEV §2.2.165 / C534：reader 尾部旁路，把 `_attend` 返回（out 之后、尾部之前）
+    # 的消息逐位置直连 reader 输出：y = x + gate * (h 或 diag*gain 或 U Vᵀ h)。
+    # none 不创建参数；三种模式都以标量门 gate 起步（默认 0 ⇒ 逐位等价旧路径）。
+    cross_txt_bypass: str = "none"
+    cross_txt_bypass_scale: float = 0.0
+    cross_txt_bypass_rank: int = 8
     # DEV §2.2.86：源交换重建 margin（默认关闭）。FIFO 存历史图像 token Z 作
     # donor，margin = softplus(m + CE_donor - sg(CE_own))；只惩罚 donor CE，
     # 不重复加权 own CE。B=1 有定义，donor 与正例都 detach 入队。
@@ -355,12 +381,29 @@ class MJEPAConfig:
     # 0 = 单位范数 Gram（与 Lean R1–R3 的前提一致）；1 = 先去配对均值再算 Gram
     # （§2.2.157 的共模去除，但离开 Lean 前提，只作诊断开关）。
     relational_metric_center: int = 0
+    # DEV §2.2.164：0 = 逐模态 Gram（现行，跨模态块自由 ⇒ 零损失也可能 chance 检索）；
+    # 1 = 联合 Gram（把 image/text 行拼成 2n 行集合一起匹配，跨块被定住）。
+    # 联合模式下损失按 within-img / within-txt / cross 三块各自取均值再平均。
+    relational_metric_joint: int = 0
+    # DEV §2.2.167：跨模态块对角（配对）项的平方残差权重。0 = 均匀平均；
+    # n-1 = 配对项与非配对项总权重相等（梯度不再被 n²-n 个非配对残差淹没）。
+    relational_metric_paired_weight: float = 0.0
+    # DEV §2.2.170：队列 InfoNCE（逐样本对齐）。负例来自 FIFO 里其它样本的教师行；
+    # 必须与共享适配器（native_pool_shared_adapter）同用才有定帧力。
+    relational_metric_nce_weight: float = 0.0
+    # DEV §2.2.172：pooled 侧损失改读**未掩码**前向的池化行（训练分布=部署分布）。
+    # 默认关闭：关闭时逐位旧路径（仍读掩码输入的池化行）。
+    pooled_unmasked_tap: bool = False
+    relational_metric_nce_tau: float = 0.07
     # C46/DEV §2.2.16-c46：同模态逐有效 token 的原生 hidden 方向保持。
     native_token_distill_weight: float = 0.0
     # §2.2.29(b)：C42 的 image/text 教师适配器共享同一映射。分开的适配器可以各自
     # 吸收模态；共享映射迫使两个模态落在同一教师坐标系（A(p_i)≈t_i、A(p_t)≈t_t，
     # t_i/t_t 已跨模态对齐），是“硬对齐=共享坐标系”的最小实现。
     native_pool_shared_adapter: bool = False
+    # C560 配对实验：>0 时在独立 fork RNG 中初始化 NP 适配器，避免另一臂新增
+    # sample_pool 模块改变其初值；0=保留历史初始化顺序（默认，旧路径不变）。
+    native_pool_init_seed: int = 0
     # DEV §2.2.119 (9k)：C42 适配器类型。learned=旧的可训练 nn.Linear（逐位等价）；
     # closed_form=按 FIFO (学生 pooled, 教师 pooled) 行闭式岭回归的 non-trainable buffer。
     # 只用 pooled 行拟合，故与 native_token_distill_weight>0 互斥（见 validate）。
@@ -388,6 +431,10 @@ class MJEPAConfig:
     # 共享坐标（文本→s_i、图像→s_t；C436 text→s_i .322/.025），供后续「度量对齐」
     # 臂使用。默认 average 与预注册一致。
     shared_subspace_distill_target: str = "average"  # average | paired
+    # DEV §8.15：可选 .pt 标定（mu_i/mu_t/proj_i/proj_t/adapter/k/target 等），
+    # 在 init-from 后覆盖 SSD 的 non-trainable 读出，使第 0 步就有非零 L_SSD；
+    # 不填充 FIFO，故 warmup/refit 计数仍从本 run 的新样本开始。默认空=旧路径。
+    shared_subspace_distill_init: str = ""
     # §2.2.29 token 级教师锚定：固定共享随机投影 R（教师 hidden D -> 共同 d，
     # 行正交并乘 sqrt(D/d)）把冻结教师 token 投到 Z 空间，逐有效 token 余弦。
     # 与 C46 的区别是 R 固定、不可学习，避免适配器吸收；默认 0。
@@ -1314,12 +1361,19 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
         raise ValueError(
             "frontend_z_bypass_source=tower 需要 frontend_z_bypass=1 且 "
             "text_frontend=siglip2_text")
+    if str(getattr(cfg, "frontend_z_bypass_init", "") or "") and (
+            not bool(getattr(cfg, "frontend_z_bypass", False)) or _zbs != "tower"):
+        raise ValueError(
+            "frontend_z_bypass_init 只在 frontend_z_bypass=1 且 source=tower 时允许")
     # DEV §2.2.163：池化侧坐标分配（0=关闭）。
     _ppr = int(getattr(cfg, "pooled_protect_rank", 0) or 0)
     if _ppr < 0 or _ppr > int(cfg.dim):
         raise ValueError("pooled_protect_rank 必须在 [0, dim] 内")
     if _ppr > 0 and not str(getattr(cfg, "pooled_protect_basis", "") or ""):
         raise ValueError("pooled_protect_rank>0 需要 pooled_protect_basis（npz 路径）")
+    _ppm = str(getattr(cfg, "pooled_protect_mode", "head") or "head")
+    if _ppm not in ("head", "core"):
+        raise ValueError("pooled_protect_mode 只支持 head|core")
     if _ppr > 0 and bool(getattr(cfg, "image_gauge_fix", False)):
         raise ValueError(
             "pooled_protect_rank 与 image_gauge_fix 不能同时开启（保护维会被换基混掉）")
@@ -1641,6 +1695,8 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
         if str(getattr(cfg, "shared_subspace_distill_target", "average")) not in (
                 "paired", "average"):
             raise ValueError("shared_subspace_distill_target 只支持 paired|average")
+    elif str(getattr(cfg, "shared_subspace_distill_init", "") or ""):
+        raise ValueError("shared_subspace_distill_init 要求 shared_subspace_distill_weight>0")
     reader = str(getattr(cfg, "cross_txt_reader", "attention"))
     if reader not in ("attention", "relation_field", "linear"):
         raise ValueError("cross_txt_reader 只支持 attention|relation_field|linear")
@@ -1699,6 +1755,17 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
     _qres = float(getattr(cfg, "cross_txt_query_residual_scale", 1.0))
     if not math.isfinite(_qres) or not 0.0 <= _qres <= 1.0:
         raise ValueError("cross_txt_query_residual_scale 必须在 [0,1] 内的有限数")
+    _bypass = str(getattr(cfg, "cross_txt_bypass", "none"))
+    if _bypass not in ("none", "scalar", "diag", "lowrank"):
+        raise ValueError("cross_txt_bypass 只支持 none|scalar|diag|lowrank")
+    if _bypass != "none":
+        if reader != "attention":
+            raise ValueError("cross_txt_bypass 目前只支持 cross_txt_reader=attention")
+        _bscale = float(getattr(cfg, "cross_txt_bypass_scale", 0.0))
+        if not math.isfinite(_bscale):
+            raise ValueError("cross_txt_bypass_scale 必须是有限数")
+        if _bypass == "lowrank" and int(getattr(cfg, "cross_txt_bypass_rank", 8)) < 1:
+            raise ValueError("cross_txt_bypass_rank 必须 >=1")
     _ssm_w = float(getattr(cfg, "source_swap_margin_weight", 0.0) or 0.0)
     if not math.isfinite(_ssm_w) or _ssm_w < 0.0:
         raise ValueError("source_swap_margin_weight 必须为有限非负数")
@@ -2360,6 +2427,16 @@ def validate_tokenizer_frontend(cfg, tokenizer):
     return cfg
 
 
+def text_mask_ratio_of(cfg) -> float:
+    """解析文本侧掩码比例：`text_mask_ratio < 0` 时沿用 `mask_ratio`（逐位旧路径）。"""
+    raw = float(getattr(cfg, "text_mask_ratio", -1.0) or -1.0)
+    if raw < 0.0:
+        return float(cfg.mask_ratio)
+    if raw > 1.0:
+        raise ValueError(f"text_mask_ratio 必须 <=1，得到 {raw}")
+    return raw
+
+
 def build_config(preset="1b", **overrides):
     cfg = MJEPAConfig(**PRESETS.get(preset, {}))
     for key, value in overrides.items():
@@ -2377,6 +2454,12 @@ def config_from_checkpoint(raw_cfg):
     """
     known = set(MJEPAConfig.__dataclass_fields__)
     values = dict(raw_cfg or {})
+    if "pooled_protect_mode" not in values:
+        # 2026-12-16 前的实现把列公式直接用于 `z @ A`，实际保护 Uy=D_core U。
+        # 已启用保护的旧 ckpt（split/comb 臂）必须恢复 core；rank=0 的旧 ckpt
+        # 没有实际投影，迁移为 head，之后新启用保护时采用数学设计口径。
+        _old_ppr = int(values.get("pooled_protect_rank", 0) or 0)
+        values["pooled_protect_mode"] = "core" if _old_ppr > 0 else "head"
     if "sample_pool_kind" not in values:
         # 2026-12-12 起新建配置默认 crossattn；旧 ckpt 没有该字段时其实际
         # 历史路径是 masked mean，必须保留，不能加载时随机启用新模块。

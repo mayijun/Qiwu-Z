@@ -42,7 +42,8 @@ class RelationalMetricMemory(nn.Module):
     def __init__(self, dim: int, teacher_dim: int, capacity: int = 256,
                  min_rows: int = 32, image_weight: float = 1.0,
                  text_weight: float = 1.0, center: int = 0,
-                 row_norm_eps: float = 1e-3) -> None:
+                 row_norm_eps: float = 1e-3, joint: int = 0,
+                 paired_weight: float = 0.0) -> None:
         super().__init__()
         if dim <= 0 or teacher_dim <= 0:
             raise ValueError("dim/teacher_dim 必须为正")
@@ -53,6 +54,11 @@ class RelationalMetricMemory(nn.Module):
         self.image_weight = float(image_weight)
         self.text_weight = float(text_weight)
         self.center = int(center)
+        # §2.2.164：联合 Gram 把两侧行拼成一个集合，跨模态块因此进入目标函数。
+        self.joint = int(joint)
+        # §2.2.167：跨模态块对角（配对）项的平方残差权重。0 = 均匀平均（现行）；
+        # n-1 = 让配对项与非配对项的总权重相等（n=1024 时约 1023）。
+        self.paired_weight = float(paired_weight)
         # 退化行阈值：低于它的行整体剔除（normalize 在 0 附近导数 ~1/eps）。
         self.row_norm_eps = float(row_norm_eps)
         for name in ("z_img", "z_txt"):
@@ -135,6 +141,93 @@ class RelationalMetricMemory(nn.Module):
                       "collapse_penalty": float(collapse),
                       "dropped": int(z_all.size(0) - n_keep)}
 
+    def _stack(self, z_cur: torch.Tensor, t_cur: torch.Tensor,
+               z_buf: torch.Tensor, t_buf: torch.Tensor,
+               m: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """当前行 + FIFO 行拼成一个集合；返回 (z, t, keep) 与剔除计数。
+
+        `keep` 只在这一侧内判退化行。联合模式必须再把两侧的 keep **求交**（见 `_joint`），
+        否则逐侧独立剔除会让两侧第 k 行不再对应同一个样本，跨模态块的对角线就失去"配对"语义。
+        """
+        dev = z_cur.device
+        z_all = torch.cat([z_cur.float(), z_buf[:m].to(dev)], dim=0)
+        t_all = torch.cat([t_cur.detach().float(), t_buf[:m].to(dev)], dim=0)
+        zn = z_all.norm(dim=1)
+        tn = t_all.norm(dim=1)
+        keep = (zn > self.row_norm_eps) & (tn > self.row_norm_eps)
+        keep = keep & torch.isfinite(zn) & torch.isfinite(tn)
+        return z_all, t_all, keep
+
+    def _within(self, z: torch.Tensor, t: torch.Tensor) -> tuple[torch.Tensor, dict]:
+        """单侧 within 块：去对角的 Gram 均方误差（与 `_one` 同口径）。"""
+        n = int(z.size(0))
+        if n < 3:
+            zero = z.sum() * 0.0
+            return zero, {"rows": n, "loss": 0.0, "collapse_penalty": 0.0}
+        gz = self._gram(z, z)
+        gt = self._gram(t, t)
+        off = ~torch.eye(n, dtype=torch.bool, device=z.device)
+        diff = (gz - gt) ** 2
+        loss = diff[off].mean()
+        collapse = ((1.0 - gt.detach()) ** 2)[off].mean()
+        return loss, {"rows": n, "loss": float(loss.detach()),
+                      "collapse_penalty": float(collapse)}
+
+    def _cross(self, z_i: torch.Tensor, t_i: torch.Tensor,
+               z_t: torch.Tensor, t_t: torch.Tensor) -> tuple[torch.Tensor, dict]:
+        """跨模态块：全部配对（含配对行）的 Gram 均方误差。"""
+        if z_i.size(0) < 1 or z_t.size(0) < 1:
+            zero = z_i.sum() * 0.0 + z_t.sum() * 0.0
+            return zero, {"rows": 0, "loss": 0.0, "collapse_penalty": 0.0}
+        gz = self._gram(z_i, z_t)
+        gt = self._gram(t_i, t_t)
+        diff = (gz - gt) ** 2
+        if self.paired_weight > 0.0:
+            # §2.2.167：只放大**对角**（同一配对的图-文余弦）的平方残差，
+            # 不改非配对项；权重归一化到总权重，避免整体尺度漂移。
+            w = torch.ones_like(diff)
+            k = min(int(gz.size(0)), int(gz.size(1)))
+            idx = torch.arange(k, device=diff.device)
+            w[idx, idx] = self.paired_weight
+            loss = (diff * w).sum() / w.sum()
+        else:
+            loss = diff.mean()
+        collapse = ((1.0 - gt.detach()) ** 2).mean()
+        return loss, {"rows": int(z_i.size(0) + z_t.size(0)),
+                      "loss": float(loss.detach()),
+                      "collapse_penalty": float(collapse),
+                      "paired_mean": float(gz.diagonal().detach().mean()),
+                      "teacher_paired_mean": float(gt.diagonal().detach().mean())}
+
+    def _joint(self, z_img: torch.Tensor, t_img: torch.Tensor,
+               z_txt: torch.Tensor, t_txt: torch.Tensor) -> tuple[torch.Tensor, dict]:
+        """§2.2.164 联合 Gram：三块（within-img / within-txt / cross）各自取均值再平均。
+
+        为什么要分块平均而不是把 2n×2n 全体元素一起平均：跨块的教师余弦本身很小
+        （约 0.17），全体平均会把跨块残差稀释到 1e-3 量级（实测独立等距的
+        联合损失只有 0.0019），梯度量级不足以推动。分块平均让"跨模态是否对齐"与
+        "单侧几何是否正确"同权。
+        """
+        m = int(self.filled.item())
+        z_i, t_i, keep_i = self._stack(z_img, t_img, self.z_img, self.t_img, m)
+        z_t, t_t, keep_t = self._stack(z_txt, t_txt, self.z_txt, self.t_txt, m)
+        # §2.2.164：两侧行按"同一个配对"对齐（当前行在前、FIFO 在后，索引一致）。
+        # 逐侧独立剔除会错位配对 ⇒ 这里用**共同**掩码：任一侧退化就整对剔除。
+        keep = keep_i & keep_t
+        drop_i = int((~keep_i).sum().item())
+        drop_t = int((~keep_t).sum().item())
+        z_i, t_i, z_t, t_t = z_i[keep], t_i[keep], z_t[keep], t_t[keep]
+        li, sub_i = self._within(z_i, t_i)
+        lt, sub_t = self._within(z_t, t_t)
+        lc, sub_c = self._cross(z_i, t_i, z_t, t_t)
+        wi, wt = self.image_weight, self.text_weight
+        denom = max(1e-6, wi + wt + 1.0)
+        total = (li * wi + lt * wt + lc) / denom
+        sub_i["dropped"] = drop_i
+        sub_t["dropped"] = drop_t
+        return total, {"image": sub_i, "text": sub_t, "cross": sub_c,
+                       "valid": True, "rows": m, "joint": True}
+
     def loss(self, z_img: torch.Tensor, t_img: torch.Tensor,
              z_txt: torch.Tensor, t_txt: torch.Tensor) -> tuple[torch.Tensor, dict]:
         """返回 (加权损失, 诊断)。行数不足 `min_rows` 时返回连接零（不污染日志）。"""
@@ -142,6 +235,10 @@ class RelationalMetricMemory(nn.Module):
         if int(self.filled.item()) < self.min_rows:
             zero = z_img.sum() * 0.0 + z_txt.sum() * 0.0
             return zero, info
+        if self.joint:
+            total, sub = self._joint(z_img, t_img, z_txt, t_txt)
+            info.update(sub)
+            return total, info
         total = None
         for mod, w, zc, tc, zb, tb in (
                 ("image", self.image_weight, z_img, t_img, self.z_img, self.t_img),
@@ -159,4 +256,6 @@ class RelationalMetricMemory(nn.Module):
     def extra_repr(self) -> str:
         return (f"dim={self.dim}, teacher_dim={self.teacher_dim}, "
                 f"capacity={self.capacity}, min_rows={self.min_rows}, "
-                f"center={self.center}, rows={int(self.filled.item())}")
+                f"center={self.center}, joint={self.joint}, "
+                f"paired_weight={self.paired_weight}, "
+                f"rows={int(self.filled.item())}")

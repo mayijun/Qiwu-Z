@@ -16,6 +16,7 @@ from model.flow import (
     score_anchor_loss,
 )
 from model.encoder import content_position_ids, masked_token_mean
+from model.config import text_mask_ratio_of
 from model.caption_bow import caption_bag_targets, caption_bow_loss
 from model.shared_concept import (
     concept_labels, shared_concept_loss, token_set_mil_loss,
@@ -3668,7 +3669,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         block_mask_patches(batch, cfg.n_patches, cfg.mask_ratio, device, cfg.block_mask_num)
         if cfg.block_mask else mask_patches(batch, cfg.n_patches, cfg.mask_ratio, device)
     )
-    txt_masked = mask_text(txt, mask_id, cfg.mask_ratio, device, pad_id=pad_id)
+    txt_masked = mask_text(txt, mask_id, text_mask_ratio_of(cfg), device, pad_id=pad_id)
     replaced_txt = valid_t & (txt != txt_masked)
     img_ctx, _ = model.image_online(img, mask=img_mask)
     txt_ctx, _ = model.text_online(txt_masked, pad_id=pad_id)
@@ -3677,6 +3678,9 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     _np_w = float(getattr(cfg, "native_pool_distill_weight", 0.0) or 0.0)
     _np_rw = float(getattr(cfg, "native_pool_residual_weight", 0.0) or 0.0)
     _rm_w = float(getattr(cfg, "relational_metric_weight", 0.0) or 0.0)
+    # §2.2.170：队列 InfoNCE（逐样本对齐目标）；0 = 关闭。
+    _rm_nce_w = float(getattr(cfg, "relational_metric_nce_weight", 0.0) or 0.0)
+    _rm_nce_tau = float(getattr(cfg, "relational_metric_nce_tau", 0.07) or 0.07)
     _nt_w = float(getattr(cfg, "native_token_distill_weight", 0.0) or 0.0)
     _tta_w = float(getattr(cfg, "teacher_token_anchor_weight", 0.0) or 0.0)
     _tgt_w = 1.0 if bool(getattr(cfg, "teacher_global_token", False)) else 0.0
@@ -4671,6 +4675,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     native_pool_loss = torch.zeros((), device=device)
     native_pool_info = {"valid": False, "image_cos": None, "text_cos": None}
     np_pairs = {}
+    pooled_rows = None
     _np_cf_adapters = None
     if _np_w > 0.0 or _np_rw > 0.0 or _ta_on:
         teachers = getattr(model, "_native_pool_teachers", None) or {}
@@ -4678,6 +4683,23 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         # 收不到任何稠密教师梯度；sample_pool_kind=mean 时与旧行为逐位等价。
         pool_i = sample_pooled(model, img_tokens, valid_i)
         pool_t = sample_pooled(model, txt_tokens, valid_t)
+        # DEV §2.2.172：JEPA 的 online 塔训练时看**掩码输入**，而导出/部署一律看
+        # **未掩码输入**。本机实测同一批 token 的池化向量：原始 cos .964（共模），
+        # 但中心化后 cos .530、RSA 相关 .399 ⇒ 身份所在的 2–3% 变化部分只有四成跨
+        # 性能点稳定。若 pooled 侧头继续在掩码行上学习，部署时那部分信号大半是噪声
+        # （C544/C549/C552/C560/C561 的"训练能拟合、部署崩塌"签名）。
+        # 打开本开关后，pooled 侧损失改读**同一次未掩码前向**的池化行，使训练分布
+        # 与部署分布一致；代价是每个 microbatch 多一次学生前向。
+        pooled_rows = {"image": pool_i, "text": pool_t}
+        _nm = None
+        if (bool(getattr(cfg, "pooled_unmasked_tap", False))
+                and model.training):
+            _nm_i, _nm_vi = model.image_online(img)
+            _nm_t, _nm_vt = model.text_online(txt, pad_id=pad_id)
+            pool_i = sample_pooled(model, _nm_i, _nm_vi)
+            pool_t = sample_pooled(model, _nm_t, _nm_vt)
+            pooled_rows = {"image": pool_i, "text": pool_t}
+            _nm = (_nm_i, _nm_vi, _nm_t, _nm_vt)
         paired_active = valid_i.any(dim=1) & valid_t.any(dim=1)
         # DEV §2.2.119 (9k)：闭式适配器先观测 detach 行，就绪后才允许计算损失。
         # 未就绪时两项都返回连接零（本段 np_pairs 留空），不污染日志与分母。
@@ -4702,8 +4724,14 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                 # 锚定帧的导出/评测口径是 masked token mean（与 image_final_mean/
                 # text_final_mean 一致），不跟随 sample_pool（attn/crossattn）；
                 # 否则训练目标与部署读出不是同一个 pooled 量。
-                _ta_pi = masked_token_mean(img_tokens.float(), valid_i)
-                _ta_pt = masked_token_mean(txt_tokens.float(), valid_t)
+                if _nm is not None:
+                    # 帧也必须观测**部署性能点**（未掩码）的池化行，否则它拟合的是
+                    # 掩码分布，部署时同样只有四成信号（§2.2.172）。
+                    _ta_pi = masked_token_mean(_nm[0].float(), _nm[1])
+                    _ta_pt = masked_token_mean(_nm[2].float(), _nm[3])
+                else:
+                    _ta_pi = masked_token_mean(img_tokens.float(), valid_i)
+                    _ta_pt = masked_token_mean(txt_tokens.float(), valid_t)
                 _ta.observe(_ta_pi[paired_active], _ta_pt[paired_active],
                             teachers["image"][paired_active],
                             _ta_text_teacher[paired_active])
@@ -4788,20 +4816,66 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     # 算损失，再把当前行写入 FIFO，避免同一行在 Gram 里出现两次。
     relational_loss = torch.zeros((), device=device)
     relational_info: dict = {"valid": False, "rows": 0}
-    if _rm_w > 0.0 and model.training:
+    relational_nce_loss = torch.zeros((), device=device)
+    if (_rm_w > 0.0 or _rm_nce_w > 0.0) and model.training:
         _rm = getattr(model, "relational_metric", None)
         if _rm is None:
             raise RuntimeError("relational_metric_weight>0 但模型未创建 relational_metric")
         _rm_teachers = getattr(model, "_native_pool_teachers", None) or {}
         if "image" in _rm_teachers and "text" in _rm_teachers:
-            _rm_pi = sample_pooled(model, img_tokens, valid_i)
-            _rm_pt = sample_pooled(model, txt_tokens, valid_t)
+            # 与 pooled 侧同源（§2.2.172）：开关打开时也读未掩码前向的池化行。
+            if (pooled_rows is not None
+                    and bool(getattr(cfg, "pooled_unmasked_tap", False))
+                    and model.training):
+                _rm_pi = pooled_rows["image"]
+                _rm_pt = pooled_rows["text"]
+            else:
+                _rm_pi = sample_pooled(model, img_tokens, valid_i)
+                _rm_pt = sample_pooled(model, txt_tokens, valid_t)
             _rm_paired = valid_i.any(dim=1) & valid_t.any(dim=1)
             _rm_text_teacher = _rm_teachers.get("text_last_nomask", _rm_teachers["text"])
             if bool(_rm_paired.any()):
                 relational_loss, relational_info = _rm.loss(
                     _rm_pi[_rm_paired], _rm_teachers["image"][_rm_paired],
                     _rm_pt[_rm_paired], _rm_text_teacher[_rm_paired])
+                # §2.2.170：队列 InfoNCE——用队列里的**教师行**当负例，把"配对相似度"
+                # 与"其它样本相似度"放进同一个 softmax。逐样本梯度，不需要全局 Gram 协调；
+                # 查询侧经 native_pool 适配器（与 §2.2.171 的共享开关配合才有定帧力）。
+                if _rm_nce_w > 0.0:
+                    _nce_m = int(_rm.filled.item())
+                    _nce_adapter_i = getattr(model, "native_pool_image", None)
+                    _nce_adapter_t = getattr(model, "native_pool_text", None)
+                    if _nce_m >= 8 and _nce_adapter_i is not None and _nce_adapter_t is not None:
+                        _q_i = F.normalize(
+                            _nce_adapter_i(_rm_pi[_rm_paired].float()), dim=1)
+                        _q_t = F.normalize(
+                            _nce_adapter_t(_rm_pt[_rm_paired].float()), dim=1)
+                        _n_txt = F.normalize(
+                            _rm.t_txt[:_nce_m].to(device).float(), dim=1)
+                        _n_img = F.normalize(
+                            _rm.t_img[:_nce_m].to(device).float(), dim=1)
+                        _p_txt = F.normalize(
+                            _rm_text_teacher[_rm_paired].float(), dim=1)
+                        _p_img = F.normalize(
+                            _rm_teachers["image"][_rm_paired].float(), dim=1)
+                        _tau = max(1e-6, float(_rm_nce_tau))
+                        _pos_t = (_q_i * _p_txt).sum(-1) / _tau      # 图像行 ↔ 自己的文本教师
+                        _pos_i = (_q_t * _p_img).sum(-1) / _tau      # 文本行 ↔ 自己的图像教师
+                        _neg_t = (_q_i @ _n_txt.t()) / _tau          # 图像行 ↔ 队列文本教师
+                        _neg_i = (_q_t @ _n_img.t()) / _tau
+                        _zero = torch.zeros_like(_pos_t)[:, None]
+                        # log(1 + Σ exp(neg − pos)) = logsumexp([0, neg−pos])
+                        _d_t = torch.cat([_zero, _neg_t - _pos_t[:, None]], dim=1)
+                        _d_i = torch.cat([_zero, _neg_i - _pos_i[:, None]], dim=1)
+                        relational_nce_loss = 0.5 * (
+                            torch.logsumexp(_d_t, dim=1).mean()
+                            + torch.logsumexp(_d_i, dim=1).mean())
+                        relational_info["nce"] = {
+                            "loss": float(relational_nce_loss.detach()),
+                            "pos_t": float(_pos_t.detach().mean()),
+                            "pos_i": float(_pos_i.detach().mean()),
+                            "neg_t_max": float(_neg_t.detach().max()),
+                            "queued": _nce_m}
                 _rm.observe(_rm_pi[_rm_paired], _rm_teachers["image"][_rm_paired],
                             _rm_pt[_rm_paired], _rm_text_teacher[_rm_paired])
     if _np_cf_adapters is not None:
@@ -4816,6 +4890,37 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
             float(model.native_pool_image.fit_cos)
             if bool(model.native_pool_image.fitted) else None)
     native_pool_diag = dict(native_pool_info)
+    _nce_info = relational_info.get("nce")
+    if _rm_nce_w > 0.0 and isinstance(_nce_info, dict):
+        # C561 教训：只记录加权总项无法区分队列未就绪、正负间隔未学习或目标冲突。
+        # 这里只展开既有诊断，不改变 NCE 数值、梯度或默认关闭时的日志。
+        for _nk in ("loss", "pos_t", "pos_i", "neg_t_max", "queued"):
+            if _nk in _nce_info:
+                stats[f"relational_metric_nce_{_nk}"] = float(_nce_info[_nk])
+    if _rm_w > 0.0:
+        # §2.2.159 的 G0/G3 读数只存在于 info 里：不落到 stats/parts 就无法从日志判定
+        # "FIFO 行数够不够、退化行剔除多少、image/text 分项在不在动"，会把 warmup 的零损失
+        # 误读成已对齐（与 native_pool_adapter_* 同一教训）。
+        stats["relational_metric_valid"] = int(bool(relational_info.get("valid", False)))
+        stats["relational_metric_rows"] = int(relational_info.get("rows", 0))
+        for _rm_mod in ("image", "text", "cross"):
+            _rm_sub = relational_info.get(_rm_mod)
+            if not isinstance(_rm_sub, dict):
+                continue
+            stats[f"relational_metric_{_rm_mod}_rows"] = int(_rm_sub.get("rows", 0))
+            stats[f"relational_metric_{_rm_mod}_loss"] = float(
+                _rm_sub.get("loss", 0.0))
+            stats[f"relational_metric_{_rm_mod}_collapse_penalty"] = float(
+                _rm_sub.get("collapse_penalty", 0.0))
+            stats[f"relational_metric_{_rm_mod}_dropped"] = int(
+                _rm_sub.get("dropped", 0))
+            if "paired_mean" in _rm_sub:
+                # §2.2.164 联合模式：跨模态块的配对/教师配对余弦——这正是"gauge 是否被定住"
+                # 的直接读数，比看总损失更早给出信号。
+                stats[f"relational_metric_{_rm_mod}_paired_mean"] = float(
+                    _rm_sub["paired_mean"])
+                stats[f"relational_metric_{_rm_mod}_teacher_paired_mean"] = float(
+                    _rm_sub.get("teacher_paired_mean", 0.0))
     # —— 教师共享子空间的非对称蒸馏（SSD，DEV §2.2.132；默认关闭）——
     # FIFO 只存 detach 行（教师对 + 学生 pooled Z）；岭化 CCA 与学生侧适配器在
     # CPU 上闭式重估（non-trainable），损失梯度只经学生 pooled Z 回 encoder。
@@ -6933,6 +7038,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         + base["native_pool"]
         + base["native_pool_residual"]
         + base.get("relational_metric", 0.0)  # DEV §2.2.159：默认关闭
+        + base.get("relational_metric_nce", 0.0)  # DEV §2.2.170：默认关闭
         + base["shared_subspace"]  # DEV §2.2.132：默认关闭；开启时必须进入 total/backward
         + base["native_token"]
         + base["teacher_token_anchor"]
@@ -7000,6 +7106,17 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         "cross_zero_util": zero_util_loss * _ladder["cross"],
         "native_pool": native_pool_loss,
         "native_pool_residual": native_pool_residual_loss,
+        # §2.2.159/§2.2.164 加权项、FIFO 行数与**分块未加权值**都进纯文本 loss 行：
+        # stats 只进 TB，而 G3 的「末步 ≤ 0.8× 首次非零步」与「cross 块在不在动」
+        # 需要在 train.log 里直接可读（联合模式下 cross 块才是机制本体）。
+        **({"relational_metric_nce": _rm_nce_w * relational_nce_loss}
+           if _rm_nce_w > 0.0 else {}),
+        **({"relational_metric": _rm_w * relational_loss,
+            "relational_metric_rows": float(relational_info.get("rows", 0)),
+            **{f"relational_metric_{_m}_blk": float(relational_info[_m]["loss"])
+               for _m in ("image", "text", "cross")
+               if isinstance(relational_info.get(_m), dict)}}
+           if _rm_w > 0.0 else {}),
         **({"shared_subspace": shared_subspace_loss}
            if _ssd_w > 0.0 else {}),
         # (9k) 闭式适配器的 G0 读数必须进纯文本 loss 行（stats 只进 TB）：
@@ -7066,7 +7183,17 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
             "pooled_mean_pr_guard_r_image": float(
                 pmpr_info["image"].get("r") or 0.0),
             "pooled_mean_pr_guard_g_image": float(
-                pmpr_info["image"].get("g") or 0.0)}
+                pmpr_info["image"].get("g") or 0.0),
+            # 2026-12-16：`pooled_mean_pr_side=text` 时也需要同样的 engagement 读数，
+            # 否则无法区分「守卫没生效」与「守卫无效」（与上面 image 键同源同口径）。
+            "pooled_mean_pr_guard_pr_text": float(
+                pmpr_info["text"].get("pr") or 0.0),
+            "pooled_mean_pr_guard_valid_text": 1.0 if pmpr_info["text"].get(
+                "valid") else 0.0,
+            "pooled_mean_pr_guard_r_text": float(
+                pmpr_info["text"].get("r") or 0.0),
+            "pooled_mean_pr_guard_g_text": float(
+                pmpr_info["text"].get("g") or 0.0)}
            if _pmpr_w > 0.0 else {}),
         # DEV (10s) EMA 守卫 engagement：β>0 时才加键（默认 0 时旧日志逐字不变）。
         # n_eff 与 updates 是「可估计边界」的直接证据：r 必须 < n_eff-1 才有非空零集。

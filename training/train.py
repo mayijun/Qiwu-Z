@@ -43,7 +43,7 @@ from model import PRESETS, MultimodalJEPA, build_config
 from model.encoder import SSMBranchReadout
 from model.config import (
     config_from_checkpoint, content_word_ids_from_spec, snc_answer_ids_from_spec,
-    validate_cross_modal_config, validate_tokenizer_frontend)
+    text_mask_ratio_of, validate_cross_modal_config, validate_tokenizer_frontend)
 from model.representation import update_target
 from training.update_scope import (
     activate_update_scope, resolve_update_scope, scope_stats,
@@ -524,7 +524,7 @@ def _update_response_probe(raw, batch, pad_id, mask_id, device):
                                        cfg.block_mask_num)
                     if cfg.block_mask else mask_patches(
                         img.size(0), cfg.n_patches, cfg.mask_ratio, device))
-        txt_masked = mask_text(txt, mask_id, cfg.mask_ratio, device, pad_id=pad_id)
+        txt_masked = mask_text(txt, mask_id, text_mask_ratio_of(cfg), device, pad_id=pad_id)
 
     def evaluate():
         record = {}
@@ -1615,6 +1615,81 @@ def resolve_resume_micro_step(resume_blob, cfg):
     return value
 
 
+def init_shared_subspace_distill(model, path):
+    """DEV §8.15：加载 p0h 离线标定到 SSD 的 non-trainable 读出。
+
+    只覆盖 mu/proj/adapter/fitted 等拟合产物；FIFO rows/cursor/_filled/_since_fit
+    保持新 run 的空状态。这样第 0 步即可用固定 A/CCA 产生 L_SSD，而首次在线
+    maybe_fit 仍由本 run 的 warmup/refit 行数决定。resume 不得调用本函数。
+    """
+    raw = getattr(model, "module", model)
+    mod = getattr(raw, "shared_subspace_distill", None)
+    if mod is None:
+        raise RuntimeError("shared_subspace_distill_init: SSD 模块不存在（检查 weight>0）")
+    blob = torch.load(path, map_location="cpu", weights_only=False)
+    state = blob.get("state", blob) if isinstance(blob, dict) else None
+    if not isinstance(state, dict):
+        raise ValueError("shared_subspace_distill_init: 文件缺少 state dict")
+    meta = blob.get("meta", {}) if isinstance(blob, dict) else {}
+    if int(meta.get("k", getattr(mod, "k", -1))) != int(mod.k):
+        raise ValueError("shared_subspace_distill_init: k 与当前配置不一致")
+    if str(meta.get("target", getattr(mod, "target", ""))) != str(mod.target):
+        raise ValueError(
+            f"shared_subspace_distill_init: target {meta.get('target')} != {mod.target}")
+    if str(meta.get("side", getattr(mod, "side", ""))) != str(mod.side):
+        raise ValueError(
+            f"shared_subspace_distill_init: side {meta.get('side')} != {mod.side}")
+    expected = {
+        "mu_i": (mod.d_image,), "mu_t": (mod.d_text,),
+        "proj_i": (mod.d_image, mod.k), "proj_t": (mod.d_text, mod.k),
+        "adapter": (mod.d_student, mod.k),
+    }
+    with torch.no_grad():
+        for name, shape in expected.items():
+            if name not in state:
+                raise ValueError(f"shared_subspace_distill_init: 缺少 {name}")
+            value = state[name].detach().float()
+            if tuple(value.shape) != shape:
+                raise ValueError(
+                    f"shared_subspace_distill_init: {name} {tuple(value.shape)} != {shape}")
+            getattr(mod, name).copy_(value.to(getattr(mod, name).device,
+                                              getattr(mod, name).dtype))
+        if "canon_corr" in state:
+            value = state["canon_corr"].detach().float()
+            if tuple(value.shape) != (mod.k,):
+                raise ValueError("shared_subspace_distill_init: canon_corr 形状错误")
+            mod.canon_corr.copy_(value.to(mod.canon_corr.device, mod.canon_corr.dtype))
+        fit_cos = state.get("fit_cos")
+        if fit_cos is not None:
+            mod.fit_cos.fill_(float(fit_cos))
+        fit_rows = state.get("fit_rows", meta.get("n_fit", 0))
+        mod.fit_rows.fill_(int(fit_rows))
+        mod.fitted.fill_(True)
+    return {"k": int(mod.k), "target": mod.target, "side": mod.side,
+            "fit_rows": int(mod.fit_rows), "fit_cos": float(mod.fit_cos)}
+
+
+def init_text_z_bypass(model, path):
+    """DEV §8.14：用闭式 W0 热启动 text_online.z_bypass（只改在线权重）。
+
+    W0 文件可为 ``{"W0": tensor[dim, d_tower]}``（nn.Linear 权重方向）或裸 tensor。target/anchor
+    不在此修改：它们在 init-from 后保持零旁路/冻结锚，与零初始化臂的初始条件一致。
+    """
+    blob = torch.load(path, map_location="cpu", weights_only=False)
+    weight = blob["W0"] if isinstance(blob, dict) and "W0" in blob else blob
+    weight = weight.detach().float()
+    module = getattr(getattr(model, "text_online", None), "z_bypass", None)
+    if module is None:
+        raise RuntimeError("frontend_z_bypass_init: text_online.z_bypass 不存在")
+    if tuple(module.weight.shape) != tuple(weight.shape):
+        raise ValueError(
+            f"frontend_z_bypass_init: W0 {tuple(weight.shape)} 与 "
+            f"text_online.z_bypass.weight {tuple(module.weight.shape)} 不匹配")
+    with torch.no_grad():
+        module.weight.copy_(weight.to(module.weight.dtype))
+    return tuple(weight.shape)
+
+
 def save_checkpoint(path, model, cfg, vocab_size, tokenizer_meta=None, save_dtype="fp32",
                     optimizer=None, step=0, rng_state=None, flow_optimizer=None,
                     flow_step=0, flow_target_steps=0, global_micro_step=None):
@@ -1741,6 +1816,19 @@ def main():
                         help="模型规模预设（默认见 model/config.py；不传=1b，CUDA 生产默认）")
     # 模型规模（覆盖 preset 默认值）
     parser.add_argument("--image-size", type=int, default=None)
+    parser.add_argument("--text-mask-ratio", type=float, default=None,
+                        help="文本侧单独掩码比例（§C556）；缺省沿用 mask_ratio=0.5，"
+                             "给出 0–1 时只改文本侧，图像仍用 mask_ratio")
+    parser.add_argument("--semantic-anchor-block", type=int, choices=(0, 1), default=None,
+                        help="DEV §2.2.171 语义锚定块：冻结教师 pooler 经同一个固定 JL "
+                             "投到共享锚定空间（默认 0；只服务样本级语义读出，"
+                             "不得进 JEPA 预测/重建/decoder）")
+    parser.add_argument("--semantic-anchor-block-dim", type=int, default=None,
+                        help="锚定维度 k（0/缺省 = 教师维，P 为方阵 ⇒ 余弦逐位不变）")
+    parser.add_argument("--semantic-anchor-teacher-dim", type=int, default=None,
+                        help="教师 pooler 维（本仓库 768；换主干时显式覆盖）")
+    parser.add_argument("--semantic-anchor-block-seed", type=int, default=None,
+                        help="固定 JL 的种子（CPU 生成，与 GPU RNG 无关）")
     parser.add_argument("--patch-size", type=int, default=None)
     parser.add_argument("--dim", type=int, default=None)
     parser.add_argument("--hidden-dim", type=int, default=None)
@@ -1810,12 +1898,18 @@ def main():
     parser.add_argument("--frontend-z-bypass", type=lambda s: s.lower() in ("1", "true", "yes"),
                         default=None,
                         help="C431/DEV §3.19.10：core(head(h))+零初始化 B h；不绕过 Z，默认关闭")
+    parser.add_argument("--frontend-z-bypass-init", type=str, default=None,
+                        help="DEV §8.14：可选 .pt 含 W0:[dim,768]（nn.Linear 权重方向），"
+                             "init-from 后热启动文本塔旁路；默认空=零初始化")
     parser.add_argument("--pooled-protect-rank", type=int, default=None,
                         help="DEV §2.2.163 / README §3.36：池化侧坐标分配的保护维数 k；"
                              "0=关闭（逐位旧路径）")
     parser.add_argument("--pooled-protect-basis", type=str, default=None,
                         help="保护基 npz（含 {image,text}_basis/_std_head/_std_core）；"
                              "k>0 时必填")
+    parser.add_argument("--pooled-protect-mode", choices=("head", "core"), default=None,
+                        help="head=保护 Ux=D_head^-1 U（数学设计/新实验默认）；"
+                             "core=保护 Uy=D_core U（旧实现，仅复现历史臂）")
     parser.add_argument("--freeze-text-head", type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
                         help="C195：冻结文本 head（配合固定 JL 头 ckpt）；默认 0")
     parser.add_argument("--text-head-polar-retract", type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
@@ -1968,6 +2062,11 @@ def main():
     parser.add_argument("--cross-txt-q-adapter-threshold", type=float, default=None)
     parser.add_argument("--cross-txt-q-adapter-steps", type=int, default=None)
     parser.add_argument("--cross-txt-q-adapter-gamma", type=float, default=None)
+    parser.add_argument("--cross-txt-bypass",
+                        choices=["none", "scalar", "diag", "lowrank"], default=None,
+                        help="DEV §2.2.165：reader 尾部旁路（gate 零初始化，0=逐位等价）")
+    parser.add_argument("--cross-txt-bypass-scale", type=float, default=None)
+    parser.add_argument("--cross-txt-bypass-rank", type=int, default=None)
     parser.add_argument("--native-pool-distill-weight", type=float, default=None)
     parser.add_argument("--relational-metric-weight", type=float, default=None,
                         help="DEV §2.2.159：关系度量蒸馏（Gram 匹配）权重；默认 0（不建模块）")
@@ -1976,6 +2075,19 @@ def main():
     parser.add_argument("--relational-metric-image-weight", type=float, default=None)
     parser.add_argument("--relational-metric-text-weight", type=float, default=None)
     parser.add_argument("--relational-metric-center", type=int, default=None)
+    parser.add_argument("--relational-metric-nce-weight", type=float, default=None,
+                        help="DEV §2.2.170：队列 InfoNCE 权重；负例=队列里其它样本的教师行")
+    parser.add_argument("--relational-metric-nce-tau", type=float, default=None)
+    parser.add_argument("--pooled-unmasked-tap", type=lambda s: s.lower() in ("1", "true", "yes"),
+                        default=None,
+                        help="DEV §2.2.172：pooled 侧损失改读未掩码前向的池化行，使训练分布"
+                             "与部署（掩码比 0）一致；代价为每个 microbatch 多一次学生前向")
+    parser.add_argument("--relational-metric-paired-weight", type=float, default=None,
+                        help="DEV §2.2.167：跨模态块对角（配对）项平方残差的权重；"
+                             "0=均匀平均（默认），n-1=配对/非配对总权重相等")
+    parser.add_argument("--relational-metric-joint", type=int, default=None,
+                        help="DEV §2.2.164：0=逐模态 Gram（默认）；1=联合 Gram"
+                             "（image/text 行拼成 2n 行集合，跨模态块进入目标函数）")
     parser.add_argument("--native-pool-text-last-nomask",
                         type=lambda s: s.lower() in ("1", "true", "yes"), default=None)
     parser.add_argument("--pooled-frame-weight", type=float, default=None,
@@ -2011,6 +2123,8 @@ def main():
     parser.add_argument("--native-token-distill-weight", type=float, default=None)
     parser.add_argument("--native-pool-shared-adapter", type=int, default=None,
                         help="§2.2.29(b)：image/text 教师适配器共享同一线性映射")
+    parser.add_argument("--native-pool-init-seed", type=int, default=None,
+                        help="C560 配对对照：>0 时在独立 fork RNG 中初始化 NP 适配器；默认 0")
     parser.add_argument("--native-pool-adapter-kind", type=str, default=None,
                         help="DEV §2.2.119(9k)：learned（默认）|closed_form")
     parser.add_argument("--native-pool-adapter-ridge", type=float, default=None,
@@ -2049,7 +2163,10 @@ def main():
                         help="被训练的侧：text（默认）|image")
     parser.add_argument("--shared-subspace-distill-target", type=str, default=None,
                         choices=["paired", "average"],
-                        help="目标坐标：paired=对侧共享坐标（默认）|average=两侧均值")
+                        help="目标坐标：average=两侧均值（默认）|paired=对侧共享坐标")
+    parser.add_argument("--shared-subspace-distill-init", type=str, default=None,
+                        help="DEV §8.15：p0h 离线 CCA/适配器 .pt；init-from 后覆盖读出，"
+                             "FIFO 仍从空开始；禁止与 resume 同用")
     parser.add_argument("--teacher-token-anchor-weight", type=float, default=None,
                         help="§2.2.29 token 级教师锚定权重（固定共享投影，默认 0）")
     parser.add_argument("--teacher-token-anchor-seed", type=int, default=None,
@@ -2805,6 +2922,9 @@ def main():
     parser.add_argument("--dataset-size", type=int, default=None)
     parser.add_argument("--eval-samples", type=int, default=None)
     parser.add_argument("--seed", type=int, default=None)
+    parser.add_argument("--reseed-after-init", action="store_true",
+                        help="实验配对用：模型/优化器/数据管线就绪后、首步前重设 seed，"
+                             "使结构不同的对照臂共享同一掩码/随机流；默认关闭，resume 禁用")
     parser.add_argument("--save", type=str, default=None)  # 例如 runs/mjepa.pt；空=不落盘
     parser.add_argument("--save-dtype", choices=["fp32", "bf16"], default=None)  # 落盘精度（默认 fp32；大规模用 bf16）
     parser.add_argument("--save-every", type=int, default=None)  # 每 N 步原子落盘（默认 0=仅结束时）
@@ -2959,6 +3079,12 @@ def main():
     cfg = build_config(
         args.preset,
         image_size=image_size,
+        text_mask_ratio=args.text_mask_ratio,
+        semantic_anchor_block=(None if args.semantic_anchor_block is None
+                               else bool(args.semantic_anchor_block)),
+        semantic_anchor_block_dim=args.semantic_anchor_block_dim,
+        semantic_anchor_teacher_dim=args.semantic_anchor_teacher_dim,
+        semantic_anchor_block_seed=args.semantic_anchor_block_seed,
         patch_size=args.patch_size,
         dim=args.dim,
         hidden_dim=args.hidden_dim,
@@ -3014,8 +3140,12 @@ def main():
         text_head_dense_residual=args.text_head_dense_residual,
         text_head_jl_seed=args.text_head_jl_seed,
         frontend_z_bypass=args.frontend_z_bypass,
+        frontend_z_bypass_init=(
+            args.frontend_z_bypass_init
+            if args.frontend_z_bypass_init is not None else ""),
         pooled_protect_rank=args.pooled_protect_rank,
         pooled_protect_basis=args.pooled_protect_basis,
+        pooled_protect_mode=args.pooled_protect_mode,
         freeze_text_head=args.freeze_text_head,
         text_head_polar_retract=args.text_head_polar_retract,
         anchor_frozen=args.anchor_frozen,
@@ -3454,6 +3584,9 @@ def main():
         cross_txt_q_adapter_threshold=args.cross_txt_q_adapter_threshold,
         cross_txt_q_adapter_steps=args.cross_txt_q_adapter_steps,
         cross_txt_q_adapter_gamma=args.cross_txt_q_adapter_gamma,
+        cross_txt_bypass=args.cross_txt_bypass,
+        cross_txt_bypass_scale=args.cross_txt_bypass_scale,
+        cross_txt_bypass_rank=args.cross_txt_bypass_rank,
         native_pool_distill_weight=args.native_pool_distill_weight,
         native_pool_text_last_nomask=args.native_pool_text_last_nomask,
         native_pool_distill_eps=args.native_pool_distill_eps,
@@ -3465,8 +3598,14 @@ def main():
         relational_metric_image_weight=args.relational_metric_image_weight,
         relational_metric_text_weight=args.relational_metric_text_weight,
         relational_metric_center=args.relational_metric_center,
+        relational_metric_joint=args.relational_metric_joint,
+        relational_metric_paired_weight=args.relational_metric_paired_weight,
+        relational_metric_nce_weight=args.relational_metric_nce_weight,
+        pooled_unmasked_tap=args.pooled_unmasked_tap,
+        relational_metric_nce_tau=args.relational_metric_nce_tau,
         native_token_distill_weight=args.native_token_distill_weight,
         native_pool_shared_adapter=args.native_pool_shared_adapter,
+        native_pool_init_seed=args.native_pool_init_seed,
         native_pool_adapter_kind=args.native_pool_adapter_kind,
         native_pool_adapter_ridge=args.native_pool_adapter_ridge,
         native_pool_adapter_warmup=args.native_pool_adapter_warmup,
@@ -3486,6 +3625,9 @@ def main():
         shared_subspace_distill_adapter_ridge=args.shared_subspace_distill_adapter_ridge,
         shared_subspace_distill_side=args.shared_subspace_distill_side,
         shared_subspace_distill_target=args.shared_subspace_distill_target,
+        shared_subspace_distill_init=(
+            args.shared_subspace_distill_init
+            if args.shared_subspace_distill_init is not None else ""),
         teacher_token_anchor_weight=args.teacher_token_anchor_weight,
         teacher_token_anchor_seed=args.teacher_token_anchor_seed,
         teacher_global_token=args.teacher_global_token,
@@ -4005,6 +4147,22 @@ def main():
         print(f"effective cfg dumped: {config_dump}")
     model = MultimodalJEPA(cfg, vocab_size).to(device)
     raw = _unwrap(model)
+    # tap 一致性护栏（experiments/2026-12-16_c560）：所有 pooled 侧损失经由
+    # `losses.sample_pooled` 取行，`sample_pool_kind != mean` 时那是学习式池化
+    # （`model.sample_pool`）的输出，而导出/读出一律是 masked-mean。两者实测
+    # cos≈.036（几乎正交），若不提示，会被误读成"机制无效"。这里只打印，不改路径。
+    _pool_kind_eff = str(getattr(cfg, "sample_pool_kind", "crossattn") or "crossattn")
+    _pooled_side_w = max(
+        float(getattr(cfg, "native_pool_distill_weight", 0.0) or 0.0),
+        float(getattr(cfg, "native_pool_residual_weight", 0.0) or 0.0),
+        float(getattr(cfg, "cross_pool_distill_weight", 0.0) or 0.0),
+        float(getattr(cfg, "relational_metric_weight", 0.0) or 0.0),
+        float(getattr(cfg, "relational_metric_nce_weight", 0.0) or 0.0))
+    if _pooled_side_w > 0.0 and _pool_kind_eff != "mean":
+        print(f"[tap] WARN pooled 侧损失（weight={_pooled_side_w:g}）作用在 "
+              f"sample_pool({_pool_kind_eff}) tap，而导出读出是 masked-mean；"
+              "两者不是同一个向量（§C560）。需要损失落到可部署 tap 时加 "
+              "--sample-pool-kind mean", flush=True)
     if (_ir_identity and getattr(raw, "instance_bank", None) is not None
             and raw.instance_bank.identity_kind != _ir_identity):
         raise RuntimeError(
@@ -4046,6 +4204,28 @@ def main():
             raw.restore_missing_targets_from_online(_init_sd)
         if rank == 0:
             print(f"init-from: 仅加载模型权重 {args.init_from}；optimizer/step/memory 重新开始")
+    _zb_init_path = str(getattr(args, "frontend_z_bypass_init", "") or "")
+    if _zb_init_path:
+        if resume_blob is not None:
+            raise ValueError(
+                "--frontend-z-bypass-init 只用于 init-from 新实验，不能与 --resume 同用；"
+                "续训应保留 ckpt 内已训练的旁路权重")
+        # DEV §8.14：只覆盖在线文本旁路。target 仍从 0 走 EMA、anchor 保持 0，
+        # 与 §8.13 的初始条件一致，确保唯一变量是 online W 的初值。
+        init_text_z_bypass(raw, _zb_init_path)
+        if rank == 0:
+            print(f"frontend-z-bypass-init: 已写入 text_online.z_bypass，"
+                  f"path={_zb_init_path}")
+    _ssd_init_path = str(getattr(args, "shared_subspace_distill_init", "") or "")
+    if _ssd_init_path:
+        if resume_blob is not None:
+            raise ValueError(
+                "--shared-subspace-distill-init 只用于 init-from 新实验，不能与 resume 同用；"
+                "续训必须保留 ckpt 内的 CCA/适配器/FIFO 状态")
+        _ssd_init_info = init_shared_subspace_distill(raw, _ssd_init_path)
+        if rank == 0:
+            print(f"shared-subspace-distill-init: 已加载 {_ssd_init_info} "
+                  f"path={_ssd_init_path}；FIFO 仍为空", flush=True)
     if args.teacher_global_proj_ckpt:
         if resume_blob is not None:
             raise ValueError("--teacher-global-proj-ckpt 不能与 --resume 同用；"
@@ -4247,6 +4427,16 @@ def main():
             optimizer.load_state_dict(_opt)
 
     resume_micro_step = resolve_resume_micro_step(resume_blob, cfg)
+    if args.reseed_after_init:
+        if resume_blob is not None:
+            raise ValueError("--reseed-after-init 只用于新的 --init-from 对照，不能与 --resume 同用")
+        # 只重置训练随机流，不重建数据迭代器或改写已加载权重。真实数据流自身
+        # 使用独立 Random(seed)；这里对齐 mask/dropout 等全局 torch RNG。
+        torch.manual_seed(int(args.seed) + rank)
+        np.random.seed(int(args.seed) + rank)
+        random.seed(int(args.seed) + rank)
+        if rank == 0:
+            print(f"reseed-after-init: global RNG reset to {int(args.seed) + rank} before step 1")
     train(model, batch_fn, pad_id, mask_id, device, args.steps, args.lr, optim=args.optim,
           rank=rank, writer=writer, optimizer=optimizer, start_step=start_step,
           save_path=args.save or None, save_every=args.save_every, save_dtype=args.save_dtype,

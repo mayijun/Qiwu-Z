@@ -35,6 +35,13 @@ import LeanMath.InfoTheory.FrameGap
 import LeanMath.InfoTheory.ScaleFrameFloor
 import LeanMath.InfoTheory.ReadoutScope
 import LeanMath.InfoTheory.PooledSubspaceSplit
+import LeanMath.InfoTheory.PooledPerformancePoint
+import LeanMath.InfoTheory.JointGramGauge
+import LeanMath.InfoTheory.GramMemoryStaleness
+import LeanMath.InfoTheory.PairedEntryWeighting
+import LeanMath.InfoTheory.SharedAdapterGauge
+import LeanMath.InfoTheory.QueueContrastiveGradient
+import LeanMath.InfoTheory.PooledTapMismatch
 
 -- 反塌缩：二阶族
 import LeanMath.AntiCollapse.SecondOrder.AntiCollapse
@@ -170,6 +177,7 @@ import LeanMath.Encoder.CrossCovarianceFrame
 import LeanMath.Encoder.MinimalPairGap
 import LeanMath.Encoder.OwnDonorContrast
 import LeanMath.Encoder.ContentWordHead
+import LeanMath.Encoder.ReaderBypass
 import LeanMath.Encoder.LatentDeltaInterface
 import LeanMath.Encoder.OrthogonalBridge
 import LeanMath.Encoder.SourceNecessaryContrast

@@ -56,6 +56,41 @@ theorem split_protected_coords (P : E →ₗ[ℝ] E) (hP : ∀ z, P (P z) = P z)
 
 end Linear
 
+section Oblique
+
+variable {d k : ℕ}
+
+/-- S3a：显式斜投影 $P=X(Y^TX)^{-1}Y^T$ 幂等，只需交叉矩阵可逆。
+`X : Matrix (Fin d) (Fin k) ℝ` 是被保护泛函的列，`Y` 给出补空间尺度。
+`head`/`core` 两种实现分别取 $(X,Y)=(U_x,U_y)$ 或交换二者，均适用。 -/
+theorem oblique_projection_idempotent
+    (X Y : Matrix (Fin d) (Fin k) ℝ)
+    (hM : IsUnit (Y.transpose * X).det) :
+    (X * (Y.transpose * X)⁻¹ * Y.transpose) *
+        (X * (Y.transpose * X)⁻¹ * Y.transpose)
+      = X * (Y.transpose * X)⁻¹ * Y.transpose := by
+  calc
+    (X * (Y.transpose * X)⁻¹ * Y.transpose) *
+        (X * (Y.transpose * X)⁻¹ * Y.transpose)
+        = X * ((Y.transpose * X)⁻¹ * (Y.transpose * X) *
+            (Y.transpose * X)⁻¹) * Y.transpose := by
+          simp only [Matrix.mul_assoc]
+    _ = X * (Y.transpose * X)⁻¹ * Y.transpose := by
+          rw [Matrix.nonsing_inv_mul _ hM, Matrix.one_mul]
+
+/-- S3b：斜投影精确保护 $X$ 的列空间：$PX=X$。 -/
+theorem oblique_projection_fixes_left
+    (X Y : Matrix (Fin d) (Fin k) ℝ)
+    (hM : IsUnit (Y.transpose * X).det) :
+    (X * (Y.transpose * X)⁻¹ * Y.transpose) * X = X := by
+  calc
+    (X * (Y.transpose * X)⁻¹ * Y.transpose) * X
+        = X * ((Y.transpose * X)⁻¹ * (Y.transpose * X)) := by
+          simp only [Matrix.mul_assoc]
+    _ = X := by rw [Matrix.nonsing_inv_mul _ hM, Matrix.mul_one]
+
+end Oblique
+
 /-- S4a：最优线性风险随附加独立噪声方差单调不减（$a>0$ 为信号方差、$b\le b'$ 为噪声）。 -/
 theorem ols_risk_monotone {a b b' : ℝ} (ha : 0 < a) (hb : 0 ≤ b) (hbb : b ≤ b') :
     a * b / (a + b) ≤ a * b' / (a + b') := by

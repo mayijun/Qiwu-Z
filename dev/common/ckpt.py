@@ -39,6 +39,35 @@ def feature_meta(blob):
 	if isinstance(meta,np.ndarray):meta=meta.item() if meta.ndim==0 else meta.tolist()
 	if isinstance(meta,(str,bytes)):return json.loads(meta)
 	return meta
+
+def claim_from_meta(meta,tap):
+	"""从导出 meta 构造声明三元组（v134/v135）：帧 + 预处理协议 + tap。
+
+	缺字段直接报错——v133 实测"声明帧正确、预处理协议不同"的批 top1 从 .0977
+	掉到 .0049，而分数验证只识破一半，所以旧导出（没有 frame_id/preprocessing_id）
+	**不能被声明式读取**，必须重新导出。返回可直接喂给
+	`readout_routing.FrameClaim(**claim)`。
+	"""
+	if not isinstance(meta,dict):raise ValueError("claim: meta 不是字典")
+	if not str(tap or "").strip():raise ValueError("claim: 缺少声明字段 ['tap']")
+	fid=meta.get("frame_id");pid=meta.get("preprocessing_id")
+	if not (str(fid or "").strip() and str(pid or "").strip()):
+		# 旧导出：事实都在，只是没有规范化的两个 ID；按**与导出器相同的公式**派生，
+		# 缺任何一项（如没有 ckpt_sha256）才拒绝——派生值与重新导出会写出的值一致。
+		need=("ckpt_sha256","text_protocol","image_size","text_len","tokenizer")
+		missing=[k for k in need if meta.get(k) in (None,"")]
+		if missing:
+			raise ValueError(f"claim: 缺少声明字段 {missing}；该导出无法声明式读取")
+		fid=str(meta["ckpt_sha256"])
+		_eff=meta.get("text_protocol_effective")
+		_eff_s="unrecorded" if _eff is None else str(bool(_eff))
+		pid=(f"text={meta['text_protocol']};eff={_eff_s}"
+		     f";img={int(meta['image_size'])};len={int(meta['text_len'])}"
+		     f";aug=0;tok={meta['tokenizer']}")
+	taps=meta.get("taps")
+	if isinstance(taps,list) and tap not in taps:
+		raise ValueError(f"claim: tap {tap!r} 不在该导出的 taps {sorted(map(str,taps))} 里")
+	return {"frame_version":str(fid),"preprocessing":str(pid),"tap":str(tap)}
 def load_blob(path,*,mmap=True):
 	"""mmap 让权重留在 page cache（多进程共享、可回收），不再占匿名内存。"""
 	try:

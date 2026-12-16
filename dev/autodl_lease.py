@@ -542,6 +542,44 @@ def _median_lease_minutes(reg, host, t, limit=20):
     return (len(durs), durs[len(durs) // 2]) if durs else (0, None)
 
 
+def make_lease(reg, host, experiment, run="", log="", note="", eta_hours=1.0,
+               ttl_hours=None, mode="manual", taken_over=None, t=None,
+               queue_job=""):
+    """在已持有的 Registry 锁内追加一条租约（不 save，由调用方统一落盘）。"""
+    t = t or _now()
+    if ttl_hours is None:
+        ttl_hours = eta_hours + DEFAULT_ETA_SLACK_HOURS
+    lease = {
+        "id": f"L{int(reg.data['next_id']):04d}",
+        "host": host,
+        "experiment": experiment,
+        "run": run or "",
+        "log": log or "",
+        "note": note or "",
+        "mode": mode,
+        "code_rev": _git_rev(),
+        "acquired_by": _session_id(),
+        "started_at": _iso(t),
+        "eta_hours": eta_hours,
+        "expected_done_at": _iso(t + dt.timedelta(hours=eta_hours)),
+        "heartbeat_at": _iso(t),
+        "renew_count": 0,
+        "ttl_hours": ttl_hours,
+        "expires_at": _iso(t + dt.timedelta(hours=ttl_hours)),
+        "released_at": None,
+        "released_reason": None,
+        "released_by": None,
+        "taken_over_from": list(taken_over or []),
+        "idle_since": None,
+        "probe": None,
+    }
+    if queue_job:
+        lease["queue_job"] = queue_job
+    reg.data["next_id"] = int(reg.data["next_id"]) + 1
+    reg.data["leases"].append(lease)
+    return lease
+
+
 def _acquire_impl(reg, args, mode="manual"):
     """校验并写入一条新租约；可疑旧租约先做远端核验，idle 达标则回收后接管。
 
@@ -636,33 +674,9 @@ def _acquire_impl(reg, args, mode="manual"):
               f"{_probe_note(probe)}）")
         taken_over.append(lease["id"])
 
-    lease_id = f"L{int(reg.data['next_id']):04d}"
-    reg.data["next_id"] = int(reg.data["next_id"]) + 1
-    lease = {
-        "id": lease_id,
-        "host": host,
-        "experiment": args.experiment,
-        "run": args.run or "",
-        "log": args.log or "",
-        "note": args.note or "",
-        "mode": mode,
-        "code_rev": _git_rev(),
-        "acquired_by": _session_id(),
-        "started_at": _iso(t),
-        "eta_hours": args.eta_hours,
-        "expected_done_at": _iso(t + dt.timedelta(hours=args.eta_hours)),
-        "heartbeat_at": _iso(t),
-        "renew_count": 0,
-        "ttl_hours": ttl,
-        "expires_at": _iso(t + dt.timedelta(hours=ttl)),
-        "released_at": None,
-        "released_reason": None,
-        "released_by": None,
-        "taken_over_from": taken_over,
-        "idle_since": None,
-        "probe": None,
-    }
-    reg.data["leases"].append(lease)
+    lease = make_lease(reg, host, args.experiment, run=args.run, log=args.log,
+                       note=args.note, eta_hours=args.eta_hours, ttl_hours=ttl,
+                       mode=mode, taken_over=taken_over, t=t)
     reg.save()
     return lease
 

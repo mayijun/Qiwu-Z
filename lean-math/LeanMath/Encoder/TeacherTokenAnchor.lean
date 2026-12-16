@@ -78,6 +78,40 @@ theorem pred_cosine_of_exact (q_i q_t g_i g_t : E)
       = (inner ℝ g_t g_i) / (‖g_t‖ * ‖g_i‖) := by
   rw [h1, h2]
 
+/-! ## §2.2.171 语义锚定块：共享定标线性映射的保余弦条件
+
+把冻结教师 pooler 经**同一个固定线性映射** `P` 投到共同空间，两侧共享 `P`。
+本节只证"理想情形"（`PᵀP = cI`，即定标等距）：分子按 `c` 缩放、范数按 `√c` 缩放，
+余弦逐位不变。压缩（`d < D`，`PᵀP ≠ cI`）不在本节结论内，由
+`inner_perturbation` 的 `2ε` 界与实测畸变控制。
+-/
+
+/-- 定标等距（`⟪P x, P y⟫ = c ⟪x, y⟫`，`c > 0`）保持余弦相似度。 -/
+theorem cosine_scale_isometry (P : E →ₗ[ℝ] F) (c : ℝ) (hc : 0 < c)
+    (hinner : ∀ x y : E, ⟪P x, P y⟫_ℝ = c * ⟪x, y⟫_ℝ) (x y : E) :
+    (⟪P x, P y⟫_ℝ) / (‖P x‖ * ‖P y‖)
+      = (⟪x, y⟫_ℝ) / (‖x‖ * ‖y‖) := by
+  have hx : ‖P x‖ ^ 2 = c * ‖x‖ ^ 2 := by
+    rw [← real_inner_self_eq_norm_sq, ← real_inner_self_eq_norm_sq, hinner]
+  have hy : ‖P y‖ ^ 2 = c * ‖y‖ ^ 2 := by
+    rw [← real_inner_self_eq_norm_sq, ← real_inner_self_eq_norm_sq, hinner]
+  have hnx : ‖P x‖ = Real.sqrt c * ‖x‖ := by
+    calc ‖P x‖ = Real.sqrt (‖P x‖ ^ 2) := (Real.sqrt_sq (norm_nonneg _)).symm
+      _ = Real.sqrt (c * ‖x‖ ^ 2) := by rw [hx]
+      _ = Real.sqrt c * Real.sqrt (‖x‖ ^ 2) := Real.sqrt_mul (le_of_lt hc) _
+      _ = Real.sqrt c * ‖x‖ := by rw [Real.sqrt_sq (norm_nonneg x)]
+  have hny : ‖P y‖ = Real.sqrt c * ‖y‖ := by
+    calc ‖P y‖ = Real.sqrt (‖P y‖ ^ 2) := (Real.sqrt_sq (norm_nonneg _)).symm
+      _ = Real.sqrt (c * ‖y‖ ^ 2) := by rw [hy]
+      _ = Real.sqrt c * Real.sqrt (‖y‖ ^ 2) := Real.sqrt_mul (le_of_lt hc) _
+      _ = Real.sqrt c * ‖y‖ := by rw [Real.sqrt_sq (norm_nonneg y)]
+  rw [hinner, hnx, hny]
+  have hsc : Real.sqrt c * Real.sqrt c = c := Real.mul_self_sqrt (le_of_lt hc)
+  have hden : Real.sqrt c * ‖x‖ * (Real.sqrt c * ‖y‖) = c * (‖x‖ * ‖y‖) := by
+    linear_combination (‖x‖ * ‖y‖) * hsc
+  rw [hden]
+  exact mul_div_mul_left _ _ (ne_of_gt hc)
+
 end
 
 end TeacherTokenAnchor

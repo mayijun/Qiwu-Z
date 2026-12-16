@@ -30,6 +30,11 @@ family = "ops"
 why = "远程主机租约登记与回收，与模型结构无关"
 
 [[tool]]
+name = "autodl_queue"
+family = "ops"
+why = "远程主机集中 FIFO 排队、租约回收、环境准备与退租归档；数据盘点/实例间传输逻辑在 dev/common/autodl_data.py，均不绑定模型结构或特定 run"
+
+[[tool]]
 name = "pooled_geometry"
 family = "geometry"
 why = "任意 export_eval_pooled_features npz 的逐模态 PR/top1/excitation/mean-share；反塌缩门禁共用，不绑定 run/ckpt/配方"

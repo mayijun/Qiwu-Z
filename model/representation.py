@@ -188,7 +188,8 @@ class CrossModalReader(nn.Module):
                  norm_position="pre", query_residual_scale=1.0,
                  attn_topk=0, attn_temp=1.0, attn_temp_learnable=False,
                  extra_slots=0, slot_specific=False, slot_rank=8,
-                 slot_gamma=0.1):
+                 slot_gamma=0.1, bypass="none", bypass_scale=0.0,
+                 bypass_rank=8):
         super().__init__()
         if norm_position not in ("pre", "post"):
             raise ValueError("norm_position 只支持 pre|post")
@@ -200,6 +201,38 @@ class CrossModalReader(nn.Module):
             raise ValueError("attn_temp 必须为正有限数")
         if int(extra_slots) < 0:
             raise ValueError("extra_slots 必须 >=0")
+        # DEV §2.2.165：尾部旁路 y = x + gate * B h，h = `_attend` 返回（out 之后）。
+        # gate 零初始化 ⇒ 前向逐位等价旧路径；B 只决定"往哪些方向接消息"。
+        if bypass not in ("none", "scalar", "diag", "lowrank"):
+            raise ValueError("bypass 只支持 none|scalar|diag|lowrank")
+        self.bypass_mode = bypass
+        if bypass == "none":
+            self.bypass_gate = None
+            self.bypass_gain = None
+            self.bypass_u = None
+            self.bypass_v = None
+        else:
+            self.bypass_gate = nn.Parameter(
+                torch.tensor(float(bypass_scale), dtype=torch.float32))
+            if bypass == "scalar":
+                self.bypass_gain = None
+                self.bypass_u = None
+                self.bypass_v = None
+            elif bypass == "diag":
+                self.bypass_gain = nn.Parameter(torch.ones(dim))
+                self.bypass_u = None
+                self.bypass_v = None
+            else:
+                if int(bypass_rank) < 1:
+                    raise ValueError("bypass_rank 必须 >=1")
+                self.bypass_gain = None
+                # 与 q_adapter / slot 同样隔离随机流：开启旁路不改变下游随机流。
+                with torch.random.fork_rng():
+                    self.bypass_v = nn.Parameter(
+                        torch.randn(int(bypass_rank), dim) / math.sqrt(float(dim)))
+                    self.bypass_u = nn.Parameter(
+                        torch.randn(dim, int(bypass_rank))
+                        / math.sqrt(float(bypass_rank)))
         self.extra_slots = int(extra_slots)
         if self.extra_slots > 0:
             # C397：source-only learnable readout slots；r=0 时不创建参数。
@@ -335,6 +368,16 @@ class CrossModalReader(nn.Module):
         else:
             x = self.query_residual_scale * q + self.norm1(h)
             x = x + self.mlp(self.norm2(x))
+        # DEV §2.2.165：把 `_attend` 返回的消息绕过尾部非线性直连输出。
+        # gate 零初始化 ⇒ x 逐位不变（Lean P8 bypass_zero）；mask 在其后统一施加。
+        if self.bypass_gate is not None:
+            if self.bypass_gain is None and self.bypass_u is None:
+                msg = h
+            elif self.bypass_gain is not None:
+                msg = self.bypass_gain.to(h.dtype) * h
+            else:
+                msg = (h @ self.bypass_v.t().to(h.dtype)) @ self.bypass_u.t().to(h.dtype)
+            x = x + self.bypass_gate.to(x.dtype) * msg
         if source_valid is not None:
             has_source = source_valid.to(device=q.device, dtype=torch.bool).any(dim=1)
             x = x * has_source.view(-1, 1, 1).to(x.dtype)

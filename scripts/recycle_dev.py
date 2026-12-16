@@ -37,7 +37,7 @@ PATH_DEFAULT = re.compile(r"""default\s*=\s*(['"])(?P<value>.*?)\1""")
 BAD_DEFAULT = re.compile(r'(/root/|autodl|/home/|runs/|tf-logs|\.ckpt|\.pt$|\.npz$)')
 PRODUCTION_PACKAGES = {'model', 'training', 'evaluation', 'inference', 'data_prepare'}
 ALWAYS_KEEP = {
-    '__init__', 'autodl_lease', 'diag', 'monitor_remote', 'probe', 'summarize',
+    '__init__', 'autodl_lease', 'autodl_queue', 'diag', 'monitor_remote', 'probe', 'summarize',
 }
 PY_SCAN_DIRS = ['dev', 'tests', 'scripts', 'model', 'training', 'evaluation',
                 'inference', 'data_prepare']

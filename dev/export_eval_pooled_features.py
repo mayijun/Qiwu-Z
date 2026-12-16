@@ -44,6 +44,48 @@ def _sha256(path: str) -> str:
     return h.hexdigest()
 
 
+def anchor_block_proj(dim_in: int, dim_out: int, seed: int) -> torch.Tensor:
+    """§2.2.171 固定 JL：返回 `[dim_out, dim_in]`，行正交（`P P^T = I`）。
+
+    CPU + float64 生成，与 GPU RNG、ckpt 内容都无关 ⇒ 同一 `(D,k,seed)` 永远给同一 `P`。
+    """
+    if dim_out <= 0 or dim_out > dim_in:
+        raise ValueError(f"anchor_block_dim 必须在 (0,{dim_in}] 内，得到 {dim_out}")
+    gen = torch.Generator(device="cpu").manual_seed(int(seed))
+    q, _ = torch.linalg.qr(torch.randn(dim_in, dim_out, generator=gen, dtype=torch.float64))
+    return q.t().float()
+
+
+def _anchor_block(args, teacher_i, teacher_t, model=None) -> dict:
+    """§2.2.171：把两侧教师 pooler 用**同一个**固定 P 投到 k 维（不归一化）。
+
+    优先用 ckpt 自带的 `semantic_anchor_proj`（模型侧唯一真源）；未启用时按
+    `--anchor-block-dim/--anchor-block-seed` 现场构造，两者对同一 (D,k,seed) 必须逐位相同。
+    """
+    ti = torch.cat(teacher_i, dim=0).float()
+    tt = torch.cat(teacher_t, dim=0).float()
+    if ti.size(1) != tt.size(1):
+        raise ValueError(f"教师两侧维度必须一致：{tuple(ti.shape)} vs {tuple(tt.shape)}")
+    proj = getattr(model, "semantic_anchor_proj", None) if model is not None else None
+    if proj is not None:
+        if int(args.anchor_block_dim) > 0 and int(args.anchor_block_dim) != proj.size(0):
+            raise SystemExit(
+                f"--anchor-block-dim={args.anchor_block_dim} 与 ckpt 的 "
+                f"semantic_anchor_block_dim={proj.size(0)} 不一致；不要混用两种定义")
+        if ti.size(1) != proj.size(1):
+            raise SystemExit(
+                f"教师维 {ti.size(1)} 与 ckpt semantic_anchor_teacher_dim "
+                f"{proj.size(1)} 不一致")
+        return {"image_anchor_block": ti @ proj.float().t(),
+                "text_anchor_block": tt @ proj.float().t()}
+    if int(args.anchor_block_dim) <= 0:
+        raise SystemExit("锚定块未在 ckpt 启用；需要 --anchor-block-dim > 0 现场构造")
+    proj = anchor_block_proj(ti.size(1), int(args.anchor_block_dim),
+                             int(args.anchor_block_seed))
+    return {"image_anchor_block": ti @ proj.t(),
+            "text_anchor_block": tt @ proj.t()}
+
+
 def parse_args(argv=None):
     p = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -108,11 +150,24 @@ def parse_args(argv=None):
     p.add_argument("--teacher-anchor", action="store_true",
                    help="用 ckpt 里的教师锚定流式帧（§2.2.156）导出 image_anchor/"
                         "text_anchor（教师空间 768 维）；要求启用 teacher_anchor_frame")
+    p.add_argument("--anchor-block-dim", type=int, default=0,
+                   help="§2.2.171 语义锚定块：把冻结教师 pooler 用**同一个**固定 JL "
+                        "投影投到 k 维（0=关闭；建议 512）。两侧共享同一 P，对齐由构造给出；"
+                        "不归一化（实测 LN/逐维标准化都更差）。导出 image_anchor_block/"
+                        "text_anchor_block，不改训练路径与损失")
+    p.add_argument("--anchor-block-seed", type=int, default=20261211,
+                   help="§2.2.171 固定 JL 的种子（CPU 生成、与 GPU RNG 无关）")
     p.add_argument("--native-pool-readout", action="store_true",
                    help="用 ckpt 自带的 native_pool 适配器（native_pool_image/text，"
                         "native_pool_distill 直接训练的那个 256→教师维线性读出）导出 "
                         "image_np_readout/text_np_readout（教师维空间）。"
                         "这是**零拟合**读出：适配器权重来自 ckpt，不再用 eval 行估计任何映射")
+    p.add_argument("--sample-pool-tap", action="store_true",
+                   help="导出被 pooled 侧损失直接监督的那个 tap：`model.sample_pool`"
+                        "（sample_pool_kind=crossattn/attn 时的学习式池化）输出，"
+                        "键为 image_sample_pool/text_sample_pool。此前该 tap 从未被导出，"
+                        "所有读出只看 masked-mean，导致 pooled 侧机制无法被审计。"
+                        "sample_pool_kind=mean 时该模块不存在，会打印 WARN 且不写键")
     p.add_argument("--frame", default="",
                    help="跨模态定帧 npz（dev/probe.py cross_modal_frame --save-frame）；"
                         "额外导出 *_final_mean_framed 键，默认不写旧键")
@@ -121,11 +176,38 @@ def parse_args(argv=None):
                    help="覆盖在线学生文本塔的 attention_mask 协议（只影响本次导出，"
                         "不改 ckpt/权重）；auto=沿用 ckpt cfg。用于把「读出协议」"
                         "与「训练改变权重」分离")
+    p.add_argument("--anchor-block-selftest", action="store_true",
+                   help="只跑 §2.2.171 固定 JL 的 CPU 自检（不读 ckpt/数据）："
+                        "行正交、k=D 时余弦精确保持、k<D 时畸变量级")
     return p.parse_args(argv)
+
+
+def _anchor_block_selftest() -> int:
+    torch.manual_seed(0)
+    D = 768
+    g = torch.Generator().manual_seed(1)
+    u = torch.randn(64, D, generator=g)
+    v = torch.randn(64, D, generator=g)
+    cos = torch.nn.functional.cosine_similarity(u, v, dim=1)
+    for k in (D, 512, 256):
+        P = anchor_block_proj(D, k, 20261211)
+        eye_err = float((P @ P.t() - torch.eye(k)).abs().max())
+        cos_k = torch.nn.functional.cosine_similarity(u @ P.t(), v @ P.t(), dim=1)
+        d = (cos_k - cos).abs()
+        print(f"k={k:4d}  ‖PPᵀ−I‖max={eye_err:.2e}  "
+              f"cos 偏差 mean={float(d.mean()):.4f} max={float(d.max()):.4f}")
+        if k == D and eye_err > 1e-5:
+            raise SystemExit("SELFTEST_FAIL: k=D 时 P 不是正交方阵")
+        if k == D and float(d.max()) > 1e-5:
+            raise SystemExit("SELFTEST_FAIL: k=D 时余弦未被精确保持（A1 的代码前提）")
+    print("SELFTEST_OK")
+    return 0
 
 
 def main(argv=None):
     args = parse_args(argv)
+    if args.anchor_block_selftest:
+        return _anchor_block_selftest()
     if int(args.rows) < 1 and not args.all_rows:
         raise SystemExit("--rows 必须 >=1（或使用 --all-rows）")
     if int(args.skip) < 0:
@@ -145,13 +227,16 @@ def main(argv=None):
     elif args.dtype == "bfloat16":
         model.bfloat16()
     dtype = next(model.parameters()).dtype
-    text_protocol_effective = None
+    _front = getattr(getattr(model, "text_online", None), "patch_embed", None)
     if args.text_protocol != "auto":
-        _front = getattr(getattr(model, "text_online", None), "patch_embed", None)
         if _front is None or not hasattr(_front, "native_no_mask"):
             raise SystemExit("--text-protocol 只支持带 native_no_mask 的 SigLIP 文本前端")
         _front.native_no_mask = (args.text_protocol == "nomask")
-        text_protocol_effective = bool(_front.native_no_mask)
+    # v136：`auto` 也要记录**实际生效**的协议（能从模型读出就不该留 None）；读不出时
+    # 声明为 unrecorded——它与任何已声明绑定都不相等，读取侧因此 fail-closed。
+    text_protocol_effective = (bool(_front.native_no_mask)
+                               if _front is not None and hasattr(_front, "native_no_mask")
+                               else None)
     image_size = int(args.image_size or cfg.image_size)
     text_len = int(args.text_max_len or cfg.text_len)
     manifest_path = Path(args.data_config)
@@ -200,6 +285,7 @@ def main(argv=None):
     text_tokens, text_valids = [], []
     text_ids_rows, text_id_valids = [], []
     image_paths = []
+    sp_i, sp_t = [], []
     stage, img_stage = {}, {}
     embed_stage = {}
     handles, img_handles = [], []
@@ -279,6 +365,15 @@ def main(argv=None):
             txt_z, valid_t = model.text_online(txt, pad_id=int(tok.pad_id))
             img_feats.append(masked_mean(img_z.float(), valid_i).cpu())
             txt_feats.append(masked_mean(txt_z.float(), valid_t).cpu())
+            if args.sample_pool_tap:
+                _sp = getattr(model, "sample_pool", None)
+                if _sp is not None:
+                    # 与 training/losses.sample_pooled 同一口径：query dtype 对齐后
+                    # 由池化模块自身做 device/dtype 归一。
+                    _sp_dt = _sp.query.dtype
+                    with torch.no_grad():
+                        sp_i.append(_sp(img_z.to(dtype=_sp_dt), valid_i).float().cpu())
+                        sp_t.append(_sp(txt_z.to(dtype=_sp_dt), valid_t).float().cpu())
             if args.save_text_stage_means:
                 if "head" not in stage or "core" not in stage:
                     raise RuntimeError(
@@ -321,6 +416,10 @@ def main(argv=None):
                       flush=True)
     if rows_done < 2:
         raise SystemExit(f"特征导出仅得到 {rows_done} 行；至少需要 2 行")
+    if getattr(args, "sample_pool_tap", False) and not (sp_i and sp_t):
+        print("WARN --sample-pool-tap 生效但 ckpt 没有 sample_pool 模块"
+              f"（sample_pool_kind={getattr(cfg, 'sample_pool_kind', '?')!r}）；"
+              "未写 image_sample_pool/text_sample_pool", flush=True)
     for _handle in handles:
         _handle.remove()
     for _handle in img_handles:
@@ -357,6 +456,7 @@ def main(argv=None):
             _frame_meta.update({"teacher_anchor": True,
                                 "teacher_anchor_rows": int(_ta.rows.item())})
     _np_i = _np_t = None
+    _np_sp_i = _np_sp_t = None
     if getattr(args, "native_pool_readout", False):
         # 零拟合读出：直接用 ckpt 里的 native_pool 适配器（被 native_pool_distill
         # 训练的那个线性映射），不在 eval 行上估计任何东西。
@@ -384,6 +484,15 @@ def main(argv=None):
                 device=_np_dev, dtype=_np_dt)).float().cpu()
         _frame_meta.update({"native_pool_readout": True,
                             "native_pool_readout_dim": int(_np_i.size(1))})
+        # 适配器被训练在哪个 tap 上，就在哪个 tap 上评（§C560）：sample_pool tap
+        # 存在时额外导出适配器作用在它上面的读出，避免"训练在 A、测量在 B"。
+        if sp_i and sp_t:
+            with torch.no_grad():
+                _np_sp_i = _npi(torch.cat(sp_i, dim=0).float().to(
+                    device=_np_dev, dtype=_np_dt)).float().cpu()
+                _np_sp_t = _npt(torch.cat(sp_t, dim=0).float().to(
+                    device=_np_dev, dtype=_np_dt)).float().cpu()
+            _frame_meta.update({"native_pool_readout_on_sample_pool": True})
         if hasattr(_npi, "fitted") and not bool(_npi.fitted):
             # 闭式适配器在 warmup 前 weight 恒为 0；此时读出=全零，检索必然落在 chance，
             # 不能让这种"未拟合"被误读成"Z 里没有身份"。
@@ -424,6 +533,13 @@ def main(argv=None):
            if (_anchor_i is not None and _anchor_t is not None) else {}),
         **({"image_np_readout": _np_i, "text_np_readout": _np_t}
            if (_np_i is not None and _np_t is not None) else {}),
+        **({"image_np_readout_on_sample_pool": _np_sp_i,
+            "text_np_readout_on_sample_pool": _np_sp_t}
+           if (_np_sp_i is not None and _np_sp_t is not None) else {}),
+        # pooled 侧损失真正监督的 tap（默认不导出；sample_pool_kind=mean 时不存在）。
+        **({"image_sample_pool": torch.cat(sp_i, dim=0),
+            "text_sample_pool": torch.cat(sp_t, dim=0)}
+           if (sp_i and sp_t) else {}),
         # DEV (10p)：导出实际生效的 gauge 帧，供离线反事实（raw@R0 vs raw@R_t）与
         # 帧角核验；ckpt 已删时仍可复核，避免把「帧是否被维护」绑在 ckpt 留存的运气上。
         **({"image_gauge_frame": _gauge_frame.detach().cpu().to(torch.float32)}
@@ -451,6 +567,10 @@ def main(argv=None):
         **({"image_pool": torch.cat(teacher_i_feats, dim=0),
             "text_pool": torch.cat(teacher_t_feats, dim=0)}
            if args.with_teacher_pool else {}),
+        **(_anchor_block(args, teacher_i_feats, teacher_t_feats, model)
+           if (args.with_teacher_pool
+               and (args.anchor_block_dim > 0
+                    or getattr(model, "semantic_anchor_proj", None) is not None)) else {}),
         **({"text_tower_mean": torch.cat(tower_t_feats, dim=0).to(torch.float16),
             "text_tower_last": torch.cat(tower_t_last, dim=0).to(torch.float16),
             "text_tower_max": torch.cat(tower_t_max, dim=0).to(torch.float16),
@@ -488,11 +608,37 @@ def main(argv=None):
             "gauge_frame_exported": _gauge_frame is not None,
             "gauge_disabled": bool(args.disable_gauge),
             "native_pool_readout": bool(getattr(args, "native_pool_readout", False)),
+            "sample_pool_tap": bool(getattr(args, "sample_pool_tap", False)),
+            "sample_pool_kind_effective": str(getattr(cfg, "sample_pool_kind", "")),
+            "sample_pool_tap_written": bool(sp_i and sp_t),
             "text_protocol": str(args.text_protocol),
             "text_protocol_effective": text_protocol_effective,
             **_frame_meta,
         },
     }
+    # v134/v135 声明式身份：帧 + 预处理协议 + tap。帧身份用 ckpt 内容哈希（不是路径，
+    # 路径会变）；preprocessing_id 是规范化字符串，供 readout_routing.route_with_claim
+    # 做字符串相等比较（v133：协议不同时 top1 掉到 5%，必须可声明、可拒绝）。
+    _meta = out["meta"]
+    _meta["frame_id"] = _meta["ckpt_sha256"]
+    _meta["preprocessing"] = {
+        "text_protocol": str(args.text_protocol),
+        "text_protocol_effective": text_protocol_effective,
+        "image_size": int(image_size),
+        "text_len": int(text_len),
+        "augment": False,          # 导出是确定性视图（v120：增强与否不可混读）
+        "tokenizer": type(tok).__name__,
+    }
+    _eff = ("unrecorded" if text_protocol_effective is None
+            else str(bool(text_protocol_effective)))
+    _meta["preprocessing"]["text_protocol_effective"] = (
+        None if text_protocol_effective is None else bool(text_protocol_effective))
+    _meta["preprocessing"]["declared"] = text_protocol_effective is not None
+    _meta["preprocessing_id"] = (
+        f"text={_meta['preprocessing']['text_protocol']}"
+        f";eff={_eff};img={int(image_size)}"
+        f";len={int(text_len)};aug=0;tok={type(tok).__name__}")
+    _meta["taps"] = sorted(k for k in out if k != "meta")
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     tmp = str(args.out) + ".tmp"
     torch.save(out, tmp)

@@ -25,7 +25,6 @@ Entry 的语义必须来自模型对真实证据的理解。不得仅依据路�
 - `aoci_overview`：建立或恢复本仓库的完整认知。
 - `aoci_maintain`：受管理对象达到最终稳定状态后检查认知是否需要维护。
 - `aoci_update_entry`：提交与当前证据和源码摘要绑定的完整语义更新批次。
-- `aoci_report`：仅当当前布局和工具状态支持时，在证据不足、无法可靠生成语义时登记待办，不猜写。
 
 其他MCP工具、CLI命令、参数和专项流程，以当前工具说明、Guide和 `--help` 返回内容为准，不在本文件中重复完整手册。
 
@@ -48,7 +47,7 @@ Entry 的语义必须来自模型对真实证据的理解。不得仅依据路�
 
    Agent显式调用普通 `aoci_overview`（未设置 `check_only` 或为false）时，只要能形成一致的CognitionSet，AOCI必须完整交付请求scope。不得因为已有receipt、阈值未达到或没有待处理刷新原因而抑制正文；唯一例外是待处理压缩刷新的上述容量停止。正式认知Dirty或Stale时仍交付正文，但必须标记不可靠。存在未决恢复或无法形成一致snapshot时失败关闭，不返回混合正文。
 
-   普通Overview返回 `continuation_required=true` 时，必须原样提交 `next_cursor` 并自动继续到 `completed=true`。不得询问用户、开始业务任务或给出阶段性系统结论。每块单独一次工具调用；不得在一个脚本里连取多块或合并其输出。缺块、重复、乱序、cursor失败、Index变化或`chunk_tokens`变化时停止本次认知链。Attestation完成前不得用Memory、源码、Spec、`aoci.txt`、历史会话、scope、search或Entry读取修补或补充Whole-Index认知。Challenge ordinal是正式Entry序列中的1-based位置；Header内容、注释、空行、Section/Overview/Chunk Marker、Receipt与Metadata均不计数，Chunk Receipt ordinal使用同一序列。Attestation必须原样回绑本次Challenge发布的当前`index_sha256`、`entry_sequence_sha256`与`entry_count`；旧Index、旧Entry序列、旧数量或旧Attestation均无效。完整链结束后只正式提交一次既有模型认知Attestation；同一响应只允许一次不改变语义答案的JSON Schema或字段格式修正。对象、Tag或F不匹配即失败且认知吸收不确定，不得语义重试或旁路补答。首次认知失败时还不得执行Root/Meta、Migration、全局布局或其他未重新绑定的系统级决策。上下文压缩刷新若传输完整、认知身份不变、治理对齐且没有Recovery或第三方冲突，即使Attestation为partial或fail也消耗该refresh generation，并继续原任务，不再自动重读Overview。`system_mastery_percent`只自评系统框架——架构、职责、强关系、稳定外部契约以及高熵安全和维护约束——不表示完整实现或运行实况知识；机器索引覆盖率必须分开。默认只向用户输出由本次真实覆盖率、Challenge、块数、Token和掌握度生成的规定成功或失败一句话。Host截断某一块时，用同一cursor重取一次并核对 `chunk_sha256`，服务端返回完全相同的字节。仍被截断才停止，提示用户把 `overview_delivery.chunk_tokens` 设置为更小的合法值后重新开始，不得自动修改。
+   普通Overview返回 `continuation_required=true` 时，必须原样提交 `next_cursor` 并自动继续到 `completed=true`。不得询问用户、开始业务任务或给出阶段性系统结论。每块单独一次工具调用；不得在一个脚本里连取多块或合并其输出。缺块、重复、乱序、cursor失败、Index变化或`chunk_tokens`变化时停止本次认知链。Attestation完成前不得用Memory、源码、Spec、`aoci.txt`、历史会话、scope、search或Entry读取修补或补充Whole-Index认知。Challenge ordinal是正式Entry序列中的1-based位置；Header内容、注释、空行、Section/Overview/Chunk Marker、Receipt与Metadata均不计数，Chunk Receipt ordinal使用同一序列。Attestation必须原样回绑本次Challenge发布的当前`index_sha256`、`entry_sequence_sha256`与`entry_count`；旧Index、旧Entry序列、旧数量或旧Attestation均无效。完整链结束后只正式提交一次既有模型认知Attestation；同一响应只允许一次不改变语义答案的JSON Schema或字段格式修正。未达通过（全对的序号不足80%，或对象身份错超过一题）即记为不确定回执，不得语义重试或旁路补答。首次认知失败时还不得执行Root/Meta、Migration、全局布局或其他未重新绑定的系统级决策。上下文压缩刷新若传输完整、认知身份不变、治理对齐且没有Recovery或第三方冲突，即使Attestation为partial或fail也消耗该refresh generation，并继续原任务，不再自动重读Overview。`system_mastery_percent`只自评系统框架——架构、职责、强关系、稳定外部契约以及高熵安全和维护约束——不表示完整实现或运行实况知识；机器索引覆盖率必须分开。默认只向用户输出由本次真实覆盖率、Challenge、块数、Token和掌握度生成的规定成功或失败一句话。若Host把本次调用的完整输出折叠显示、但另存为本次调用的文件，读到该文件末尾（含块尾标记）即算已收到，不算截断，不要中止、不要调 `chunk_tokens`，也不要求模型对落盘文件自行计算哈希（伪终端可能改换行）；完整性仍由 `host_delivery_confirmation` 与认证证明。只有确实缺字节且没有完整载体时，才用同一cursor重取一次并核对 `chunk_sha256`，服务端返回完全相同的字节。仍被截断才停止，提示用户把 `overview_delivery.chunk_tokens` 设置为更小的合法值后重新开始，不得自动修改。
 
    加法认知等级必须与严格证明字段分开解释。`delivery_verified`表示已加载Index且Host交付已确认，但完整认知验证仍未完成；应表达为“已加载且交付已验证”，不得描述为“没有认知”或“没有理解系统”。`cognition_verified`要求Attestation通过（Challenge至少80%的ordinal完全正确且对象身份至多失手一处），`cognition_governed`还要求治理对齐。通用完整读取失败句只用于真实交付故障。
 
@@ -76,15 +75,15 @@ Entry 的语义必须来自模型对真实证据的理解。不得仅依据路�
 
 5. 纯只读问答、分析、版本核验，或没有产生受AOCI管理对象变化的任务，不需要调用维护工具。当前AOCI版本是任意`aoci_overview` check_only或`aoci_maintain`响应里的`cognition_receipt.mcp_service_version`；二进制路径是项目`.mcp.json`里的`command`，CLI不必在PATH上。
 
-6. 发生受AOCI管理对象变化时，待其达到本次任务的最终稳定状态后，只调用一次 `aoci_maintain`。不要在每次中间修改后逐文件维护。
+6. 发生受AOCI管理对象变化时，待其达到本次任务的最终稳定状态后再调用 `aoci_maintain` 开始收尾，不要在每次中间修改后逐文件维护；随后按回包给出的下一步继续直到对齐，对齐后不再重复维护或写入。若仓库配置了数据库源且本次改动可能影响数据库结构（实体、迁移、建表脚本），收尾前先运行 `aoci database verify --source <id>` 只读检查数据库（不推进 Baseline，凭据由宿主按命令提供）；有差异再依次执行 `aoci database snapshot --source <id>`、`aoci database baseline accept --source <id> --snapshot-sha <sha>` 与无参 `aoci_maintain`。若 `database verify` 因缺凭据等原因无法运行，`terminal_proof` 只证明代码与已接受的数据库 Evidence 对齐；须停下告知用户数据库部分未核对，不得声称整体已对齐。
 
-7. 若维护结果返回真实语义候选，Host 模型必须基于每个候选绑定的对象和必要证据，独立创作完整标签与F/R/A/S更新。通过 `aoci_update_entry` 一次提交当前机器签发批次的完整候选集合，同时原样保留每项 `source_sha256`、`candidate_id` 与对应domain批次身份。`max_entries`只限制单次请求和原子事务，不限制logical plan、Whole-Index或Managed Scope。`remaining`非零时，在当前批次成功Apply后重新调用Maintain并从新preimage继续；绝不能为满足transport上限缩减Index覆盖或自行截取返回批次。
+7. 若维护结果返回真实语义候选，Host 模型必须基于每个候选绑定的对象和必要证据，独立创作完整标签与F/R/A/S更新。通过 `aoci_update_entry` 一次提交当前机器签发批次的完整候选集合，同时原样保留每项路径与对应domain批次身份；`source_sha256` 与 `candidate_id` 可以省略，由服务端按签发的批次取得。`max_entries`只限制单次请求和原子事务，不限制logical plan、Whole-Index或Managed Scope。`remaining`非零时，在当前批次成功Apply后重新调用Maintain并从新preimage继续；绝不能为满足transport上限缩减Index覆盖或自行截取返回批次。
 
-   没有足够证据且当前布局支持 `aoci_report` 时，使用它而不猜测、套用模板或为消除待办而生成缺乏证据的认知。
+   没有足够证据时不得猜写、套用模板或为消除待办而生成缺乏证据的认知；自0.2.0起 `aoci_report` 不再写入，改由 `aoci_maintain` 的 findings 与 Guide 承载这类不确定性。
 
 8. 必须遵守工具返回的结构化状态和安全边界：
 
-   - `repair_required`：只修复明确命中的候选，再重新提交当前机器签发的完整批次；
+   - `repair_required`：`aoci_maintain` 返回 `status=repair_required` 且 `result=authoring_required` 是领取待创作批次的正常状态（不是失败）；只有 `aoci_update_entry` 返回带 `findings` 的 `repair_required` 才表示写入被拒，此时只修复明确命中的候选并重提当前机器签发的完整批次；
    - `stopped`：结束当前写入尝试并检查 `failed_step`、错误、正式写入证据与Recovery。auto模式下，已证明零写入则记录closure并重新Plan；完整Intent和可证明postimage则Resume；策略要求Rollback且preimage可证明则精确恢复后重新Plan。只有证据不足、第三方正式字节冲突、需要审批或外部动作，或命中其他真实安全边界时，才停止整个用户任务；
    - 冲突、审批、人工裁决、权限和安全信号不得忽略；
    - 已经对齐后不得重复维护或重复写入；`refresh_ready_for_overview` 是checkpoint事实，由Agent决定是否为下一阶段请求普通完整Overview。
@@ -102,15 +101,15 @@ Entry 的语义必须来自模型对真实证据的理解。不得仅依据路�
 不预加载、不猜测，也不自行重建这些专项流程。平台调用方式、请求格式、批次上限、审批规则、索引格式细节和恢复步骤由对应Guide、工具说明、模型Prompt和CLI帮助按需提供。
 <!-- aoci:end -->
 
-## 架构现状与前瞻以 Architecture.md 为锚点
+## 文档分工：目标架构以 Architecture.md 为锚点
 
-[Architecture.md](Architecture.md) 是模型架构前瞻与当前实际实现的首要锚点，用于让 Agent 在进入任务时快速理解“现在是什么状态、未来要往哪里走”。
+[Architecture.md](Architecture.md) 是模型**目标架构与设计原则**的首要锚点，用于让 Agent 在进入任务时理解“希望模型长成什么样、遵循哪些稳定边界”；[Experiments.md](Experiments.md) 是实验简报、当前进展、已停止方向与实现假设/待验证细节的集中入口；现行公式、损失口径与默认开关以 [math/current-contract.md](math/current-contract.md) 和源码为准。
 
-- 涉及模型整体架构、模块职责、模态接入、训练 / 推理流程或后续演进的任务，先读 `Architecture.md` 的现状与路线图部分，再按需读取直接相关源码和数学契约；不要只凭历史会话或旧文档判断当前架构。
-- `Architecture.md` 只记录高层架构事实：设计目标与原则、模态 / 模块职责、关键信息流、当前阶段与工作包状态、主要取舍、实验路线和文档路由。**不要记录过细的具体实现**，例如字段名、函数 / 类名、张量形状、逐行接入点、逐项测试或命令、具体 bug 修复流水账、大段公式、Lean 定理清单和逐步推导。
-- 上述细节按归属留在 `model/`、`training/`、`tests/`、`math/current-contract.md`、`math/active.md`、`math/dev.md` 或 `lean-math/`；`Architecture.md` 只提供稳定链接和必要的边界说明，不复制第二份实现手册或数学全稿。
-- `Architecture.md` 必须明确区分“已经实现并验证”“部分实现”“设计中 / 待验证”和“未来方向”，不得把前瞻设计、计划或实验性分支描述成已落地能力。状态只维护到工作包 / 能力级别，不记录容易过期的测试数量、临时进度和一次性实验日志。
-- 架构发生变化并达到本次任务的最终稳定状态后，同步更新 `Architecture.md` 中的当前实现状态、关键接口 / 约束、未完成工作和下一步目标；若同时改变数学公式、损失口径或模型契约，仍须按下文规则更新 `math/current-contract.md`、对应分册及索引。
+- 涉及模型整体架构、模块职责、模态接入、训练 / 推理流程或后续演进的任务，先读 `Architecture.md` 的目标形态与设计原则，再按需读取 [Experiments.md](Experiments.md)、直接相关源码和数学契约；不要只凭历史会话或旧文档判断当前实现。
+- `Architecture.md` 只记录目标架构与稳定的高层设计：目标形态、整体结构、核心设计原则、职责边界、长期演进约束和文档路由。**不要记录实验结论、实验编号、读数、当前实现状态、参数开关、工作包进度、实现假设或一次性决策**，以免把尚未验证的实现路径写死、限制后续实验空间。
+- 实验简报、当前进展、已停止方向、实验目录入口，以及“如何实现 / 如何验收”的实现假设与待验证细节，统一维护在 [Experiments.md](Experiments.md) 或实验目录；代码级实现细节和默认值按归属留在 `model/`、`training/`、`tests/`、`math/current-contract.md`、`math/active.md`、`math/dev.md` 或 `lean-math/`；`Architecture.md` 只提供稳定链接和必要的边界说明。
+- `Architecture.md` 要说明第一阶段范围、后续方向和明确不做什么，但**不按能力/工作包维护当前实现状态和实验进度**；未验证机制不得写成默认承诺。发现文档与实现不一致时，以源码 / 契约核实，并把当前状态记录到 `Experiments.md` 或对应实验目录。
+- 架构目标或稳定设计边界变化并达到最终稳定状态后，同步更新 `Architecture.md`；若同时改变数学公式、损失口径或模型契约，仍须按下文规则更新 `math/current-contract.md`、对应分册及索引。
 - `Architecture.md` 不替代数学推导、Lean 证明和现行数学契约，也不覆盖源码与配置中的实际默认值。发现文档与实现不一致时，先核实并修正，不允许让文档或代码静默沿用错误描述。
 
 ## 数学文档分层与按需阅读
@@ -193,7 +192,7 @@ GPU 算力有限是本仓库的硬约束。所有模型架构设计方案（结�
 
 `dev/` 的膨胀主要来自一次性分析脚本——特别是分析参数矩阵的脚本，模型结构 / cfg 一变化就失效，留下大量不可复用的残骸。为遏制这种漂移，`dev/` 只允许存放**通用分析 / 诊断 / 冒烟 / 启动工具**，它们必须能在模型变化后继续使用：通过命令行参数或环境变量接收分析对象（ckpt 路径、run 目录、events 文件、manifest 等），不把特定 run、特定模型版本或特定权重配方焊死在脚本里。每一次针对特定模型的具体分析，都通过**给通用脚本传参**完成，而不是为该次分析新建一个脚本。
 
-**准入判据只有一条：可复用性。** 新增代码必须在模型结构、cfg 字段、preset、层命名或权重配方改变后，仍能对**当前**模型执行且不必改动自身；达不到这条的代码不得进入 `dev/`，也不得以「先放进来、以后再改造」的方式落地。`dev/` 不是实验草稿区，也不是结论归档区——实验记录归 `experiments/`，结论归数学文档与 `Architecture.md`。
+**准入判据只有一条：可复用性。** 新增代码必须在模型结构、cfg 字段、preset、层命名或权重配方改变后，仍能对**当前**模型执行且不必改动自身；达不到这条的代码不得进入 `dev/`，也不得以「先放进来、以后再改造」的方式落地。`dev/` 不是实验草稿区，也不是结论归档区——实验简报、实现假设与当前进展归 [Experiments.md](Experiments.md) 与 `experiments/`，稳定的目标架构归 `Architecture.md`，数学结论归数学文档。
 
 具体要求：
 
@@ -215,35 +214,22 @@ GPU 算力有限是本仓库的硬约束。所有模型架构设计方案（结�
 `tests/` 只允许存放**已通过门禁并注册的架构功能测试**。测试的对象是架构不变量，不是实验现象：任何只对某次 run、某组超参、某个历史 ckpt 或某个中间版本成立的结果，都不属于 `tests/`，应留在 `experiments/` 报告与 `dev/` 工具里。判定一个候选测试能否进入 `tests/`，必须同时满足下列条件：
 
 1. **能力已通过门禁**：被测机制必须已满足前面「模型改进必须先数学推导并用 Lean 形式化验证」的全部门禁——在 `math/current-contract.md` / `math/active.md` 有对应推导、关键命题有 Lean 证明、并已通过小 batch 冒烟或实验验证。仍在 `math/dev.md` 的候选理论、待验证构造和被否定方向，不得为其新增测试。
-2. **能力已注册**：被测能力必须已登记在 [Architecture.md](Architecture.md) 的当前实现状态中（「已实现并验证」或「部分实现」），且测试模块 docstring 首句写明所绑定的能力名称与对应公式路由（如 `§2.2.26`）。未在架构状态中登记的能力，不得先写测试再补登记；能力从架构状态中移除时，其测试必须同步删除。
+2. **能力已注册**：被测能力必须已通过门禁，并在 [Experiments.md](Experiments.md)（当前状态/实验简报）与 [math/current-contract.md](math/current-contract.md)（现行机制与边界）中有记录；测试模块 docstring 首句须写明所绑定的能力名称与对应公式路由（如 `§2.2.26`）。未登记为已验证或现行实现的能力，不得先写测试再补登记；能力移出当前实现时，其测试必须同步删除。
 3. **一个能力一个模块**：同一能力的用例并入其既有测试模块，不为新增断言另建同主题文件，也不复制一份近似用例。新增覆盖面优先扩展既有测试的参数化用例。
 4. **只断言不变量，不断言现象**：允许断言形状与连续性、$Z$ 无量化瓶颈、梯度路径 / stop-grad 边界、归一化与去中心口径、几何关系、可逆与恢复语义、损失分项与数学契约的一致性；**不得**断言具体数值曲线、特定 run 的指标、特定 step 的 loss 值或远程实验的观测结果。
 5. **CPU 可跑且可参数化**：默认路径必须在 `tiny` 档、纯 CPU、秒级完成，不依赖远程 GPU、特定 ckpt 或外部数据集；规模敏感用例通过参数或 fixture 切换，不为第二、第三档复制测试副本。
 6. **一次性验证不入 `tests/`**：只为某次实验、某个 run、某个临时假设或某次归因编写的校验代码，写在 **`/tmp/<task>/`** 或远程实验主机的临时目录，并**不得以 `test_*.py` 命名**混入仓库；需要长期留存的结论写进 `experiments/` 报告。仓库内 `tests/` 只保留通过上述准入的架构功能测试。
 7. **准入硬闸门（自动执行）**：新增 `tests/*.py` 必须满足——文件名不含实验编号、模块 docstring 首句写明能力名与 `§x.y` 公式路由、且不得只 `import dev` 工具（只测 dev 脚本的用例随脚本一起退役）。`pre-commit` 的 `python scripts/check_repo_hygiene.py --staged` 会拦截违规文件；工具级单测用 `python scripts/recycle_dev.py --apply --with-tests` 回收。
 
-> 维护节奏：新增测试必须能单点运行（`pytest tests/<module>.py -q`）并通过。若一次改动的能力最终没有进入 `Architecture.md` 的已实现状态，对应测试必须同时删除，不得留作「以后可能有用」的存根；删除 `dev/` 脚本时，只服务于该脚本内部实现的测试一并删除。
+> 维护节奏：新增测试必须能单点运行（`pytest tests/<module>.py -q`）并通过。若一次改动的能力最终没有进入 [Experiments.md](Experiments.md) 的已验证状态或 [math/current-contract.md](math/current-contract.md) 的现行机制，对应测试必须同时删除，不得留作「以后可能有用」的存根；删除 `dev/` 脚本时，只服务于该脚本内部实现的测试一并删除。
 
 ## 远程 AutoDL 主机入口与实验租约
 
 
 - 主机档案（SSH 主机、端口、用户、密钥路径）只维护在本地 `.env.autodl`，公开模板是 `.env.autodl.example`；远程仓库与数据目录等公共字段也从该文件读取。该私密文件已被 `.gitignore` 忽略，不得提交或复制到 README、数学文档、测试、日志、提交信息及其他跟踪文件。
 - **不设默认主机**：需要 SSH / SCP / rsync / 远程训练或诊断时，先 `source .env.autodl`（不要把真实值回显到对话或日志），再**显式**执行 `jepa_use_autodl <profile>` 选择实例（`jepa_autodl_profiles` 可列出档案）。未选择时 `SSH_HOST` / `SSH_PORT` / `SSH_USER` / `SSH_KEY` 保持未定义，任何远程命令都应按配置错误处理，不得猜测、不得回退到历史 spec / 会话记录 / 记忆里的旧连接串，也不得擅自给某台机器设默认值。文件缺失时，从模板创建并请用户提供当前 AutoDL 控制台入口。
-- 多机并行必须先登记占用，再开跑，跑完立即释放：
-  1. `python dev/autodl_lease.py list` — 看哪台空闲、哪个实验正在哪台跑、租约健康状态（`active` / `overdue` / `owner_lost` / `abandoned`）；
-  2. `python dev/autodl_lease.py acquire --host <profile|any> --experiment <slug> --run <run 名> --log <远程日志目录> --eta-hours <预估小时>` — 一台主机同时只允许一条 active 租约，**必须给 ETA**，TTL 默认 = ETA + 1h；`--host any` 自动挑第一台空闲机；同一 `experiment` 在别的主机仍 active 时默认拒绝（确需并行加 `--parallel`）。失败带可判别退出码：`10` 占用 / `11` 预约释放 / `12` 不可达 / `13` 待二次 idle 探测 / `14` 同名实验跨机；
-  3. 实验期间必须保持心跳：优先用 `run` 包装器（`python dev/autodl_lease.py run ... -- <包装命令>`，自动周期心跳并在子进程退出后按远端实况结算），或在每次轮询时 `renew --id <lease id>`；心跳只作用于 `run` 托管租约——手工 `acquire` 的 `manual` 租约本来就没有心跳，按 ETA/TTL 判定，不会被「30min 没续租」误判。
-  4. 同一实验修正 run / log / note / ETA 用 `amend --id <lease id>`，不要 `release` 再 `acquire`（那会产生多条看似不同的记录）。
-  5. 实验结束（含失败、中止）执行 `python dev/autodl_lease.py release --id <lease id>`（或 `--experiment <slug>`）释放主机。
-- **禁止无限等待**：看到主机被占时不得默认「实验一定还在跑」。超过 ETA、心跳过期或 TTL 过期后，先 `python dev/autodl_lease.py verify --id <lease id>`（或 `verify --host <profile>`）；它以远端 GPU 计算进程、非系统 python 任务和产物最近写入为证据：
-  - 远端 busy → 实验仍在跑，继续等待或换机；
-  - 远端 idle 且该租约已 `owner_lost` / `abandoned`，或 `manual` 租约已 `overdue`，距上次 idle 观测 ≥5min → 自动回收（`released_reason=reaped_idle`），`acquire` 可直接接管并记录 `taken_over_from`；`run` 租约 `overdue` 但心跳新鲜说明 owner 还在续租，只能催促 release / renew，不能抢机；
-  - 远端 unreachable → 永不自动回收，先 `drain-check` 核验或换机。
-  租约表在 `.gitignore` 覆盖的 `.trae/autodl/registry.json`，不得写进报告或提交。未登记租约就开始远程训练视为违规。
-- **预约释放（关机 / 退役实例）**：某台主机要关机或释放时，必须先登记「预约释放」，而不是只靠口头约定或临时占位：
-  1. `python dev/autodl_lease.py reserve-release --host <profile> --reason "<原因>" [--deadline <ISO8601>] [--migrate-to <本地归档目录>]` —— 登记后该主机的 `acquire` 一律被拒绝，`list` 顶部会出现显式警示与迁移指引；在跑实验不受影响，让其自然结束。
-  2. `python dev/autodl_lease.py drain-check --host <profile>` —— 探测远端 GPU 计算进程与非系统 python 任务；`BUSY`（退出码 4）时不得关机，`UNREACHABLE`（退出码 3）说明实例已关机。
-  3. `python dev/autodl_lease.py drain-archive --host <profile> --dest <本地目录>` —— 自动迁移 `/root/tf-logs`、`/root/autodl-tmp/jepa_*` run 目录与 `/root/JEPA` 源码快照，并写全量文件清单与远端 SHA256；存在 active 租约时默认拒绝（需 `--allow-active`）。
-  4. 关机 / 释放实例后由预约人 `cancel-release --host <profile>`；注销后其他 Agent 才能再次使用该档案（若实例已不存在，同步从 `.env.autodl` 移除）。
-  其他 Agent 看到 `reserved_release` 应**换机或等待**：不得 `acquire`、不得 `release` 或 `cancel-release --force` 撤销他人的预约与租约；预约只允许由预约人、或用户明确要求时解除。
+- **多机争用与主机运维走 `dev/autodl_queue.py`**：`board` 看统一状态，`queue submit/wait` 做 FIFO 排队与租约自动分配，`host register`（默认连带 `host prepare`，仅改元数据用 `--skip-prepare`）准备远程环境并登记，`host retire` / `host retire-done` 完成退租前检查、归档与收尾。数据准备优先复用公共挂载和其他实例（`--data-mode sync` / `--data-path`，实例直传优先、本机流中转兜底），公网下载只作为最后手段且不得由注册流程自动触发（详见 CLI 帮助）。单实例守护进程由 `submit/wait` 自动拉起并集中探测 / 回收孤儿租约；`autodl_lease.py acquire/run` 保留给无需排队的单次即时操作。
+- 多机并行必须先登记租约再开跑，结束（含失败 / 中止）立即 `release --id <lease id>`；同机单租约、必须给 ETA、同名实验默认不并行，期间用 `run` 包装器自动心跳或 `renew` 续租，改字段用 `amend`（细节与退出码见 `autodl_lease.py --help`）。租约表在 `.trae/autodl/registry.json`，不得写进报告或提交；未登记租约不得开始远程训练。
+- **禁止无限等待**：超 ETA / 心跳过期 / TTL 后不得默认实验已结束，先 `autodl_lease.py verify --id <lease id>`（以远端 GPU 计算进程、非系统 python 任务和产物写入为证据）；busy 继续等，unreachable 不回收，孤儿回收规则见脚本说明。
+- 关机 / 退役实例前必须先完成退租准备：`python dev/autodl_queue.py host retire --host <profile> --reason "<原因>"`（自动登记 `reserve-release`、检查空闲并归档产物；BUSY / UNREACHABLE 时保留预约并退出），关机后 `host retire-done --host <profile>` 注销预约并默认停用主机（若实例已不存在，同步从 `.env.autodl` 移除）。其他 Agent 看到 `reserved_release` 必须换机或等待，不得抢占或撤销他人的预约与租约。
 - 新增或更换实例只更新 `.env.autodl` 档案（必要时同步模板与 `jepa_autodl_profiles`）；历史记录里的主机和端口可能已经失效。具体 run 名、日志名和 checkpoint 名仍是任务参数，不固化为实例入口的默认值。远程 GPU 型号、磁盘容量、数据挂载和训练进程状态必须以当次实测为准，不能沿用旧机器事实。

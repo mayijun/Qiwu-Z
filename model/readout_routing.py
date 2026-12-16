@@ -28,6 +28,8 @@ $\\langle y,R_ky\\rangle\\approx0$，故相对误差 $\\approx\\sqrt2$——与 
 边界：本模块只做**访问控制**（不计算任何统计、不改前向、不写注册表）；它不判断
 读出质量，也不替代证书——"这个绑定是否合法"仍由 `modality_registry` /
 `modality_access` 的计划回答，这里只回答"给定绑定，这次读能不能发生"。
+v134 起另加 `route_with_claim`（证据见 v133）：它只比较**声明字符串**与绑定字符串，不计算任何分数；
+判帧与二段归位验证在模块外完成，这里只负责"声明不全/与绑定不符就 fail-closed"。
 """
 
 from __future__ import annotations
@@ -46,6 +48,23 @@ class ReadoutBinding:
     scope: str
     frame_version: str = ""      # shared 必填：该读出在哪个共享帧上拟合
     registry_epoch: str = ""     # v109：空串=未绑定（保持旧行为）
+    preprocessing: str = ""      # v134：该读出拟合时的预处理协议（如 nomask/masked）
+    tap: str = ""                # v134：该读出消费的特征层（如 image_final_mean）
+
+
+@dataclass(frozen=True)
+class FrameClaim:
+    """一条特征行声明的身份（v134；证据 §2.2.124.19/v133）：帧 + 预处理协议 + tap。
+
+    三者缺一即不可验证，必须 fail-closed。`source="evidence"` 表示该身份由判帧
+    推断而来——v132 已证开放集判帧只识破一半，因此这种来源必须 `verified=True`
+    （即通过 v125 的二段归位验证）才允许使用声明式读取之外的路径。
+    """
+    frame_version: str = ""
+    preprocessing: str = ""
+    tap: str = ""
+    source: str = "declared"
+    verified: bool = False
 
 
 @dataclass(frozen=True)
@@ -80,7 +99,9 @@ class ReadoutRouter:
 
     def bind(self, node: str, readout_id: str, scope: str, *,
              frame_version: str = "",
-             registry_epoch: str | None = None) -> ReadoutBinding:
+             registry_epoch: str | None = None,
+             preprocessing: str = "",
+             tap: str = "") -> ReadoutBinding:
         """登记一个绑定。`registry_epoch=None` 取路由器当前世代。"""
         if scope not in SCOPES:
             raise ValueError(f"readout: scope 必须是 {SCOPES}，收到 {scope!r}")
@@ -91,7 +112,9 @@ class ReadoutRouter:
             raise ValueError(f"readout: {node} 已退役，不能重新绑定")
         binding = ReadoutBinding(node=str(node), readout_id=str(readout_id),
                                  scope=scope, frame_version=str(frame_version),
-                                 registry_epoch=epoch)
+                                 registry_epoch=epoch,
+                                 preprocessing=str(preprocessing),
+                                 tap=str(tap))
         self._bindings[binding.node] = binding
         return binding
 
@@ -180,3 +203,36 @@ class ReadoutRouter:
             return RouteDecision(False, bad[0].reason, "", "", want, "",
                                  tuple(d.node for d in bad))
         return RouteDecision(True, "ok", "", "", want, self.frame_version, ())
+
+    def route_with_claim(self, node: str, claim: FrameClaim,
+                         want: str = "shared") -> RouteDecision:
+        """带身份声明的读判定：声明必须覆盖帧、预处理协议与 tap（v134）。
+
+        先走 `route`（作用域/世代/帧/作废全部照旧），再验证声明与绑定是否一致。
+        任何一项缺失或不等都 fail-closed——v133 实测"声明帧正确、预处理协议不同"
+        的批 top1 从 .0977 掉到 .0049，而分数验证只识破一半（.494），所以这里
+        不允许"验证不了就放行"。
+        """
+        base = self.route(node, want)
+        if not base.allowed:
+            return base
+        b = self._bindings[str(node)]
+        if not (claim.frame_version and claim.preprocessing and claim.tap):
+            return RouteDecision(False, "frame_claim_incomplete", node, b.readout_id,
+                                 b.scope, b.frame_version)
+        if not (b.preprocessing and b.tap):
+            return RouteDecision(False, "binding_undeclared", node, b.readout_id,
+                                 b.scope, b.frame_version)
+        if claim.source == "evidence" and not claim.verified:
+            return RouteDecision(False, "frame_claim_unverified", node, b.readout_id,
+                                 b.scope, b.frame_version)
+        if claim.frame_version != b.frame_version:
+            return RouteDecision(False, "frame_claim_mismatch", node, b.readout_id,
+                                 b.scope, b.frame_version)
+        if claim.preprocessing != b.preprocessing:
+            return RouteDecision(False, "preprocessing_claim_mismatch", node,
+                                 b.readout_id, b.scope, b.frame_version)
+        if claim.tap != b.tap:
+            return RouteDecision(False, "tap_claim_mismatch", node, b.readout_id,
+                                 b.scope, b.frame_version)
+        return RouteDecision(True, "ok", node, b.readout_id, b.scope, b.frame_version)

@@ -5,7 +5,8 @@ r"""读出作用域路由：`private_until_frame` 必须可执行（框架能力
 前向、训练或真实数据；不断言任何误差数值（v107 的 29× 是标定证据，不是不变量）。
 
 对应证据：v103（语义接入的自留读出）、v106/v107（提升与读出路线）、
-v41（帧身份不可互换）、v109（世代绑定）。
+v41（帧身份不可互换）、v109（世代绑定）、v133（声明帧正确但预处理协议不同时
+代价同级、分数只识破一半，故声明必须覆盖帧+协议+tap）。
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ from model.modality_access import (CorrespondenceEvidence, SupportOffer,
                                    plan_attach, plan_promote,
                                    plan_semantic_attach)
 from model.modality_registry import ModalityRegistry, certify_frame
-from model.readout_routing import ReadoutRouter
+from model.readout_routing import FrameClaim, ReadoutRouter
 from model.reference_calibration import certified_fmax
 
 
@@ -138,3 +139,147 @@ def test_plan_gate_mismatch_is_rejected_at_bind_time():
     assert frame_path.readout_policy == ""      # 帧路线没有私有读出策略
     with pytest.raises(ValueError):
         router.apply_attach(frame_path, "audio#0/private:v1")
+
+
+def _claim(frame="f1", prep="nomask", tap="image_final_mean", **kw):
+    fields = {"frame_version": frame, "preprocessing": prep, "tap": tap}
+    fields.update(kw)
+    return FrameClaim(**fields)
+
+
+def _router_with_declared_binding():
+    router = ReadoutRouter(frame_version="f1")
+    router.bind("vision", "vision/shared:v1", "shared", frame_version="f1",
+                preprocessing="nomask", tap="image_final_mean")
+    return router
+
+
+def test_frame_claim_complete_and_matching_is_allowed():
+    """帧 + 预处理协议 + tap 三者齐备且与绑定一致时放行（v133 声明式身份）。"""
+    router = _router_with_declared_binding()
+    decision = router.route_with_claim("vision", _claim())
+    assert decision.allowed and decision.reason == "ok"
+    assert decision.frame_version == "f1"
+
+
+@pytest.mark.parametrize("missing", ["frame_version", "preprocessing", "tap"])
+def test_frame_claim_missing_any_field_fails_closed(missing):
+    """声明缺任一项都不能验证，必须拒绝（v132：缺帧不许猜）。"""
+    router = _router_with_declared_binding()
+    claim = _claim(**{missing: ""})
+    decision = router.route_with_claim("vision", claim)
+    assert not decision.allowed and decision.reason == "frame_claim_incomplete"
+
+
+@pytest.mark.parametrize("field,value,reason", [
+    ("frame_version", "f2", "frame_claim_mismatch"),
+    ("preprocessing", "masked", "preprocessing_claim_mismatch"),
+    ("tap", "text_pool", "tap_claim_mismatch"),
+])
+def test_frame_claim_mismatch_on_each_field(field, value, reason):
+    """帧/协议/tap 任一不符都拒绝；协议不符即 v133 的 masked-vs-nomask 故障。"""
+    router = _router_with_declared_binding()
+    decision = router.route_with_claim("vision", _claim(**{field: value}))
+    assert not decision.allowed and decision.reason == reason
+
+
+@pytest.mark.parametrize("prep,tap", [("", "image_final_mean"),
+                                      ("nomask", "")])
+def test_binding_without_protocol_or_tap_cannot_verify(prep, tap):
+    """绑定侧缺协议/tap 时无法验证声明，同样 fail-closed（不允许"验证不了就放行"）。"""
+    router = ReadoutRouter(frame_version="f1")
+    router.bind("vision", "vision/shared:v1", "shared", frame_version="f1",
+                preprocessing=prep, tap=tap)
+    decision = router.route_with_claim("vision", _claim())
+    assert not decision.allowed and decision.reason == "binding_undeclared"
+
+
+def test_evidence_sourced_claim_must_be_verified():
+    """推断来源的声明必须通过二段归位验证（v132 已证开放集判帧只识破一半）。"""
+    router = _router_with_declared_binding()
+    raw = _claim(source="evidence")
+    denied = router.route_with_claim("vision", raw)
+    assert not denied.allowed and denied.reason == "frame_claim_unverified"
+    ok = router.route_with_claim("vision", _claim(source="evidence", verified=True))
+    assert ok.allowed
+
+
+def test_claim_check_does_not_bypass_scope_rules():
+    """声明齐全也不能绕过私有/共享作用域：先走原有 route 规则（v103）。"""
+    router = ReadoutRouter(frame_version="f1")
+    router.bind("audio", "audio/private:v1", "private", frame_version="f1",
+                preprocessing="nomask", tap="image_final_mean")
+    decision = router.route_with_claim("audio", _claim())
+    assert not decision.allowed and decision.reason == "private_scope_blocked"
+
+
+def _claim(frame="f1", prep="nomask", tap="image_final_mean", **kw):
+    fields = {"frame_version": frame, "preprocessing": prep, "tap": tap}
+    fields.update(kw)
+    return FrameClaim(**fields)
+
+
+def _router_with_declared_binding():
+    router = ReadoutRouter(frame_version="f1")
+    router.bind("vision", "vision/shared:v1", "shared", frame_version="f1",
+                preprocessing="nomask", tap="image_final_mean")
+    return router
+
+
+def test_frame_claim_complete_and_matching_is_allowed():
+    """帧 + 预处理协议 + tap 三者齐备且与绑定一致时放行（v133 声明式身份）。"""
+    router = _router_with_declared_binding()
+    decision = router.route_with_claim("vision", _claim())
+    assert decision.allowed and decision.reason == "ok"
+    assert decision.frame_version == "f1"
+
+
+@pytest.mark.parametrize("missing", ["frame_version", "preprocessing", "tap"])
+def test_frame_claim_missing_any_field_fails_closed(missing):
+    """声明缺任一项都不能验证，必须拒绝（v132：缺帧不许猜）。"""
+    router = _router_with_declared_binding()
+    claim = _claim(**{missing: ""})
+    decision = router.route_with_claim("vision", claim)
+    assert not decision.allowed and decision.reason == "frame_claim_incomplete"
+
+
+@pytest.mark.parametrize("field,value,reason", [
+    ("frame_version", "f2", "frame_claim_mismatch"),
+    ("preprocessing", "masked", "preprocessing_claim_mismatch"),
+    ("tap", "text_pool", "tap_claim_mismatch"),
+])
+def test_frame_claim_mismatch_on_each_field(field, value, reason):
+    """帧/协议/tap 任一不符都拒绝；协议不符即 v133 的 masked-vs-nomask 故障。"""
+    router = _router_with_declared_binding()
+    decision = router.route_with_claim("vision", _claim(**{field: value}))
+    assert not decision.allowed and decision.reason == reason
+
+
+@pytest.mark.parametrize("prep,tap", [("", "image_final_mean"),
+                                      ("nomask", "")])
+def test_binding_without_protocol_or_tap_cannot_verify(prep, tap):
+    """绑定侧缺协议/tap 时无法验证声明，同样 fail-closed（不允许"验证不了就放行"）。"""
+    router = ReadoutRouter(frame_version="f1")
+    router.bind("vision", "vision/shared:v1", "shared", frame_version="f1",
+                preprocessing=prep, tap=tap)
+    decision = router.route_with_claim("vision", _claim())
+    assert not decision.allowed and decision.reason == "binding_undeclared"
+
+
+def test_evidence_sourced_claim_must_be_verified():
+    """推断来源的声明必须通过二段归位验证（v132 已证开放集判帧只识破一半）。"""
+    router = _router_with_declared_binding()
+    raw = _claim(source="evidence")
+    denied = router.route_with_claim("vision", raw)
+    assert not denied.allowed and denied.reason == "frame_claim_unverified"
+    ok = router.route_with_claim("vision", _claim(source="evidence", verified=True))
+    assert ok.allowed
+
+
+def test_claim_check_does_not_bypass_scope_rules():
+    """声明齐全也不能绕过私有/共享作用域：先走原有 route 规则（v103）。"""
+    router = ReadoutRouter(frame_version="f1")
+    router.bind("audio", "audio/private:v1", "private", frame_version="f1",
+                preprocessing="nomask", tap="image_final_mean")
+    decision = router.route_with_claim("audio", _claim())
+    assert not decision.allowed and decision.reason == "private_scope_blocked"

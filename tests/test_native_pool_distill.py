@@ -121,6 +121,71 @@ class NativePoolMeanLifecycleTests(unittest.TestCase):
         batch = (torch.randn(1, 3, 32, 32), torch.tensor([[2, 7, 8, 3]])); model._reset_ac_buffer(); loss, _, _ = model(*batch, pad_id=0, mask_id=4, step=1)
         loss.backward(); grad = model.sample_pool.query.grad; self.assertIsNotNone(grad); self.assertGreater(float(grad.abs().sum()), 0.0)
         self.assertTrue(torch.isfinite(grad).all())
+
+    def test_c560_unmasked_tap_changes_pooled_rows_and_keeps_main_finite(self):
+        from training.losses import sample_pooled
+        model = self._model(pooled_unmasked_tap=True)
+        model.train(); model._reset_ac_buffer()
+        batch = (torch.randn(1, 3, 32, 32), torch.tensor([[2, 7, 8, 3]]))
+        captured = []
+        original = losses.native_pool_cosine_from_pooled
+        def capture(pi, pt, *args, **kwargs):
+            captured.append((pi.detach().clone(), pt.detach().clone()))
+            return original(pi, pt, *args, **kwargs)
+        with patch('training.losses.native_pool_cosine_from_pooled', side_effect=capture):
+            loss, _, _ = model(*batch, pad_id=0, mask_id=4, step=1)
+        self.assertEqual(len(captured), 1)
+        img, ids = batch
+        with torch.no_grad():
+            zi, vi = model.image_online(img)
+            zt, vt = model.text_online(ids, pad_id=0)
+            expected_i = sample_pooled(model, zi, vi)
+            expected_t = sample_pooled(model, zt, vt)
+        torch.testing.assert_close(captured[0][0], expected_i, atol=1e-5, rtol=1e-5)
+        torch.testing.assert_close(captured[0][1], expected_t, atol=1e-5, rtol=1e-5)
+        self.assertTrue(torch.isfinite(loss))
+        loss.backward()
+        self.assertTrue(torch.isfinite(model.native_pool_image.weight.grad).all())
+
+    def test_c560_reseed_utility_makes_mask_stream_independent_of_module_init(self):
+        # The CLI hook calls the same three RNG seeds immediately before train().
+        # Model construction consumes different numbers of random draws when the
+        # pool module exists; resetting after all construction must restore the
+        # same image/text masks for both arms.
+        def masks_for(kind):
+            self._model(sample_pool_kind=kind)  # consume a kind-dependent RNG stream
+            torch.manual_seed(123); import numpy as np, random
+            np.random.seed(123); random.seed(123)
+            b = 1
+            image_mask = losses.block_mask_patches(
+                b, 4, 0.5, torch.device('cpu'), num_blocks=1)
+            text_ids = torch.tensor([[2, 7, 8, 3]])
+            text_mask = losses.mask_text(text_ids, 4, 0.5, torch.device('cpu'), pad_id=0)
+            return image_mask, text_mask
+        for kind in ('crossattn', 'mean'):
+            masks = masks_for(kind)
+            if kind == 'crossattn':
+                expected = masks
+            else:
+                torch.testing.assert_close(masks[0], expected[0])
+                torch.testing.assert_close(masks[1], expected[1])
+
+    def test_c560_native_pool_init_seed_pairs_adapters_across_pool_kinds(self):
+        a = self._model(sample_pool_kind='crossattn', native_pool_init_seed=56042)
+        b = self._model(sample_pool_kind='mean', native_pool_init_seed=56042)
+        torch.testing.assert_close(a.native_pool_image.weight,
+                                    b.native_pool_image.weight, atol=0, rtol=0)
+        self.assertEqual(int(a.cfg.native_pool_init_seed), 56042)
+        self.assertEqual(int(b.cfg.native_pool_init_seed), 56042)
+
+    def test_c560_reseed_cli_is_opt_in_and_rejects_resume(self):
+        # Parser-level contract without running the full training main.
+        from training.train import main as _train_main
+        import inspect
+        src = inspect.getsource(_train_main)
+        self.assertIn('"--reseed-after-init"', src)
+        self.assertIn('if args.reseed_after_init:', src)
+        self.assertIn('不能与 --resume 同用', src)
     def test_teacher_token_anchor_buffer_and_forward(self):
         model = self._model(teacher_token_anchor_weight=0.1); proj = model.teacher_token_proj; self.assertIsNotNone(proj)
         self.assertEqual(tuple(proj.shape), (int(model.cfg.dim), 16)); self.assertFalse(proj.requires_grad); gram = proj @ proj.t()
