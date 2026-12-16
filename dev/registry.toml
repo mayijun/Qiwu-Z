@@ -35,9 +35,24 @@ family = "ops"
 why = "远程主机集中 FIFO 排队、租约回收、环境准备与退租归档；数据盘点/实例间传输逻辑在 dev/common/autodl_data.py，均不绑定模型结构或特定 run"
 
 [[tool]]
+name = "autodl_gc"
+family = "ops"
+why = "任意 AutoDL 主机的实验产物配额审计、镜像一致性核验、CKPT 引用/租约保护与先归档后删除；路径、run、模型结构和实验编号均由远端清单与参数决定，不写死特定产物"
+
+[[tool]]
 name = "pooled_geometry"
 family = "geometry"
 why = "任意 export_eval_pooled_features npz 的逐模态 PR/top1/excitation/mean-share；反塌缩门禁共用，不绑定 run/ckpt/配方"
+
+[[tool]]
+name = "probe:trajectory_budget"
+family = "metrics"
+why = "任意兼容 JEPA ckpt + 固定 eval 的只读 S1/S2 轨迹预算审计：参数化 Nf/solver/候选数/噪声种子，测数值终点收敛、FM 残差、常数 head 拉回度量路径排序与同候选池 oracle/路径选择遗憾；不绑定特定 run、维度、数据集或实验编号，不估计真实曲率"
+
+[[tool]]
+name = "probe:consumer_exposure"
+family = "metrics"
+why = "任意 clean/perturbed 配对逐行指标 JSON（value/unit/key）的通用消费必要性审计：按显式 episode/序列/场景整组 bootstrap，校验行身份完全匹配，支持任意 remove/shuffle/zero/donor 条件；不连接模型、不绑定 ckpt、数据集、维度或特定实验 JSON，原始产物由一次性适配器展平"
 
 [[tool]]
 name = "probe:shared_rank"
@@ -82,7 +97,7 @@ why = "任意 scene×重复观测特征的线性 CKA 可靠性分解（单观测
 [[tool]]
 name = "export_eval_pooled_features"
 family = "export"
-why = "任意 ckpt 的固定 eval/train 流 pooled 特征导出（--ckpt/--data-config/--rows/--skip/--seed，可选 --with-teacher-pool 同序冻结教师）；--save-text-stage-means/--save-image-stage-means 另导出 frontend（head 输入）、pre-core（head 输出）、final（core 输出）的 masked-mean 与文本 frontend last/max，供分层定位共享内容；换模型只需换 ckpt，不写死 run、维度或词表"
+why = "任意 ckpt 的固定 eval/train 流 pooled 特征导出（--ckpt/--data-config/--rows/--skip/--seed，可选 --with-teacher-pool 同序冻结教师）；--save-text-stage-means/--save-image-stage-means 另导出 frontend（head 输入）、pre-core（head 输出）、final（core 输出）的 masked-mean 与文本 frontend last/max，供分层定位共享内容；可选 --postpool-protect-basis/rank/mode 只在池化后的 precore/final 上导出坐标分配读出，不改 token/训练/decoder；换模型只需换 ckpt，不写死 run、维度或词表"
 
 [[tool]]
 name = "probe_crossmodal_source"

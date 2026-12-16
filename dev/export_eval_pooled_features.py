@@ -33,6 +33,7 @@ sys.path.insert(0, str(ROOT))
 
 from dev.common.ckpt import build_model, load_blob  # noqa: E402
 from data_prepare.hf_datasets import mixture_iterator  # noqa: E402
+from model.encoder import _pooled_protect_matrix, _pooled_protect_split  # noqa: E402
 from model.shared_concept import masked_mean  # noqa: E402
 
 
@@ -42,6 +43,30 @@ def _sha256(path: str) -> str:
         for chunk in iter(lambda: f.read(1 << 20), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def postpool_protect_means(pre_i, final_i, pre_t, final_t, *, basis: str,
+                           rank: int, mode: str = "head"):
+    """对两侧已池化的 precore/final 行向量做只读坐标分配（§3.46）。
+
+    输入均为 ``[N,d]``；不修改输入。与逐 token 分配后 masked mean 的等价性由
+    Lean ``split_weighted_sum_commute`` 保证。这里不构造/修改任何模型 token 通路。
+    """
+    rows = (pre_i, final_i, pre_t, final_t)
+    if any(x.ndim != 2 for x in rows):
+        raise ValueError("post-pool protect 只接受 [N,d] 池化向量")
+    if not (pre_i.shape == final_i.shape and pre_t.shape == final_t.shape):
+        raise ValueError("同一侧 precore/final 的形状必须一致")
+    rank = int(rank)
+    if rank <= 0:
+        raise ValueError("post-pool protect rank 必须 >0")
+    a_i = _pooled_protect_matrix(
+        basis, "image", rank, int(pre_i.size(1)), mode=mode).to(pre_i.device)
+    a_t = _pooled_protect_matrix(
+        basis, "text", rank, int(pre_t.size(1)), mode=mode).to(pre_t.device)
+    z_i = _pooled_protect_split(pre_i.float(), final_i.float(), a_i)
+    z_t = _pooled_protect_split(pre_t.float(), final_t.float(), a_t)
+    return z_i, z_t
 
 
 def anchor_block_proj(dim_in: int, dim_out: int, seed: int) -> torch.Tensor:
@@ -135,6 +160,10 @@ def parse_args(argv=None):
                    help="随 --with-teacher-pool 一并保存冻结塔原始 last_hidden_state 的 "
                         "masked-mean（text_tower_mean/image_tower_mean，含 last/max），"
                         "用于区分「塔内容不足」与「冻结连接器 proj 损失」")
+    p.add_argument("--save-bypass-tower-mean", action="store_true",
+                   help="额外保存学生 text_online.z_bypass(source=tower) 实际使用的塔 "
+                        "hidden masked-mean 为 text_bypass_tower_mean；尊重该前端的 "
+                        "native_no_mask，不受 --teacher-pool-nomask 影响")
     p.add_argument("--save-text-ids", action="store_true",
                    help="额外保存每行输入 caption token ids/valid，供冻结实例银行"
                         "重建 caption_key；默认关闭以保持旧输出契约")
@@ -168,6 +197,15 @@ def parse_args(argv=None):
                         "键为 image_sample_pool/text_sample_pool。此前该 tap 从未被导出，"
                         "所有读出只看 masked-mean，导致 pooled 侧机制无法被审计。"
                         "sample_pool_kind=mean 时该模块不存在，会打印 WARN 且不写键")
+    p.add_argument("--postpool-protect-basis", default="",
+                   help="DEV §2.2.163/§3.46：只对**已池化**的 precore/final 做斜投影"
+                        "分配，新增 image/text_postpool_protect_mean；不改变编码器 token、"
+                        "训练损失、reader/decoder 或旧 final/precore 键。需同时开 "
+                        "--save-image-stage-means 与 --save-text-stage-means")
+    p.add_argument("--postpool-protect-rank", type=int, default=64,
+                   help="post-pool 保护秩 k（默认 64；须 <= npz 列数与模型 dim）")
+    p.add_argument("--postpool-protect-mode", choices=("head", "core"), default="head",
+                   help="head=保护标准化 head 读出泛函（推荐/已测）；core=历史口径")
     p.add_argument("--frame", default="",
                    help="跨模态定帧 npz（dev/probe.py cross_modal_frame --save-frame）；"
                         "额外导出 *_final_mean_framed 键，默认不写旧键")
@@ -212,6 +250,12 @@ def main(argv=None):
         raise SystemExit("--rows 必须 >=1（或使用 --all-rows）")
     if int(args.skip) < 0:
         raise SystemExit("--skip 必须 >=0")
+    if args.postpool_protect_basis:
+        if not (args.save_image_stage_means and args.save_text_stage_means):
+            raise SystemExit("--postpool-protect-basis 需要同时开启 "
+                              "--save-image-stage-means 与 --save-text-stage-means")
+        if int(args.postpool_protect_rank) <= 0:
+            raise SystemExit("--postpool-protect-rank 必须 >0")
     blob = load_blob(args.ckpt)
     cfg, tok, model = build_model(blob, torch.device("cpu"), eval_mode=True,
                                   disable_gauge=bool(args.disable_gauge))
@@ -220,6 +264,11 @@ def main(argv=None):
     device = torch.device(args.device)
     if device.type == "cuda" and not torch.cuda.is_available():
         raise SystemExit("--device cuda 但 CUDA 不可用")
+    if (args.postpool_protect_basis and not args.disable_gauge
+            and getattr(model, "_gauge_R", None) is not None):
+        raise SystemExit("post-pool 保护基绑定原始坐标；该 ckpt 启用了 image_gauge。"
+                          "请用 --disable-gauge 导出同一原始坐标口径，或先在该 gauge "
+                          "下重新标定基；不会静默混用 pre-gauge precore 与 post-gauge final")
     model.to(device)
     model.eval()
     if args.dtype == "float32":
@@ -279,6 +328,7 @@ def main(argv=None):
     img_embed_feats, txt_embed_feats = [], []
     front_last_feats, front_max_feats = [], []
     tower_t_feats, tower_t_last, tower_t_max = [], [], []
+    bypass_tower_t_feats = []
     tower_i_feats = []
     img_front_feats, img_precore_feats = [], []
     teacher_i_feats, teacher_t_feats = [], []
@@ -361,6 +411,23 @@ def main(argv=None):
                     tower_t_max.append(masked.amax(dim=1).cpu())
                     tower_i_feats.append(
                         out_i.last_hidden_state.float().mean(dim=1).cpu())
+            if args.save_bypass_tower_mean:
+                _zbf = getattr(getattr(model, "text_online", None), "z_bypass", None)
+                if _zbf is not None and getattr(
+                        model.text_online, "z_bypass_source", "") != "tower":
+                    raise SystemExit(
+                        "--save-bypass-tower-mean 要求已有 text z_bypass 的 source=tower；"
+                        "p0h 初始化 ckpt 尚无 z_bypass 时允许导出其前端协议")
+                _bt_front = model.text_online.patch_embed
+                if getattr(_bt_front, "text", None) is None:
+                    raise SystemExit("--save-bypass-tower-mean 需要 SigLIP 文本塔")
+                _bt_valid = txt != int(tok.pad_id)
+                _bt_out = _bt_front.text(
+                    input_ids=txt,
+                    attention_mask=(None if getattr(_bt_front, "native_no_mask", False)
+                                    else _bt_valid.long()))
+                bypass_tower_t_feats.append(
+                    masked_mean(_bt_out.last_hidden_state.float(), _bt_valid).cpu())
             img_z, valid_i = model.image_online(img)
             txt_z, valid_t = model.text_online(txt, pad_id=int(tok.pad_id))
             img_feats.append(masked_mean(img_z.float(), valid_i).cpu())
@@ -518,13 +585,37 @@ def main(argv=None):
                 _framed_t = _xt @ _w
                 _framed_i = None
             _frame_meta.update({"frame": str(args.frame), "frame_method": _method})
+    postpool_i = postpool_t = None
+    postpool_meta = {}
+    if args.postpool_protect_basis:
+        # 只变换已池化的两个向量；编码器 token 与旧 final/precore 键保持原样。
+        # S5 `split_weighted_sum_commute`：这与逐 token 分配后的 masked mean 代数相同。
+        _rank = int(args.postpool_protect_rank)
+        _mode = str(args.postpool_protect_mode)
+        _basis = str(args.postpool_protect_basis)
+        _pre_i = torch.cat(img_precore_feats, dim=0).float()
+        _pre_t = torch.cat(precore_feats, dim=0).float()
+        _final_i = torch.cat(img_feats, dim=0).float()
+        _final_t = torch.cat(txt_feats, dim=0).float()
+        postpool_i, postpool_t = postpool_protect_means(
+            _pre_i, _final_i, _pre_t, _final_t,
+            basis=_basis, rank=_rank, mode=_mode)
+        postpool_meta.update({
+            "enabled": True,
+            "basis": _basis,
+            "basis_sha256": _sha256(_basis),
+            "rank": _rank,
+            "mode": _mode,
+            "inputs": ["image_precore_mean", "image_final_mean",
+                       "text_precore_mean", "text_final_mean"],
+            "scope": "post-pool readout only; no token/loss/reader/decoder intervention",
+            "lean": "PooledSubspaceSplit.split_weighted_sum_commute",
+        })
     out = {
         "image_final_mean": torch.cat(img_feats, dim=0),
         "text_final_mean": torch.cat(txt_feats, dim=0),
         # 可选：按已标定的跨模态帧导出对齐后的 pooled 特征（只增加值，不改旧键）。
         **({"text_final_mean_framed": _framed_t} if args.frame else {}),
-        **({"text_final_mean_model_framed": _model_framed_t}
-           if _model_framed_t is not None else {}),
         **({"text_final_mean_model_framed": _model_framed_t}
            if _model_framed_t is not None else {}),
         **({"image_final_mean_framed": _framed_i}
@@ -553,6 +644,9 @@ def main(argv=None):
         **({"image_frontend_mean": torch.cat(img_front_feats, dim=0).to(torch.float16),
             "image_precore_mean": torch.cat(img_precore_feats, dim=0).to(torch.float16)}
            if args.save_image_stage_means else {}),
+        **({"image_postpool_protect_mean": postpool_i,
+            "text_postpool_protect_mean": postpool_t}
+           if postpool_i is not None else {}),
         **({"image_embed_mean": torch.cat(img_embed_feats, dim=0).to(torch.float16),
             "text_embed_mean": torch.cat(txt_embed_feats, dim=0).to(torch.float16)}
            if args.save_embed_means else {}),
@@ -576,6 +670,8 @@ def main(argv=None):
             "text_tower_max": torch.cat(tower_t_max, dim=0).to(torch.float16),
             "image_tower_mean": torch.cat(tower_i_feats, dim=0).to(torch.float16)}
            if (args.save_tower_means and args.with_teacher_pool) else {}),
+        **({"text_bypass_tower_mean": torch.cat(bypass_tower_t_feats, dim=0)
+            .to(torch.float16)} if args.save_bypass_tower_mean else {}),
         "meta": {
             "ckpt": str(args.ckpt),
             "ckpt_sha256": _sha256(args.ckpt),
@@ -613,6 +709,8 @@ def main(argv=None):
             "sample_pool_tap_written": bool(sp_i and sp_t),
             "text_protocol": str(args.text_protocol),
             "text_protocol_effective": text_protocol_effective,
+            **({"postpool_protect": postpool_meta}
+               if args.postpool_protect_basis else {}),
             **_frame_meta,
         },
     }
@@ -621,6 +719,12 @@ def main(argv=None):
     # 做字符串相等比较（v133：协议不同时 top1 掉到 5%，必须可声明、可拒绝）。
     _meta = out["meta"]
     _meta["frame_id"] = _meta["ckpt_sha256"]
+    if args.postpool_protect_basis:
+        # 同一 ckpt 可按 npz/rank/mode 产生不同 post-pool 读出，身份不能只绑 ckpt。
+        _pp = _meta["postpool_protect"]
+        _meta["frame_id"] = hashlib.sha256(
+            f"{_meta['ckpt_sha256']}|postpool:{_pp['basis_sha256']}|"
+            f"k={_pp['rank']}|mode={_pp['mode']}".encode("utf-8")).hexdigest()
     _meta["preprocessing"] = {
         "text_protocol": str(args.text_protocol),
         "text_protocol_effective": text_protocol_effective,

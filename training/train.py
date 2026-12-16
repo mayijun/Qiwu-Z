@@ -732,6 +732,8 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
         cross_ce_tokens_step = 0
         cross_ce_active_microbatches = 0
         cross_ce_counted_microbatches = 0
+        # SNC direction exposure over all microbatches: id pair -> [count, CE sum].
+        snc_pair_step = {}
         ir_hit_step = 0
         ir_rows_step = 0
         ir_ce_hit_sum = 0.0
@@ -899,6 +901,17 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
                         # 设备端比较；step 末写 TensorBoard 时才统一取回标量。
                         micro_max.setdefault(k, []).append(v.reshape(()))
             stats_window.update(stats)
+            for _key, _value in stats.items():
+                if not _key.startswith("snc_pair_") or not _key.endswith("_n"):
+                    continue
+                _prefix = _key[:-2]
+                _n = float(_value)
+                if _n <= 0:
+                    continue
+                _ce = float(stats.get(_prefix + "_donor_ce", 0.0))
+                _acc = snc_pair_step.setdefault(_prefix, [0.0, 0.0])
+                _acc[0] += _n
+                _acc[1] += _n * _ce
             if full_diagnostics and "cross_txt_ce_tokens_last_microbatch" in stats:
                 # The count is emitted on diagnostic steps only, avoiding an
                 # extra per-microbatch device sync on ordinary steps.
@@ -907,6 +920,9 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
                 cross_ce_active_microbatches += int(ce_tokens > 0)
                 cross_ce_counted_microbatches += 1
         stats = stats_window
+        for _prefix, (_n, _ce_sum) in snc_pair_step.items():
+            stats[_prefix + "_n"] = _n
+            stats[_prefix + "_donor_ce"] = _ce_sum / max(_n, 1.0)
         if ir_rows_step:
             # stats_window otherwise keeps only the last microbatch; B=1/g=4
             # coverage must be counted over all four rows, not inferred from 1.
@@ -2023,6 +2039,8 @@ def main():
                         help="逗号或换行分隔的答案词 token id（决定哪里有内容答案位）")
     parser.add_argument("--snc-donor-capacity", type=int, default=None,
                         help="SNC donor 队列容量（行；默认 64，不进 ckpt）")
+    parser.add_argument("--snc-donor-ce-weight", type=float, default=None,
+                        help="DEV §2.2.180：donor 答案 CE 铰链的相对权重，绝对系数=snc_weight*本值；0=原 SNC")
     parser.add_argument("--minimal-pair-margin", type=float, default=None,
                         help="softplus(m - (CE_neg - CE_own)) 的 margin，单位 nats")
     parser.add_argument("--minimal-pair-lexicon", type=str, default=None,
@@ -2068,6 +2086,18 @@ def main():
     parser.add_argument("--cross-txt-bypass-scale", type=float, default=None)
     parser.add_argument("--cross-txt-bypass-rank", type=int, default=None)
     parser.add_argument("--native-pool-distill-weight", type=float, default=None)
+    parser.add_argument("--canonical-distill-weight", type=float, default=None,
+                        help="DEV §2.2.179：规范坐标蒸馏权重（逐样本、96 维目标）")
+    parser.add_argument("--canonical-frame-path", type=str, default=None,
+                        help="16k 行标定的 CCA 帧 npz（canonical_frame_probe.py 产出）")
+    parser.add_argument("--canonical-k", type=int, default=None)
+    parser.add_argument("--canonical-head-init", type=str, default=None,
+                        help="C568：共享头初值（离线闭式解 W，[dim,k] 或 {'W': ...}）")
+    parser.add_argument("--canonical-head-frozen", type=int, default=None,
+                        help="C568：冻结共享头 ⇒ 该损失只推动主干（z）")
+    parser.add_argument("--head-frame-init", type=str, default=None,
+                        help="DEV §2.2.182：帧保持的 head 初始化（含 image/text 正交基的 pt）")
+    parser.add_argument("--head-frame-init-seed", type=int, default=None)
     parser.add_argument("--relational-metric-weight", type=float, default=None,
                         help="DEV §2.2.159：关系度量蒸馏（Gram 匹配）权重；默认 0（不建模块）")
     parser.add_argument("--relational-metric-queue", type=int, default=None)
@@ -2080,8 +2110,9 @@ def main():
     parser.add_argument("--relational-metric-nce-tau", type=float, default=None)
     parser.add_argument("--pooled-unmasked-tap", type=lambda s: s.lower() in ("1", "true", "yes"),
                         default=None,
-                        help="DEV §2.2.172：pooled 侧损失改读未掩码前向的池化行，使训练分布"
-                             "与部署（掩码比 0）一致；代价为每个 microbatch 多一次学生前向")
+                        help="历史 C562u 冗余开关：默认 pooled 行已来自 clean 前向；"
+                             "置 1 仅重复 clean 前向，不是 masked→unmasked 修复。"
+                             "真正的 masked-ctx/clean 消融需独立 pooled_source")
     parser.add_argument("--relational-metric-paired-weight", type=float, default=None,
                         help="DEV §2.2.167：跨模态块对角（配对）项平方残差的权重；"
                              "0=均匀平均（默认），n-1=配对/非配对总权重相等")
@@ -3566,6 +3597,7 @@ def main():
         snc_eps=args.snc_eps,
         snc_answer_ids=(args.snc_answer_ids or None),
         snc_donor_capacity=args.snc_donor_capacity,
+        snc_donor_ce_weight=args.snc_donor_ce_weight,
         cross_txt_reader=args.cross_txt_reader,
         cross_txt_attn_topk=args.cross_txt_attn_topk,
         cross_txt_attn_temp=args.cross_txt_attn_temp,
@@ -3588,6 +3620,13 @@ def main():
         cross_txt_bypass_scale=args.cross_txt_bypass_scale,
         cross_txt_bypass_rank=args.cross_txt_bypass_rank,
         native_pool_distill_weight=args.native_pool_distill_weight,
+        canonical_distill_weight=args.canonical_distill_weight,
+        canonical_frame_path=args.canonical_frame_path,
+        canonical_k=args.canonical_k,
+        canonical_head_init=args.canonical_head_init or "",
+        canonical_head_frozen=bool(args.canonical_head_frozen or 0),
+        head_frame_init=args.head_frame_init or "",
+        head_frame_init_seed=args.head_frame_init_seed,
         native_pool_text_last_nomask=args.native_pool_text_last_nomask,
         native_pool_distill_eps=args.native_pool_distill_eps,
         native_pool_residual_weight=args.native_pool_residual_weight,

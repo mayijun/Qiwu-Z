@@ -312,6 +312,10 @@ class MJEPAConfig:
     snc_eps: float = 0.05
     snc_answer_ids: str = ""          # 逗号分隔的答案词 token id
     snc_donor_capacity: int = 64
+    # DEV §2.2.180：different-answer donor 源下，对 donor 自己的答案做全词表
+    # CE 的 ln2 铰链；0=原 SNC。相对 SNC 的系数，绝对系数=snc_weight*本值。
+    # 只适用于 donor 标签在同一 query 模板中成立的任务。
+    snc_donor_ce_weight: float = 0.0
     # C28/DEV §2.14：文本 query 读取图像 source 的 reader 基元。
     # attention=原 SDPA reader；relation_field=低秩多通道乘性门控消息；
     # linear=masked mean(source)+单线性映射的诊断瓶颈（§2.2.25）。
@@ -361,6 +365,32 @@ class MJEPAConfig:
     # C42/DEV §2.2.16-c42：原生 SigLIP pooler 的逐样本方向保持；默认关闭。
     native_pool_distill_weight: float = 0.0
     native_pool_distill_eps: float = 1e-12
+    # DEV §2.2.179 规范坐标蒸馏（C567）：用 16k 行在冻结前端上标定的 CCA 帧把 z 拉到
+    # 共享坐标 u=f·A；目标逐样本、96 维、与 ckpt 无关。默认 0 ⇒ 旧路径逐位不变。
+    canonical_distill_weight: float = 0.0
+    canonical_frame_path: str = ""
+    canonical_k: int = 96
+    # C568：把共享头固定在离线拟合的闭式解上（并冻结），使 100 步臂只检验主干
+    # 能否把 u 拉成线性可读；空路径 = 从随机初始化开始训练（C567 旧路径）。
+    canonical_head_init: str = ""
+    canonical_head_frozen: bool = False
+    # DEV §2.2.182（C569）帧保持的 head 初始化：把 k 个规范方向放进 head 的行空间，
+    # precore 前 k 维即为 u 的固定线性函数。空路径 = 不启用。
+    head_frame_init: str = ""
+    head_frame_init_seed: int = 20261216
+    # DEV §2.2.179 规范坐标蒸馏（C567）：用 16k 行在冻结前端上标定的 CCA 帧把 z 拉到
+    # 共享坐标 u=f·A；目标逐样本、96 维、与 ckpt 无关。默认 0 ⇒ 旧路径逐位不变。
+    canonical_distill_weight: float = 0.0
+    canonical_frame_path: str = ""
+    canonical_k: int = 96
+    # C568：把共享头固定在离线拟合的闭式解上（并冻结），使 100 步臂只检验主干
+    # 能否把 u 拉成线性可读；空路径 = 从随机初始化开始训练（C567 旧路径）。
+    canonical_head_init: str = ""
+    canonical_head_frozen: bool = False
+    # DEV §2.2.182（C569）帧保持的 head 初始化：把 k 个规范方向放进 head 的行空间，
+    # precore 前 k 维即为 u 的固定线性函数。空路径 = 不启用。
+    head_frame_init: str = ""
+    head_frame_init_seed: int = 20261216
     # C56/DEV §2.2.16-c56：直接 pooler 项的文本教师改用固定长度、无 attention
     # mask 的末位原生读出；不改变 JEPA target、C43 残差教师或 C46 token 教师。
     native_pool_text_last_nomask: bool = False
@@ -391,8 +421,9 @@ class MJEPAConfig:
     # DEV §2.2.170：队列 InfoNCE（逐样本对齐）。负例来自 FIFO 里其它样本的教师行；
     # 必须与共享适配器（native_pool_shared_adapter）同用才有定帧力。
     relational_metric_nce_weight: float = 0.0
-    # DEV §2.2.172：pooled 侧损失改读**未掩码**前向的池化行（训练分布=部署分布）。
-    # 默认关闭：关闭时逐位旧路径（仍读掩码输入的池化行）。
+    # DEV §2.2.172：历史 C562u 开关。默认 NP/NCE 已读干净 img_tokens/txt_tokens；
+    # True 只会再做一次 clean 前向，并非 masked→unmasked。保留用于复现实验，
+    # 新的 masked-ctx/clean 性能点消融必须使用独立、命名明确的 pooled_source。
     pooled_unmasked_tap: bool = False
     relational_metric_nce_tau: float = 0.07
     # C46/DEV §2.2.16-c46：同模态逐有效 token 的原生 hidden 方向保持。
@@ -2076,8 +2107,13 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
                 "content_word_head 只支持 cross_text_gen_point=reader")
     # DEV §2.2.149：源必要内容对比（默认关闭，纯损失标量 + donor 队列）。
     _snc_w = float(getattr(cfg, "snc_weight", 0.0) or 0.0)
+    _snc_donor_ce_w = float(getattr(cfg, "snc_donor_ce_weight", 0.0) or 0.0)
     if not math.isfinite(_snc_w) or _snc_w < 0.0:
         raise ValueError("snc_weight 必须为有限非负数")
+    if not math.isfinite(_snc_donor_ce_w) or _snc_donor_ce_w < 0.0:
+        raise ValueError("snc_donor_ce_weight 必须为有限非负数")
+    if _snc_donor_ce_w > 0.0 and _snc_w <= 0.0:
+        raise ValueError("snc_donor_ce_weight>0 需要 snc_weight>0（复用 donor 分支）")
     if _snc_w > 0.0:
         if not bool(getattr(cfg, "snc_enable", False)):
             raise ValueError("snc_weight>0 需要 snc_enable=True")

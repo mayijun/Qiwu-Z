@@ -908,7 +908,7 @@ class ImageEncoder(nn.Module):
         nn.init.trunc_normal_(self.pos_embed, std=0.02)
         nn.init.trunc_normal_(self.mask_token, std=0.02)
 
-    def forward(self, x, mask=None):
+    def forward(self, x, mask=None, return_frontend_pool=False):
         if self.frontend_name == "siglip2":
             # 原始 patch 掩码必须在双向视觉塔注意力之前生效；不能先编码完整图像再覆盖特征。
             tokens = self.patch_embed(x, patch_mask=mask)  # [B,N,d_hidden]
@@ -941,6 +941,9 @@ class ImageEncoder(nn.Module):
         # core 输入端施加，这里不再重复。正交帧只换坐标，不改 Gram/PR。
         if gauge_R is not None and _pos != "pre_core":
             z = z @ gauge_R.to(device=z.device, dtype=z.dtype)
+        if return_frontend_pool:
+            # DEV §2.2.179：规范坐标蒸馏的目标由冻结前端池化算出。
+            return z, valid, masked_token_mean(h, valid)
         return z, valid
 
 
@@ -1135,7 +1138,8 @@ class TextEncoder(nn.Module):
                 pooled_protect_basis, "text", int(pooled_protect_rank), dim,
                 mode=pooled_protect_mode)
 
-    def forward(self, ids, pad_id=None, valid=None, position_ids=None):
+    def forward(self, ids, pad_id=None, valid=None, position_ids=None,
+                return_frontend_pool=False):
         """ids ``[B,L]``；``valid=True`` 表示真实内容（mask token 仍有效）。
 
         给 ``valid``/``pad_id`` 时启用 key mask、SSM pad 隔离。patch 前端默认
@@ -1173,6 +1177,8 @@ class TextEncoder(nn.Module):
             if self.z_bypass is not None:
                 z = z + self.z_bypass(
                     _tower_feat if self.z_bypass_source == "tower" else h)
+            if return_frontend_pool:
+                return z, valid, masked_token_mean(h, valid)
             return z, valid
         x = self.embedding(ids)
         if self.embed_proj is not None:
@@ -1194,4 +1200,6 @@ class TextEncoder(nn.Module):
         z = _pooled_protect_split(z_in, z, self.pooled_protect)
         if self.z_bypass is not None:
             z = z + self.z_bypass(h)
+        if return_frontend_pool:
+            return z, valid, masked_token_mean(h, valid)
         return z, valid

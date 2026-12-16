@@ -874,6 +874,13 @@ def run_train(args, manifest_path, ckpt, logdir):
         ("--content-word-head-enable", getattr(args, "content_word_head_enable", None)),
         ("--content-word-head-weight", getattr(args, "content_word_head_weight", None)),
         ("--content-word-head-ids", getattr(args, "content_word_head_ids", None)),
+        ("--snc-enable", getattr(args, "snc_enable", None)),
+        ("--snc-weight", getattr(args, "snc_weight", None)),
+        ("--snc-tau", getattr(args, "snc_tau", None)),
+        ("--snc-eps", getattr(args, "snc_eps", None)),
+        ("--snc-answer-ids", getattr(args, "snc_answer_ids", None)),
+        ("--snc-donor-capacity", getattr(args, "snc_donor_capacity", None)),
+        ("--snc-donor-ce-weight", getattr(args, "snc_donor_ce_weight", None)),
         ("--relation-norm-position", getattr(args, "relation_norm_position", None)),
         ("--modality-update-mode", getattr(args, "modality_update_mode", None)),
         ("--modality-update-pattern", getattr(args, "modality_update_pattern", None)),
@@ -1238,6 +1245,13 @@ def parse_args():
     p.add_argument("--content-word-head-weight", type=float, default=None)
     p.add_argument("--content-word-head-ids", default=None,
                    help="逗号分隔的内容词 token id（升序建头，或由 CW_IDS 文件拼入）")
+    p.add_argument("--snc-enable", type=int, choices=[0, 1], default=None)
+    p.add_argument("--snc-weight", type=float, default=None)
+    p.add_argument("--snc-tau", type=float, default=None)
+    p.add_argument("--snc-eps", type=float, default=None)
+    p.add_argument("--snc-answer-ids", default=None)
+    p.add_argument("--snc-donor-capacity", type=int, default=None)
+    p.add_argument("--snc-donor-ce-weight", type=float, default=None)
     p.add_argument("--cross-txt-reader", choices=["attention", "relation_field", "linear"], default=None)
     p.add_argument("--relation-field-k", type=int, default=None)
     p.add_argument("--relation-field-rank", type=int, default=None)

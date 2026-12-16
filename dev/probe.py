@@ -442,6 +442,10 @@ def _cross_modal_frame(argv=None):
     ap.add_argument("--eval", required=True, help="留出评估用的配对特征文件")
     ap.add_argument("--image-key", default="image_final_mean")
     ap.add_argument("--text-key", default="text_final_mean")
+    ap.add_argument("--concat-image-keys", default="",
+                    help="逗号分隔的键列表；给出时用它拼接替代 --image-key（多 tap CCA，§2.2.173）")
+    ap.add_argument("--concat-text-keys", default="",
+                    help="同上，文本侧")
     ap.add_argument("--method", choices=("cca", "ridge"), default="cca")
     ap.add_argument("--lam", type=float, default=1e-2, help="ridge 的相对正则")
     ap.add_argument("--k", type=int, default=64, help="CCA 保留的共享维数")
@@ -450,15 +454,21 @@ def _cross_modal_frame(argv=None):
     ap.add_argument("--output", default="")
     args = ap.parse_args(argv)
 
+    _ci = [k.strip() for k in str(args.concat_image_keys or "").split(",") if k.strip()]
+    _ct = [k.strip() for k in str(args.concat_text_keys or "").split(",") if k.strip()]
+
     def load(path):
         p = Path(path)
         if p.suffix == ".npz":
             import numpy as np
-            b = np.load(p)
-            return (torch.from_numpy(b[args.image_key]).float(),
-                    torch.from_numpy(b[args.text_key]).float())
-        b = torch.load(p, map_location="cpu", weights_only=False)
-        return b[args.image_key].float(), b[args.text_key].float()
+            b = {k: torch.from_numpy(np.asarray(b[k])) for k in np.load(p).files}
+        else:
+            b = torch.load(p, map_location="cpu", weights_only=False)
+        if _ci:
+            return (torch.cat([torch.as_tensor(b[k]).float() for k in _ci], dim=1),
+                    torch.cat([torch.as_tensor(b[k]).float() for k in _ct], dim=1))
+        return (torch.as_tensor(b[args.image_key]).float(),
+                torch.as_tensor(b[args.text_key]).float())
 
     def fit_frame(zt, zi):
         mx, sx = zt.mean(0, keepdim=True), zt.std(0, keepdim=True).clamp_min(1e-6)
@@ -541,6 +551,137 @@ def _cross_modal_frame(argv=None):
         np.savez(args.save_frame, **payload)
         out["saved_frame"] = str(args.save_frame)
     print(json.dumps(out, ensure_ascii=False, indent=2))
+    if args.output:
+        Path(args.output).write_text(json.dumps(out, ensure_ascii=False, indent=2) + "\n",
+                                     encoding="utf-8")
+    return 0
+
+
+@command("anchored_frame")
+def _anchored_frame(argv=None):
+    """锚定帧：一侧 Z 线性映到**同模态**教师空间，再查另一模态教师库（只读）。
+
+    为什么需要它：C565（`experiments/2026-12-16_c565-frame-lambda-anchor`）实测，
+    把 Z 直接映到**另一模态**的教师空间只有 .40–.54，而"映到**同模态**教师 pool、
+    再借教师自己的图文几何"到 .60/.75（1024 选 1）。机制是同模态映射的线性可达性
+    接近 1（→教师 image pool 的身份读出 .999），跨模态那一步是教师自己的强项。
+    本命令把这套标定做成通用工具：参数只有特征文件、键名、λ 网格，不绑定 ckpt/run。
+
+    口径：
+    - 逐维标准化（fit 均值/方差）后做岭回归 `Z -> 同模态教师 pool`；
+    - λ 只在 fit 的 3/4–1/4 内部留出上选（**eval 行不参与选参**），再用全部 fit 行重拟合；
+    - 读数：`i2T` = 映后的图像行 vs 真教师文本行，`t2I` = 真教师图像行 vs 映后的文本行；
+      `raw` 与教师 raw 一并报出，便于说明"仪器/映射"的贡献；
+    - `--save-map` 保存两侧的均值/标准差/线性映射与 λ，供部署复用。
+
+    边界：线性二阶方法；需要配对标定行；部署期需要另一模态的教师特征可离线预计算
+    （教师视觉塔不参与推理）；不证明语义正确性，也不证明 reader/decoder 能消费该映射。
+    """
+    import json
+
+    import torch
+
+    from dev.common.retrieval_geometry import cosine_scores, retrieval_metrics
+
+    torch.set_num_threads(min(4, torch.get_num_threads()))
+
+    ap = argparse.ArgumentParser(prog="dev/probe.py anchored_frame")
+    ap.add_argument("--fit", required=True, help="拟合用的配对特征文件（.pt/.npz）")
+    ap.add_argument("--eval", required=True, help="留出评估用的配对特征文件")
+    ap.add_argument("--image-keys", default="image_final_mean",
+                    help="逗号分隔；拼接后作为图像侧 Z")
+    ap.add_argument("--text-keys", default="text_final_mean",
+                    help="逗号分隔；拼接后作为文本侧 Z")
+    ap.add_argument("--image-teacher-key", default="image_pool")
+    ap.add_argument("--text-teacher-key", default="text_pool")
+    ap.add_argument("--lam-grid", default="1e-4,3e-4,1e-3,3e-3,1e-2,3e-2,1e-1",
+                    help="岭正则网格（相对协方差对角均值）；在 fit 内部留出上选")
+    ap.add_argument("--val-frac", type=float, default=0.25,
+                    help="fit 行里用于选 λ 的比例（尾部切出）")
+    ap.add_argument("--save-map", default="", help="把两侧映射保存成 npz")
+    ap.add_argument("--output", default="")
+    args = ap.parse_args(argv)
+
+    ik = [k.strip() for k in str(args.image_keys).split(",") if k.strip()]
+    tk = [k.strip() for k in str(args.text_keys).split(",") if k.strip()]
+
+    def load(path):
+        p = Path(path)
+        if p.suffix == ".npz":
+            import numpy as np
+            b = {k: torch.from_numpy(np.asarray(np.load(p)[k])) for k in np.load(p).files}
+        else:
+            b = torch.load(p, map_location="cpu", weights_only=False)
+        zi = torch.cat([torch.as_tensor(b[k]).float() for k in ik], dim=1)
+        zt = torch.cat([torch.as_tensor(b[k]).float() for k in tk], dim=1)
+        return zi, zt, torch.as_tensor(b[args.image_teacher_key]).float(), \
+            torch.as_tensor(b[args.text_teacher_key]).float()
+
+    def std(fit, other):
+        m, s = fit.mean(0, keepdim=True), fit.std(0, keepdim=True).clamp_min(1e-6)
+        return (fit - m) / s, (other - m) / s, m, s
+
+    def ridge(x, y, lam):
+        g = x.t() @ x
+        eye = torch.eye(g.size(0), dtype=g.dtype)
+        return torch.linalg.solve(g + lam * float(torch.diagonal(g).mean()) * eye, x.t() @ y)
+
+    def top1(ui, ut):
+        m = retrieval_metrics(cosine_scores(ui, ut), include_ranks=False)
+        return round(float(m["i2t"]["top1"]), 4), round(float(m["t2i"]["top1"]), 4)
+
+    grid = [float(x) for x in str(args.lam_grid).split(",") if x.strip()]
+
+    zi_f, zt_f, ti_f, tt_f = load(args.fit)
+    zi_e, zt_e, ti_e, tt_e = load(args.eval)
+    n = zi_f.size(0)
+    n_val = max(1, int(round(n * float(args.val_frac))))
+    n_tr = n - n_val
+
+    def pick(xs_f, tgt_f, tgt_val, which):
+        """在 fit 的 train/val 切分上选 λ，返回 (lam, val_readout)。
+
+        `which=0` 用 i2t（图像侧），`which=1` 用 t2i（文本侧），与最终读数同向。
+        """
+        best = (-1.0, grid[0])
+        xt, xv, _, _ = std(xs_f[:n_tr], xs_f[n_tr:])
+        for lam in grid:
+            w = ridge(xt, tgt_f[:n_tr], lam)
+            v = top1(xv @ w, tgt_val)[which]
+            if v > best[0]:
+                best = (v, lam)
+        return best[1], best[0]
+
+    lam_i, val_i = pick(zi_f, ti_f, tt_f[n_tr:], 0)
+    lam_t, val_t = pick(zt_f, tt_f, ti_f[n_tr:], 1)
+
+    xi_f, xi_e, mxi, sxi = std(zi_f, zi_e)
+    xt_f, xt_e, mxt, sxt = std(zt_f, zt_e)
+    w_i = ridge(xi_f, ti_f, lam_i)
+    w_t = ridge(xt_f, tt_f, lam_t)
+    i2t = top1(xi_e @ w_i, tt_e)
+    t2i = top1(ti_e, xt_e @ w_t)
+    raw = top1(zi_e, zt_e)
+    teacher_raw = top1(ti_e, tt_e)
+    out = {
+        "fit": str(args.fit), "eval": str(args.eval), "image_keys": ik, "text_keys": tk,
+        "n_fit": int(n), "n_eval": int(zi_e.size(0)), "n_val": int(n_val),
+        "lam_image": lam_i, "lam_text": lam_t,
+        "val_i2T": round(float(val_i), 4), "val_t2I": round(float(val_t), 4),
+        "anchored": {"i2T": i2t[0], "t2I": t2i[1], "i2T_full": i2t, "t2I_full": t2i},
+        "raw": {"i2t": raw[0], "t2i": raw[1]},
+        "teacher_raw": {"i2t": teacher_raw[0], "t2i": teacher_raw[1]},
+        "chance": round(1.0 / zi_e.size(0), 6),
+    }
+    print(json.dumps(out, ensure_ascii=False, indent=2))
+    if args.save_map:
+        import numpy as np
+        np.savez(args.save_map,
+                 image_mean=mxi.numpy(), image_std=sxi.numpy(), image_map=w_i.numpy(),
+                 text_mean=mxt.numpy(), text_std=sxt.numpy(), text_map=w_t.numpy(),
+                 lam_image=lam_i, lam_text=lam_t,
+                 image_keys=ik, text_keys=tk)
+        out["saved_map"] = str(args.save_map)
     if args.output:
         Path(args.output).write_text(json.dumps(out, ensure_ascii=False, indent=2) + "\n",
                                      encoding="utf-8")
@@ -3105,6 +3246,144 @@ def _gram_mismatch(argv=None):
     out.write_text(json.dumps(report, ensure_ascii=False, indent=1) + "\n",
                    encoding="utf-8")
     print(f"[done] {out}")
+    return 0
+
+
+@command("consumer_exposure")
+def _consumer_exposure(argv=None):
+    """配对 clean/perturbed 逐行指标：按 episode/序列等整组 bootstrap 审计消费必要性。
+
+    输入 JSON 为记录列表，或含 ``rows`` 列表的对象；每条记录至少有 ``unit``、
+    ``key``、``value``。``key`` 是 unit 内的单元格身份（可用数组/对象），两臂
+    必须完全一致；value 约定越低越好。``--perturbed NAME=PATH`` 可重复。
+
+    该入口只做通用统计，不连接模型、不绑定某个实验的 JSON 结构。C 系列或
+    其他原始产物先由一次性适配器展平为上述记录；适配器放 /tmp 或实验目录。
+    区间只覆盖固定评测行与重采样单位，不是独立 seed/总体泛化证据，也不证明
+    互信息、语义或因果动作。
+    """
+    import json
+    from pathlib import Path
+
+    ap = argparse.ArgumentParser(prog="dev/probe.py consumer_exposure")
+    ap.add_argument("--clean", required=True, help="clean 臂 JSON 记录")
+    ap.add_argument("--perturbed", action="append", required=True, metavar="NAME=PATH",
+                    help="扰动臂；可重复，例如 shuffle=q_shuffle.json")
+    ap.add_argument("--value-key", default="value")
+    ap.add_argument("--unit-key", default="unit")
+    ap.add_argument("--row-key", default="key")
+    ap.add_argument("--bootstrap", choices=("unit", "row"), default="unit")
+    ap.add_argument("--replicates", type=int, default=10000)
+    ap.add_argument("--seed", type=int, default=20261216)
+    ap.add_argument("--confidence", type=float, default=0.95)
+    ap.add_argument("--include-rows", action="store_true",
+                    help="在 JSON 中保留逐行 clean/perturbed/difference")
+    ap.add_argument("--output", required=True)
+    args = ap.parse_args(argv)
+
+    from dev.common.consumer_exposure import (
+        compare_arms, load_arm_rows, paired_differences)
+
+    def load(path):
+        return load_arm_rows(path, value_key=args.value_key,
+                             unit_key=args.unit_key, row_key=args.row_key)
+
+    clean = load(args.clean)
+    report = {
+        "schema": "consumer-exposure-report/v1",
+        "inputs": {"clean": args.clean,
+                   "perturbed": [item.split("=", 1)[-1]
+                                 for item in args.perturbed]},
+        "value_key": args.value_key,
+        "unit_key": args.unit_key,
+        "row_key": args.row_key,
+        "comparisons": {},
+    }
+    print(f"{'comparison':28s} {'rows':>5s} {'units':>6s} {'delta':>11s} "
+          f"{'rel':>9s} {'95% CI (perturbed-clean)':>30s}")
+    for spec in args.perturbed:
+        if "=" not in spec:
+            raise SystemExit("--perturbed 必须为 NAME=PATH")
+        name, path = spec.split("=", 1)
+        if not name:
+            raise SystemExit("扰动臂 NAME 不得为空")
+        perturbed = load(path)
+        result = compare_arms(
+            clean, perturbed, replicates=args.replicates, seed=args.seed,
+            bootstrap=args.bootstrap, confidence=args.confidence)
+        if args.include_rows:
+            result["rows"] = paired_differences(clean, perturbed)
+        report["comparisons"][name] = result
+        rel = result["relative_difference_to_clean"]
+        ci = result.get("ci95") or result.get("ci")
+        ci_text = "None" if ci is None else f"[{ci[0]:+.6g},{ci[1]:+.6g}]"
+        rel_text = "None" if rel is None else f"{rel:+.3%}"
+        print(f"{name[:28]:28s} {result['n_rows']:5d} {result['n_units']:6d} "
+              f"{result['mean_difference']:+11.6g} {rel_text:>9s} {ci_text:>30s}")
+
+    out = Path(args.output)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(report, ensure_ascii=False, indent=1,
+                              allow_nan=False) + "\n", encoding="utf-8")
+    print(f"[done] {out}")
+    return 0
+
+
+@command("trajectory_budget")
+def _trajectory_budget(argv=None):
+    """S1/S2 轨迹预算只读审计：Nf 收敛、常数拉回路径长度、同候选选择分解。"""
+    import json
+    from pathlib import Path
+
+    from dev.common.trajectory_budget import run_audit, self_check
+
+    ap = argparse.ArgumentParser(prog="dev/probe.py trajectory_budget")
+    ap.add_argument("--ckpt", help="任意兼容 JEPA checkpoint；self-check 时可省略")
+    ap.add_argument("--eval-pt", help="eval_fixed_*.pt；self-check 时可省略")
+    ap.add_argument("--output", help="逐样本 JSON 输出")
+    ap.add_argument("--samples", type=int, default=32)
+    ap.add_argument("--skip", type=int, default=0)
+    ap.add_argument("--k", type=int, default=4, help="每个 Nf 的同源候选数")
+    ap.add_argument("--steps-list", default="1,2,4,8")
+    ap.add_argument("--solver", choices=("euler", "midpoint", "heun"), default="euler")
+    ap.add_argument("--reference-steps", type=int, default=32)
+    ap.add_argument("--reference-samples", type=int, default=4)
+    ap.add_argument("--bootstrap", type=int, default=2000)
+    ap.add_argument("--seed", type=int, default=123)
+    ap.add_argument("--device", default="cuda")
+    ap.add_argument("--include-shuffled", action="store_true")
+    ap.add_argument("--use-projection", action="store_true",
+                    help="启用现有软投影；满秩 head 时它通常为恒等")
+    ap.add_argument("--all-valid-targets", action="store_true")
+    ap.add_argument("--self-check", action="store_true",
+                    help="运行 V6 已知代数阳性对照，不需要 ckpt/数据")
+    args = ap.parse_args(argv)
+    if args.self_check:
+        result = self_check()
+        text = json.dumps(result, ensure_ascii=False, indent=1)
+        print(text)
+        if args.output:
+            out = Path(args.output)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(text + "\n", encoding="utf-8")
+        return 0
+    if not args.ckpt or not args.eval_pt:
+        ap.error("真实审计需要 --ckpt 与 --eval-pt；或使用 --self-check")
+    if args.samples <= 0 or args.k <= 0:
+        ap.error("samples/k 必须为正")
+    result = run_audit(args)
+    text = json.dumps(result, ensure_ascii=False, indent=1, allow_nan=False)
+    if args.output:
+        out = Path(args.output)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(text + "\n", encoding="utf-8")
+        print(f"[done] {out}")
+    s = result["summary"]
+    print(json.dumps({"n_rows": s["n_rows"], "depths": {
+        nf: {"own_mean_ce": d["own_mean_ce"]["mean"],
+             "l2_vs_lg_benefit": d["l2_vs_lg_benefit"]["benefit_mean"],
+             "same_index_rate": d["l2_lg_same_index_rate"]}
+        for nf, d in s["depths"].items()}}, ensure_ascii=False, indent=1))
     return 0
 
 

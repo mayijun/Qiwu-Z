@@ -54,6 +54,17 @@ theorem split_protected_coords (P : E →ₗ[ℝ] E) (hP : ∀ z, P (P z) = P z)
     P (P x + (y - P y)) = P x := by
   simp [map_add, map_sub, hP]
 
+/-- S5（池化交换）：任意逐 token 权重 `w i` 下，先逐 token 分配再求和，等于先对
+两路 token 加权求和再分配。除以有效 token 数即 masked mean，因此该恒等式说明
+post-pool 读出与 token-level 分配对**池化向量**相同，但不涉及 decoder/其他 token 消费者。 -/
+theorem split_weighted_sum_commute {ι : Type*} (s : Finset ι) (w : ι → ℝ)
+    (P : E →ₗ[ℝ] E) (x y : ι → E) :
+    ∑ i ∈ s, w i • (P (x i) + (y i - P (y i))) =
+      P (∑ i ∈ s, w i • x i) +
+        ((∑ i ∈ s, w i • y i) - P (∑ i ∈ s, w i • y i)) := by
+  simp only [map_sum, map_smul, smul_add, smul_sub]
+  rw [Finset.sum_add_distrib, Finset.sum_sub_distrib]
+
 end Linear
 
 section Oblique

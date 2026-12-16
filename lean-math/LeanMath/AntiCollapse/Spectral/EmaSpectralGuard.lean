@@ -98,6 +98,39 @@ theorem inv_pr_orthogonal_zero_sum_increase {d : ℕ} (lam eps : Fin d → ℝ)
   simp only [mul_zero, add_zero]
   rw [add_div]
 
+/-- **几何权重和**：`(1-ρ) ∑_{j<t} ρ^j = 1-ρ^t`。 -/
+theorem geom_weighted_sum (ρ : ℝ) (t : ℕ) :
+    (1 - ρ) * ∑ j ∈ Finset.range t, ρ ^ j = 1 - ρ ^ t := by
+  induction t with
+  | zero => simp
+  | succ t ih =>
+      rw [Finset.sum_range_succ, mul_add, ih, pow_succ]
+      ring
+
+/-- EWMA 一阶权重和 `W_t = ∑_{j<t} β(1-β)^j` 的闭式：`W_t = 1-(1-β)^t`。 -/
+theorem ema_weight_sum (β : ℝ) (t : ℕ) :
+    β * ∑ j ∈ Finset.range t, (1 - β) ^ j = 1 - (1 - β) ^ t := by
+  have h := geom_weighted_sum (1 - β) t
+  ring_nf at h ⊢
+  exact h
+
+/-- EWMA 平方权重和 `Q_t = β² ∑_{j<t}(1-β)^{2j}` 的闭式恒等式：
+
+`β(2-β) ∑_{j<t}(1-β)^{2j} = 1-(1-β)^{2t}`，
+
+故 `Q_t = β(1-(1-β)^{2t})/(2-β)`（`β≠0` 且 `β≠2`）。 -/
+theorem ema_weight_sq_sum (β : ℝ) (t : ℕ) :
+    β * (2 - β) * ∑ j ∈ Finset.range t, (1 - β) ^ (2 * j)
+      = 1 - (1 - β) ^ (2 * t) := by
+  have h := geom_weighted_sum ((1 - β) ^ 2) t
+  have hpow : ∀ j : ℕ, ((1 - β) ^ 2) ^ j = (1 - β) ^ (2 * j) := by
+    intro j
+    rw [pow_mul]
+  simp only [hpow] at h
+  have hcoef : 1 - (1 - β) ^ 2 = β * (2 - β) := by ring
+  rw [hcoef] at h
+  exact h
+
 end
 
 end MinimumParticipationRatio

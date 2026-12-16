@@ -42,6 +42,15 @@ import LeanMath.InfoTheory.PairedEntryWeighting
 import LeanMath.InfoTheory.SharedAdapterGauge
 import LeanMath.InfoTheory.QueueContrastiveGradient
 import LeanMath.InfoTheory.PooledTapMismatch
+import LeanMath.InfoTheory.CanonicalHeadRank
+import LeanMath.InfoTheory.PooledWeightLipschitz
+import LeanMath.InfoTheory.CCAGaugeInvariance
+import LeanMath.InfoTheory.RidgeFrameGauge
+import LeanMath.InfoTheory.PooledSkipNoLoss
+import LeanMath.InfoTheory.PooledTapMismatch
+import LeanMath.InfoTheory.CanonicalHeadRank
+import LeanMath.InfoTheory.TokenContentDistill
+import LeanMath.InfoTheory.ConsumerRiskSpectrum
 
 -- 反塌缩：二阶族
 import LeanMath.AntiCollapse.SecondOrder.AntiCollapse
@@ -179,8 +188,10 @@ import LeanMath.Encoder.OwnDonorContrast
 import LeanMath.Encoder.ContentWordHead
 import LeanMath.Encoder.ReaderBypass
 import LeanMath.Encoder.LatentDeltaInterface
+import LeanMath.Encoder.TransitionExposure
 import LeanMath.Encoder.OrthogonalBridge
 import LeanMath.Encoder.SourceNecessaryContrast
+import LeanMath.Encoder.SourceAnswerCrossEntropy
 import LeanMath.Encoder.ReadoutBias
 import LeanMath.Encoder.CosineReadoutTangent
 import LeanMath.Encoder.ShapeCertificate
@@ -261,6 +272,7 @@ import LeanMath.Encoder.CrossPredictionRouting
 import LeanMath.Encoder.LossAttribution
 import LeanMath.Encoder.ReaderSpikingAdapter
 import LeanMath.Encoder.CenteredAnchorEnergyGate
+import LeanMath.Encoder.CenteredAnchorSequenceNorm
 import LeanMath.Encoder.AnchorSpectralInterpolation
 import LeanMath.Encoder.IntermediateCosineAnchor
 import LeanMath.Encoder.DirectContextTarget
@@ -272,6 +284,7 @@ import LeanMath.Encoder.TextDecoderFreeze
 import LeanMath.Encoder.HeadRowSpace
 import LeanMath.Encoder.HeadSpectrum
 import LeanMath.Encoder.UniversalZCore
+import LeanMath.Encoder.TimeControlToken
 import LeanMath.Encoder.ReliabilityCKA
 import LeanMath.Encoder.ReliabilityRetrieval
 import LeanMath.Encoder.MultiPositiveInfoNCE
@@ -304,6 +317,7 @@ import LeanMath.Reasoning.CellBanach
 import LeanMath.Reasoning.SpectralSandwich
 import LeanMath.Reasoning.TemporalHierarchy
 import LeanMath.Reasoning.LiquidTransient
+import LeanMath.Reasoning.TimeVaryingPSCO
 import LeanMath.Reasoning.SelectiveScanSpectral
 import LeanMath.Reasoning.Curriculum
 import LeanMath.Reasoning.CurriculumGating
@@ -311,6 +325,7 @@ import LeanMath.Reasoning.CurriculumDynamicGating
 import LeanMath.Reasoning.UnifiedReconGen
 import LeanMath.Reasoning.StreamingFeedback
 import LeanMath.Reasoning.ActionFeedbackCore
+import LeanMath.Reasoning.TrajectoryBudget
 
 -- 阶段三·解码 / 生成
 import LeanMath.Decoder.ImageReconReduction

@@ -108,7 +108,7 @@
 | 实验 | 简报 |
 |---|---|
 | [three-view-frame-audit](experiments/2026-12-15_three-view-frame-audit/README.md) | 三视图帧审计：教师锚定帧/读出层/文本 no-mask 协议等核心读数；记录 .719/.7764 等冻结特征图读数及其口径边界。 |
-| [frame-calibration-cost](experiments/2026-12-16_frame-calibration-cost/README.md) | 帧是**函数**不是坐标系：标定成本/稳定性、buffer 跨时间混样、坐标分配（k=64/128）与组合臂读数；pre-core 帧关闭依据。 |
+| [frame-calibration-cost](experiments/2026-12-16_frame-calibration-cost/README.md) | 帧是**函数**不是坐标系：教师岭下 frontend 最强；纯配对 Procrustes 的 post-pool k96–128 反超 precore/frontend，依赖逐行监督+岭白化选向（paired frontend 可替代教师，cross-cov 不足）；CCA64 更像秩正则。训练 token 版 decoder own CE +.066/top1 −1.7–2.2pp，不转默认。 |
 | [teacher-shared-distill](experiments/2026-12-15_teacher-shared-distill/README.md) | SSD 共享子空间蒸馏：Gate 0 边际、首有效 200 步未过 G1；文本塔 hidden 有共享内容，冻结随机文本 connector 是瓶颈；E4 第二主机复核同向。 |
 | [E2 content gate table](experiments/2026-12-16_e2-content-gate-table/README.md) | 内容门禁表：词义 62% headroom（仅 CCA 读数）、实例 12.9%、颜色低于 null；固化“内容类型 × 可泛化读数 × null × 同模态天花板”。 |
 | [E3 frozen consumer](experiments/2026-12-15_e3-frozen-consumer/README.md) | 冻结消费者：单源消费者只读自己的源（跨模态 own−donor≈0）；双侧训练能读两侧但 margin 仅 1/2–1/4；容量不是瓶颈，帧必要不充分。 |
@@ -136,10 +136,13 @@
 | [C554](experiments/2026-12-16_c554-reader-bypass/README.md) | reader 尾部旁路 100 步 A/B：δ 大幅收窄但 G1 未过、β 近零；保留 opt-in 与 Lean 代数，实验判未建立源特异性。 |
 | [C555 semantic anchor block](experiments/2026-12-16_c555-semantic-anchor-block/README.md) | 语义锚定块读出：固定共享行正交投影 \(P\) 作用冻结教师两侧 pooler；k=768 逐位=教师（.879/.876），k=512 .788/.820（90–94% 上限），与 ckpt 无关；结构对齐、继承教师，禁入 JEPA/重建/decoder。 |
 | [C556](experiments/2026-12-16_c556-dz-inverse-dynamics-ab/README.md) | Δz 逆动力学三臂各 100 步：validation 主判据与 q 反事实均未过，q 支路只产生小扰动、无可泛化动作增量；不延长/不扫核方法。 |
+| [transition-idm-fdm-pilot](experiments/2026-12-16_transition-idm-fdm-pilot/README.md) | O2LaF 式连续 q 的 IDM→FDM（DEV §2.2.177）：Lean/CPU 门禁通过；父级 100 步 q/no_q 的 G1/G2/G3 全失败。**F1 完整视觉前端可塑**（199.7M encoder 参数、峰值 5.88 GiB、各组梯度已验证）后 q-shuffle 仍仅 −0.000065% 且 CI 跨 0，`[z,q]` 动作 NMSE 反升 0.0158% ⇒ G1/G3 失败，no_q 未跑、G2 未测；停止该剂量线，不扫 lr/层/步数。 |
 | [C557](experiments/2026-12-16_c557-text-mask-ratio-200/README.md) / [C558](experiments/2026-12-16_c558-text-pr-guard-200/README.md) | 文本掩码剂量 C557 已取消排队（秩下降无可测危害）；文本 PR 守卫 C558 standby（仅在掩码假设读数触发时使用）。 |
 | [C559](experiments/2026-12-16_c559-batch4-passes-100/README.md) | B=4/g=4 四倍过样本（passes 假说）100 步：已预注册、暂停排队；因 tap 错配主读数对被检机制盲，等 C560 后决定。 |
 | [C560](experiments/2026-12-16_c560-pooled-tap-consistency-100/README.md) | pooled tap 一致性双臂（`T_xa`/`T_mean`）：先修监督 tap 与读出 tap 不一致，再判损失侧机制；当前第一优先实验。 |
 | [C562](experiments/2026-12-16_c562-direct-count-source/README.md) | 计数任务源 token 直连 decoder：固定权重反事实/顺序/主干审计；G0 过、G1/G2/G3 未过，只观察到稳定反预期 signed effect，不是内容选择性；不转默认、不扫参。 |
+| [C569](experiments/2026-12-16_c569-snc-text-scope-ab-100/README.md) | 固定图像/shared 的 text-scope SNC：确认网格 B−A Δ=+.9571、108/108 目标改善，但二候选仍 .667、全词表 36/54、count3 全错、仅两个 donor 方向跟随；梯度 2.06×、zero-invalid CE 恶化。机制强但非普遍 decoder 内容消费，不转默认。 |
+| [C571](experiments/2026-12-16_c571-source-answer-ce-100/README.md) | §2.2.180 donor 自身答案全词表 CE 铰链：Lean A1–A4、默认关闭实现、隔离 C569 基线与 tiny B1/g4 预检完成；**100 步 A/B 未运行，等待可达空机**。主门为 571000 全词表 donor/own argmax 与 2→3/3→4/4→2 逐方向覆盖，不再用 Δ 代替生成。 |
 | [C548](experiments/2026-12-16_c548-shared-frame-100/README.md) | 共享帧 100 步（C547 读数后排队）：预注册在排队/待跑时只作门槛记录，不把它当已完成结论。 |
 
 ## 2. 已关闭方向与停止清单
@@ -452,7 +455,8 @@ C94–C106 后，所测配对、同图多 caption、文本 CE 相对尺度、oth
 | [2026-12-15_frozen-readout-metric-toy](experiments/2026-12-15_frozen-readout-metric-toy/README.md) | 冻结共享度量读出：速率谱、度量陷波与子空间限制（2026-12-15） | — |
 | [2026-12-15_gauge-buffer-p0](experiments/2026-12-15_gauge-buffer-p0/README.md) | P0：ckpt 级规范缓冲与帧修正读数（只读，零训练） | 状态：完成。工具已落地：dev/common/gauge.py、dev/cross_frame_split_probe.py |
 | [2026-12-15_gauge-fixed-readout-audit](experiments/2026-12-15_gauge-fixed-readout-audit/README.md) | 规范（gauge）修正后的臂重读：池化级词目标的 raw 增益是 gauge，不是内容 | 状态：完成。结论：cone_text（原始坐标）的臂间差异主要是规范移动；帧修正后（cone_cca_256） |
-| [2026-12-15_image-gauge-ema-guard-300](experiments/2026-12-15_image-gauge-ema-guard-300/README.md) | EMA 谱守卫 300 步：把「窗口样本谱」换成「跨 step EMA 谱」 | 状态：已排队（gauge_ema300，β=10⁻²、r=17、固定帧） |
+| [2026-12-15_image-gauge-ema-guard-300](experiments/2026-12-15_image-gauge-ema-guard-300/README.md) | EMA 谱守卫 300 步：把「窗口样本谱」换成「跨 step EMA 谱」 | 状态：已完成（阴性）：identity .1170、锚 .0581、image PR/d .0130，G1/G2/G3 FAIL，G4/G5/G6 PASS；复核发现 EMA 冷启动未按 W_t 归一化且 r=17 自首步生效，本臂只证伪该未校正变体，是否修正后重跑待决策 |
+| [2026-12-16_image-gauge-ema-warmup-300](experiments/2026-12-16_image-gauge-ema-warmup-300/README.md) | EMA 谱守卫 warmup 校正版：W_t/Q_t 归一化 + 时变 n_eff/r（gauge_ema_norm300） | 状态：已预注册并排队（β=.01、r=17、w=50、固定帧，同 v1 只修冷启动）；Lean 权重和命题通过，冒烟 S1–S6 + 24 旧测试通过 |
 | [2026-12-15_image-gauge-fix-100](experiments/2026-12-15_image-gauge-fix-100/README.md) | 图像侧规范固定（gauge fix）300 步：把 Z 的坐标换到文本帧 | 状态：300 步臂已完成（G1 大幅 PASS、锚 G2 点估计 PASS、G3/G4 部分 FAIL），见 §5；跟踪臂待跑 |
 | [2026-12-15_image-gauge-guard-300](experiments/2026-12-15_image-gauge-guard-300/README.md) | 固定帧 + binding population 守卫 300 步 | 状态：已排队（跟踪臂 T1–T5 全 FAIL ⇒ 按决定规则回退固定帧） |
 | [2026-12-15_image-gauge-refctrl-100](experiments/2026-12-15_image-gauge-refctrl-100/README.md) | 图像侧 gauge 帧的双基线分解（只读，无训练） | — |

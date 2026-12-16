@@ -1016,6 +1016,108 @@ class MultimodalJEPA(nn.Module):
                 self.register_buffer(f"stat_q_{mod}", q.float(), persistent=True)
         self.native_pool_image = None
         self.native_pool_text = None
+        # DEV §2.2.182（C569）帧保持的 head 初始化：把 k 个规范方向（正交化）放进
+        # （hidden_dim → dim）head 的行空间，其余 dim−k 维取固定的正交补。于是
+        # precore 的前 k 维就是 u 的固定线性函数（Lean C3：任意补块都不损失帧坐标）。
+        # 纯初始化：不新增参数、不新增前向路径；默认关闭 ⇒ 旧路径逐位不变。
+        _hfi = str(getattr(cfg, "head_frame_init", "") or "")
+        if _hfi:
+            _hfk = torch.load(_hfi, map_location="cpu", weights_only=False)
+            _hd = int(cfg.dim)
+            _hdi = int(getattr(cfg, "hidden_dim", 0) or cfg.dim)
+            for _mod, _enc in (("image", self.image_online), ("text", self.text_online)):
+                _Q = _hfk[_mod].float()
+                _k = int(_Q.size(1))
+                if int(_Q.size(0)) != _hdi:
+                    raise ValueError(
+                        f"head_frame_init[{_mod}] 宽 {int(_Q.size(0))} != hidden_dim {_hdi}")
+                if not 0 < _k < _hd:
+                    raise ValueError(
+                        f"head_frame_init[{_mod}] k={_k} 必须在 (0, dim={_hd}) 内")
+                _gen = torch.Generator(device="cpu").manual_seed(
+                    int(getattr(cfg, "head_frame_init_seed", 0) or 20261216))
+                _r = torch.randn(_hdi, _hd - _k, generator=_gen, dtype=torch.float64)
+                _r = _r - _Q.double() @ (_Q.double().t() @ _r)
+                _comp, _ = torch.linalg.qr(_r)
+                _w = torch.cat([_Q.t(), _comp.t().float()], dim=0)  # [dim, hidden_dim]
+                _head = _enc.head
+                with torch.no_grad():
+                    if isinstance(_head, nn.Linear):
+                        if tuple(_head.weight.shape) != (_hd, _hdi):
+                            raise ValueError(
+                                f"{_mod} head.weight 形状 {tuple(_head.weight.shape)} "
+                                f"与 ({_hd}, {_hdi}) 不一致")
+                        _head.weight.copy_(_w)
+                        if _head.bias is not None:
+                            _head.bias.zero_()
+                    elif hasattr(_head, "base"):
+                        # LowRankJLHead：固定 JL 基 + 可训练低秩残差；覆盖 base 即可，
+                        # 残差 v 初值为 0 ⇒ 前向在 init 时正好是 W h。
+                        if tuple(_head.base.shape) != (_hd, _hdi):
+                            raise ValueError(
+                                f"{_mod} head.base 形状 {tuple(_head.base.shape)} "
+                                f"与 ({_hd}, {_hdi}) 不一致")
+                        _head.base.copy_(_w)
+                        if getattr(_head, "bias", None) is not None:
+                            _head.bias.zero_()
+                    else:
+                        raise ValueError(
+                            f"{_mod} head 类型 {type(_head).__name__} 不支持帧初始化；"
+                            "请用 --text-head-lowrank-rank 0 或线性头")
+        # DEV §2.2.179 规范坐标蒸馏（C567）：帧 A/B + 标准化参数是常数缓冲，
+        # 只有共享线性头 `canonical_head` 参与训练。默认关闭 ⇒ 不建任何模块。
+        self.canonical_head = None
+        self._canon_ready = False
+        if float(getattr(cfg, "canonical_distill_weight", 0.0) or 0.0) > 0.0:
+            _cf = str(getattr(cfg, "canonical_frame_path", "") or "")
+            if not _cf:
+                raise ValueError(
+                    "canonical_distill_weight>0 需要 canonical_frame_path（16k 标定的帧 npz）")
+            _fr = torch.load(_cf, map_location="cpu", weights_only=False)
+            self.register_buffer("canon_text_map", _fr["A"].float())
+            self.register_buffer("canon_image_map", _fr["B"].float())
+            self.register_buffer("canon_image_mean", _fr["image_mean"].float())
+            self.register_buffer("canon_image_std", _fr["image_std"].float())
+            self.register_buffer("canon_text_mean", _fr["text_mean"].float())
+            self.register_buffer("canon_text_std", _fr["text_std"].float())
+            _k = int(getattr(cfg, "canonical_k", 96) or 96)
+            if int(self.canon_text_map.size(1)) != _k:
+                raise ValueError(
+                    f"canonical_k={_k} 与帧维数 {int(self.canon_text_map.size(1))} 不一致")
+            # 帧的输入宽必须等于前端（trunk 输出）宽，否则目标算不出来。
+            # 不能用 head.in_features：文本侧 head 可能是 LowRankJLHead / Identity
+            # （无该属性），而池化行取的是 trunk 输出（宽 = hidden_dim）。
+            _fw = int(getattr(cfg, "hidden_dim", 0) or int(cfg.dim))
+            if (int(self.canon_image_map.size(0)) != _fw
+                    or int(self.canon_text_map.size(0)) != _fw):
+                raise ValueError(
+                    "canonical 帧宽与前端宽不一致："
+                    f"{int(self.canon_image_map.size(0))}/{_fw}, "
+                    f"{int(self.canon_text_map.size(0))}/{_fw}")
+            self.canonical_head = nn.Linear(int(cfg.dim), _k, bias=False)
+            # C568：从离线闭式解装载共享头，并可冻结 ⇒ 臂只检验主干（z）是否移动。
+            _hi = str(getattr(cfg, "canonical_head_init", "") or "")
+            if _hi:
+                _hw = torch.load(_hi, map_location="cpu", weights_only=False)
+                _hw = _hw["W"] if isinstance(_hw, dict) else _hw
+                _hw = _hw.float()
+                # 文件契约：岭回归解 W: [dim, k]（z→u）；nn.Linear 的 weight 是 [k, dim]。
+                _want = tuple(self.canonical_head.weight.shape)
+                if tuple(_hw.shape) == _want[::-1]:
+                    _hw = _hw.t()
+                if tuple(_hw.shape) != _want:
+                    raise ValueError(
+                        f"canonical_head_init 形状 {tuple(_hw.shape)} 与 {_want}"
+                        "（或转置）都不一致")
+                with torch.no_grad():
+                    self.canonical_head.weight.copy_(_hw)
+            if bool(getattr(cfg, "canonical_head_frozen", False)):
+                if not _hi:
+                    raise ValueError(
+                        "canonical_head_frozen 需要 canonical_head_init（冻结随机头没有意义）")
+                for _p in self.canonical_head.parameters():
+                    _p.requires_grad_(False)
+            self._canon_ready = True
         _tcg_w = float(getattr(cfg, "teacher_cross_gram_weight", 0.0) or 0.0)
         if _tcg_w > 0.0:
             # TGA 只读冻结 SigLIP2 pooler；非 SigLIP 前端没有教师，必须 fail-closed。
@@ -1078,7 +1180,8 @@ class MultimodalJEPA(nn.Module):
                     self.native_pool_image = ClosedFormAdapter(
                         cfg.dim, teacher_dim, **_np_kw)
                 else:
-                    self.native_pool_image = nn.Linear(cfg.dim, teacher_dim, bias=False)
+                    self.native_pool_image = nn.Linear(
+                        cfg.dim, teacher_dim, bias=False)
                 if bool(getattr(cfg, "native_pool_shared_adapter", False)):
                     # §2.2.29(b)：共享同一适配器对象；两个属性指向同一模块，
                     # parameters() 去重，state_dict 保留两个键但共享存储。
@@ -1088,7 +1191,8 @@ class MultimodalJEPA(nn.Module):
                     self.native_pool_text = ClosedFormAdapter(
                         cfg.dim, teacher_dim, **_np_kw)
                 else:
-                    self.native_pool_text = nn.Linear(cfg.dim, teacher_dim, bias=False)
+                    self.native_pool_text = nn.Linear(
+                        cfg.dim, teacher_dim, bias=False)
             if _tta_w > 0.0:
                 if int(cfg.dim) > teacher_dim:
                     raise ValueError(
@@ -2492,6 +2596,13 @@ class MultimodalJEPA(nn.Module):
         if getattr(self, "teacher_anchor", None) is not None:
             # §2.2.156：旧 ckpt 没有锚定帧；从零矩/未拟合开始，不伪造历史。
             allowed_missing += ("teacher_anchor.",)
+        if bool(getattr(self, "_canon_ready", False)):
+            # DEV §2.2.179：CCD 是 init-from 之后新增的模块。帧与标准化参数是
+            # npz 常量（构造时已就位），共享头从自己的初始化开始训练；旧 ckpt
+            # （含 p0h）必然没有这些键，不能因此拒绝加载。
+            allowed_missing += ("canonical_head.", "canon_image_map", "canon_image_mean",
+                                "canon_image_std", "canon_text_map", "canon_text_mean",
+                                "canon_text_std")
         if (getattr(self, "cpd_text_nomask_teacher_mean", None) is not None):
             # C229: old checkpoints predate this separate teacher statistic.
             allowed_missing += ("cpd_text_nomask_teacher_mean",
