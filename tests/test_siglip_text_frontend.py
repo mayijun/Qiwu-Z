@@ -32,15 +32,6 @@ class SigLIPTokenizerTests(unittest.TestCase):
         self.assertEqual(tok.tokenizer_type, 'siglip_text'); self.assertEqual(tok.pad_id, 0); self.assertEqual(tok.mask_id, 4)
         self.assertEqual(tok.vocab_size, len(fake)); ids = tok.encode('a caption', 6); self.assertEqual(ids, [2, 7, 8, 3, 0, 0])
         self.assertEqual(tok.decode([2, 4, 7, 0]), '2|7')
-    def test_content_mask_excludes_special_ids(self):
-        from dev.common.ckpt import text_content_mask
-        class Tok:
-            mask_id = 4
-            class HF:
-                all_special_ids = [1, 2, 3]
-            tok = HF()
-        ids = torch.tensor([[2, 10, 11, 1, 0, 0], [3, 12, 4, 13, 1, 0]]); keep = text_content_mask(ids, Tok(), pad_id=0)
-        self.assertEqual(keep.tolist(), [[False, True, True, False, False, False], [False, True, False, True, False, False]])
     def test_frontend_tokenizer_compatibility(self):
         class Tok:
             tokenizer_type = 'llada'

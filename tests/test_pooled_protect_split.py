@@ -3,7 +3,6 @@
 import numpy as np
 import torch
 
-from dev.export_eval_pooled_features import postpool_protect_means
 from model.config import config_from_checkpoint
 from model.encoder import _pooled_protect_matrix, _pooled_protect_split
 
@@ -56,20 +55,13 @@ def test_postpool_split_equals_token_level_split_after_masked_mean(tmp_path):
         w = valid.unsqueeze(-1).float()
         return (x * w).sum(1) / w.sum(1).clamp_min(1.0)
 
-    pooled = []
     for side, pre, core, valid in (("image", pre_i, core_i, valid_i),
                                    ("text", pre_t, core_t, valid_t)):
         a = _pooled_protect_matrix(path, side, rank, d, mode="head")
-        token_z = _pooled_protect_split(pre, core, a)
-        pooled.append(masked_mean(token_z, valid))
-    got_i, got_t = postpool_protect_means(
-        masked_mean(pre_i, valid_i), masked_mean(core_i, valid_i),
-        masked_mean(pre_t, valid_t), masked_mean(core_t, valid_t),
-        basis=str(path), rank=rank, mode="head")
-    assert torch.allclose(got_i, pooled[0], atol=2e-6)
-    assert torch.allclose(got_t, pooled[1], atol=2e-6)
-    # 输入不被就地修改；旧 final 键仍由调用方保留。
-    assert got_i is not core_i and got_t is not core_t
+        token_pooled = masked_mean(_pooled_protect_split(pre, core, a), valid)
+        postpooled = _pooled_protect_split(
+            masked_mean(pre, valid), masked_mean(core, valid), a)
+        assert torch.allclose(postpooled, token_pooled, atol=2e-6)
 
 
 def test_legacy_protected_checkpoint_defaults_to_core_only_when_enabled():

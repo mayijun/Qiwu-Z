@@ -3416,7 +3416,21 @@ def covariance_rank_evidence(n, C, rank_cap=None, *, exact_count=True):
         return {"top1": bad, "pr_over_d": bad, "rank99": None, "r": r}
     cov = C.detach().float() / n.detach().float().clamp_min(1.0)
     cov = 0.5 * (cov + cov.t())
-    eigenvalues = torch.linalg.eigvalsh(cov).flip(0)
+    try:
+        eigenvalues = torch.linalg.eigvalsh(cov).flip(0)
+    except torch._C._LinAlgError:
+        # 与本文件 1978 行同一处置：本函数只产 full_diagnostics 下的监控量，
+        # 不进入损失/权重/梯度；fp32 不收敛时 fp64 + 相对迹 jitter 重试。
+        try:
+            cov64 = cov.double()
+            scale = float(cov64.diagonal().mean().clamp_min(0.0))
+            jitter = scale * 1e-10 if scale > 0.0 else 1e-12
+            cov64 = cov64 + jitter * torch.eye(
+                cov.shape[0], dtype=cov64.dtype, device=cov64.device)
+            eigenvalues = torch.linalg.eigvalsh(cov64).float().flip(0)
+        except torch._C._LinAlgError:
+            bad = Evidence.invalid("EIGH_NONCONVERGENCE", n=n_int)
+            return {"top1": bad, "pr_over_d": bad, "rank99": None, "r": r}
     total = cov.diagonal().sum().clamp_min(0.0)
     frob_sq = cov.square().sum().clamp_min(torch.finfo(cov.dtype).tiny)
     tiny = torch.finfo(cov.dtype).tiny

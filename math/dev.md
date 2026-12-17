@@ -12859,7 +12859,7 @@ $$\lVert W'Rz_i-W'z_t\rVert^2=\lVert Wz_i-Wz_t\rVert^2 ,$$
 
 
 <a id="sec-2.2.119.10"></a>
-**2.2.119.10 主干×归一化交互的机制假设：Q/K 逐头 RMS 校准（DEV；Lean `QkRmsStability` 四命题已过；C637 交互证据 + C645 三格：P1/P2 同批成立、跨批与 run 级波动不可分，未转默认）**
+**2.2.119.10 主干×归一化交互的机制假设：Q/K 逐头 RMS 校准（DEV；Lean `QkRmsStability` 四命题已过；C637 交互 + C645 同批正效应 + C649 两 seed 未复现 ⇒ inconclusive，撤回候选，`core_qk_norm` 默认关）**
 
 **为什么补这一节。** C637 同批 2×2（hybrid/transformer × layernorm/scalar_rms）没有给出 norm 主效应，而是给出**交互**：hybrid 上 `scalar_rms` 相对 `layernorm` 的 natural96 own CE 低 $.370$ nat（配对 95% CI $[-.508,-.240]$），transformer 上 `scalar_rms` 的 top1 低 $1.94$ pp（CI $[-3.71,-.21]$）。若把 `.370` 读成"RMS 更好"或把 `1.94pp` 读成"RMS 更差"，两条都会与另一格矛盾。需要一个能同时解释两格的机制假设，而不是继续扫 norm。
 
@@ -12890,13 +12890,17 @@ $$\lVert W'Rz_i-W'z_t\rVert^2=\lVert Wz_i-Wz_t\rVert^2 ,$$
 
 **C645 三格结果（2026-12-17，同批 200 步/seed42，`core_qk_norm` 为唯一结构变量）。** natural96 top1 / own CE：`T_LN` **.1019 / 6.1452**、`T_RMS_QK` **.1410 / 6.0126**、`T_LN_QK` **.1447 / 5.9715**。配对 95% CI：`T_RMS_QK−T_LN` top1 **+3.91pp** $[+2.00,+5.93]$、CE **$-.133$** $[-.227,-.038]$；`T_LN_QK−T_LN` top1 **+4.28pp** $[+2.05,+6.58]$、CE **$-.174$** $[-.285,-.059]$；source512 两条都跨 0。几何健康（img PR $.192$–$.202$、dead 0）。
 
-据此：**P1 与 P2 在同批内都成立**，且 `T_LN_QK` 在 LayerNorm 已提供逐维 affine 的前提下仍有独立收益 ⇒ 机制更接近"logit 尺度需要独立控制"，而不是"QK 归一化替代逐维增益"；两者可以叠加。
+据此（仅限 C645 同批）：**P1 与 P2 都成立**，且 `T_LN_QK` 在 LayerNorm 已提供逐维 affine 的前提下仍有独立收益。
 
-**但不能据此改默认，理由必须写在结论里。** 本批 `T_LN` 的 own CE 6.145 明显差于 C637 同构 `T_LN` 的 5.969，跨批差 $.176$ nat 与本批观测到的 QK 效应（$.133$–$.174$ nat）**同量级**。单 seed、每臂单 run 的数据无法把 QK 效应与 run 级波动分开；`T_RMS_QK` 同时改 norm 与 QK，也不是单因子归因。因此本节的现行状态仍是"候选机制、同批成立"，`core_qk_norm` 默认保持关闭，默认配方仍为 `hybrid+scalar_rms`。最小复核：`T_LN / T_LN_QK / H_RMS` 同批 + 第二 seed（43），判据是 QK 效应是否大于 run 级方差。
+**C649 两 seed 复核：未复现，裁决 inconclusive（2026-12-17，同批四 run：`T_LN`/`T_LN_QK` × seed42/43，200 步）。** natural96 own CE：`T_LN` **5.9840 / 5.8866**（均值 5.9353，极差 0.0974）、`T_LN_QK` **6.0594 / 5.9423**（均值 6.0009，极差 0.1171）；同 seed 配对 `QK−LN` CE **+0.0754** $[-.058,+.213]$（s42，CE 改善 50/96）、**+0.0557** $[-.046,+.157]$（s43，45/96），top1 −0.0000 / −0.0134，均跨 0。预注册判据（§C649 preregistration）：A 需 `max_ce(QK)<min_ce(LN)` → $6.059<5.887$ 否；B 需 `range(LN)≥0.15` 且 `range(QK)≤0.05` → $0.097$、$0.117$ 否；⇒ **inconclusive**。QK 增益终值仍 $[0.992,1.008]$（未学温度），`cross_txt` 两 seed 均略差（5.746/5.995 vs 5.685/5.923），位置/置换响应不变。
+
+**真因是跨批波动大于效应量。** 同 seed42 `T_LN` 三次同配方：C637 **5.969**、C645 **6.145**、C649 **5.984**（极差 **0.176**），C649 与 C637 只差 0.015、C645 是偏离值；同配置跨批轨迹在 step 25 已分叉（5.775 vs 5.686），而 seed42/43 同批极差仅 0.097。因此 C645 的 $-0.174$ 落在单 run 波动幅度内，不能当作结构效应。
+
+**现行状态：撤回该方向的乐观解读。** `core_qk_norm` 默认保持关闭，默认配方仍 `hybrid+scalar_rms`；按 C649 预注册停止条件，停止在 norm/QK 方向继续加臂。后续再做结构小臂前，必须先固定可复现的测量口径（或改用多 run 平均），否则 1–2 run/臂无法判定 $<0.2$ nat 的效应。
 
 **代价。** 每头两个标量（0.3b：16 头 = 32 参数）；SDPA 前一次逐头 RMS（$O(BHLd_h)$），相对注意力本身可忽略；tiny/small/0.3b–7b 同构，无 GPU-only 组件。
 
-**边界。** 不证明训练收益、收敛或泛化；不覆盖文本路径、decoder、reader；C645 为单 seed、200 步、0.3B、flickr 子集，只用于机制判定，不作为默认架构切换依据。
+**边界。** 不证明训练收益、收敛或泛化；不覆盖文本路径、decoder、reader；C645/C649 为单批 200 步、0.3B、flickr 子集，只用于机制判定，不作为默认架构切换依据；C649 期间 `training/losses.py` 仅加了一处 `eigvalsh` 诊断容错（`full_diagnostics` + `no_grad` 内，不进入 loss/梯度，见 C649 `source_snapshot/PATCH.md`）。
 
 
 <a id="math-L12100"></a>

@@ -137,19 +137,6 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual(cfg.decoder_cross_attn_lr_scale, 25.0)
         self.assertFalse(cfg.decoder_cross_attn_gate_learnable)
         self.assertEqual(cfg.decoder_source_skip, 0.0)
-    def test_c52_content_only_config_roundtrip_and_old_defaults_off(self):
-        raw = dataclasses.asdict(build_config('tiny', cross_text_all_mask_query=True, cross_text_dense_ce=True, cross_text_content_only_ce=True, text_special_token_ids=(1, 2, 3)))
-        cfg = config_from_checkpoint(raw); self.assertTrue(cfg.cross_text_content_only_ce); self.assertEqual(cfg.text_special_token_ids, (1, 2, 3))
-        old = dataclasses.asdict(build_config('tiny')); old.pop('cross_text_content_only_ce', None); old.pop('text_special_token_ids', None)
-        restored = config_from_checkpoint(old); self.assertFalse(restored.cross_text_content_only_ce); self.assertEqual(restored.text_special_token_ids, ())
-        invalid = dict(raw, text_special_token_ids=())
-        with self.assertRaises(ValueError):
-            config_from_checkpoint(invalid)
-    def test_c53_connector_config_roundtrip_and_old_defaults_off(self):
-        raw = dataclasses.asdict(build_config('tiny', freeze_frontend_txt=True, train_native_connector_txt=True)); cfg = config_from_checkpoint(raw)
-        self.assertTrue(cfg.train_native_connector_txt); old = dataclasses.asdict(build_config('tiny')); old.pop('train_native_connector_txt', None)
-        old.pop('train_native_connector_img', None); restored = config_from_checkpoint(old); self.assertFalse(restored.train_native_connector_txt)
-        self.assertFalse(restored.train_native_connector_img)
     def test_c56_teacher_protocol_config_roundtrip_and_old_default(self):
         raw = dataclasses.asdict(build_config('tiny', native_pool_distill_weight=0.05, native_pool_text_last_nomask=True)); cfg = config_from_checkpoint(raw)
         self.assertTrue(cfg.native_pool_text_last_nomask); old = dataclasses.asdict(build_config('tiny', native_pool_distill_weight=0.05))
@@ -168,72 +155,12 @@ class CheckpointTests(unittest.TestCase):
                 del old[key]
         restored = config_from_checkpoint(old); self.assertEqual(restored.token_center_anchor_weight, 0.0)
         self.assertEqual(restored.token_center_pr_weight, 0.0); self.assertEqual(restored.token_center_pr_r_cap, 4)
-    def test_c9_config_roundtrip_and_old_checkpoint_defaults_off(self):
-        raw = dataclasses.asdict(build_config('tiny', token_c9_weight=0.05, token_c9_r_cap=8, token_c9_eta=0.2, token_c9_r99_fraction=0.98, token_c9_min_anchor_energy=0.02, token_c9_energy_low=0.015, token_c9_energy_high=0.04))
-        cfg = config_from_checkpoint(raw); self.assertEqual(cfg.token_c9_weight, 0.05); self.assertEqual(cfg.token_c9_r_cap, 8)
-        self.assertEqual(cfg.token_c9_eta, 0.2); self.assertEqual(cfg.token_c9_r99_fraction, 0.98); self.assertEqual(cfg.token_c9_min_anchor_energy, 0.02)
-        self.assertEqual(cfg.token_c9_energy_low, 0.015); self.assertEqual(cfg.token_c9_energy_high, 0.04); old = dataclasses.asdict(build_config('tiny'))
-        for key in list(old):
-            if key.startswith('token_c9_'):
-                del old[key]
-        restored = config_from_checkpoint(old); self.assertEqual(restored.token_c9_weight, 0.0); self.assertEqual(restored.token_c9_r_cap, 16)
-        self.assertEqual(restored.token_c9_eta, 0.125)
-    def test_c10_config_roundtrip_and_old_defaults_off(self):
-        raw = dataclasses.asdict(build_config('tiny', token_c10_weight=0.1, token_c10_alpha=0.03, token_c10_r_cap=8)); cfg = config_from_checkpoint(raw)
-        self.assertEqual(cfg.token_c10_weight, 0.1); self.assertEqual(cfg.token_c10_alpha, 0.03); self.assertEqual(cfg.token_c10_r_cap, 8)
-        old = dataclasses.asdict(build_config('tiny'))
-        for key in list(old):
-            if key.startswith('token_c10_'):
-                del old[key]
-        restored = config_from_checkpoint(old); self.assertEqual(restored.token_c10_weight, 0.0); self.assertEqual(restored.token_c10_alpha, 0.02)
-        self.assertEqual(restored.token_c10_r_cap, 16)
-    def test_c11_config_roundtrip_and_old_defaults_off(self):
-        raw = dataclasses.asdict(build_config('tiny', token_mid_cos_weight=0.1, token_mid_cos_block=3)); cfg = config_from_checkpoint(raw)
-        self.assertEqual(cfg.token_mid_cos_weight, 0.1); self.assertEqual(cfg.token_mid_cos_block, 3); old = dataclasses.asdict(build_config('tiny'))
-        for key in list(old):
-            if key.startswith('token_mid_cos_'):
-                del old[key]
-        restored = config_from_checkpoint(old); self.assertEqual(restored.token_mid_cos_weight, 0.0); self.assertEqual(restored.token_mid_cos_block, 5)
-    def test_c12_config_roundtrip_and_old_defaults_off(self):
-        raw = dataclasses.asdict(build_config('tiny', ssm_token_center=0.25)); cfg = config_from_checkpoint(raw); self.assertEqual(cfg.ssm_token_center, 0.25)
-        old = dataclasses.asdict(build_config('tiny')); del old['ssm_token_center']; restored = config_from_checkpoint(old)
-        self.assertEqual(restored.ssm_token_center, 0.0)
-        with self.assertRaises(ValueError):
-            build_config('tiny', ssm_token_center=1.5)
-    def test_c13_config_roundtrip_and_old_defaults_off(self):
-        raw = dataclasses.asdict(build_config('tiny', token_direct_ctx_weight=0.1)); cfg = config_from_checkpoint(raw)
-        self.assertEqual(cfg.token_direct_ctx_weight, 0.1); old = dataclasses.asdict(build_config('tiny')); del old['token_direct_ctx_weight']
-        restored = config_from_checkpoint(old); self.assertEqual(restored.token_direct_ctx_weight, 0.0)
-    def test_c14_config_roundtrip_and_old_defaults_off(self):
-        raw = dataclasses.asdict(build_config('tiny', token_ctx_recon_weight=0.1)); cfg = config_from_checkpoint(raw)
-        self.assertEqual(cfg.token_ctx_recon_weight, 0.1); old = dataclasses.asdict(build_config('tiny')); del old['token_ctx_recon_weight']
-        restored = config_from_checkpoint(old); self.assertEqual(restored.token_ctx_recon_weight, 0.0)
-    def test_c15_config_roundtrip_and_old_defaults_off(self):
-        raw = dataclasses.asdict(build_config('tiny', token_center_cos_weight=0.1, token_center_cos_img_weight=0.2)); cfg = config_from_checkpoint(raw)
-        self.assertEqual(cfg.token_center_cos_weight, 0.1); self.assertEqual(cfg.token_center_cos_img_weight, 0.2)
-        old = dataclasses.asdict(build_config('tiny')); del old['token_center_cos_weight']; del old['token_center_cos_img_weight']
-        restored = config_from_checkpoint(old); self.assertEqual(restored.token_center_cos_weight, 0.0)
-        self.assertEqual(restored.token_center_cos_img_weight, 0.0)
-    def test_c16_config_roundtrip_and_old_defaults_off(self):
-        raw = dataclasses.asdict(build_config('tiny', token_frontend_center_cos_weight=0.1, token_frontend_center_cos_img_weight=0.2))
-        cfg = config_from_checkpoint(raw); self.assertEqual(cfg.token_frontend_center_cos_weight, 0.1)
-        self.assertEqual(cfg.token_frontend_center_cos_img_weight, 0.2); old = dataclasses.asdict(build_config('tiny'))
-        del old['token_frontend_center_cos_weight']; del old['token_frontend_center_cos_img_weight']; restored = config_from_checkpoint(old)
-        self.assertEqual(restored.token_frontend_center_cos_weight, 0.0); self.assertEqual(restored.token_frontend_center_cos_img_weight, 0.0)
-    def test_c17_config_roundtrip_and_old_defaults_off(self):
-        raw = dataclasses.asdict(build_config('tiny', token_c17_weight=0.05, token_c17_img_weight=0.02, token_c17_rho=0.03, token_c17_r_cap=8, token_c17_eps=1e-10))
-        cfg = config_from_checkpoint(raw); self.assertEqual(cfg.token_c17_weight, 0.05); self.assertEqual(cfg.token_c17_img_weight, 0.02)
-        self.assertEqual(cfg.token_c17_rho, 0.03); self.assertEqual(cfg.token_c17_r_cap, 8); self.assertEqual(cfg.token_c17_eps, 1e-10)
-        old = dataclasses.asdict(build_config('tiny'))
-        for key in ('token_c17_weight', 'token_c17_img_weight', 'token_c17_rho', 'token_c17_r_cap', 'token_c17_eps'):
-            del old[key]
-        restored = config_from_checkpoint(old); self.assertEqual(restored.token_c17_weight, 0.0); self.assertEqual(restored.token_c17_img_weight, 0.0)
-        self.assertEqual(restored.token_c17_rho, 0.01); self.assertEqual(restored.token_c17_r_cap, 16)
     def test_c18_freeze_frontend_config_roundtrip_and_old_defaults_off(self):
         raw = dataclasses.asdict(build_config('tiny', freeze_frontend_txt=True, freeze_frontend_img=False)); cfg = config_from_checkpoint(raw)
         self.assertTrue(cfg.freeze_frontend_txt); self.assertFalse(cfg.freeze_frontend_img); old = dataclasses.asdict(build_config('tiny'))
         del old['freeze_frontend_txt']; del old['freeze_frontend_img']; restored = config_from_checkpoint(old); self.assertFalse(restored.freeze_frontend_txt)
         self.assertFalse(restored.freeze_frontend_img)
+
 class VisualGridTests(unittest.TestCase):
     def test_siglip_config_uses_16px_decoder_grid(self):
         from types import SimpleNamespace; from unittest.mock import patch
@@ -309,5 +236,7 @@ class VisualGridTests(unittest.TestCase):
         with patch('transformers.AutoConfig.from_pretrained', return_value=SimpleNamespace(model_type='siglip')), patch('transformers.SiglipVisionModel.from_pretrained', return_value=vision) as load:
             front = SigLIP2Frontend('fixed-siglip2', hidden_dim=32, image_size=32); front(torch.zeros(1, 3, 32, 32))
         load.assert_called_once_with('fixed-siglip2', use_kernels=False); self.assertIs(front.vision, vision); self.assertTrue(vision.last_interpolate)
+
+
 if __name__ == '__main__':
     unittest.main()

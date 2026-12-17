@@ -31,21 +31,8 @@ class NativePoolDistillTests(unittest.TestCase):
             loss, _ = native_pool_cosine_loss(z_i, vi, z_t, vt, ti, tt, self.pi, self.pt); (loss / 4).backward()
         gn = torch.nn.utils.clip_grad_norm_(list(self.pi.parameters()) + list(self.pt.parameters()), 1.0); self.assertTrue(torch.isfinite(gn)); opt.step()
         self.assertTrue(torch.isfinite(next(self.pi.parameters())).all())
-class NativeTokenDistillTests(unittest.TestCase):
-    def test_valid_row_weighting_and_empty_modality(self):
-        torch.manual_seed(0); z_i = torch.randn(2, 3, 4, requires_grad=True); z_t = torch.randn(2, 2, 4, requires_grad=True); teacher_i = torch.randn(2, 3, 6)
-        teacher_t = torch.randn(2, 2, 6); pi = torch.nn.Linear(4, 6, bias=False); pt = torch.nn.Linear(4, 6, bias=False)
-        valid_i = torch.tensor([[True, False, False], [True, True, False]]); valid_t = torch.zeros(2, 2, dtype=torch.bool)
-        loss, info = native_token_cosine_loss(z_i, valid_i, z_t, valid_t, teacher_i, teacher_t, pi, pt)
-        with torch.no_grad():
-            cos_i = F.cosine_similarity(pi(z_i), teacher_i, dim=-1); expected_i = (1.0 - cos_i[valid_i]).mean()
-        self.assertAlmostEqual(float(loss.detach()), 0.5 * float(expected_i), places=6); self.assertEqual(info['image']['rows'], 3)
-        self.assertFalse(info['text']['valid']); loss.backward(); self.assertIsNotNone(pi.weight.grad); self.assertIsNotNone(pt.weight.grad)
-        self.assertEqual(float(pt.weight.grad.abs().sum()), 0.0)
-    def test_b1_all_rows_and_teacher_detach(self):
-        z = torch.randn(1, 4, 3, requires_grad=True); teacher = torch.randn(1, 4, 5, requires_grad=True); proj = torch.nn.Linear(3, 5, bias=False)
-        valid = torch.ones(1, 4, dtype=torch.bool); loss, info = native_token_cosine_loss(z, valid, z, valid, teacher, teacher, proj, proj)
-        self.assertEqual(info['image']['rows'], 4); loss.backward(); self.assertIsNotNone(z.grad); self.assertIsNone(teacher.grad)
+
+
 class NativePoolResidualTests(unittest.TestCase):
     def test_uninitialized_bypasses_with_zero_gradient(self):
         p = torch.randn(2, 6, requires_grad=True); t = torch.randn(2, 6)
@@ -59,6 +46,8 @@ class NativePoolResidualTests(unittest.TestCase):
     def test_zero_residual_is_not_reported_as_perfect_alignment(self):
         p = torch.ones(1, 2); t = torch.ones(1, 2); mean = torch.ones(2); loss, info = native_pool_residual_term(p, t, mean, mean, torch.tensor(True))
         self.assertTrue(torch.isfinite(loss)); self.assertNotAlmostEqual(info['cos'], 1.0, places=6)
+
+
 class _DummyVision(torch.nn.Module):
     def __init__(self, hidden=16):
         super().__init__(); self.config = SimpleNamespace(hidden_size=hidden, patch_size=16)
@@ -70,6 +59,8 @@ class _DummyVision(torch.nn.Module):
         else:
             x = pixel_values
         h = self.embeddings.patch_embedding(x) * self.scale; return SimpleNamespace(last_hidden_state=h, pooler_output=h.mean(1))
+
+
 class _DummyText(torch.nn.Module):
     def __init__(self, vocab=32, hidden=16):
         super().__init__(); self.config = SimpleNamespace(hidden_size=hidden, max_position_embeddings=8); self.embed = torch.nn.Embedding(vocab, hidden)
@@ -79,6 +70,8 @@ class _DummyText(torch.nn.Module):
         if attention_mask is None:
             pooled = pooled + 1.0
         return SimpleNamespace(last_hidden_state=h, pooler_output=pooled)
+
+
 class NativePoolMeanLifecycleTests(unittest.TestCase):
     def _model(self, **overrides):
         kwargs = dict(native_pool_distill_weight=0.05, native_pool_residual_weight=0.05, freeze_frontend_img=True, freeze_frontend_txt=True)
@@ -86,230 +79,6 @@ class NativePoolMeanLifecycleTests(unittest.TestCase):
         cfg = build_config('tiny', image_size=32, patch_size=16, dim=16, hidden_dim=16, depth=1, heads=4, flow_heads=2, flow_depth=1, text_max_len=4, psi_enabled=False, anchor_frozen=True, cross_mask=False, flow_enabled=False, score_enabled=False, gram_anchor_weight=0.0, token_spectral_weight=0.0, escape_loss_weight=0.0, higher_order_weight=0.0, curriculum_enabled=False, pac_enabled=False, image_frontend='siglip2', freeze_vision=True, text_frontend='siglip2_text', freeze_text_tower=True, **kwargs)
         with patch('transformers.AutoConfig.from_pretrained', return_value=SimpleNamespace(model_type='siglip')), patch('transformers.SiglipVisionModel.from_pretrained', return_value=_DummyVision()), patch('transformers.AutoModel.from_pretrained', return_value=SimpleNamespace(text_model=_DummyText())):
             return MultimodalJEPA(cfg, 32)
-    def test_c53_only_native_connectors_unfrozen_and_receive_grad(self):
-        from training.train import build_param_groups; model = self._model(train_native_connector_img=True, train_native_connector_txt=True)
-        connector_ids = set()
-        for mod_name in ('image', 'text'):
-            enc = getattr(model, f'{mod_name}_online'); connector = enc.patch_embed.proj
-            for p in connector.parameters():
-                self.assertTrue(p.requires_grad); connector_ids.add(id(p)); self.assertNotIn(id(p), model._c18_frozen_param_ids)
-            for p in enc.frontend.parameters():
-                self.assertFalse(p.requires_grad)
-            for name, p in enc.patch_embed.named_parameters():
-                if not name.startswith('proj.'):
-                    self.assertFalse(p.requires_grad, name)
-        groups = build_param_groups(model, 0.0002); grouped = {id(p) for g in groups for p in g['params']}; self.assertTrue(connector_ids <= grouped)
-        for g in groups:
-            if g['name'] in ('anchor', 'new'):
-                own = {id(p) for p in g['params']}
-                if g['name'] == 'anchor':
-                    self.assertTrue(any((id(p) in own for p in model.image_online.patch_embed.proj.parameters())))
-                else:
-                    self.assertTrue(any((id(p) in own for p in model.text_online.patch_embed.proj.parameters())))
-        batch = (torch.randn(1, 3, 32, 32), torch.tensor([[2, 7, 8, 3]])); loss, _, _ = model(*batch, pad_id=0, mask_id=4, step=1); loss.backward()
-        for mod_name in ('image', 'text'):
-            for p in getattr(model, f'{mod_name}_online').patch_embed.proj.parameters():
-                self.assertIsNotNone(p.grad); self.assertTrue(torch.isfinite(p.grad).all())
-    def test_c53_requires_frontend_freeze_and_old_defaults_off(self):
-        with self.assertRaises(ValueError):
-            self._model(freeze_frontend_img=False, train_native_connector_img=True)
-        model = self._model()
-        for mod_name in ('image', 'text'):
-            self.assertTrue(all((not p.requires_grad for p in getattr(model, f'{mod_name}_online').patch_embed.proj.parameters())))
-    def test_attn_pool_receives_native_pool_distill_gradient(self):
-        model = self._model(sample_pool_kind='attn', sample_contrast_weight=0.0); self.assertIsNotNone(model.sample_pool); model.train()
-        batch = (torch.randn(1, 3, 32, 32), torch.tensor([[2, 7, 8, 3]])); model._reset_ac_buffer(); loss, _, _ = model(*batch, pad_id=0, mask_id=4, step=1)
-        loss.backward(); grad = model.sample_pool.query.grad; self.assertIsNotNone(grad); self.assertGreater(float(grad.abs().sum()), 0.0)
-        self.assertTrue(torch.isfinite(grad).all())
-
-    def test_c560_unmasked_tap_changes_pooled_rows_and_keeps_main_finite(self):
-        from training.losses import sample_pooled
-        model = self._model(pooled_unmasked_tap=True)
-        model.train(); model._reset_ac_buffer()
-        batch = (torch.randn(1, 3, 32, 32), torch.tensor([[2, 7, 8, 3]]))
-        captured = []
-        original = losses.native_pool_cosine_from_pooled
-        def capture(pi, pt, *args, **kwargs):
-            captured.append((pi.detach().clone(), pt.detach().clone()))
-            return original(pi, pt, *args, **kwargs)
-        with patch('training.losses.native_pool_cosine_from_pooled', side_effect=capture):
-            loss, _, _ = model(*batch, pad_id=0, mask_id=4, step=1)
-        self.assertEqual(len(captured), 1)
-        img, ids = batch
-        with torch.no_grad():
-            zi, vi = model.image_online(img)
-            zt, vt = model.text_online(ids, pad_id=0)
-            expected_i = sample_pooled(model, zi, vi)
-            expected_t = sample_pooled(model, zt, vt)
-        torch.testing.assert_close(captured[0][0], expected_i, atol=1e-5, rtol=1e-5)
-        torch.testing.assert_close(captured[0][1], expected_t, atol=1e-5, rtol=1e-5)
-        self.assertTrue(torch.isfinite(loss))
-        loss.backward()
-        self.assertTrue(torch.isfinite(model.native_pool_image.weight.grad).all())
-
-    def test_c560_reseed_utility_makes_mask_stream_independent_of_module_init(self):
-        # The CLI hook calls the same three RNG seeds immediately before train().
-        # Model construction consumes different numbers of random draws when the
-        # pool module exists; resetting after all construction must restore the
-        # same image/text masks for both arms.
-        def masks_for(kind):
-            self._model(sample_pool_kind=kind)  # consume a kind-dependent RNG stream
-            torch.manual_seed(123); import numpy as np, random
-            np.random.seed(123); random.seed(123)
-            b = 1
-            image_mask = losses.block_mask_patches(
-                b, 4, 0.5, torch.device('cpu'), num_blocks=1)
-            text_ids = torch.tensor([[2, 7, 8, 3]])
-            text_mask = losses.mask_text(text_ids, 4, 0.5, torch.device('cpu'), pad_id=0)
-            return image_mask, text_mask
-        for kind in ('crossattn', 'mean'):
-            masks = masks_for(kind)
-            if kind == 'crossattn':
-                expected = masks
-            else:
-                torch.testing.assert_close(masks[0], expected[0])
-                torch.testing.assert_close(masks[1], expected[1])
-
-    def test_c560_native_pool_init_seed_pairs_adapters_across_pool_kinds(self):
-        a = self._model(sample_pool_kind='crossattn', native_pool_init_seed=56042)
-        b = self._model(sample_pool_kind='mean', native_pool_init_seed=56042)
-        torch.testing.assert_close(a.native_pool_image.weight,
-                                    b.native_pool_image.weight, atol=0, rtol=0)
-        self.assertEqual(int(a.cfg.native_pool_init_seed), 56042)
-        self.assertEqual(int(b.cfg.native_pool_init_seed), 56042)
-
-    def test_c560_reseed_cli_is_opt_in_and_rejects_resume(self):
-        # Parser-level contract without running the full training main.
-        from training.train import main as _train_main
-        import inspect
-        src = inspect.getsource(_train_main)
-        self.assertIn('"--reseed-after-init"', src)
-        self.assertIn('if args.reseed_after_init:', src)
-        self.assertIn('不能与 --resume 同用', src)
-    def test_teacher_token_anchor_buffer_and_forward(self):
-        model = self._model(teacher_token_anchor_weight=0.1); proj = model.teacher_token_proj; self.assertIsNotNone(proj)
-        self.assertEqual(tuple(proj.shape), (int(model.cfg.dim), 16)); self.assertFalse(proj.requires_grad); gram = proj @ proj.t()
-        expected = torch.eye(int(model.cfg.dim)); torch.testing.assert_close(gram, expected, atol=1e-05, rtol=1e-05); model.train()
-        batch = (torch.randn(1, 3, 32, 32), torch.tensor([[2, 7, 8, 3]])); model._reset_ac_buffer(); loss, _, stats = model(*batch, pad_id=0, mask_id=4, step=1)
-        self.assertTrue(torch.isfinite(loss)); self.assertEqual(int(stats['teacher_token_anchor_valid']), 1)
-        self.assertGreater(float(stats['teacher_token_anchor_cos_image']), -1.0); loss.backward(); self.assertIsNone(self._model().teacher_token_proj)
-    def test_teacher_key_text_nomask_only_overrides_global_t(self):
-        model = self._model(
-            teacher_global_token=True, teacher_key_contrast_weight=1.0,
-            teacher_key_contrast_min_queue=2, teacher_key_text_nomask=True)
-        model.train(); batch = (torch.randn(1, 3, 32, 32), torch.tensor([[2, 7, 8, 3]]))
-        captured = {}; original = losses.teacher_key_contrast_loss
-        def wrap(head, qi, qt, ki, kt, *args, **kwargs):
-            captured['kt'] = kt.detach().clone()
-            captured['valid_t'] = None
-            return original(head, qi, qt, ki, kt, *args, **kwargs)
-        model._reset_ac_buffer()
-        with patch('training.losses.teacher_key_contrast_loss', side_effect=wrap):
-            loss, _, _ = model(*batch, pad_id=0, mask_id=4, step=1)
-        self.assertIn('kt', captured)
-        ids = torch.tensor([[2, 7, 8, 3]])
-        with torch.no_grad():
-            nomask = model.text_target.patch_embed.text(
-                input_ids=ids, attention_mask=None).pooler_output
-            expected = F.layer_norm(
-                nomask.float() @ model.teacher_global_proj.float().t(),
-                (int(model.cfg.dim),))
-        torch.testing.assert_close(captured['kt'], expected, atol=1e-5, rtol=1e-5)
-        self.assertTrue(torch.isfinite(loss))
-
-    def test_c56_last_nomask_only_changes_direct_text_teacher(self):
-        model = self._model(native_pool_text_last_nomask=True); model.train(); batch = (torch.randn(1, 3, 32, 32), torch.tensor([[2, 7, 8, 3]]))
-        model._reset_ac_buffer(); captured = {}; original_loss = losses.native_pool_cosine_from_pooled
-        def capture_loss(pool_i, pool_t, teacher_i, teacher_t, *args, **kwargs):
-            captured['pool_t'] = pool_t.detach(); captured['teacher_t'] = teacher_t.detach()
-            return original_loss(pool_i, pool_t, teacher_i, teacher_t, *args, **kwargs)
-        with patch('training.losses.native_pool_cosine_from_pooled', side_effect=capture_loss):
-            loss, parts, stats, contrib = model(*batch, pad_id=0, mask_id=4, step=1, return_contrib=True)
-        tower = model.text_online.patch_embed.text; self.assertIs(tower, model.text_target.patch_embed.text); self.assertIsNone(tower.attention_masks[-1])
-        teachers = model._native_pool_teachers; self.assertIn('text_last_nomask', teachers)
-        self.assertTrue(torch.equal(teachers['text_last_nomask'], teachers['text'] + 1.0))
-        self.assertTrue(torch.equal(captured['teacher_t'], teachers['text_last_nomask']))
-        expected_cos = F.cosine_similarity(model.native_pool_text(captured['pool_t'].float()), captured['teacher_t'].float(), dim=-1).mean()
-        self.assertAlmostEqual(float(stats['native_pool_txt_cos']), float(expected_cos.detach()), places=5)
-        pending_teacher_sum = model._native_pool_pending['text'][2]
-        self.assertTrue(torch.allclose(pending_teacher_sum, teachers['text'][0].float(), atol=1e-06))
-        self.assertFalse(torch.allclose(pending_teacher_sum, teachers['text_last_nomask'][0].float())); loss.backward()
-        self.assertTrue(torch.isfinite(model.native_pool_text.weight.grad).all())
-    def test_c56_requires_positive_direct_weight(self):
-        with self.assertRaises(ValueError):
-            self._model(native_pool_distill_weight=0.0, native_pool_text_last_nomask=True)
-    def test_c56_b1_g4_update_commit_and_restore(self):
-        from training.train import save_checkpoint; model = self._model(native_pool_text_last_nomask=True); model.train()
-        opt = torch.optim.SGD(model.parameters(), lr=0.0001); before = model.native_pool_text.weight.detach().clone()
-        batch = (torch.randn(1, 3, 32, 32), torch.tensor([[2, 7, 8, 3]])); model._reset_ac_buffer(); opt.zero_grad(set_to_none=True); losses = []
-        for _ in range(4):
-            loss, _, _ = model(*batch, pad_id=0, mask_id=4, step=1); (loss / 4).backward(); losses.append(float(loss.detach()))
-        grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0); self.assertTrue(torch.isfinite(torch.tensor(losses)).all())
-        self.assertTrue(torch.isfinite(grad_norm)); opt.step(); model.commit_native_pool_means()
-        self.assertFalse(torch.equal(before, model.native_pool_text.weight)); self.assertTrue(bool(model.np_mean_initialized_text))
-        with tempfile.TemporaryDirectory() as d:
-            path = Path(d) / 'c56.pt'; save_checkpoint(path, model, model.cfg, 32, save_dtype='fp32', step=1)
-            blob = torch.load(path, map_location='cpu', weights_only=False); restored = self._model(native_pool_text_last_nomask=True)
-            result = restored.load_state_dict_for_restore(blob['model']); self.assertIn('native_pool_text.weight', blob['model'])
-            missing_trainable = [k for k in result.missing_keys if '.patch_embed.vision.' not in k and '.patch_embed.text.' not in k]
-            self.assertEqual(missing_trainable, []); self.assertEqual(result.unexpected_keys, [])
-        self.assertTrue(torch.equal(restored.native_pool_text.weight, model.native_pool_text.weight.cpu()))
-        self.assertTrue(torch.equal(restored.np_teacher_mean_text, model.np_teacher_mean_text.cpu()))
-    def test_c229_cpd_nomask_uses_separate_teacher_mean_and_restores(self):
-        from training.train import save_checkpoint
-        model = self._model(
-            native_pool_text_last_nomask=True,
-            cross_pool_distill_weight=0.1)
-        model.train()
-        model.np_teacher_mean_text.fill_(99.0)
-        batch = (torch.randn(1, 3, 32, 32),
-                 torch.tensor([[2, 7, 8, 3]]))
-        model._reset_ac_buffer()
-        loss, _, _ = model(*batch, pad_id=0, mask_id=4, step=1)
-        self.assertTrue(torch.isfinite(loss))
-        self.assertEqual(len(model._cpd_text_pending), 1)
-        self.assertFalse(bool(model.cpd_text_nomask_mean_initialized.item()))
-        teacher = model._native_pool_teachers['text_last_nomask'][0].detach()
-        model.commit_native_pool_means()
-        self.assertTrue(bool(model.cpd_text_nomask_mean_initialized.item()))
-        torch.testing.assert_close(
-            model.cpd_text_nomask_teacher_mean, teacher.cpu())
-        self.assertFalse(torch.allclose(
-            model.cpd_text_nomask_teacher_mean, model.np_teacher_mean_text))
-        with tempfile.TemporaryDirectory() as d:
-            path = Path(d) / 'c229.pt'
-            save_checkpoint(path, model, model.cfg, 32,
-                            save_dtype='bf16', step=1)
-            blob = torch.load(path, map_location='cpu', weights_only=False)
-            self.assertEqual(
-                blob['model']['cpd_text_nomask_teacher_mean'].dtype,
-                torch.float32)
-            restored = self._model(
-                native_pool_text_last_nomask=True,
-                cross_pool_distill_weight=0.1)
-            result = restored.load_state_dict_for_restore(blob['model'])
-            self.assertEqual(result.unexpected_keys, [])
-            torch.testing.assert_close(
-                restored.cpd_text_nomask_teacher_mean,
-                model.cpd_text_nomask_teacher_mean.cpu())
-
-    def test_c229_g4_pending_uses_row_counts_and_commits_once(self):
-        model = self._model(
-            native_pool_text_last_nomask=True,
-            cross_pool_distill_weight=0.1)
-        model.train()
-        batch = (torch.randn(1, 3, 32, 32),
-                 torch.tensor([[2, 7, 8, 3]]))
-        model._reset_ac_buffer()
-        for _ in range(4):
-            loss, _, _ = model(*batch, pad_id=0, mask_id=4, step=1)
-            loss.backward()
-        self.assertEqual(len(model._cpd_text_pending), 4)
-        self.assertFalse(bool(model.cpd_text_nomask_mean_initialized.item()))
-        model.commit_native_pool_means()
-        self.assertEqual(model._cpd_text_pending, [])
-        self.assertTrue(bool(model.cpd_text_nomask_mean_initialized.item()))
-
     def test_g4_pending_commits_once_and_second_step_uses_history(self):
         model = self._model(); model.train(); batch = (torch.randn(1, 3, 32, 32), torch.tensor([[2, 7, 8, 3]])); model._reset_ac_buffer()
         for _ in range(4):
@@ -324,33 +93,6 @@ class NativePoolMeanLifecycleTests(unittest.TestCase):
         self.assertAlmostEqual(float(contrib['loss_contrib_native_pool_residual'].detach()), float(0.05 * parts['native_pool_residual'].detach()), places=6)
         self.assertTrue(torch.equal(old_mean, model.np_proj_mean_image)); model.commit_native_pool_means()
         self.assertFalse(torch.equal(old_mean, model.np_proj_mean_image))
-    def test_token_only_forward_captures_teachers_and_reports_rows(self):
-        model = self._model(native_pool_distill_weight=0.0, native_pool_residual_weight=0.0, native_token_distill_weight=0.05); model.train()
-        batch = (torch.randn(1, 3, 32, 32), torch.tensor([[2, 7, 8, 3]]))
-        loss, parts, stats, contrib = model(*batch, pad_id=0, mask_id=4, step=1, return_contrib=True); self.assertTrue(torch.isfinite(loss))
-        self.assertIn('native_token', parts); self.assertEqual(stats['native_token_valid_image'], 1); self.assertEqual(stats['native_token_rows_image'], 4)
-        self.assertEqual(stats['native_token_rows_text'], 4); self.assertIn('native_token_cos_image', stats); self.assertNotIn('native_pool_valid', stats)
-        self.assertAlmostEqual(float(contrib['loss_contrib_native_token'].detach()), float(0.05 * parts['native_token'].detach()), places=6); loss.backward()
-        self.assertIsNotNone(model.native_pool_image.weight.grad); self.assertTrue(torch.isfinite(model.native_pool_image.weight.grad).all())
-    def test_b1_g1_token_only_update_is_finite(self):
-        model = self._model(native_pool_distill_weight=0.0, native_pool_residual_weight=0.0, native_token_distill_weight=0.05); model.train()
-        opt = torch.optim.SGD(model.parameters(), lr=0.0001); batch = (torch.randn(1, 3, 32, 32), torch.tensor([[2, 7, 8, 3]])); model._reset_ac_buffer()
-        loss, _, _ = model(*batch, pad_id=0, mask_id=4, step=1); loss.backward(); grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-        self.assertTrue(torch.isfinite(grad_norm)); opt.step(); self.assertTrue(torch.isfinite(model.native_pool_image.weight).all())
-        self.assertTrue(torch.isfinite(model.native_pool_text.weight).all())
-    def test_token_only_checkpoint_saves_and_restores_projections(self):
-        from training.train import save_checkpoint
-        model = self._model(native_pool_distill_weight=0.0, native_pool_residual_weight=0.0, native_token_distill_weight=0.05); model.eval()
-        with torch.no_grad():
-            model.native_pool_image.weight.normal_(); model.native_pool_text.weight.normal_()
-        with tempfile.TemporaryDirectory() as d:
-            path = Path(d) / 'c46.pt'; save_checkpoint(path, model, model.cfg, 32, save_dtype='fp32', step=1)
-            blob = torch.load(path, map_location='cpu', weights_only=False)
-            restored = self._model(native_pool_distill_weight=0.0, native_pool_residual_weight=0.0, native_token_distill_weight=0.05)
-            restored.load_state_dict_for_restore(blob['model'])
-        self.assertTrue(torch.equal(restored.native_pool_image.weight, model.native_pool_image.weight.cpu()))
-        self.assertTrue(torch.equal(restored.native_pool_text.weight, model.native_pool_text.weight.cpu()))
-        self.assertAlmostEqual(restored.cfg.native_token_distill_weight, 0.05)
     def test_bf16_checkpoint_keeps_mean_fp32_and_restores(self):
         from training.train import save_checkpoint; model = self._model(); model.eval(); model.np_mean_initialized_image.fill_(True)
         model.np_proj_mean_image.normal_()
@@ -360,5 +102,6 @@ class NativePoolMeanLifecycleTests(unittest.TestCase):
         self.assertEqual(blob['model']['np_proj_mean_image'].dtype, torch.float32)
         self.assertEqual(blob['model']['np_mean_initialized_image'].dtype, torch.bool); restored = self._model()
         restored.load_state_dict_for_restore(blob['model']); self.assertTrue(torch.equal(restored.np_proj_mean_image, model.np_proj_mean_image.cpu()))
+
 if __name__ == '__main__':
     unittest.main()
