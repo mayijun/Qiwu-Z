@@ -271,15 +271,30 @@ def _rescale_residual(linear, scale):
         nn.init.zeros_(linear.bias)
 
 
+def _head_rms(x, eps=1e-6):
+    """逐头 RMS 归一化（沿 head_dim），fp32 计算后转回原 dtype。
+
+    DEV §2.2.119.10：只切断"Q/K 尺度随残差流各向异性漂移"这一条通道，
+    不改变 QK 的相似度排序；Lean `QkRmsStability` 给出尺度不变与 logit 上界。
+    """
+    xf = x.float()
+    inv = torch.rsqrt(xf.pow(2).mean(dim=-1, keepdim=True) + eps)
+    return (xf * inv).to(x.dtype)
+
+
 class SelfAttention(nn.Module):
     """多头自注意力（§2.2.5 成熟模块）：QKV 一次投影 + F.scaled_dot_product_attention。
 
     数学上与 nn.MultiheadAttention 等价（同为 softmax(QKᵀ/√d_h)V），仅换内核：
     GPU 上自动分派 FlashAttention / Memory-Efficient Attention，CPU 回退到原生实现，
     不改变注意力公式、输出形状或参数量级。满足 §2.2.5「中型优先接入 FlashAttention」。
+
+    ``qk_norm=True``（默认 False，逐字旧路径）时在 softmax 前对 Q/K 做逐头 RMS
+    （DEV §2.2.119.10，Lean `QkRmsStability`）：logit 对 Q/K 的各向同性缩放不变，
+    且 |logit| ≤ √head_dim，用于替代标量增益 RMSNorm 缺失的逐通道校准能力。
     """
 
-    def __init__(self, dim, heads):
+    def __init__(self, dim, heads, qk_norm=False, qk_norm_eps=1e-6):
         super().__init__()
         assert dim % heads == 0, f"dim({dim}) 必须能被 heads({heads}) 整除"
         self.dim = dim
@@ -287,6 +302,12 @@ class SelfAttention(nn.Module):
         self.head_dim = dim // heads
         self.qkv = nn.Linear(dim, 3 * dim, bias=True)
         self.out = nn.Linear(dim, dim, bias=True)
+        self.qk_norm = bool(qk_norm)
+        self.qk_norm_eps = float(qk_norm_eps)
+        if self.qk_norm:
+            # 逐头标量增益（初值 1）：不消耗全局 RNG，故开关不改变其他模块初始化。
+            self.q_gain = nn.Parameter(torch.ones(1, heads, 1, 1))
+            self.k_gain = nn.Parameter(torch.ones(1, heads, 1, 1))
 
     def forward(self, x, valid=None):
         B, L, _ = x.shape
@@ -294,6 +315,9 @@ class SelfAttention(nn.Module):
         q = q.view(B, L, self.heads, self.head_dim).transpose(1, 2)
         k = k.view(B, L, self.heads, self.head_dim).transpose(1, 2)
         v = v.view(B, L, self.heads, self.head_dim).transpose(1, 2)
+        if self.qk_norm:
+            q = _head_rms(q, self.qk_norm_eps) * self.q_gain
+            k = _head_rms(k, self.qk_norm_eps) * self.k_gain
         attn_mask = _sdpa_key_mask(valid) if valid is not None else None
         y = F.scaled_dot_product_attention(
             q, k, v, attn_mask=attn_mask
@@ -353,13 +377,13 @@ class TransformerBlock(nn.Module):
     """注意力块；默认 Pre-LN，C169 可选残差相加后的 Post-LN。"""
 
     def __init__(self, dim, heads, mlp_ratio=4.0, residual_scale=1.0,
-                 norm_position="pre", norm_kind="layernorm"):
+                 norm_position="pre", norm_kind="layernorm", qk_norm=False):
         super().__init__()
         if norm_position not in ("pre", "post"):
             raise ValueError("norm_position 只支持 pre|post")
         self.norm_position = norm_position
         self.norm1 = _make_norm(dim, norm_kind)
-        self.attn = SelfAttention(dim, heads)
+        self.attn = SelfAttention(dim, heads, qk_norm=qk_norm)
         self.norm2 = _make_norm(dim, norm_kind)
         hidden = int(dim * mlp_ratio)
         self.mlp = nn.Sequential(nn.Linear(dim, hidden), nn.GELU(), nn.Linear(hidden, dim))
@@ -382,11 +406,11 @@ class TransformerEncoder(nn.Module):
 
     def __init__(self, dim, heads, depth, mlp_ratio=4.0, grad_checkpoint=False,
                  residual_scale=1.0, attn_norm_position="pre",
-                 norm_kind="layernorm", ema_blocks=0):
+                 norm_kind="layernorm", ema_blocks=0, qk_norm=False):
         super().__init__()
         blocks = [TransformerBlock(dim, heads, mlp_ratio, residual_scale,
                                    norm_position=attn_norm_position,
-                                   norm_kind=norm_kind) for _ in range(depth)]
+                                   norm_kind=norm_kind, qk_norm=qk_norm) for _ in range(depth)]
         blocks += [ScalarEMABlock(dim, mlp_ratio, residual_scale, norm_kind=norm_kind)
                    for _ in range(int(ema_blocks or 0))]
         self.blocks = nn.ModuleList(blocks)
@@ -642,12 +666,13 @@ class HybridEncoder(nn.Module):
                  residual_scale=1.0, ssm_selective=False, ssm_delta_min=0.001,
                  ssm_delta_max=1.0, ssm_spec_gamma=0.05, token_center=0.0,
                  attn_norm_position="pre", scan_residual_scale=1.0, ssm_readout="state",
-                 ssm_readout_init_std=0.0, norm_kind="layernorm", ema_blocks=0):
+                 ssm_readout_init_std=0.0, norm_kind="layernorm", ema_blocks=0,
+                 qk_norm=False):
         super().__init__()
         attn_layers = max(0, min(attn_layers, depth))
         blocks = [TransformerBlock(dim, heads, mlp_ratio, residual_scale,
                                    norm_position=attn_norm_position,
-                                   norm_kind=norm_kind)
+                                   norm_kind=norm_kind, qk_norm=qk_norm)
                   for _ in range(attn_layers)]
         blocks += [_make_ssm_block(dim, mlp_ratio, residual_scale, ssm_selective,
                                    ssm_delta_min, ssm_delta_max, ssm_spec_gamma, token_center,
@@ -670,7 +695,8 @@ def build_backbone(backbone, dim, heads, depth, mlp_ratio=4.0, attn_layers=2, gr
                    ssm_selective=False, ssm_delta_min=0.001, ssm_delta_max=1.0, ssm_spec_gamma=0.05,
                    ssm_token_center=0.0, attn_norm_position="pre",
                    ssm_scan_residual_scale=1.0, ssm_readout="state",
-                   ssm_readout_init_std=0.0, norm_kind="layernorm", ema_blocks=0):
+                   ssm_readout_init_std=0.0, norm_kind="layernorm", ema_blocks=0,
+                   qk_norm=False):
     """按 §2.2.5 的主干选型返回序列编码器（transformer / mamba / hybrid）。
 
     ssm_selective=True 时 mamba/hybrid 的 SSM 层用 SelectiveSSMBlock（§3.7.4 真选择性扫描，
@@ -692,10 +718,12 @@ def build_backbone(backbone, dim, heads, depth, mlp_ratio=4.0, attn_layers=2, gr
         return HybridEncoder(dim, heads, depth, mlp_ratio, attn_layers, grad_checkpoint,
                              residual_scale, **ssm_kw,
                              attn_norm_position=attn_norm_position,
-                             norm_kind=norm_kind, ema_blocks=ema_blocks)
+                             norm_kind=norm_kind, ema_blocks=ema_blocks,
+                             qk_norm=qk_norm)
     return TransformerEncoder(dim, heads, depth, mlp_ratio, grad_checkpoint, residual_scale,
                               attn_norm_position=attn_norm_position,
-                              norm_kind=norm_kind, ema_blocks=ema_blocks)
+                              norm_kind=norm_kind, ema_blocks=ema_blocks,
+                              qk_norm=qk_norm)
 
 
 def cache_frozen_siglip_pos_embeddings(vision):
@@ -882,6 +910,7 @@ class ImageEncoder(nn.Module):
                  ssm_readout_init_std=0.0, shared_vision=None, frontend_depth=None, core_depth=0, core_attn_layers=1,
                  core_norm_position="pre", frontend_z_bypass=False,
                  core_backbone="", core_norm_kind="layernorm", core_ema_blocks=0,
+                 core_qk_norm=False,
                  gauge_position="post_core", pooled_protect_rank=0,
                  pooled_protect_basis="", pooled_protect_mode="head",
                  adaptive_frame=None):
@@ -930,7 +959,8 @@ class ImageEncoder(nn.Module):
                                 core_attn_layers, grad_checkpoint, **ssm_kw,
                                 attn_norm_position=core_norm_position,
                                 norm_kind=core_norm_kind,
-                                ema_blocks=core_ema_blocks)
+                                ema_blocks=core_ema_blocks,
+                                qk_norm=core_qk_norm)
         )
         # DEV §2.2.119 (10r)：帧作用位置。pre_core 时 frame 在 head 输出、core 输入；
         # post_core 保持旧行为（core 输出后统一换基）。默认 post_core、逐位旧路径。
@@ -993,8 +1023,6 @@ class ImageEncoder(nn.Module):
         # core 输入端施加，这里不再重复。正交帧只换坐标，不改 Gram/PR。
         if gauge_R is not None and _pos != "pre_core":
             z = z @ gauge_R.to(device=z.device, dtype=z.dtype)
-        if self.adaptive_frame is not None:
-            z = self.adaptive_frame.canonicalize(z)
         if return_frontend_pool:
             # DEV §2.2.179：规范坐标蒸馏的目标由冻结前端池化算出。
             return z, valid, masked_token_mean(h, valid)
@@ -1094,6 +1122,7 @@ class TextEncoder(nn.Module):
                  freeze_text_tower=True, shared_text_tower=None,
                  native_text_no_mask=False, core_norm_position="pre",
                  core_backbone="", core_norm_kind="layernorm", core_ema_blocks=0,
+                 core_qk_norm=False,
                  text_head_input_norm="none", text_head_norm_momentum=0.01,
                  text_head_residual_scale=0.0, text_head_jl_seed=20261211,
                  text_head_lowrank_rank=0, text_head_dense_residual=False,
@@ -1179,7 +1208,8 @@ class TextEncoder(nn.Module):
                                 core_attn_layers, grad_checkpoint, **ssm_kw,
                                 attn_norm_position=core_norm_position,
                                 norm_kind=core_norm_kind,
-                                ema_blocks=core_ema_blocks)
+                                ema_blocks=core_ema_blocks,
+                                qk_norm=core_qk_norm)
         )
         if self.pos_embed is not None:
             nn.init.trunc_normal_(self.pos_embed, std=0.02)
@@ -1237,8 +1267,6 @@ class TextEncoder(nn.Module):
             if self.z_bypass is not None:
                 z = z + self.z_bypass(
                     _tower_feat if self.z_bypass_source == "tower" else h)
-            if self.adaptive_frame is not None:
-                z = self.adaptive_frame.canonicalize(z)
             if return_frontend_pool:
                 return z, valid, masked_token_mean(h, valid)
             return z, valid
@@ -1267,8 +1295,6 @@ class TextEncoder(nn.Module):
             z = _pooled_protect_split(z_in, z_core, self.pooled_protect)
         if self.z_bypass is not None:
             z = z + self.z_bypass(h)
-        if self.adaptive_frame is not None:
-            z = self.adaptive_frame.canonicalize(z)
         if return_frontend_pool:
             return z, valid, masked_token_mean(h, valid)
         return z, valid

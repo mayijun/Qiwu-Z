@@ -130,7 +130,7 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual(cfg.encoder, 'hybrid')
         self.assertEqual(cfg.trunk_backbone, 'hybrid')
         self.assertEqual(cfg.decoder, 'hybrid')
-        self.assertEqual(cfg.core_norm_kind, 'layernorm')
+        self.assertEqual(cfg.core_norm_kind, 'scalar_rms')
         self.assertEqual(cfg.pooled_protect_rank, 96)
         self.assertEqual(cfg.pooled_protect_mode, 'head')
         self.assertTrue(cfg.decoder_source_cross_attn)

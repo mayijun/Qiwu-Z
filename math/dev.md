@@ -12858,6 +12858,47 @@ $$\lVert W'Rz_i-W'z_t\rVert^2=\lVert Wz_i-Wz_t\rVert^2 ,$$
 **边界（诚实）。** P1 的假设是"**所有**配对的距离逐位不变"，这是比"损失在真实数据上沿 $R$ 平坦"强得多的条件——真实目标只在一个有限行集上平坦，P1 不排除"在该行集上近似平坦"的 $R$；P2/P3 是逐点代数，不含 InfoNCE 的软目标、温度、队列、$\ell_2$ 归一化、优化可达性、容量代价或训练收益。三条都是**必要条件刻画**，不是"配对目标一定能定帧"的充分条件；与 §2.2.119 的 (8)（oracle 逐样本余弦只有 .118）、§2.2.119.4（锥/identity 的容量权衡）并读，不能据此宣称逐点 identity 目标可用。
 
 
+<a id="sec-2.2.119.10"></a>
+**2.2.119.10 主干×归一化交互的机制假设：Q/K 逐头 RMS 校准（DEV；Lean `QkRmsStability` 四命题已过；C637 交互证据 + C645 三格：P1/P2 同批成立、跨批与 run 级波动不可分，未转默认）**
+
+**为什么补这一节。** C637 同批 2×2（hybrid/transformer × layernorm/scalar_rms）没有给出 norm 主效应，而是给出**交互**：hybrid 上 `scalar_rms` 相对 `layernorm` 的 natural96 own CE 低 $.370$ nat（配对 95% CI $[-.508,-.240]$），transformer 上 `scalar_rms` 的 top1 低 $1.94$ pp（CI $[-3.71,-.21]$）。若把 `.370` 读成"RMS 更好"或把 `1.94pp` 读成"RMS 更差"，两条都会与另一格矛盾。需要一个能同时解释两格的机制假设，而不是继续扫 norm。
+
+**机制假设（待验证）。** `ScalarRMSNorm`（§2.2.119 (10r)）只有一个标量增益，**不具备逐通道尺度表达能力**；`LayerNorm` 的逐维 affine 具备。两者在主干中的可替代性取决于该层的读取方式：
+
+- **SSM 层**：`a_t=\delta+(1-\gamma-\delta)\sigma(Wx_t)` 与 `SSMBlock` 的逐通道读出都在**通道维**上做门控/缩放，通道尺度可在层内被吸收，因此缺少逐维 gain 只损失少量容量；
+- **attention 层**：logit 是 $q\cdot k/\sqrt{d_h}$ 的**全局点积**，通道尺度直接进入 logit。缺少可学习的通道校准时，logit 尺度由残差流的各向异性决定，softmax 的动态范围不受控。
+
+即：**norm 的可替代性不是主干属性，而是"该层的算子是否消费通道尺度"的属性**。C637 的两格正好对应"6 层中 2 层 attention"和"6 层全 attention"。
+
+**形式化边界（Lean `QkRmsStability`，已过、无 sorry）。** 若在 Q/K 投影后、softmax 前做逐头 RMS 归一化（每头一个标量增益），则在 $\lVert q\rVert,\lVert k\rVert\le\sqrt n$ 的条件下：
+
+1. `rms_dir_smul_invariant`：$(\lVert c\,x\rVert)^{-1}(c\,x)=(\lVert x\rVert)^{-1}x$（$c>0$），故 $\logit$ 对 Q 或 K 的**各向同性缩放不变**——残差流整体尺度漂移不再进入 logit；
+2. `logit_abs_le`：$|\langle q,k\rangle|/\sqrt n\le\sqrt n$，logit 有与输入尺度无关的常数上界；
+3. `logit_gap_le` / `softmax_ratio_le`：同一 query 下任意两 key 的 $\logit$ 差 $\le 2\sqrt n$，softmax 概率比 $\le e^{2\sqrt n}$，不会因尺度漂移饱和。
+
+这三条只切断"尺度不可控"这一条具体通道，**不证明训练收益**，也不涉及梯度条件数或逐头划分。
+
+**与帧协变的关系（诚实边界）。** `ScalarFrameTrunk.rms_norm_covariant` 保证**残差流上**的标量增益归一化与正交帧交换；QK 归一化作用在**投影之后**、按头切分，一般**不**与跨头正交帧交换（除非帧在头内作用）。因此它是"保留残差流帧协变、只放弃 QK 子空间协变"的折中，**不是**帧协变的扩展；若走 `transformer+layernorm` 路线，则连残差流协变一并放弃。两种折中都需要实验裁决，不能靠代数偏好选定。
+
+**一条被这条假设顺带否掉的相邻候选。** 若机制是"RMS 少做了逐 token 去均值（DC）"，则"去均值 + 标量增益"（$centered\_rms$）应当复现 LN 的 logit 行为。CPU 只读探针（0.3b 尺寸 $d=256$、16 头、6 层、$L=320$，共模幅度 $\{0,1,3\}$ × 通道各向异性 $\{0,1\}$）给出：`layernorm`、`scalar_rms`、`centered_rms` 的 query 无关键偏置 / 双中心化交互项 / 注意力熵在**三位小数上完全一致**（如共模 3 + 各向异性 1：bias $.324$、inter $.292$、熵 $5.75$）。⇒ 初始化时刻三者不可区分，交互效应只能来自**训练中的可学习容量**，不能来自 DC 或初始化尺度。故 `centered_rms` 不作为独立臂。
+
+**可证伪预测（C645 预注册）。**
+
+- **P1**：`T_RMS+qk` 的 natural96 own CE 不高于 `T_LN` 加 $0.1$ nat、top1 不低于 `T_LN` 减 $1$ pp（交互被补平）；
+- **P2**：若 `T_LN+qk` 相对 `T_LN` **显著**改善，则机制不是"替代逐维增益"而是"logit 尺度本身需要独立控制"；若两者都不显著，则否掉本假设；
+- **P3**：两格 qk 均无改善时，不得再以"norm 不对"重开同方向，转 reader/decoder 热启动与顺序混合（§2.2.14.22）。
+
+**C645 三格结果（2026-12-17，同批 200 步/seed42，`core_qk_norm` 为唯一结构变量）。** natural96 top1 / own CE：`T_LN` **.1019 / 6.1452**、`T_RMS_QK` **.1410 / 6.0126**、`T_LN_QK` **.1447 / 5.9715**。配对 95% CI：`T_RMS_QK−T_LN` top1 **+3.91pp** $[+2.00,+5.93]$、CE **$-.133$** $[-.227,-.038]$；`T_LN_QK−T_LN` top1 **+4.28pp** $[+2.05,+6.58]$、CE **$-.174$** $[-.285,-.059]$；source512 两条都跨 0。几何健康（img PR $.192$–$.202$、dead 0）。
+
+据此：**P1 与 P2 在同批内都成立**，且 `T_LN_QK` 在 LayerNorm 已提供逐维 affine 的前提下仍有独立收益 ⇒ 机制更接近"logit 尺度需要独立控制"，而不是"QK 归一化替代逐维增益"；两者可以叠加。
+
+**但不能据此改默认，理由必须写在结论里。** 本批 `T_LN` 的 own CE 6.145 明显差于 C637 同构 `T_LN` 的 5.969，跨批差 $.176$ nat 与本批观测到的 QK 效应（$.133$–$.174$ nat）**同量级**。单 seed、每臂单 run 的数据无法把 QK 效应与 run 级波动分开；`T_RMS_QK` 同时改 norm 与 QK，也不是单因子归因。因此本节的现行状态仍是"候选机制、同批成立"，`core_qk_norm` 默认保持关闭，默认配方仍为 `hybrid+scalar_rms`。最小复核：`T_LN / T_LN_QK / H_RMS` 同批 + 第二 seed（43），判据是 QK 效应是否大于 run 级方差。
+
+**代价。** 每头两个标量（0.3b：16 头 = 32 参数）；SDPA 前一次逐头 RMS（$O(BHLd_h)$），相对注意力本身可忽略；tiny/small/0.3b–7b 同构，无 GPU-only 组件。
+
+**边界。** 不证明训练收益、收敛或泛化；不覆盖文本路径、decoder、reader；C645 为单 seed、200 步、0.3B、flickr 子集，只用于机制判定，不作为默认架构切换依据。
+
+
 <a id="math-L12100"></a>
 <a id="sec-2.2.120"></a>
 #### 2.2.120 memory-bank 距离矩阵匹配：二阶关系目标的可证边界（DEV，Lean R1–R7 已过；G1 阴性停止，未实现）
@@ -26798,6 +26839,23 @@ mean hinge .00184（fifo .01123），且 CE 同降，不是仅靠守卫项缩小
 语义/自由生成、DDP 或 resume；不转默认，不继续扫 β/r/K/w。** 证据：
 `experiments/2026-12-17_c630-c625-cotrain-adaptive-fifo/`。
 
+**C639 自然 caption + 两 seed（2026-12-17，westc4090/L0768，4×200 步）。**
+为检验迁移，在 Flickr 自然 W_raw/protect/M4 配方中显式 `jepa=0,recon=0,
+guard=on`，只比较 `fifo/ema`；不是 JEPA+recon 默认主损失上的额外强开。
+四臂均 exit0/step200，G5 loss/显存通过。natural96 配对 EMA−FIFO：seed42
+CE **−.2220 [−.2928,−.1547]**、top1 **+.03445 [+.02155,+.04745]**；
+seed43 CE **−.3294 [−.4636,−.2065]**、top1 **−.01066 [−.02963,+.00848]**。
+natural32 同向：CE −.2674/−.1864，top1 +.0383/−.0259。source512 ΔCE：
+fifo/ema seed42 +.03274/+.03674，seed43 +.03557/+.04233；EMA 两 seed 的
+bootstrap CI 均排除 0，fifo_s43 CI 跨 0；但 EMA−FIFO 配对差 CI 均跨 0。
+source own CE 配对改善 −.1700/−.2706 nat，other CE 近似同降，故 ΔCE 未显著
+增大。protected raw 绝对下限和几何全过、dead=0；但 seed42 protected t2i
+.2617→.2148、i2t .3125→.2930，seed43 方向相反，无稳定语义检索优势。
+⇒ **CE/NLL 改善跨两 seed 稳健，top1 与 retrieval 方向不一致，未满足预注册
+完整 candidate_supported；默认仍 fifo，EMA 仅保留 DEV 候选。** 不转默认、
+不挑 seed42；后续需第三 seed/独立长 eval，并把 CE 与 top1 分开预注册。
+证据：`experiments/2026-12-17_c639-c638-ema-natural-multiseed/`。
+
 <a id="sec-2.2.202"></a>
 #### 2.2.202 自适应坐标帧：绑定均值、在线 ridge/CCA、可学习子空间与对偶软保护（DEV；Lean `AdaptiveCoordinateFrame` 已过；C632 预注册）
 
@@ -26983,6 +27041,35 @@ natural 96/32、表示/几何、loss 轨迹 vs C628/C623、与 C628 同 512/96 �
 cross-attn-only vs both、cross-attn/reader 消融；只读探索非门）。不改模型主干/
 损失/数据、不扫参；边界：单 seed42 200→300 剂量、冻结保护行失去适应、
 不证优化收益/自由生成/组合语义/4k、不转默认。
+
+**C640 实测（2026-12-17 15:22，westb4090/L0769，300 步 seed42，ckpt 已删）。**
+C628 完全同配方唯一 `--steps 300 --schedule-steps 100`：EXIT=0、step300、无 NaN；
+loss 6.6834→6.0106→7.7688→8.6616→7.3565→7.9687→8.9624→7.8586→8.1589→
+7.9804→8.0864→7.8730→**7.6706**（step≥200 均值 7.9539≤9.0）；head 不漂移与
+C623–C629 一致、cfg 一致 ⇒ G0 PASS。**G1 FAIL**：512 源探针 ΔCE **+0.07043**
+（280/512、median +.0694、trim5 +.0689）但 CI **[−.00792,+.14277]** 跨 0，
+std **.8646**（C628 .3913、C629 .2255；13.3% Δ>1、9.6% Δ<−1 重尾）。
+**G2 PASS**：natural96 hidden **.5463**。**G3 FAIL**：natural96 own CE
+**6.3322>6.20**（较 C628 5.9024 退化 +.430；top1 .1664≥.15、source_z .3926>0；
+ΔCE +.13455、ridge ΔCE +.03903）。**G4/G5/G6 PASS**：保护坐标 raw
+**.71875/.75391**、centered .71875/.75000（vs C623 差 ≤.0039）；content
+centered PR/d .19506/.16784、protected .50131/.48040、dead_dims 0。
+**只读路径分解**（`decoder_path_split.json`，256 样本）：own CE 6.3324；
+去掉 cross-attn（source=None）CE **5.5949**，Δ **−0.7375** CI [−.815,−.660]
+（仅 13/256 正）⇒ cross-attn 用正确源也抬高 CE；`delta_reader_only`（仅换
+reader 源）+0.00269 CI [−.00073,+.00611]≈0；`delta_cross_only`（仅换
+cross-attn 源）+0.14380 CI [+.04325,+.24983]、`delta_both` +0.14319 ⇒ 源敏感
+几乎全由 cross-attn 承担；cross-attn msg/h 范数比 **0.6607**（h 14.49、
+msg 9.57、源 token 8.67）、归一化 attention 熵 .354、有效 key 13.33/256。
+token breakdown：own 6.3524/other 6.5007/zero-attn **6.2818**（zero−own
+−.0706，C629 +.2497）⇒ 300 步 reader 消息也转轻微负贡献。one-shot 内容重建
+（256）：own/other CE 6.1376/6.2962（Δ+.1587）、token acc .1744/.1694
+（+.0050）、词 Jaccard .0323/.0253（+.0069）、own/other 生成词 Jaccard .2683。
+⇒ 300 步恒定 lr×25 使 M4 cross-attn 残差长大为强扰动、与输出 CE 冲突；
+保护坐标/几何不受影响。边界：单 seed/300 步、schedule 固定100、同配方
+C640 与 C628 从 step25 起轨迹即有差异（不同主机/非确定性），不证「步数必然
+退化」；预注册门未过，不转默认、不扫参；下一步需先数学/Lean 化约束 cross-attn
+残差或优化（范数上界/规范化、与 CE 对齐的 gate、课程化 lr）。
 
 **C635 预注册（M4b pre-decoder source cross-attn + 冻结保护头单变量）。** 基线 =
 C623 完全同配方（100 步 seed42，freeze_protected_head，M4 post cross-attn 固定
@@ -27747,3 +27834,204 @@ W_a^\star=(X_a^\top X_a+\lambda_aI)^{-1}X_a^\top G,
 **8. Lean 与数值证据。** 新模块 `LeanMath/InfoTheory/RidgeGCCA.lean` 与 `TimePreprocess.lean` 已通过 `lake env lean`。`RidgeGCCA` 复用 `MultimodalRidge.ridgeObjective_min_of_normal` 和 `ridgeSolution_unique`，新增 `ridgeFit_eq_hat_mul_G`、`ridge_normal_gradient`、`ridgeObjective_min_expand`、`ridgeHat_trace_eq_fit_plus_penalty`、`project_global_min`、`ridgeObjective_min_eq_norm_sub_hat`、`totalObjective_min_eq_card_norm_sub_sum_hat`、`totalObjective_min_eq_card_k_sub_trace` 等；`TimePreprocess` 覆盖上述仿射、加权/ridge 残差、单时间与多列正交基投影、迹相加。19 个核心命题的 `#print axioms` 仅报告标准公理，无 `sorryAx` 或新增公理。
 
 NumPy/PyTorch 数值 witness（`.trae/ridgegcca_verify/numeric_checks.json`，本地；实际为 PyTorch float64）使用 \(n=20,k=3,d=(5,4,6),\lambda=(.7,1.1,.4)\)：\(XW^\star-KG\) 最大误差约 \(9.7\times10^{-17}\)，正规方程约 \(8.8\times10^{-16}\)，单视图目标消元约 \(4.4\times10^{-16}\)，三视图总和约 \(1.8\times10^{-15}\)；加权 ridge 时间残差误差约 \(2.2\times10^{-15}\)，\(H_\tau^2=H_\tau\) 误差约 \(2.8\times10^{-17}\)。另验证 \(\lambda=10^{-10}\) 时 \(K_\lambda\) 接近列满秩 \(H\)，最大差约 \(3.2\times10^{-12}\)，这只是数值极限 witness，不是一致误差界。
+
+<a id="sec-2.2.210"></a>
+#### 2.2.210 W_raw 保护读出与坐标旋转同步：q→qR、C/c 迁移和投影不变性（DEV；Lean `CoordinateSyncRotation` 全量构建已过；opt-in 已实现，CPU 已验，未跑 GPU A/B）
+
+**问题与非目标。** C632 只更新 \(U\)，没有同步 W_raw 保护仿射读出与固定坐标消费者，导致 raw 检索崩坏。本节明确“同步旋转”的精确含义：保护坐标主动从 \(q=zU\) 变为 \(q'=qR\)，其中 \(U'=UR\)、\(R\in\mathbb R^{k\times k}\) 可逆；同时迁移 head 的 \(C=U^\top W,c=bU\) 与均值中心。**不**证明任意 ridge/CCA 跨子空间更新可由一个 \(k\times k\) 旋转无损表示，**不**证明 LayerNorm、注意力、decoder、reader、predictor 对一般正交矩阵等变，也**不**声称语义、源消费、自然生成、收敛或长训收益。
+
+**1. 行向量约定与 head 同步。** \(h\in\mathbb R^H\)，\(W\in\mathbb R^{d\times H}\)，\(b\in\mathbb R^d\)，\(z_{\rm in}=hW^\top+b\)。于是
+\[
+q=z_{\rm in}U=hC^\top+c,\qquad C=U^\top W,\quad c=bU.
+\]
+若 \(U'=UR\)，定义
+\[
+\boxed{C'=R^\top C,\qquad c'=cR,}
+\]
+则 \(h(C')^\top+c'=hCR+cR=(hC^\top+c)R=qR\)。因此**原 head 权重完全不变**就自动满足新参考；不需要把 \(W\) 改成 \(WR\)（那会改变 \(d\) 维行空间中的物理权重），也不需要旋转 decoder 的全部线性层。优化器把 \(W,b\) 推离参考后，才需要按当前 \(U\) 做梯度投影与回缩：
+\[
+G_W\leftarrow G_W-L^\top U^\top G_W,\qquad
+g_b\leftarrow g_b-(g_bU)L,
+\]
+\[
+W\leftarrow W+L^\top(C-U^\top W),\qquad
+b\leftarrow b+(c-bU)L,
+\]
+其中 \(L=(U^\top U)^{-1}U^\top\) 是左逆，\(LU=I_k\)。正交 \(U\) 时 \(L=U^\top\)，才退化为熟悉的 \(UU^\top\) 正交投影。
+
+**2. decoder/reader/predictor 为什么在纯 R 下不需要旋转。** 自适应硬保护为
+\[
+P=UL=U(U^\top U)^{-1}U^\top,\qquad
+z=z_{\rm core}+(z_{\rm in}-z_{\rm core})P .
+\]
+当 \(U'=UR\) 且 \(R\) 可逆时，
+\[
+P'=UR(R^\top U^\top U R)^{-1}R^\top U^\top=P.
+\]
+若 `ref_center` 同步为 \(c_0'=c_0R\)，且当前 \(q_{\rm ref}\) 也按 \(R\) 变换，则仿射补偿后的物理 \(z\) 与更新前相同。于是 encoder 输出的共同 \(Z\) 不变，decoder、reader、predictor、JEPA 目标和谱统计继续在同一物理坐标中运行。这里的“同步 decoder”是**保持其输入 \(z\) 不变**，不是对任意非线性模块做错误的整体旋转等变。
+
+**3. 跨子空间更新的硬边界。** 对任意 \(U_{\rm new}\)，令 \(R=L_{\rm old}U_{\rm new}\)，并记录
+\[
+\delta_{\rm span}=\frac{\|U_{\rm new}-U_{\rm old}R\|_F}{\|U_{\rm new}\|_F}.
+\]
+\(\delta_{\rm span}=0\) 才是纯 \(q\to qR\)。\(\delta_{\rm span}>0\) 时 \(P_{\rm new}\ne P_{\rm old}\) 一般成立，硬保护保留/替换的 \(d-k\) 维信息发生变化；旧 decoder 不可能仅靠 \(C,c\) 的 \(k\times k\) 迁移恢复原输入。实现仍更新 \(U\)，迁移 \(R^\top C,cR\)，随后对当前 head 做最小左逆回缩，并在跨子空间时清除 `center_initialized`、等待下一有效 batch 重绑中心；但**只声明保护仿射读出的同步，不声明 decoder 输入或整个模型函数不变**。若 \(R\) 奇异，拒绝该次基更新。
+
+**4. 小 batch、EMA、resume 与代价。** 不依赖 batch 协方差，B=1/g=1 有定义；ridge/CCA 的矩仍来自跨样本累积。\(U,C,c,\)readout 基准、中心与初始化标志均为持久状态；`left_inv` 非持久，恢复后重建。online/target/anchor 共享 \(U\) 与统计，但 **EMA/冻结 head 的权重不同，各自维护 \(C,c\)**，不能把 online 的参考直接复制给 target/anchor。learnable 共享 Parameter 在 QR 后分别推进两侧参考。新 `--adaptive-frame-sync-readout 1` 默认 False；旧 ckpt 迁移为 False，因此 C632 及更早路径逐位保持原行为。每步额外代价为 \(O(kdH+kd)\) 的 head 投影/回缩和周期性 \(O(d^3)\) 选向，不进入 attention；tiny/small、0.3B–7B 共用同一实现。DDP 全局矩、跨 rank 同步、bf16 精确不变性和长训 resume 数值一致不在已证范围。
+
+**5. CPU 证据（2026-12-17）。** `tests/test_adaptive_coordinate_frame.py` 11 项通过；相关 adaptive/pooled-protect/head/checkpoint 回归 **67 passed + 2 subtests passed**。覆盖非正交 \(U\) 的 \(C,c\) 回缩与梯度投影、纯随机正交 \(R\) 下 \(P,z\) 不变而 \(q,C,c,c_0\) 按 \(R\) 变换、真实 `ImageDecoder` 输出不变、state_dict 恢复与 target 各自参考。真实 tiny B=1/g=1 的 learnable/ridge/CCA 与 learnable g=4 完成前向、反向、优化、step1 和保存；ridge/CCA/learnable 保存后恢复成功。直接随机配对 ridge refresh 实测跨子空间 \(\delta_{\rm span}\approx0.895/0.845\)，回缩后 \(U^\top W-C\)、\(bU-c\) 误差 \(<3\times10^{-5}\)；该数值只证明机制可执行，不证明选向质量或 decoder 无损。**尚未运行 GPU C641、远程探针或多 seed/长训。**
+
+**6. 后续实验判读。** 纯旋转/QR 与跨子空间 ridge/CCA 必须分开报告：前者检查 \(P,z\) 数值不变与 W_raw 坐标连续，后者还必须报告 \(\delta_{\rm span}\)、decoder/reader 健康和 raw/centered 检索。若跨子空间臂仍崩坏，不能仅凭“已同步 C/c”否定或肯定选向；其失败可能来自硬投影改变了消费者输入。任何“完整坐标系主动旋转且 decoder 函数等价”的主张，都需要另外显式变换全部消费者及其统计，不能引用本节作为依据。
+
+<a id="sec-2.2.209"></a>
+#### 2.2.209 Decoder source cross-attention 残差范数上界（DEV；Lean `DecoderSourceCrossAttnCap` 已过；C646 预注册）
+
+**动机（C640 路径分解）。** C640（300 步 seed42，冻结保护 head + post M4
+cross-attn 固定 gate=1.0 lr×25）G1/G3 FAIL：natural96 own CE 6.3322；
+只读路径分解（256 样本，`decoder_path_split.json`）显示去掉 cross-attn
+（`source=None`）CE **5.5949**，即 cross-attn 在正确源上也使 CE 抬高
+**0.7375 nat**（CI [−.815,−.660]，仅 13/256 正）；同时仅换 reader 源
+ΔCE +0.00269≈0、仅换 cross-attn 源 ΔCE +0.14380 CI [+.0433,+.2498]，
+说明源敏感几乎全由 M4 cross-attn 承担。该 ckpt 的 cross-attn message/hidden
+范数比均值已达 **0.6607**（h 14.49 / msg 9.57 / 源 token 8.67），归一化
+attention 熵 .354、有效 key 13.33/256。⇒ 固定 gate=1 且恒定 lr×25 使源残差
+长大成强扰动，与输出头不对齐，导致 own-source CE 变差。
+
+**候选机制（无新增参数，opt-in）。** 对每 token 的 decoder hidden
+\(h_t\in\mathbb R^d\) 与 cross-attn message \(m_t=O\cdot\operatorname{Attn}
+(\mathrm{LN}(h_t),K/V(Z_{\rm src}))\)（\(\gamma=1\)）：
+\[
+r_h=\mathrm{RMS}(h_t),\quad r_m=\mathrm{RMS}(m_t),\quad
+s_t=\begin{cases}1&r_m=0,\\
+\min\!\bigl(1,\frac{\rho\,r_h}{r_m+\varepsilon}\bigr)&r_m>0,\end{cases}\qquad
+\tilde m_t=s_t m_t,\quad h'_t=h_t+\tilde m_t,
+\]
+其中 \(\mathrm{RMS}(u)=\sqrt{d^{-1}\sum_i u_i^2}\)，\(\rho>0\) 固定取
+**\(1/\sqrt{\mathrm{depth}}\)**（decoder depth=24 ⇒ \(\rho=0.2041241452\)），
+\(\varepsilon=10^{-12}\) 仅在实现中防除零。由定义立即有
+\[
+r_m>0\Rightarrow \mathrm{RMS}(\tilde m_t)=s_t r_m
+\le \frac{\rho r_h}{r_m+\varepsilon}r_m \le \rho\,r_h,
+\]
+且当 \(r_m\le\rho r_h\)（忽略 ε 的边界偏移）时 \(s_t=1\)，**逐位恢复旧残差路径**。
+力量：无新参数、不改 SDPA；每 token float32 标量 rms + clamp，成本
+\(O(BLd)\) 可忽略；B=1 无批统计；GPU 友好（无 `.item()` / 同步）。
+
+**数学边界（Lean `DecoderSourceCrossAttnCap`，已 build）。**
+- `capScale_nonneg` / `capScale_le_one`：\(s_t\in[0,1]\)；
+- `capScale_mul_norm_le`：恒有 \(\|s_t m_t\|\le c\|h_t\|\)（固定 \(d\) 时
+  ℓ2 范数与 RMS 只差 \(\sqrt d\)，等价于 \(r_{\tilde m}\le\rho r_h\)）；
+- `capScale_eq_one_of_le_norm` / `cap_below_threshold_old_path`：未超预算时
+  \(s=1\)，精确恢复旧路径 \(h+\gamma m\)（γ=1 即 \(h+m\)）；
+- `cap_zero_message_unchanged`：\(m=0\) 输出不变；
+- `cap_same_message_same_output`：两源产生同一 message 时限幅后输出相同。
+**不证**：softmax 权重归一/非负、训练收敛/泛化、CE 改善、源敏感度保留。
+限幅在方向相同时可能把幅度不同的两个源 message 压成同一幅度，从而缩小源差；
+仅保证方向不同的源差保留方向。Lean 中 \(c=0\) 给零 message，而生产实现把
+`cfg=0` 解释为「关闭机制、走旧路径」，两者语义边界不同；激活一律取 \(\rho>0\)。
+选择 \(\rho=1/\sqrt{\mathrm{depth}}\) 是标准残差深度缩放的单点先验，不扫参。
+
+**C646 预注册（单变量：cross-attn message 范数上界）。** 基线 = C640 完全同
+配方（300 步，schedule_steps=100，seed42，freeze_protected_head + post M4
+cross-attn 固定 gate=1.0 lr×25，C623 代码快照），唯一新增
+`--decoder-cross-attn-msg-ratio-cap 0.2041241452319315`。判据：G0 机械
+（EXIT=0 step300 无 NaN、step≥200 loss 均值≤9.0、末 loss≤10.0、cfg 记录 cap；
+head 不漂移同 C623）；G1 512 源探针 ΔCE≥.01 且 CI 下界>0；G2 natural96
+hidden≥.02；G3 natural96 own CE≤6.20 且 top1≥.15 且 source_z>0；G4
+content_protected raw≥.55/centered≥.60；G5 几何同前；G6 vs C623 保护坐标差≤.05；
+**G7 机制上界**：`decoder_path_split` 256 样本 `ca_msg_over_h` 均值 ≤
+\(\rho+0.02=0.2242\)，且 cross-attn 消融不再大幅改善 CE（次级报告
+`delta_no_cross_attn`）；次级：源探针全档/token breakdown、natural96/32、
+路径分解（reader-only/cross-only/no-cross/delta）、one-shot 内容重建、与
+C640 同 eval 样本配对比较（探索性非门）。不改模型其它部分/损失/数据、不扫参；
+边界单 seed42/300 步、不同主机轨迹非确定性、固定 \(\rho\) 可能压制源敏感、
+不证优化收益/自由生成/4k、不转默认。
+
+**C646 实测（2026-12-17 16:22，westb4090/L0771，300 步 seed42，ckpt 已删）。**
+C640 唯一新增硬上界 `--decoder-cross-attn-msg-ratio-cap 0.2041241452319315`：
+EXIT=0、step300、无 NaN；loss 6.6834→5.8006→7.5567→8.2818→7.4064→7.6622→
+8.2215→7.4942→7.8768→7.7022→7.8484→7.5090→**7.3524**（step≥200 均值 7.6578）；
+head 不漂移、cfg cap 正确 ⇒ G0 PASS。**G3 PASS（系列最佳输出健康）**：
+natural96 own CE **5.5389**、top1 **.18774**、ΔCE +.00022；G4/G5/G6 PASS
+（保护坐标 raw .71875/.75391、centered .71875/.7500、几何健康）。**G1/G2
+FAIL**：512 ΔCE **+.001153** CI [+.00041,+.00194]（std .0092）远低 .01 门；
+natural96 hidden **.00782**；token breakdown own/other 5.6311/5.6320
+（Δ+.00087）、zero-attn 5.6563。**G7 PASS**：path split `ca_msg_over_h`
+**.20411**（贴 ρ）、`delta_no_cross_attn` **+.00018** CI [−.00537,+.00549]
+（C640 −.7375 ⇒ CE 伤害消除），但 `delta_both` +.00061、`delta_reader_only`
++.00116、`delta_cross_only` +.00092 均≈0；attention 熵 **.01299**、有效 key
+**1.107/256**（C640 .354/13.33）；one-shot own/other 生成 Jaccard **1.000**、
+内容 CE 5.4605/5.4621。配对 vs C640：natural96 own CE 差 **−.7932**
+CI [−.9634,−.6426]。⇒ 硬 clamp 上界解决 CE 伤害但把分支退化为贴上限的源无关
+常量方向，源敏感坍缩；符合 Lean 边界「幅度差可被压平」。边界单 seed/300步、
+固定 ρ、不扫参、不转默认。
+
+<a id="sec-2.2.211"></a>
+#### 2.2.211 Decoder source cross-attention 软饱和残差（DEV；Lean `DecoderSourceCrossAttnSoftCap` 已过；C647 预注册）
+
+**动机（C646 失败模式）。** C646 硬上界 \(s=\min(1,\rho r_h/r_m)\) 在
+\(r_m\ge\rho r_h\) 进入平坦区：`ca_msg_over_h` 贴 ρ=.20411、attention 熵
+.01299/有效 key 1.107、源敏感 G1 +.00115/G2 .0078 归零，同时 own CE 5.539
+达到系列最佳、`delta_no_cross_attn` +.00018（CE 伤害消除）。硬 clamp 把
+方向相同而幅度不同的源 message 压成同一幅度，分支退化为源无关常量偏置。
+候选把硬上界替换为**严格单调软饱和**：
+\[
+R_t=\rho\,\mathrm{RMS}(h_t),\quad r_t=\mathrm{RMS}(m_t),\quad
+s_t=\frac{R_t}{\sqrt{r_t^2+R_t^2+\varepsilon^2}},\quad
+\tilde m_t=s_t m_t,\quad h'_t=h_t+\tilde m_t,
+\]
+其中 \(\rho=1/\sqrt{\mathrm{depth}}=0.2041241452\)、\(\varepsilon=10^{-12}\)。
+性质：
+\[
+\mathrm{RMS}(\tilde m_t)=\frac{r_tR_t}{\sqrt{r_t^2+R_t^2+\varepsilon^2}}
+<R_t=\rho\,\mathrm{RMS}(h_t)\quad(r_t>0),
+\]
+且对固定 \(R_t>0\)，\(r_t\mapsto r_t^2/(r_t^2+R_t^2+\varepsilon^2)\) 严格递增，
+故两个源 message 的 RMS 序保持（不再被压平）；\(s_t\in[0,1]\) 无硬阈值，
+处处（\(r_t>0\) 时）非零梯度；无新参数、\(O(BLd)\) 逐元素、B=1 友好、无同步。
+与硬上界唯一差别是饱和函数形状（同一 ρ 与同一切入点），用于直接检验
+「保序软饱和能否在保留 CE 健康的同时恢复源敏感」。
+
+**数学边界（Lean `DecoderSourceCrossAttnSoftCap`，已 build）。**
+- `softFactor_nonneg` / `softFactor_le_one`：\(s=R/\sqrt{r^2+R^2}\in[0,1]\)；
+- `softFactor_mul_le`：\(s r\le R=\rho\|h\|\)（残差范数上界）；
+- `softNormSq_strictMono`：\(R>0\) 时 \(r^2/(r^2+R^2)\) 关于 \(r\) 严格递增
+  ⇒ 平方范数比保序；故软饱和不产生硬 clamp 的平台（恒等幅度）区；
+- `soft_same_message_same_output` / `soft_zero_message_unchanged`：同 message
+  同输出、零 message 输出不变。
+**不证**：CE、源敏感恢复、训练收敛/泛化；ε>0 实现严格小于上界；\(R=0\) 时
+Lean 的 ℝ 除零=0 与 torch 需 eps 的数值边界不同（代码用 eps）；软模式激活时
+处处轻微缩放，没有「未超预算逐位恒等」区，只有 \(\rho=0\) 默认关闭走旧路径；
+严格单调只保证幅度序，不保证 CE/头会使用该信息。
+
+**C647 预注册（单变量：硬 clamp → 严格单调软饱和）。** 基线 = C646 完全同
+配方（300 步，schedule_steps=100，seed42，freeze_protected_head + post M4
+cross-attn 固定 gate=1.0 lr×25，c623 快照 + cap ρ=0.2041241452319315），
+唯一新增 `--decoder-cross-attn-msg-cap-mode soft`（同一 ρ；饱和函数由
+`min(1,R/r)` 改为 `R/sqrt(r²+R²+ε²)`）。判据：G0 机械（含 cfg cap/mode
+记录、head 不漂移）；G1 512 ΔCE≥.01 且 CI 下界>0；G2 natural96 hidden≥.02；
+G3 natural96 own CE≤6.20 且 top1≥.15 且 source_z>0；G4/G5/G6 同 C646；
+**G7 机制上界**：`decoder_path_split` 的 `ca_msg_over_h` 均值≤0.2242；
+次级：源探针全档/token breakdown、natural96/32、路径分解（含 reader-only/
+cross-only/no-cross/delta）、one-shot 内容重建、与 C646 同 eval 样本配对
+比较（探索性非门）、attention 熵/有效 key。不改 ρ/其它模型/损失/数据、
+不扫参；边界单 seed42/300 步、不同主机轨迹非确定性、软饱和可能仍被 CE
+压成弱源依赖，不证优化收益/自由生成/4k、不转默认。
+
+**C647 实测（300 步 seed42，westb4090/L0772，ckpt SHA `bbc26555…` 已删）。**
+G0/G3/G4/G5/G6/G7 PASS，G1/G2 FAIL。loss 6.6835→…→**7.3679**（step≥200
+均值 7.6401）；保护坐标 raw **.71875/.75391**、centered .71875/.75000（与
+C623 逐位一致，G6 差≤.0039）、几何健康（protected centered PR/d
+.5013/.4804、dead_dims 0）、head freeze 精确（max|ΔW| 9.8e-4）；
+G3 own CE **5.5529**、top1 **.1859**（优于 C646 5.5389/.1877 同档）；
+G1 512 ΔCE **+.00153** CI **[+.00075,+.00231]**（方向为正但远低 .01），
+256/128/32 档 +.00202/+.00130/+.00291；G2 natural96 hidden **.00774**；
+路径分解 own 5.6028、no_cross_attn 5.6061（Δ **+.0033** CI 跨 0 ⇒ 仍无 CE
+伤害）、cross-only 换源 +.00104、reader-only +.00043、zero_reader
+**Δ +.13458** CI **[+.0991,+.1716]**；`ca_msg_over_h` **.20410**（≤.2242
+G7 PASS）、attention 熵 **.01589**、有效 key **1.143/256**（C646 .0130/
+1.107）；one-shot own/other 词 Jaccard **1.000**、内容 CE 差 +.00134。
+配对 vs C646：natural96 ΔCE 差 +.00101 CI 跨 0、own CE 差 +.0139。⇒ 软饱和
+只把 CE 健康与上界合规同时保住（CE 伤害消除、输出最佳化），源敏感仍与 C646
+同量级；**退化的主因不是饱和形状，而是 attention 分配坍缩到单个 key**
+（有效 key≈1.14、熵≈.016），residual 成为近似常量方向。后续不能再调 ρ 或
+饱和函数，须针对注意力集中（熵/覆盖约束）或让 reader 通路分担源敏感。

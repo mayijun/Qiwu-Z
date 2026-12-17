@@ -89,6 +89,7 @@ class MultimodalJEPA(nn.Module):
                 attn_norm_position=getattr(cfg, "relation_norm_position", "pre"),
                 norm_kind=str(getattr(cfg, "core_norm_kind", "layernorm")),
                 ema_blocks=int(getattr(cfg, "core_ema_blocks", 0) or 0),
+                qk_norm=bool(getattr(cfg, "core_qk_norm", False)),
             )
             self.shared_online = build_backbone(**trunk_kwargs)
             self.shared_target = build_backbone(**trunk_kwargs)
@@ -131,6 +132,7 @@ class MultimodalJEPA(nn.Module):
                 self.adaptive_queue_text = SampleQueue(_qsize, _af_k)
         else:
             self._adaptive_factories = None
+            self._adaptive_sync_enabled = False
 
         def _af_arg(modality: str):
             return self._adaptive_factories[modality]() if _af_on else None
@@ -152,6 +154,7 @@ class MultimodalJEPA(nn.Module):
             core_backbone=str(getattr(cfg, "trunk_backbone", "") or ""),
             core_norm_kind=str(getattr(cfg, "core_norm_kind", "layernorm")),
             core_ema_blocks=int(getattr(cfg, "core_ema_blocks", 0) or 0),
+            core_qk_norm=bool(getattr(cfg, "core_qk_norm", False)),
             gauge_position=str(getattr(cfg, "image_gauge_fix_position", "post_core")),
             pooled_protect_rank=int(getattr(cfg, "pooled_protect_rank", 0) or 0),
             pooled_protect_basis=str(getattr(cfg, "pooled_protect_basis", "") or ""),
@@ -190,6 +193,7 @@ class MultimodalJEPA(nn.Module):
             core_backbone=str(getattr(cfg, "trunk_backbone", "") or ""),
             core_norm_kind=str(getattr(cfg, "core_norm_kind", "layernorm")),
             core_ema_blocks=int(getattr(cfg, "core_ema_blocks", 0) or 0),
+            core_qk_norm=bool(getattr(cfg, "core_qk_norm", False)),
             **ssm_kw,
         )
         _proj_kind = str(getattr(cfg, "frontend_proj_kind", "mlp"))
@@ -250,6 +254,7 @@ class MultimodalJEPA(nn.Module):
             core_backbone=str(getattr(cfg, "trunk_backbone", "") or ""),
             core_norm_kind=str(getattr(cfg, "core_norm_kind", "layernorm")),
             core_ema_blocks=int(getattr(cfg, "core_ema_blocks", 0) or 0),
+            core_qk_norm=bool(getattr(cfg, "core_qk_norm", False)),
             gauge_position=str(getattr(cfg, "image_gauge_fix_position", "post_core")),
             pooled_protect_rank=int(getattr(cfg, "pooled_protect_rank", 0) or 0),
             pooled_protect_basis=str(getattr(cfg, "pooled_protect_basis", "") or ""),
@@ -293,6 +298,7 @@ class MultimodalJEPA(nn.Module):
             core_backbone=str(getattr(cfg, "trunk_backbone", "") or ""),
             core_norm_kind=str(getattr(cfg, "core_norm_kind", "layernorm")),
             core_ema_blocks=int(getattr(cfg, "core_ema_blocks", 0) or 0),
+            core_qk_norm=bool(getattr(cfg, "core_qk_norm", False)),
             **ssm_kw,
         )
         if _proj_kind == "linear_iso":
@@ -993,6 +999,10 @@ class MultimodalJEPA(nn.Module):
             backbone=cfg.decoder, attn_layers=cfg.attn_layers, grad_checkpoint=cfg.grad_checkpoint,
             source_skip=float(getattr(cfg, "decoder_source_skip", 0.0) or 0.0),
             source_cross_attn=bool(getattr(cfg, "decoder_source_cross_attn", False)),
+            source_msg_ratio_cap=float(
+                getattr(cfg, "decoder_cross_attn_msg_ratio_cap", 0.0) or 0.0),
+            source_msg_cap_mode=str(getattr(
+                cfg, "decoder_cross_attn_msg_cap_mode", "hard") or "hard"),
         )
         if (getattr(self.text_decoder, "source_cross_attn", None) is not None
                 and not bool(getattr(cfg, "decoder_cross_attn_gate_learnable", True))):
@@ -2154,7 +2164,8 @@ class MultimodalJEPA(nn.Module):
                 _af = getattr(_enc, "adaptive_frame", None)
                 if _af is not None and _af.sync_readout:
                     # online/target/anchor 的 head 都刚被同一 W_raw 覆盖，分别重定 C/c；
-                    # 不能保留加载前或随机构造时的参考读出。
+                    # 强制清空旧 ready，避免 init-from 携带的旧参考阻止重标定。
+                    _af.readout_ready.fill_(False)
                     _af.initialize_readout(_head)
 
     def _adaptive_sync_encoders(self, include_targets=True):
@@ -2167,8 +2178,16 @@ class MultimodalJEPA(nn.Module):
                 if (enc := getattr(self, name, None)) is not None
                 and getattr(enc, "adaptive_frame", None) is not None]
 
+    def recalibrate_adaptive_readouts(self):
+        """init-from 覆盖任意 head 后，以最终权重重建各副本自己的 C/c。"""
+        if not bool(getattr(self.cfg, "adaptive_frame_sync_readout", False)):
+            return
+        for _name, enc in self._adaptive_sync_encoders(include_targets=True):
+            enc.adaptive_frame.readout_ready.fill_(False)
+            enc.adaptive_frame.initialize_readout(enc.head)
+
     def project_adaptive_readout_grads(self):
-        """C641：累积梯度完成后、裁剪前投影当前 U 的保护 head 分量。"""
+        """C651：累积梯度完成后、裁剪前投影当前 U 的保护 head 分量。"""
         if not bool(getattr(self.cfg, "adaptive_frame_sync_readout", False)):
             return False
         for _name, enc in self._adaptive_sync_encoders(include_targets=False):
@@ -2176,7 +2195,7 @@ class MultimodalJEPA(nn.Module):
         return True
 
     def enforce_adaptive_readout_sync(self):
-        """C641：optimizer 后恢复 UᵀW=C、bU=c，并返回最大回缩前误差。"""
+        """C651：optimizer 后恢复 UᵀW=C、bU=c，并返回最大回缩前误差。"""
         if not bool(getattr(self.cfg, "adaptive_frame_sync_readout", False)):
             return 0.0
         err = 0.0

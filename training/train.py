@@ -250,16 +250,43 @@ def build_param_groups(model, lr):
     return groups
 
 
+def lr_schedule_factor(step, total_steps, cfg):
+    """C645：可选 warmup + cosine 的全局 lr 系数（默认关闭时恒为 1.0）。
+
+    只缩放 param_group 的 ``base_lr``，不改 PAC 的 z 缩放；关闭时调用方直接返回，
+    因此旧路径逐字等价。
+    """
+    warm = int(getattr(cfg, "lr_warmup_steps", 0) or 0)
+    cosine = bool(getattr(cfg, "lr_cosine", False))
+    if warm <= 0 and not cosine:
+        return 1.0
+    t = float(step)
+    total = max(1, int(total_steps))
+    if warm > 0 and t < warm:
+        return (t + 1.0) / float(warm)
+    if not cosine:
+        return 1.0
+    span = max(1.0, float(total - warm))
+    prog = min(1.0, max(0.0, (t - warm) / span))
+    lo = float(getattr(cfg, "lr_min_ratio", 0.1))
+    return lo + (1.0 - lo) * 0.5 * (1.0 + math.cos(math.pi * prog))
+
+
 def apply_pac_schedule(optimizer, step, total_steps, cfg):
-    """PAC 阶段 lr 缩放（§3.4 表）：S2（50–90%）起 Z/共享层 lr ×pac_z_lr_scale。"""
-    if not cfg.pac_enabled:
+    """PAC 阶段 lr 缩放（§3.4 表）：S2（50–90%）起 Z/共享层 lr ×pac_z_lr_scale。
+
+    C645 起叠加可选的 warmup/cosine 全局系数（默认关 = 逐字旧行为）。
+    """
+    factor = lr_schedule_factor(step, total_steps, cfg)
+    if not cfg.pac_enabled and factor == 1.0:
         return
     t = step / max(1, total_steps)
-    z_scale = cfg.pac_z_lr_scale if 0.5 <= t < 0.9 else 1.0
+    z_scale = cfg.pac_z_lr_scale if (cfg.pac_enabled and 0.5 <= t < 0.9) else 1.0
     for g in optimizer.param_groups:
         name = g.get("name", "")
+        g.setdefault("base_lr", g["lr"])
         g["lr"] = g["base_lr"] * (
-            z_scale if name in ("shared", "readout_shared") else 1.0)
+            z_scale if name in ("shared", "readout_shared") else 1.0) * factor
 
 
 def freeze_teacher_key_query_head(model):
@@ -1131,6 +1158,10 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
                     _af_t.U.copy_(_af_i.U)
                     _af_i.retract_QR()
                     _af_t.U.copy_(_af_i.U)
+                    # 共享 Parameter 只让 image 做一次 QR；text 的 C/c/readout_U
+                    # 仍须按同一 R 推进，否则优化后回缩会使用旧坐标。
+                    _af_t._rebuild_left_inv()
+                    _af_t._advance_readout_reference()
             elif _af_mode == "dual":
                 from model.adaptive_frame import dual_project
                 for _af in (_af_i, _af_t):
@@ -1152,9 +1183,23 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
             # QR/ridge/CCA 可能在首次 optimizer 回缩之后才改变 U；必须按最终 U
             # 再建 M/L 并恢复同一 C/c，否则下一步的保护坐标会静默漂移。
             _af_coord_err = raw.enforce_adaptive_readout_sync()
+            # 副本（EMA target / 冻结 anchor）与 online 共享 U 但各自持有 head，
+            # 必须用显式映射取 online 源：anchor 侧没有 `*_online` 命名。
+            _af_src = {"image_target": "image_online", "text_target": "text_online",
+                       "anchor_image": "image_online", "anchor_text": "text_online"}
+            for _name, _enc in raw._adaptive_sync_encoders(include_targets=True):
+                _src_name = _af_src.get(_name)
+                if _src_name is None:
+                    continue
+                _src = getattr(raw, _src_name, None)
+                if _src is None:
+                    continue
+                _enc.adaptive_frame.copy_runtime_from(_src.adaptive_frame, _enc.head)
             stats["adaptive_readout_coord_err"] = max(
                 float(stats.get("adaptive_readout_coord_err", 0.0)),
                 float(_af_coord_err))
+            stats["adaptive_subspace_shift_i"] = float(_af_i.last_subspace_shift)
+            stats["adaptive_subspace_shift_t"] = float(_af_t.last_subspace_shift)
         # DEV (10p) gauge fix：step 末用 FIFO 配对 pooled 行闭式重估图像侧帧。
         if getattr(raw, "_gauge_rows", None) is not None:
             if raw.maybe_update_gauge(step):
@@ -2011,6 +2056,11 @@ def main():
     parser.add_argument("--decoder-cross-attn-gate-learnable",
                         type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
                         help="C616：cross-attn gate 是否可学习（0=固定 1.0 标准残差）")
+    parser.add_argument("--decoder-cross-attn-msg-ratio-cap", type=float, default=None,
+                        help="C646（DEV §2.2.209）：cross-attn message 逐 token RMS 上界 ρ（0=旧路径）")
+    parser.add_argument("--decoder-cross-attn-msg-cap-mode", choices=["hard", "soft"],
+                        default=None,
+                        help="C647（DEV §2.2.211）：上界饱和函数 hard=min(1,R/r) | soft=R/sqrt(r²+R²)")
     parser.add_argument("--decoder", choices=["transformer", "mamba", "hybrid"], default=None,
                         help="解码器主干（transformer|mamba|hybrid）")
     parser.add_argument("--backbone", choices=["transformer", "mamba", "hybrid"], default=None,
@@ -2103,7 +2153,7 @@ def main():
     parser.add_argument("--adaptive-frame-dual-lambda-max", type=float, default=None)
     parser.add_argument("--adaptive-frame-sync-readout",
                         type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
-                        help="DEV §2.2.209：同步保护 W/b 并把编码器出口规范化为前 k 维=zU；默认 0")
+                        help="DEV §2.2.210：U→UR 时同步旋转 W_raw 的 C/c（q→qR）；默认 0")
     parser.add_argument("--freeze-text-head", type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
                         help="C195：冻结文本 head（配合固定 JL 头 ckpt）；默认 0")
     parser.add_argument("--text-head-polar-retract", type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
@@ -2116,6 +2166,13 @@ def main():
     parser.add_argument("--batch-size", type=int, default=None,
                         help="单次前向 microbatch（默认见 model/config.py=1；资源、更新延迟与样本条件允许时可显式设为 2/4）")
     parser.add_argument("--lr", type=float, default=None)
+    parser.add_argument("--lr-warmup-steps", type=int, default=None,
+                        help="C645：前若干 optimizer step 线性 warmup 到 base lr（0=不 warmup）")
+    parser.add_argument("--lr-cosine",
+                        type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
+                        help="C645：warmup 之后按 cosine 衰减到 base lr * lr_min_ratio（默认关）")
+    parser.add_argument("--lr-min-ratio", type=float, default=None,
+                        help="C645：cosine 末端的 lr 比例（默认 0.1）")
     parser.add_argument("--optim", choices=["adamw", "adafactor", "adamw8bit"], default=None)
     parser.add_argument("--weight-decay", type=float, default=None,
                         help="AdamW 解耦权重衰减；默认见 model/config.py=0.01，消融可显式设 0")
@@ -2357,6 +2414,10 @@ def main():
                         help="已弃用别名：等价于 --trunk-backbone")
     parser.add_argument("--core-norm-kind", type=str, default=None,
                         help="DEV §2.2.119(10r)：core 归一化 layernorm|scalar_rms")
+    parser.add_argument("--core-qk-norm",
+                        type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
+                        help="C645 / DEV §2.2.119.10：core attention 在 softmax 前对 Q/K "
+                             "做逐头 RMS 归一化（默认关）")
     parser.add_argument("--core-ema-blocks", type=int, default=None,
                         help="DEV §2.2.119(10r)：追加的标量门控 EMA 块数（0=不追加）")
     parser.add_argument("--image-gauge-fix-position", type=str, default=None,
@@ -3353,6 +3414,8 @@ def main():
         decoder_source_cross_attn=args.decoder_source_cross_attn,
         decoder_cross_attn_lr_scale=args.decoder_cross_attn_lr_scale,
         decoder_cross_attn_gate_learnable=args.decoder_cross_attn_gate_learnable,
+        decoder_cross_attn_msg_ratio_cap=args.decoder_cross_attn_msg_ratio_cap,
+        decoder_cross_attn_msg_cap_mode=args.decoder_cross_attn_msg_cap_mode,
         attn_layers=args.attn_layers,
         text_frontend=args.text_frontend,
         siglip2_text_model=args.siglip2_text_model,
@@ -3919,7 +3982,11 @@ def main():
         native_pool_adapter_center=args.native_pool_adapter_center,
         trunk_backbone=_trunk_arg,
         core_norm_kind=args.core_norm_kind,
+        core_qk_norm=args.core_qk_norm,
         core_ema_blocks=args.core_ema_blocks,
+        lr_warmup_steps=args.lr_warmup_steps,
+        lr_cosine=args.lr_cosine,
+        lr_min_ratio=args.lr_min_ratio,
         image_gauge_fix_position=args.image_gauge_fix_position,
         shared_subspace_distill_weight=args.shared_subspace_distill_weight,
         shared_subspace_distill_k=args.shared_subspace_distill_k,
@@ -4526,6 +4593,8 @@ def main():
         else:
             raw.load_state_dict_for_restore(_init_sd)
             raw.restore_missing_targets_from_online(_init_sd)
+        if hasattr(raw, "recalibrate_adaptive_readouts"):
+            raw.recalibrate_adaptive_readouts()
         if rank == 0:
             print(f"init-from: 仅加载模型权重 {args.init_from}；optimizer/step/memory 重新开始")
     if init_blob is not None and str(getattr(cfg, "head_frame_init", "") or ""):

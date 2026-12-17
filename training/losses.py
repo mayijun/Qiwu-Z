@@ -5620,10 +5620,6 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         _af_t = model.text_online.adaptive_frame
         _zpi = masked_token_mean(img_tokens, valid_i)
         _zpt = masked_token_mean(txt_tokens, valid_t)
-        if bool(getattr(cfg, "adaptive_frame_sync_readout", False)):
-            # 编码器出口已变为 y=zM；估计器的二阶矩必须回到同一个物理 z 坐标。
-            _zpi = _af_i.to_physical(_zpi)
-            _zpt = _af_t.to_physical(_zpt)
         _paired = valid_i.any(dim=1) & valid_t.any(dim=1)
         if bool(_paired.any()):
             _zpi = _zpi[_paired]
@@ -5634,8 +5630,6 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                 af_info.update(observed=int(_n), rows=int(_est.rows.item()))
             elif _af_mode == "learnable":
                 # 两个模态共享同一可学习 U；z detach，主干不接收该辅助项梯度。
-                # 同步模式的 _zpi/_zpt 已逆变换回物理 z；若直接取 y 的前 k 列，
-                # frame_M 是无梯度 buffer，会切断 U 的唯一辅助梯度通路。
                 _qi = _zpi.detach() @ _af_i.U
                 _qt = _zpt.detach() @ _af_t.U
                 adaptive_frame_loss, _al_info = adaptive_learnable_loss(

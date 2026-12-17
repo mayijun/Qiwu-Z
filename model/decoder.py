@@ -50,13 +50,20 @@ class SourceCrossAttention(nn.Module):
     输出逐位等于输入。``gate=0`` 时恢复旧 hidden（Lean `ca_zero_gate_recovers`）。
     """
 
-    def __init__(self, dim, heads, gate_init=1.0, out_std=0.02):
+    def __init__(self, dim, heads, gate_init=1.0, out_std=0.02,
+                 msg_ratio_cap=0.0, msg_cap_mode="hard"):
         super().__init__()
         if int(dim) % int(heads) != 0:
             raise ValueError(f"dim({dim}) 必须能被 heads({heads}) 整除")
         self.dim = int(dim)
         self.heads = int(heads)
         self.head_dim = int(self.dim // self.heads)
+        self.msg_ratio_cap = float(msg_ratio_cap)
+        if not (self.msg_ratio_cap >= 0.0):
+            raise ValueError("msg_ratio_cap 必须为非负有限数")
+        if str(msg_cap_mode) not in ("hard", "soft"):
+            raise ValueError("msg_cap_mode 只支持 hard|soft")
+        self.msg_cap_mode = str(msg_cap_mode)
         self.norm = nn.LayerNorm(self.dim)
         self.q_proj = nn.Linear(self.dim, self.dim)
         self.kv_proj = nn.Linear(self.dim, 2 * self.dim)
@@ -98,6 +105,19 @@ class SourceCrossAttention(nn.Module):
         msg = self.out_proj(msg)
         if source_valid is not None:
             msg = msg * has_source.view(B, 1, 1).to(msg.dtype)
+        if self.msg_ratio_cap > 0.0:
+            # DEV §2.2.209 / §2.2.211：逐 token 径向限幅/软饱和，RMS(m̃) ≤ ρ RMS(h)。
+            h_f = h.float()
+            m_f = msg.float()
+            h_rms = h_f.pow(2).mean(dim=-1, keepdim=True).sqrt()
+            m_rms = m_f.pow(2).mean(dim=-1, keepdim=True).sqrt()
+            r_cap = self.msg_ratio_cap * h_rms
+            if self.msg_cap_mode == "soft":
+                scale = r_cap / torch.sqrt(
+                    m_rms.pow(2) + r_cap.pow(2) + 1e-24)
+            else:
+                scale = torch.clamp(r_cap / (m_rms + 1e-12), max=1.0)
+            msg = (m_f * scale).to(dtype=msg.dtype)
         return h + self.gate.to(dtype=h.dtype) * msg
 
 
@@ -109,7 +129,8 @@ class TextDecoder(nn.Module):
 
     def __init__(self, vocab_size, max_len, dim, heads, depth,
                  mlp_ratio=4.0, backbone="hybrid", attn_layers=2, grad_checkpoint=False,
-                 source_skip=0.0, source_cross_attn=False):
+                 source_skip=0.0, source_cross_attn=False,
+                 source_msg_ratio_cap=0.0, source_msg_cap_mode="hard"):
         super().__init__()
         self.pos_embed = nn.Parameter(torch.zeros(1, max_len, dim))
         self.decoder = build_backbone(backbone, dim, heads, depth, mlp_ratio, attn_layers, grad_checkpoint)
@@ -118,7 +139,9 @@ class TextDecoder(nn.Module):
         self.source_skip = float(source_skip)
         # DEV §2.2.198 / M4：可选 decoder hidden → source Z cross-attention 残差。
         self.source_cross_attn = (
-            SourceCrossAttention(dim, heads) if bool(source_cross_attn) else None)
+            SourceCrossAttention(dim, heads, msg_ratio_cap=source_msg_ratio_cap,
+                                 msg_cap_mode=source_msg_cap_mode)
+            if bool(source_cross_attn) else None)
         nn.init.trunc_normal_(self.pos_embed, std=0.02)
 
     def _apply_source_skip(self, h, z):

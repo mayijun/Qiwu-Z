@@ -629,3 +629,9 @@ def update_target(model, decay, scope="joint"):
                 ("text", model.text_online, model.text_target)):
             if scope == "joint" or scope == modality:
                 _ema_params(online, target, decay)
+    # EMA 已改变 target head；同步模式下在 EMA 后恢复其自身 UᵀW=C、bU=c。
+    for modality in ("image", "text"):
+        target = getattr(model, f"{modality}_target", None)
+        af = getattr(target, "adaptive_frame", None)
+        if af is not None and af.sync_readout:
+            af.enforce_readout_sync(target.head)

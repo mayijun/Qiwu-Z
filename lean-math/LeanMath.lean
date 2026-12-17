@@ -52,7 +52,10 @@ import LeanMath.InfoTheory.CoordinateFrameAlignment
 import LeanMath.InfoTheory.ProtectedHeadFreeze
 import LeanMath.InfoTheory.ProtectedSubspaceUpdate
 import LeanMath.InfoTheory.DecoderSourceCrossAttnPre
+import LeanMath.InfoTheory.DecoderSourceCrossAttnCap
+import LeanMath.InfoTheory.DecoderSourceCrossAttnSoftCap
 import LeanMath.InfoTheory.AdaptiveCoordinateFrame
+import LeanMath.InfoTheory.CoordinateSyncRotation
 import LeanMath.InfoTheory.PooledWeightLipschitz
 import LeanMath.InfoTheory.CCAGaugeInvariance
 import LeanMath.InfoTheory.MultiViewCCA
@@ -317,6 +320,7 @@ import LeanMath.Encoder.PairedCrossMoment
 import LeanMath.Encoder.ClosedFormDistill
 import LeanMath.Encoder.CenteredClosedFormDistill
 import LeanMath.Encoder.ScalarFrameTrunk
+import LeanMath.Encoder.QkRmsStability
 import LeanMath.Encoder.SharedSubspaceDistill
 import LeanMath.Encoder.TextConnectorAdapter
 import LeanMath.Encoder.PooledBypassDistill

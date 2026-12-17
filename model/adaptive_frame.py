@@ -11,8 +11,6 @@
 
 from __future__ import annotations
 
-import math
-
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -69,8 +67,8 @@ class CoordinateFrameAdapter(nn.Module):
         self.center = bool(center)
         self.track_stats = bool(track_stats)
         self.center_momentum = float(center_momentum)
-        # DEV §2.2.209：同步保护仿射读出，并把编码器出口规范化为
-        # y=[zU, zV]，供固定布局的 decoder/reader 使用。默认 False=C632 旧路径。
+        # DEV §2.2.210：q→qR 时同步 W_raw 的 C/c 与中心。同子空间 R 保持 P，
+        # 因而 decoder/reader/predictor 的物理 z 输入不变；不假设网络对旋转等变。
         self.sync_readout = bool(sync_readout)
         U0 = torch.eye(self.dim, self.k)
         if mode == "learnable":
@@ -78,11 +76,9 @@ class CoordinateFrameAdapter(nn.Module):
         else:
             self.register_buffer("U", U0)
         self.register_buffer("left_inv", U0.t().clone(), persistent=False)
-        self.register_buffer("frame_B", torch.eye(self.dim)[:, self.k:].clone())
-        self.register_buffer("frame_M", torch.eye(self.dim))
-        self.register_buffer("frame_M_inv", torch.eye(self.dim))
         self.register_buffer("readout_W", torch.zeros(self.k, self.hidden_dim))
         self.register_buffer("readout_b", torch.zeros(self.k))
+        self.register_buffer("readout_U", U0.clone())
         self.register_buffer("readout_ready", torch.zeros((), dtype=torch.bool))
         self.register_buffer("h_mean", torch.zeros(self.hidden_dim))
         self.register_buffer("ref_center", torch.zeros(self.k))
@@ -91,6 +87,7 @@ class CoordinateFrameAdapter(nn.Module):
         self.aux_dual_loss = None
         self.last_dual_drift = None
         self.last_readout_coord_err = 0.0
+        self.last_subspace_shift = 0.0
         self._shared_U = False
 
     @torch.no_grad()
@@ -102,67 +99,41 @@ class CoordinateFrameAdapter(nn.Module):
         else:
             left = _inverse_gram(U)[1]
         self.left_inv.copy_(left)
-        if self.sync_readout:
-            self._rebuild_frame_map()
 
     @torch.no_grad()
-    def _rebuild_frame_map(self) -> None:
-        """构造可逆 ``M=[U,B]``，并尽量保持上一步补空间连续。
+    def _advance_readout_reference(self) -> None:
+        """q→qR 时同步参考：C_new=RᵀC_old、c_new=c_oldR。
 
-        ``B`` 只需与 U 共同张成满秩 d×d 矩阵，不要求 UᵀB=0：ridge/CCA 的
-        U 允许各列尺度不同。优先投影旧 B 并 QR；极端跳变导致秩不足时，
-        退化为对 [U,B_old] 做完全 QR 补全。所有线性求解在 fp64 中完成。
+        ``R=L_old U_new`` 是新基在旧基坐标中的 k×k 表示。只在 R 可逆时
+        更新；跨子空间分量不由这个 k×k 关系描述，保留 C/c 并由最小回缩处理。
         """
-        d, k = self.dim, self.k
-        u = self.U.detach().double()
-        if not torch.isfinite(u).all():
-            raise ValueError("adaptive_frame U 含非有限值")
-        left = self.left_inv.double()
-        b_old = self.frame_B.double().to(u.device)
-        if k == d:
-            b = u.new_empty((d, 0))
-        elif torch.equal(u, torch.eye(d, k, dtype=torch.float64, device=u.device)):
-            # 初始/复位帧必须精确保持旧坐标，避免 QR 符号造成无关跳变。
-            b = torch.eye(d, dtype=torch.float64, device=u.device)[:, k:]
-        else:
-            projected = b_old - u @ (left @ b_old)
-            try:
-                q, _r = torch.linalg.qr(projected, mode="reduced")
-                if tuple(q.shape) == (d, d - k) and torch.isfinite(q).all():
-                    score = (q.t() @ b_old).diagonal()
-                    q = q * torch.where(
-                        score < 0, -torch.ones_like(score),
-                        torch.ones_like(score)).unsqueeze(0)
-                    b = q
-                else:
-                    raise RuntimeError("补空间形状异常")
-            except (RuntimeError, torch.linalg.LinAlgError):
-                q, _r = torch.linalg.qr(u, mode="complete")
-                b = q[:, k:]
-        m = torch.cat([u, b], dim=1)
+        if not self.sync_readout or not bool(self.readout_ready.item()):
+            return
+        u_old = self.readout_U.detach().double()
+        left_old = _inverse_gram(u_old)[1].double().to(self.U.device)
+        u_new = self.U.detach().double()
+        r = left_old @ u_new
         try:
-            inv = torch.linalg.inv(m)
+            if not torch.isfinite(torch.linalg.inv(r)).all():
+                raise torch.linalg.LinAlgError("R 含非有限逆")
         except torch.linalg.LinAlgError as exc:
-            raise ValueError("adaptive_frame [U,B] 不可逆；拒绝静默降维") from exc
-        if not torch.isfinite(inv).all():
-            raise ValueError("adaptive_frame 规范映射含非有限逆")
-        self.frame_B.copy_(b.float())
-        self.frame_M.copy_(m.float())
-        self.frame_M_inv.copy_(inv.float())
-
-    def canonicalize(self, z: torch.Tensor) -> torch.Tensor:
-        """物理 z → 固定布局 y=zM；前 k 列恰为 zU。"""
-        if not self.sync_readout:
-            return z
-        m = self.frame_M.to(device=z.device, dtype=z.dtype)
-        return z @ m
-
-    def to_physical(self, y: torch.Tensor) -> torch.Tensor:
-        """``canonicalize`` 的逆；供在线二阶矩继续使用同一物理坐标。"""
-        if not self.sync_readout:
-            return y
-        inv = self.frame_M_inv.to(device=y.device, dtype=y.dtype)
-        return y @ inv
+            raise ValueError(
+                "adaptive_frame 新旧基的 R 不可逆；拒绝丢失保护坐标") from exc
+        subspace_err = (u_new - u_old @ r).norm() / u_new.norm().clamp_min(1e-12)
+        self.last_subspace_shift = float(subspace_err)
+        # 即使存在跨 span 分量，也先迁移旧保护泛函在旧 span 内的坐标表示；
+        # 随后 enforce_readout_sync 只沿新 U 的左逆方向做最小修正。
+        c = self.readout_W.double()
+        b = self.readout_b.double()
+        self.readout_W.copy_((r.t() @ c).float())
+        self.readout_b.copy_((b @ r).float())
+        if bool(self.center_initialized.item()):
+            if float(subspace_err) > 2e-4:
+                # 跨子空间后旧均值中心不再是完整的新坐标中心；下个有效 batch 重绑定。
+                self.center_initialized.fill_(False)
+            else:
+                self.ref_center.copy_((self.ref_center.double() @ r).float())
+        self.readout_U.copy_(self.U.detach())
 
     @torch.no_grad()
     def set_U(self, U: torch.Tensor, reset_center: bool = True) -> None:
@@ -170,26 +141,29 @@ class CoordinateFrameAdapter(nn.Module):
             raise ValueError(f"U 形状 {tuple(U.shape)} != {(self.dim, self.k)}")
         self.U.copy_(U.detach().float().to(self.U.device))
         self._rebuild_left_inv()
-        if reset_center:
+        if self.sync_readout:
+            self._advance_readout_reference()
+        elif reset_center:
             self.center_initialized.fill_(False)
 
     @torch.no_grad()
     def copy_runtime_from(self, other: "CoordinateFrameAdapter", head=None) -> None:
-        """online → EMA target/anchor：共享同一统计与坐标，不让 target 自行更新。"""
+        """online → EMA target/anchor：共享 U/统计，各自推进 head 的 C/c。"""
+        old_ready = bool(self.readout_ready.item())
         self.U.copy_(other.U)
         self.left_inv.copy_(other.left_inv)
-        self.frame_B.copy_(other.frame_B)
-        self.frame_M.copy_(other.frame_M)
-        self.frame_M_inv.copy_(other.frame_M_inv)
-        self.readout_W.copy_(other.readout_W)
-        self.readout_b.copy_(other.readout_b)
-        self.readout_ready.copy_(other.readout_ready)
+        if self.sync_readout and head is not None:
+            if not old_ready:
+                self.initialize_readout(head)
+            else:
+                # 用 target/anchor 自己的旧 readout_U/C/c 计算同一个 R；
+                # 不能复制 online 的 C/c，因为 EMA/冻结 head 权重不同。
+                self._advance_readout_reference()
+                self.enforce_readout_sync(head)
         self.h_mean.copy_(other.h_mean)
         self.ref_center.copy_(other.ref_center)
         self.center_initialized.copy_(other.center_initialized)
         self.dual_lambda.copy_(other.dual_lambda)
-        if head is not None and self.sync_readout:
-            self.enforce_readout_sync(head)
 
     @torch.no_grad()
     def retract_QR(self) -> None:
@@ -201,6 +175,8 @@ class CoordinateFrameAdapter(nn.Module):
         q = q * signs.unsqueeze(0)
         self.U.copy_(q.float())
         self._rebuild_left_inv()
+        # QR 不改变 span；直接用旧基左逆计算 R，避免把数值误差误判为跨子空间。
+        self._advance_readout_reference()
 
     @staticmethod
     def _linear_head_weight_bias(head) -> tuple[torch.Tensor, torch.Tensor]:
@@ -226,6 +202,7 @@ class CoordinateFrameAdapter(nn.Module):
         u = self.U.detach().float()
         self.readout_W.copy_(u.t() @ weight.detach().float())
         self.readout_b.copy_(bias.detach().float() @ u)
+        self.readout_U.copy_(u)
         self.readout_ready.fill_(True)
 
     def ensure_readout(self, head) -> None:

@@ -44,13 +44,17 @@ class MJEPAConfig:
     # （""=沿用 encoder），decoder=图像/文本解码器。
     encoder: str = "transformer"   # 编码器前端主干：transformer / mamba / hybrid
     # DEV §2.2.119 (10r)：共享主干（core）独立选主干与归一化。
-    # 2026-12-17 C624：在 W_raw+protect+M4+中心锚的 0.3B/200 步同初始化对照中，
-    # hybrid+layernorm 的 natural96 top1 高 3.4pp（配对 CI [1.2,5.6]）、own CE 低
-    # .197 nat；transformer+scalar_rms 步时仅快 ~6%（未达 10% 实质门）。因此默认
-    # 保持 hybrid+layernorm；transformer+scalar_rms 仍是 frame-trunk-100 的候选。
+    # 2026-12-17 C637 2x2（同批复跑）：hybrid+scalar_rms 的 natural96 top1/CE 与
+    # source512 点估计最好；T_RMS 复现 C624 劣势，而 T_LN 的 CE 显著优于 H_LN。
+    # 即主干×归一化交互（top1 交互 -3.39pp、CE 交互 +.423 nat），不是 RMS 普遍差。
+    # 当前配方暂定 hybrid+scalar_rms（单 seed42，待第二 seed 复核）；
+    # transformer+layernorm 保留候选，T_RMS 不作默认。
     # ""=沿用 encoder；scalar_rms 去掉逐维 gain/bias，与正交帧交换（Lean ScalarFrameTrunk）。
     trunk_backbone: str = "hybrid"  # transformer | mamba | hybrid | ""（沿用 encoder）
-    core_norm_kind: str = "layernorm"  # layernorm | scalar_rms
+    core_norm_kind: str = "scalar_rms"  # layernorm | scalar_rms
+    # C645 / DEV §2.2.119.10：attention 块在 softmax 前对 Q/K 做逐头 RMS（Lean QkRmsStability）。
+    # 默认 False = 逐字旧路径；只作用于 core（trunk），不影响前端与 decoder。
+    core_qk_norm: bool = False
     decoder: str = "transformer"   # 解码器主干：transformer / mamba / hybrid
     # DEV §2.2.194：text_decoder 隐状态残差注入 reader Z（h_out = h + α z；0=关闭旧路径）
     decoder_source_skip: float = 0.0
@@ -62,6 +66,11 @@ class MJEPAConfig:
     # C616：cross-attn 残差 gate 是否可学习（默认 False = 固定 unit gate=1.0；
     # 可学习 gate 在 C615/C616 200 步会塌缩到 ~.056 并关闭源消费）。
     decoder_cross_attn_gate_learnable: bool = False
+    # DEV §2.2.209 / C646：cross-attn message 逐 token 径向限幅 ρ（0=关闭旧路径；
+    # 激活时 RMS(m̃) ≤ ρ RMS(h)，Lean `DecoderSourceCrossAttnCap`）。
+    decoder_cross_attn_msg_ratio_cap: float = 0.0
+    # DEV §2.2.211 / C647：上界饱和函数形状 hard=min(1,R/r) | soft=R/sqrt(r²+R²)。
+    decoder_cross_attn_msg_cap_mode: str = "hard"
     core_ema_blocks: int = 0           # 追加的标量门控 EMA 块数（0=不追加）
     attn_layers: int = 2       # 前端 hybrid 下前 attn_layers 层为注意力，其余为 SSM。
     share_trunk: bool = False   # 图文共享同一个 d 维 Z 关系核心；前端仍按模态独立。
@@ -140,7 +149,7 @@ class MJEPAConfig:
     adaptive_frame_dual_eta: float = 0.01
     adaptive_frame_dual_lambda0: float = 1.0
     adaptive_frame_dual_lambda_max: float = 100.0
-    # DEV §2.2.209：同步 W_raw 保护仿射读出，并把编码器出口规范化为
+    # DEV §2.2.210：同步 W_raw 保护仿射读出，并把编码器出口规范化为
     # 前 k 维=zU 的固定布局，供 decoder/reader 使用。默认 False=C632 旧路径。
     adaptive_frame_sync_readout: bool = False
     freeze_text_head: bool = False
@@ -1348,22 +1357,22 @@ PRESETS = {
     # 不能再用旧的 depth=24/32 推断主干层数。--attn-layers 只覆盖前端，核心由 core_attn_layers 控制。
     # 基类 attn_layers 默认 2 留给 tiny/small/base 冒烟档（保留 SSM 路径覆盖）；build_backbone 会钳位到前端深度。
     "0.3b": dict(image_size=256, patch_size=8, hidden_dim=1024, dim=256, depth=24, heads=16, share_trunk=True,
-                encoder="hybrid", trunk_backbone="hybrid", decoder="hybrid", core_norm_kind="layernorm",
+                encoder="hybrid", trunk_backbone="hybrid", decoder="hybrid", core_norm_kind="scalar_rms",
                 text_head_lowrank_rank=16,
                 text_max_len=1024, frontend_depth=8, core_depth=6, core_attn_layers=2, attn_layers=6,
                 embed_factor=128, flow_depth=12, flow_adaln=True, flow_steps=20, grad_checkpoint=True),
     "1b": dict(image_size=256, patch_size=8, hidden_dim=2048, dim=512, depth=24, heads=16, share_trunk=True,
-                encoder="hybrid", trunk_backbone="hybrid", decoder="hybrid", core_norm_kind="layernorm",
+                encoder="hybrid", trunk_backbone="hybrid", decoder="hybrid", core_norm_kind="scalar_rms",
                text_head_lowrank_rank=16,
                text_max_len=1024, frontend_depth=8, core_depth=6, core_attn_layers=2, attn_layers=6,
                embed_factor=128, flow_depth=12, flow_adaln=True, flow_steps=20, grad_checkpoint=True),
     "3b": dict(image_size=512, patch_size=8, hidden_dim=3072, dim=768, depth=32, heads=32, share_trunk=True,
-               encoder="hybrid", trunk_backbone="hybrid", decoder="hybrid", core_norm_kind="layernorm",
+               encoder="hybrid", trunk_backbone="hybrid", decoder="hybrid", core_norm_kind="scalar_rms",
                text_head_lowrank_rank=16,
                text_max_len=4096, frontend_depth=10, core_depth=8, core_attn_layers=2, attn_layers=8,
                embed_factor=128, flow_depth=12, flow_adaln=True, flow_steps=20, grad_checkpoint=True),
     "7b": dict(image_size=512, patch_size=8, hidden_dim=4096, dim=1024, depth=32, heads=32, share_trunk=True,
-               encoder="hybrid", trunk_backbone="hybrid", decoder="hybrid", core_norm_kind="layernorm",
+               encoder="hybrid", trunk_backbone="hybrid", decoder="hybrid", core_norm_kind="scalar_rms",
                text_head_lowrank_rank=16,
                text_max_len=4096, frontend_depth=14, core_depth=8, core_attn_layers=2, attn_layers=10,
                embed_factor=128, flow_depth=12, flow_adaln=True, flow_steps=20, grad_checkpoint=True),
@@ -1382,7 +1391,7 @@ PRESETS["0.3b_real"] = {
     "encoder": "hybrid",
     "trunk_backbone": "hybrid",
     "decoder": "hybrid",
-    "core_norm_kind": "layernorm",
+    "core_norm_kind": "scalar_rms",
     "image_frontend": "siglip2",
     "siglip2_model": "google/siglip2-base-patch16-224",
     "freeze_vision": True,
@@ -1537,6 +1546,15 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
     _ca_lr = float(getattr(cfg, "decoder_cross_attn_lr_scale", 1.0) or 1.0)
     if not math.isfinite(_ca_lr) or _ca_lr <= 0.0:
         raise ValueError("decoder_cross_attn_lr_scale 必须为正有限数")
+    _ca_cap = float(getattr(cfg, "decoder_cross_attn_msg_ratio_cap", 0.0) or 0.0)
+    if not math.isfinite(_ca_cap) or _ca_cap < 0.0:
+        raise ValueError("decoder_cross_attn_msg_ratio_cap 必须为非负有限数")
+    if _ca_cap > 0.0 and not bool(getattr(cfg, "decoder_source_cross_attn", False)):
+        raise ValueError(
+            "decoder_cross_attn_msg_ratio_cap>0 需要 decoder_source_cross_attn=True")
+    if str(getattr(cfg, "decoder_cross_attn_msg_cap_mode", "hard")) not in (
+            "hard", "soft"):
+        raise ValueError("decoder_cross_attn_msg_cap_mode 只支持 hard|soft")
     _ppr = int(getattr(cfg, "pooled_protect_rank", 0) or 0)
     if _ppr < 0 or _ppr > int(cfg.dim):
         raise ValueError("pooled_protect_rank 必须在 [0, dim] 内")
@@ -1584,6 +1602,8 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
     if _af not in ("off", "center", "ridge", "cca", "learnable", "dual"):
         raise ValueError("adaptive_frame 只支持 off|center|ridge|cca|learnable|dual")
     _af_k = int(getattr(cfg, "adaptive_frame_k", 0) or 0)
+    if _af == "off" and bool(getattr(cfg, "adaptive_frame_sync_readout", False)):
+        raise ValueError("adaptive_frame_sync_readout=1 需要 adaptive_frame!=off")
     if _af != "off":
         if _af_k == 0:
             _af_k = _ppr if _ppr > 0 else min(96, int(cfg.dim))
@@ -1907,6 +1927,11 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
         raise ValueError("core_norm_kind 只支持 layernorm|scalar_rms")
     if int(getattr(cfg, "core_ema_blocks", 0) or 0) < 0:
         raise ValueError("core_ema_blocks 必须非负")
+    if int(getattr(cfg, "lr_warmup_steps", 0) or 0) < 0:
+        raise ValueError("lr_warmup_steps 必须非负")
+    _lr_min = float(getattr(cfg, "lr_min_ratio", 0.1))
+    if not 0.0 <= _lr_min <= 1.0:
+        raise ValueError("lr_min_ratio 必须在 [0,1] 内")
     _gp = str(getattr(cfg, "image_gauge_fix_position", "post_core") or "post_core")
     if _gp not in ("pre_core", "post_core"):
         raise ValueError("image_gauge_fix_position 只支持 pre_core|post_core")
@@ -2729,7 +2754,7 @@ def config_from_checkpoint(raw_cfg):
         # C632 前的 checkpoint 不含在线帧；缺省必须逐位恢复旧路径。
         values["adaptive_frame"] = "off"
     if "adaptive_frame_sync_readout" not in values:
-        # §2.2.209 前的 checkpoint 不含联合坐标同步；缺省保持 C632 行为。
+        # §2.2.210 前的 checkpoint 不含联合坐标同步；缺省保持 C632 行为。
         values["adaptive_frame_sync_readout"] = False
     if "subspace_protected_head" not in values:
         # §2.2.207 前的 checkpoint 不含该开关；缺省保持旧行为。
@@ -2815,6 +2840,11 @@ class TrainDefaults:
     optim: str = "adamw8bit"  # bitsandbytes 省显存；CPU/未装时 build_optimizer 自动回退 AdamW
     weight_decay: float = 0.01  # AdamW 解耦权重衰减；消融时可显式设 0，避免零损失项仍更新参数
     max_grad_norm: float = 1.0  # 小样本更新的全局梯度裁剪；0=不裁剪，仅记录 grad_norm 供诊断
+    # C645：可选 lr 调度（默认关闭 = 恒 lr 旧路径逐字等价）。warmup>0 时前 warmup 步线性升到 base_lr；
+    # lr_cosine=True 时其后按 cosine 衰减到 base_lr*lr_min_ratio。只缩放 param_group 的 base_lr。
+    lr_warmup_steps: int = 0
+    lr_cosine: bool = False
+    lr_min_ratio: float = 0.1
 
     # —— 数据 / tokenizer ——
     data: str = "synthetic"  # synthetic=离线合成冒烟；real=HF 真实图文

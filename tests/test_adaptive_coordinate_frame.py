@@ -1,4 +1,4 @@
-"""自适应坐标帧的代数、梯度与 checkpoint 契约（DEV §2.2.202、§2.2.209）。"""
+"""自适应坐标帧的代数、梯度与 checkpoint 契约（DEV §2.2.202、§2.2.210）。"""
 
 import torch
 
@@ -167,19 +167,44 @@ def test_sync_readout_retracts_nonorthogonal_head_and_projects_grads():
     assert torch.allclose(head.bias.grad @ U, torch.zeros(k), atol=2e-5)
 
 
-def test_sync_canonical_layout_first_k_and_inverse():
+def test_sync_rotation_preserves_projection_and_z_but_rotates_q_and_reference():
     torch.manual_seed(23)
-    d, k = 16, 5
-    af = CoordinateFrameAdapter(d, 24, k, "cca", False, False, sync_readout=True)
-    af.set_U(_nonorthogonal_frame(d, k))
-    z = torch.randn(3, 7, d)
-    y = af.canonicalize(z)
-    assert torch.allclose(y[..., :k], z @ af.U, atol=2e-5)
-    assert torch.allclose(af.to_physical(y), z, atol=2e-5)
-    assert torch.allclose(af.frame_M @ af.frame_M_inv, torch.eye(d), atol=2e-5)
-    # 关闭同步时不引入任何输出重排。
-    legacy = CoordinateFrameAdapter(d, 24, k, "cca", False, False)
-    assert legacy.canonicalize(z) is z
+    d, h, k = 16, 24, 5
+    af = CoordinateFrameAdapter(d, h, k, "learnable", True, False, sync_readout=True)
+    head = torch.nn.Linear(h, d)
+    af.initialize_readout(head)
+    U0 = af.U.detach().clone()
+    C0 = af.readout_W.clone()
+    c0 = af.readout_b.clone()
+    center0 = torch.randn(k)
+    af.ref_center.copy_(center0)
+    af.center_initialized.fill_(True)
+    z_in = torch.randn(2, 4, d)
+    z_core = torch.randn(2, 4, d)
+    hidd = torch.randn(2, 4, h)
+    valid = torch.ones(2, 4, dtype=torch.bool)
+    z0 = af(z_in, z_core, hidd, valid, head)
+    R, _ = torch.linalg.qr(torch.randn(k, k, dtype=torch.float64))
+    R = R.float()
+    af.set_U(U0 @ R)
+    z1 = af(z_in, z_core, hidd, valid, head)
+    P0 = U0 @ torch.linalg.inv(U0.t() @ U0) @ U0.t()
+    P1 = af.U @ af.left_inv
+    assert torch.allclose(P0, P1, atol=2e-5)
+    assert torch.allclose(z0, z1, atol=2e-5)
+    assert torch.allclose(z1 @ af.U, (z0 @ U0) @ R, atol=2e-5)
+    assert torch.allclose(af.readout_W, R.t() @ C0, atol=2e-5)
+    assert torch.allclose(af.readout_b, c0 @ R, atol=2e-5)
+    assert torch.allclose(af.ref_center, center0 @ R, atol=2e-5)
+    assert af.last_subspace_shift < 1e-5
+    # 真实非线性 decoder 不需要假设旋转等变：它收到的物理 z 相同。
+    from model.decoder import ImageDecoder
+    decoder = ImageDecoder(8, 4, 3, d, heads=4, depth=1)
+    decoder.eval()
+    with torch.no_grad():
+        out0 = decoder(z0, valid=torch.ones(2, 4, dtype=torch.bool))
+        out1 = decoder(z1, valid=torch.ones(2, 4, dtype=torch.bool))
+    assert torch.allclose(out0, out1, atol=2e-5)
 
 
 def test_sync_state_roundtrip_and_target_copy():
@@ -194,8 +219,8 @@ def test_sync_state_roundtrip_and_target_copy():
     target_head = torch.nn.Linear(h, d)
     target.copy_runtime_from(online, target_head)
     assert torch.equal(target.U, online.U)
-    assert torch.equal(target.readout_W, online.readout_W)
-    assert torch.allclose(target.U.t() @ target_head.weight, online.readout_W, atol=2e-5)
+    assert torch.allclose(target.readout_W, target.U.t() @ target_head.weight, atol=2e-5)
+    assert not torch.equal(target.readout_W, online.readout_W)
 
     restored = CoordinateFrameAdapter(d, h, k, "ridge", False, False, sync_readout=True)
     restored.load_state_dict(online.state_dict())
@@ -203,6 +228,7 @@ def test_sync_state_roundtrip_and_target_copy():
     restored_head.weight.data.copy_(head.weight)
     restored_head.bias.data.copy_(head.bias)
     restored._rebuild_left_inv()
+    assert torch.equal(restored.readout_W, online.readout_W)
+    assert torch.equal(restored.readout_U, online.readout_U)
     z = torch.randn(2, d)
-    assert torch.allclose(restored.canonicalize(z), online.canonicalize(z), atol=2e-5)
-    assert torch.allclose(restored.to_physical(restored.canonicalize(z)), z, atol=2e-5)
+    assert torch.allclose(z @ restored.U, z @ online.U, atol=2e-6)
