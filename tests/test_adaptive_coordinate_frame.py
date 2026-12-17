@@ -1,4 +1,4 @@
-"""自适应坐标帧的代数、梯度与 checkpoint 契约（DEV §2.2.202 / C632）。"""
+"""自适应坐标帧的代数、梯度与 checkpoint 契约（DEV §2.2.202、§2.2.209）。"""
 
 import torch
 
@@ -111,10 +111,98 @@ def test_dual_project_nonnegative_bounded_and_budget_sensitive():
     assert dual_project(100.0, 100.0, eps=0.1, eta=1.0, cap=5.0) == 5.0
 
 
+def test_learnable_shared_U_optimizer_groups_are_unique_and_leaf():
+    from model import MultimodalJEPA
+    from training.train import build_param_groups
+    cfg = build_config("tiny", dim=32, hidden_dim=64, depth=1,
+                       frontend_depth=1, core_depth=1, heads=4,
+                       adaptive_frame="learnable", adaptive_frame_k=8,
+                       anchor_frozen=False)
+    model = MultimodalJEPA(cfg, 64)
+    assert model.text_online.adaptive_frame.U is model.image_online.adaptive_frame.U
+    groups = build_param_groups(model, 2e-4)
+    ids = [id(p) for group in groups for p in group["params"]]
+    assert len(ids) == len(set(ids))
+    assert all(p.is_leaf for group in groups for p in group["params"])
+    assert any(group["name"] == "adaptive_frame_U" for group in groups)
+
+
 def test_legacy_checkpoint_defaults_off_and_new_config_keeps_fields():
     old = config_from_checkpoint({"dim": 16})
     assert old.adaptive_frame == "off"
-    cfg = build_config("tiny", dim=16, adaptive_frame="ridge", adaptive_frame_k=4)
+    assert old.adaptive_frame_sync_readout is False
+    cfg = build_config("tiny", dim=16, adaptive_frame="ridge", adaptive_frame_k=4,
+                       adaptive_frame_sync_readout=True)
     assert cfg.adaptive_frame == "ridge" and cfg.adaptive_frame_k == 4
+    assert cfg.adaptive_frame_sync_readout is True
     restored = config_from_checkpoint(cfg.__dict__)
     assert restored.adaptive_frame == "ridge"
+    assert restored.adaptive_frame_sync_readout is True
+
+
+def _nonorthogonal_frame(d, k):
+    q, _ = torch.linalg.qr(torch.randn(d, k, dtype=torch.float64))
+    return (q * torch.linspace(0.7, 1.4, k, dtype=torch.float64)).float()
+
+
+def test_sync_readout_retracts_nonorthogonal_head_and_projects_grads():
+    torch.manual_seed(19)
+    d, h, k = 16, 24, 5
+    af = CoordinateFrameAdapter(d, h, k, "ridge", False, False, sync_readout=True)
+    head = torch.nn.Linear(h, d)
+    af.initialize_readout(head)
+    U = _nonorthogonal_frame(d, k)
+    af.set_U(U)
+    with torch.no_grad():
+        head.weight.add_(torch.randn_like(head.weight) * 0.05)
+        head.bias.add_(torch.randn_like(head.bias) * 0.05)
+    af.enforce_readout_sync(head)
+    assert torch.allclose(U.t() @ head.weight, af.readout_W, atol=2e-5)
+    assert torch.allclose(head.bias @ U, af.readout_b, atol=2e-5)
+
+    head.weight.grad = torch.randn_like(head.weight)
+    head.bias.grad = torch.randn_like(head.bias)
+    af.project_readout_grads(head)
+    assert torch.allclose(U.t() @ head.weight.grad, torch.zeros(k, h), atol=2e-5)
+    assert torch.allclose(head.bias.grad @ U, torch.zeros(k), atol=2e-5)
+
+
+def test_sync_canonical_layout_first_k_and_inverse():
+    torch.manual_seed(23)
+    d, k = 16, 5
+    af = CoordinateFrameAdapter(d, 24, k, "cca", False, False, sync_readout=True)
+    af.set_U(_nonorthogonal_frame(d, k))
+    z = torch.randn(3, 7, d)
+    y = af.canonicalize(z)
+    assert torch.allclose(y[..., :k], z @ af.U, atol=2e-5)
+    assert torch.allclose(af.to_physical(y), z, atol=2e-5)
+    assert torch.allclose(af.frame_M @ af.frame_M_inv, torch.eye(d), atol=2e-5)
+    # 关闭同步时不引入任何输出重排。
+    legacy = CoordinateFrameAdapter(d, 24, k, "cca", False, False)
+    assert legacy.canonicalize(z) is z
+
+
+def test_sync_state_roundtrip_and_target_copy():
+    torch.manual_seed(29)
+    d, h, k = 12, 18, 4
+    online = CoordinateFrameAdapter(d, h, k, "ridge", False, False, sync_readout=True)
+    target = CoordinateFrameAdapter(d, h, k, "ridge", False, False, sync_readout=True)
+    head = torch.nn.Linear(h, d)
+    online.initialize_readout(head)
+    online.set_U(_nonorthogonal_frame(d, k))
+    online.enforce_readout_sync(head)
+    target_head = torch.nn.Linear(h, d)
+    target.copy_runtime_from(online, target_head)
+    assert torch.equal(target.U, online.U)
+    assert torch.equal(target.readout_W, online.readout_W)
+    assert torch.allclose(target.U.t() @ target_head.weight, online.readout_W, atol=2e-5)
+
+    restored = CoordinateFrameAdapter(d, h, k, "ridge", False, False, sync_readout=True)
+    restored.load_state_dict(online.state_dict())
+    restored_head = torch.nn.Linear(h, d)
+    restored_head.weight.data.copy_(head.weight)
+    restored_head.bias.data.copy_(head.bias)
+    restored._rebuild_left_inv()
+    z = torch.randn(2, d)
+    assert torch.allclose(restored.canonicalize(z), online.canonicalize(z), atol=2e-5)
+    assert torch.allclose(restored.to_physical(restored.canonicalize(z)), z, atol=2e-5)

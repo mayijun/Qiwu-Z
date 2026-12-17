@@ -44,10 +44,13 @@ class MJEPAConfig:
     # （""=沿用 encoder），decoder=图像/文本解码器。
     encoder: str = "transformer"   # 编码器前端主干：transformer / mamba / hybrid
     # DEV §2.2.119 (10r)：共享主干（core）独立选主干与归一化。
-    # 默认纯 Transformer core + scalar_rms（frame-trunk-100 B 臂）；""=沿用 encoder。
-    # scalar_rms 去掉逐维 gain/bias，使归一化与正交帧交换（Lean ScalarFrameTrunk）。
-    trunk_backbone: str = "transformer"  # transformer | mamba | hybrid | ""（沿用 encoder）
-    core_norm_kind: str = "scalar_rms"  # layernorm | scalar_rms
+    # 2026-12-17 C624：在 W_raw+protect+M4+中心锚的 0.3B/200 步同初始化对照中，
+    # hybrid+layernorm 的 natural96 top1 高 3.4pp（配对 CI [1.2,5.6]）、own CE 低
+    # .197 nat；transformer+scalar_rms 步时仅快 ~6%（未达 10% 实质门）。因此默认
+    # 保持 hybrid+layernorm；transformer+scalar_rms 仍是 frame-trunk-100 的候选。
+    # ""=沿用 encoder；scalar_rms 去掉逐维 gain/bias，与正交帧交换（Lean ScalarFrameTrunk）。
+    trunk_backbone: str = "hybrid"  # transformer | mamba | hybrid | ""（沿用 encoder）
+    core_norm_kind: str = "layernorm"  # layernorm | scalar_rms
     decoder: str = "transformer"   # 解码器主干：transformer / mamba / hybrid
     # DEV §2.2.194：text_decoder 隐状态残差注入 reader Z（h_out = h + α z；0=关闭旧路径）
     decoder_source_skip: float = 0.0
@@ -116,6 +119,10 @@ class MJEPAConfig:
     # DEV §2.2.200 / C623：每 step 后恢复 online 保护 head 前 k 行/bias 到初始化快照
     # （保护坐标真正不随 optimizer 漂移；需 pooled_protect_rank>0 与 nn.Linear head）。
     freeze_protected_head: bool = False
+    # DEV §2.2.207：一般保护读出子空间的仿射更新解耦。梯度裁剪前投影 QW/Qb，
+    # optimizer/weight decay 后再回缩；保持 QW、Qb 为安装时标定值。
+    # 与 freeze_protected_head 互斥；需要 pooled_protect_rank>0 与实际保护算子。
+    subspace_protected_head: bool = False
     # DEV §2.2.202 / C632：训练期自适应坐标帧。off=旧路径；center=仅绑定均值；
     # ridge/cca=在线配对选向；learnable=队列 InfoNCE 学习 U；dual=软漂移罚。
     adaptive_frame: str = "off"
@@ -133,6 +140,9 @@ class MJEPAConfig:
     adaptive_frame_dual_eta: float = 0.01
     adaptive_frame_dual_lambda0: float = 1.0
     adaptive_frame_dual_lambda_max: float = 100.0
+    # DEV §2.2.209：同步 W_raw 保护仿射读出，并把编码器出口规范化为
+    # 前 k 维=zU 的固定布局，供 decoder/reader 使用。默认 False=C632 旧路径。
+    adaptive_frame_sync_readout: bool = False
     freeze_text_head: bool = False
     # C196：每个 optimizer step 后把在线文本 head 回拉到行正交 polar 因子；
     # 默认关闭。只约束 W 的 Gram，不保持能量/PR/语义，也不重置 Adam 状态。
@@ -1338,18 +1348,22 @@ PRESETS = {
     # 不能再用旧的 depth=24/32 推断主干层数。--attn-layers 只覆盖前端，核心由 core_attn_layers 控制。
     # 基类 attn_layers 默认 2 留给 tiny/small/base 冒烟档（保留 SSM 路径覆盖）；build_backbone 会钳位到前端深度。
     "0.3b": dict(image_size=256, patch_size=8, hidden_dim=1024, dim=256, depth=24, heads=16, share_trunk=True,
+                encoder="hybrid", trunk_backbone="hybrid", decoder="hybrid", core_norm_kind="layernorm",
                 text_head_lowrank_rank=16,
                 text_max_len=1024, frontend_depth=8, core_depth=6, core_attn_layers=2, attn_layers=6,
                 embed_factor=128, flow_depth=12, flow_adaln=True, flow_steps=20, grad_checkpoint=True),
     "1b": dict(image_size=256, patch_size=8, hidden_dim=2048, dim=512, depth=24, heads=16, share_trunk=True,
+                encoder="hybrid", trunk_backbone="hybrid", decoder="hybrid", core_norm_kind="layernorm",
                text_head_lowrank_rank=16,
                text_max_len=1024, frontend_depth=8, core_depth=6, core_attn_layers=2, attn_layers=6,
                embed_factor=128, flow_depth=12, flow_adaln=True, flow_steps=20, grad_checkpoint=True),
     "3b": dict(image_size=512, patch_size=8, hidden_dim=3072, dim=768, depth=32, heads=32, share_trunk=True,
+               encoder="hybrid", trunk_backbone="hybrid", decoder="hybrid", core_norm_kind="layernorm",
                text_head_lowrank_rank=16,
                text_max_len=4096, frontend_depth=10, core_depth=8, core_attn_layers=2, attn_layers=8,
                embed_factor=128, flow_depth=12, flow_adaln=True, flow_steps=20, grad_checkpoint=True),
     "7b": dict(image_size=512, patch_size=8, hidden_dim=4096, dim=1024, depth=32, heads=32, share_trunk=True,
+               encoder="hybrid", trunk_backbone="hybrid", decoder="hybrid", core_norm_kind="layernorm",
                text_head_lowrank_rank=16,
                text_max_len=4096, frontend_depth=14, core_depth=8, core_attn_layers=2, attn_layers=10,
                embed_factor=128, flow_depth=12, flow_adaln=True, flow_steps=20, grad_checkpoint=True),
@@ -1558,6 +1572,14 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
         raise ValueError("pooled_protect_mode 只支持 head|core")
     if bool(getattr(cfg, "freeze_protected_head", False)) and _ppr <= 0:
         raise ValueError("freeze_protected_head 需要 pooled_protect_rank>0")
+    if bool(getattr(cfg, "subspace_protected_head", False)):
+        if _ppr <= 0:
+            raise ValueError("subspace_protected_head 需要 pooled_protect_rank>0")
+        if not str(getattr(cfg, "pooled_protect_basis", "") or ""):
+            raise ValueError("subspace_protected_head 需要 pooled_protect_basis")
+        if bool(getattr(cfg, "freeze_protected_head", False)):
+            raise ValueError(
+                "freeze_protected_head 与 subspace_protected_head 互斥")
     _af = str(getattr(cfg, "adaptive_frame", "off") or "off").lower()
     if _af not in ("off", "center", "ridge", "cca", "learnable", "dual"):
         raise ValueError("adaptive_frame 只支持 off|center|ridge|cca|learnable|dual")
@@ -1569,6 +1591,13 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
             raise ValueError("adaptive_frame_k 必须在 (0,dim] 内")
         if bool(getattr(cfg, "freeze_protected_head", False)):
             raise ValueError("adaptive_frame 与 freeze_protected_head 互斥")
+        if bool(getattr(cfg, "subspace_protected_head", False)):
+            raise ValueError("adaptive_frame 与 subspace_protected_head 互斥")
+        if bool(getattr(cfg, "adaptive_frame_sync_readout", False)):
+            # 真正的 head 类型检查在模型构造时执行；这里只拒绝明确不兼容的极坐标回拉。
+            if bool(getattr(cfg, "text_head_polar_retract", False)):
+                raise ValueError(
+                    "adaptive_frame_sync_readout 与 text_head_polar_retract 不能同时使用")
         # adaptive_frame_k>0 本身就指定了 U 的秩；pooled_protect_rank 只用于
         # 旧 npz 路径或省略 k 时的默认值，不再强制要求离线 basis。
         if _af_k <= 0:
@@ -2699,6 +2728,12 @@ def config_from_checkpoint(raw_cfg):
     if "adaptive_frame" not in values:
         # C632 前的 checkpoint 不含在线帧；缺省必须逐位恢复旧路径。
         values["adaptive_frame"] = "off"
+    if "adaptive_frame_sync_readout" not in values:
+        # §2.2.209 前的 checkpoint 不含联合坐标同步；缺省保持 C632 行为。
+        values["adaptive_frame_sync_readout"] = False
+    if "subspace_protected_head" not in values:
+        # §2.2.207 前的 checkpoint 不含该开关；缺省保持旧行为。
+        values["subspace_protected_head"] = False
     if "pooled_protect_mode" not in values:
         # 2026-12-16 前的实现把列公式直接用于 `z @ A`，实际保护 Uy=D_core U。
         # 已启用保护的旧 ckpt（split/comb 臂）必须恢复 core；rank=0 的旧 ckpt
@@ -2715,7 +2750,7 @@ def config_from_checkpoint(raw_cfg):
     if "trunk_backbone" not in values:
         values["trunk_backbone"] = str(values.get("core_backbone", "") or "")
     if "core_norm_kind" not in values:
-        # 新配置默认 scalar_rms；旧 ckpt 缺该字段时实际归一化为 LayerNorm。
+        # 旧 ckpt 缺该字段时实际归一化为 LayerNorm；新配置默认也已回到 layernorm。
         values["core_norm_kind"] = "layernorm"
     # 2026-12-17 起新配置默认启用 M4 source cross-attn / 固定 gate / lr×25 与
     # encoder 共训 PR 守卫；旧 ckpt 缺字段时必须恢复历史行为（关闭/原默认）。

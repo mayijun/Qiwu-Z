@@ -1,0 +1,22 @@
+import LeanMath.InfoTheory.RidgeGCCA
+import LeanMath.InfoTheory.TimePreprocess
+
+#print axioms RidgeGCCA.ridgeFit_eq_hat_mul_G
+#print axioms RidgeGCCA.ridge_normal_gradient
+#print axioms RidgeGCCA.ridgeObjective_min_expand
+#print axioms RidgeGCCA.ridgeHat_trace_eq_fit_plus_penalty
+#print axioms RidgeGCCA.project_global_min
+#print axioms RidgeGCCA.ridgeObjective_min_eq_norm_sub_hat
+#print axioms RidgeGCCA.totalObjective_min_eq_card_norm_sub_sum_hat
+#print axioms RidgeGCCA.totalObjective_min_eq_card_k_sub_trace
+#print axioms TimePreprocess.affineClock_correct
+#print axioms TimePreprocess.affineClock_roundtrip
+#print axioms TimePreprocess.weightedResidual_normal
+#print axioms TimePreprocess.ridgeResidual_normal
+#print axioms TimePreprocess.rankOneTimeHat_transpose
+#print axioms TimePreprocess.rankOneTimeHat_idempotent
+#print axioms TimePreprocess.rankOneTimeHat_trace
+#print axioms TimePreprocess.orthonormalBasisHat_idempotent
+#print axioms TimePreprocess.orthonormalBasisHat_fit_norm
+#print axioms TimePreprocess.orthonormalBasisHat_trace
+#print axioms TimePreprocess.sumProjectors_trace_add

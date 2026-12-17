@@ -903,6 +903,8 @@ def run_train(args, manifest_path, ckpt, logdir):
         ("--pooled-protect-rank", getattr(args, "pooled_protect_rank", None)),
         ("--pooled-protect-basis", getattr(args, "pooled_protect_basis", None)),
         ("--pooled-protect-mode", getattr(args, "pooled_protect_mode", None)),
+        ("--freeze-protected-head", getattr(args, "freeze_protected_head", None)),
+        ("--subspace-protected-head", getattr(args, "subspace_protected_head", None)),
         ("--adaptive-frame", getattr(args, "adaptive_frame", None)),
         ("--adaptive-frame-k", getattr(args, "adaptive_frame_k", None)),
         ("--adaptive-frame-center", getattr(args, "adaptive_frame_center", None)),
@@ -918,6 +920,7 @@ def run_train(args, manifest_path, ckpt, logdir):
         ("--adaptive-frame-dual-eta", getattr(args, "adaptive_frame_dual_eta", None)),
         ("--adaptive-frame-dual-lambda0", getattr(args, "adaptive_frame_dual_lambda0", None)),
         ("--adaptive-frame-dual-lambda-max", getattr(args, "adaptive_frame_dual_lambda_max", None)),
+        ("--adaptive-frame-sync-readout", getattr(args, "adaptive_frame_sync_readout", None)),
         ("--cross-txt-q-adapter-gamma", getattr(args, "cross_txt_q_adapter_gamma", None)),
         ("--native-pool-distill-weight", getattr(args, "native_pool_distill_weight", None)),
         ("--native-pool-text-last-nomask", getattr(args, "native_pool_text_last_nomask", None)),
@@ -1107,6 +1110,10 @@ def parse_args():
     p.add_argument("--pooled-protect-basis", type=str, default=None,
                    help="DEV §2.2.163：16k 保护基 npz（按 init 标定）")
     p.add_argument("--pooled-protect-mode", choices=["head", "core"], default=None)
+    p.add_argument("--freeze-protected-head", type=int, default=None,
+                   help="DEV §2.2.200：每 step 恢复前 k 个物理 head 行/bias")
+    p.add_argument("--subspace-protected-head", type=int, default=None,
+                   help="DEV §2.2.207：投影梯度 + optimizer 后回缩，保持 QW/Qb")
     p.add_argument("--adaptive-frame", choices=["off", "center", "ridge", "cca", "learnable", "dual"], default=None)
     p.add_argument("--adaptive-frame-k", type=int, default=None)
     p.add_argument("--adaptive-frame-center", type=int, default=None)
@@ -1122,6 +1129,7 @@ def parse_args():
     p.add_argument("--adaptive-frame-dual-eta", type=float, default=None)
     p.add_argument("--adaptive-frame-dual-lambda0", type=float, default=None)
     p.add_argument("--adaptive-frame-dual-lambda-max", type=float, default=None)
+    p.add_argument("--adaptive-frame-sync-readout", type=int, default=None)
     p.add_argument("--steps", type=int, default=10000)
     p.add_argument("--schedule-steps", type=int, default=None,
                    help="课程/PAC/交叉掩码归一化分母（默认=steps）；短程复现长训练课程时设为原总步数")

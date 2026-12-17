@@ -155,6 +155,16 @@ def build_param_groups(model, lr):
     anchor_ids = {id(p) for p in anchor_params}
     new_ids = {id(p) for p in new_params}
     new_dec_ids = {id(p) for p in new_dec_params}
+    if str(getattr(cfg, "adaptive_frame", "off") or "off") == "learnable":
+        # 共享 Uθ 同时被两个编码器引用；固定归入 anchor 组并从 new 组剔除，
+        # 避免同一参数出现在多个 optimizer param group。
+        _af_u = model.image_online.adaptive_frame.U
+        _af_uid = id(_af_u)
+        if not any(id(p) == _af_uid for p in anchor_params):
+            anchor_params.append(_af_u)
+        new_params = [p for p in new_params if id(p) != _af_uid]
+        anchor_ids.add(_af_uid)
+        new_ids.discard(_af_uid)
     rest = [
         p for p in model.parameters()
         if id(p) not in c18_frozen_ids
@@ -220,6 +230,15 @@ def build_param_groups(model, lr):
                       for g in groups]
             groups.append({"name": "cross_pool_distill", "params": cpd_params,
                            "lr": lr * _cpd_mult, "base_lr": lr * _cpd_mult})
+    if str(getattr(cfg, "adaptive_frame", "off") or "off") == "learnable":
+        # Uθ 是独立的坐标帧参数，不随 PAC new/anchor 组的学习率缩放。
+        _af_u = model.image_online.adaptive_frame.U
+        _af_params = [_af_u] if _af_u.requires_grad else []
+        if _af_params:
+            for g in groups:
+                g["params"] = [p for p in g["params"] if id(p) != id(_af_u)]
+            groups.append({"name": "adaptive_frame_U", "params": _af_params,
+                           "lr": lr, "base_lr": lr})
     for source, params in readout_by_source.items():
         if not params:
             continue
@@ -1073,6 +1092,12 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
         active_params = activate_update_scope(raw, update_scope, trainable_params)
         if writer is not None:
             stats.update(scope_stats(update_scope, active_params, trainable_params))
+        # DEV §2.2.207：全部 microbatch 的累积梯度完成后、分组/全局范数统计与
+        # 裁剪前，删除保护子空间方向；否则不可用梯度仍会推高 norm 并压缩其他更新。
+        if hasattr(raw, "project_protected_head_grads"):
+            raw.project_protected_head_grads()
+        if hasattr(raw, "project_adaptive_readout_grads"):
+            raw.project_adaptive_readout_grads()
         group_norms = (
             _grad_norms_by_param_group(optimizer)
             if writer is not None and full_diagnostics else {}
@@ -1085,6 +1110,17 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
         # DEV §2.2.200 / C623：恢复 online 保护 head 前 k 行/bias（保护坐标不漂移）。
         if hasattr(raw, "enforce_protected_head_freeze"):
             raw.enforce_protected_head_freeze()
+        # DEV §2.2.207：Adam 逐维归一化/weight decay 可重新引入保护分量，
+        # 必须在 optimizer.step 后做仿射回缩。
+        if hasattr(raw, "enforce_protected_head_subspace"):
+            raw.enforce_protected_head_subspace()
+            if bool(getattr(cfg, "subspace_protected_head", False)):
+                stats["protected_head_coord_err"] = float(
+                    getattr(raw, "_protected_subspace_last_coord_err", 0.0))
+        if hasattr(raw, "enforce_adaptive_readout_sync"):
+            _af_coord_err = raw.enforce_adaptive_readout_sync()
+            if bool(getattr(cfg, "adaptive_frame_sync_readout", False)):
+                stats["adaptive_readout_coord_err"] = float(_af_coord_err)
         _af_mode = str(getattr(cfg, "adaptive_frame", "off") or "off")
         if _af_mode != "off":
             _af_i = raw.image_online.adaptive_frame
@@ -1112,6 +1148,13 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
                 if rank == 0 and _info.get("updated"):
                     print(f"[adaptive-frame] step={step} {_af_mode} "
                           f"fits={_info['fits']} rows={_info['rows']}", flush=True)
+        if _af_mode != "off" and bool(getattr(cfg, "adaptive_frame_sync_readout", False)):
+            # QR/ridge/CCA 可能在首次 optimizer 回缩之后才改变 U；必须按最终 U
+            # 再建 M/L 并恢复同一 C/c，否则下一步的保护坐标会静默漂移。
+            _af_coord_err = raw.enforce_adaptive_readout_sync()
+            stats["adaptive_readout_coord_err"] = max(
+                float(stats.get("adaptive_readout_coord_err", 0.0)),
+                float(_af_coord_err))
         # DEV (10p) gauge fix：step 末用 FIFO 配对 pooled 行闭式重估图像侧帧。
         if getattr(raw, "_gauge_rows", None) is not None:
             if raw.maybe_update_gauge(step):
@@ -1407,6 +1450,10 @@ def train_flow_stage(model, batch_fn, device, steps, lr, optim="adamw", rank=0, 
             loss, parts, _ = model(img, txt, mode="flow")
         optimizer.zero_grad()
         loss.backward()
+        if hasattr(raw, "project_protected_head_grads"):
+            raw.project_protected_head_grads()
+        if hasattr(raw, "project_adaptive_readout_grads"):
+            raw.project_adaptive_readout_grads()
         total_norm = (
             _grad_norm_without_redundant_scaling(flow_params, max_grad_norm)
             if max_grad_norm > 0 or writer is not None else None
@@ -1414,6 +1461,10 @@ def train_flow_stage(model, batch_fn, device, steps, lr, optim="adamw", rank=0, 
         optimizer.step()
         if hasattr(raw, "enforce_protected_head_freeze"):
             raw.enforce_protected_head_freeze()
+        if hasattr(raw, "enforce_protected_head_subspace"):
+            raw.enforce_protected_head_subspace()
+        if hasattr(raw, "enforce_adaptive_readout_sync"):
+            raw.enforce_adaptive_readout_sync()
         step_time = time.time() - t0
         t_log = time.time()
         should_print = rank == 0 and (step == 1 or step % 25 == 0 or step == steps)
@@ -1634,6 +1685,20 @@ def apply_c111_resume_overrides(cfg, args):
                  "co_train_mean_pr_weight", "co_train_mean_pr_r",
                  "co_train_mean_pr_samples", "co_train_pr_backend",
                  "co_train_pr_ema_beta"):
+        value = getattr(args, name, None)
+        if value is not None:
+            setattr(cfg, name, value)
+    for name in ("adaptive_frame", "adaptive_frame_k", "adaptive_frame_center",
+                 "adaptive_frame_momentum", "adaptive_frame_lam",
+                 "adaptive_frame_decay", "adaptive_frame_refresh",
+                 "adaptive_frame_min_rows", "adaptive_frame_tau",
+                 "adaptive_frame_var_weight", "adaptive_frame_queue_size",
+                 "adaptive_frame_dual_eps", "adaptive_frame_dual_eta",
+                 "adaptive_frame_dual_lambda0", "adaptive_frame_dual_lambda_max",
+                 "adaptive_frame_sync_readout",
+                 "freeze_protected_head", "subspace_protected_head",
+                 "pooled_protect_rank", "pooled_protect_basis",
+                 "pooled_protect_mode"):
         value = getattr(args, name, None)
         if value is not None:
             setattr(cfg, name, value)
@@ -2015,6 +2080,10 @@ def main():
                         type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
                         help="DEV §2.2.200 / C623：每 step 后恢复 online 保护 head 前 k 行/bias "
                              "到初始化快照（需 pooled_protect_rank>0）")
+    parser.add_argument("--subspace-protected-head",
+                        type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
+                        help="DEV §2.2.207：梯度投影 + optimizer 后仿射回缩，保持任意正交基下的 "
+                             "QW/Qb；其余 head 分量可训练（需保护 npz，且不能与 freeze 同开）")
     parser.add_argument("--adaptive-frame",
                         choices=("off", "center", "ridge", "cca", "learnable", "dual"),
                         default=None, help="DEV §2.2.202 / C632：自适应保护坐标帧")
@@ -2032,6 +2101,9 @@ def main():
     parser.add_argument("--adaptive-frame-dual-eta", type=float, default=None)
     parser.add_argument("--adaptive-frame-dual-lambda0", type=float, default=None)
     parser.add_argument("--adaptive-frame-dual-lambda-max", type=float, default=None)
+    parser.add_argument("--adaptive-frame-sync-readout",
+                        type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
+                        help="DEV §2.2.209：同步保护 W/b 并把编码器出口规范化为前 k 维=zU；默认 0")
     parser.add_argument("--freeze-text-head", type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
                         help="C195：冻结文本 head（配合固定 JL 头 ckpt）；默认 0")
     parser.add_argument("--text-head-polar-retract", type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
@@ -3329,6 +3401,7 @@ def main():
         pooled_protect_basis=args.pooled_protect_basis,
         pooled_protect_mode=args.pooled_protect_mode,
         freeze_protected_head=args.freeze_protected_head,
+        subspace_protected_head=args.subspace_protected_head,
         adaptive_frame=args.adaptive_frame or "off",
         adaptive_frame_k=args.adaptive_frame_k or 0,
         adaptive_frame_center=bool(args.adaptive_frame_center
@@ -3357,6 +3430,8 @@ def main():
                                      if args.adaptive_frame_dual_lambda0 is not None else 1.0),
         adaptive_frame_dual_lambda_max=(args.adaptive_frame_dual_lambda_max
                                         if args.adaptive_frame_dual_lambda_max is not None else 100.0),
+        adaptive_frame_sync_readout=bool(args.adaptive_frame_sync_readout
+                                         if args.adaptive_frame_sync_readout is not None else False),
         freeze_text_head=args.freeze_text_head,
         text_head_polar_retract=args.text_head_polar_retract,
         anchor_frozen=args.anchor_frozen,
@@ -4698,6 +4773,11 @@ def main():
         if rank == 0:
             print(f"freeze_protected_head: ON k={int(getattr(cfg, 'pooled_protect_rank', 0) or 0)}"
                   "（每 step 恢复 online 保护 head 行/bias；DEV §2.2.200）")
+    if bool(getattr(cfg, "subspace_protected_head", False)):
+        raw.install_protected_head_subspace()
+        if rank == 0:
+            print(f"subspace_protected_head: ON k={int(getattr(cfg, 'pooled_protect_rank', 0) or 0)}"
+                  "（梯度裁剪前投影 + optimizer 后仿射回缩 QW/Qb；DEV §2.2.207）")
     train(model, batch_fn, pad_id, mask_id, device, args.steps, args.lr, optim=args.optim,
           rank=rank, writer=writer, optimizer=optimizer, start_step=start_step,
           save_path=args.save or None, save_every=args.save_every, save_dtype=args.save_dtype,

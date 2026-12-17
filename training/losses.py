@@ -1685,7 +1685,8 @@ def weak_direction_floor_loss(z, valid=None, *, alpha=0.02, r_cap=16,
     return loss, info
 
 
-def encode_with_frontend_capture(encoder, x, block_index=None, pool_store=None, **kwargs):
+def encode_with_frontend_capture(encoder, x, block_index=None, pool_store=None,
+                                 update_frame_stats=False, **kwargs):
     """Run unchanged encoder and capture optional block output and final norm.
 
     C11 and C16 can share one clean forward. Hooks are removed in ``finally``;
@@ -1719,10 +1720,12 @@ def encode_with_frontend_capture(encoder, x, block_index=None, pool_store=None, 
     handles.append(norm.register_forward_hook(capture_norm))
     try:
         if pool_store is not None:
-            z, valid, _pool = encoder(x, return_frontend_pool=True, **kwargs)
+            z, valid, _pool = encoder(
+                x, return_frontend_pool=True,
+                update_frame_stats=update_frame_stats, **kwargs)
             pool_store["pool"] = _pool
         else:
-            z, valid = encoder(x, **kwargs)
+            z, valid = encoder(x, update_frame_stats=update_frame_stats, **kwargs)
     finally:
         for handle in handles:
             handle.remove()
@@ -4055,7 +4058,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                     _oa = getattr(_on, "adaptive_frame", None)
                     _ta = getattr(_other, "adaptive_frame", None)
                     if _oa is not None and _ta is not None:
-                        _ta.copy_runtime_from(_oa)
+                        _ta.copy_runtime_from(_oa, getattr(_other, "head", None))
     mid_online_i = mid_online_t = front_online_i = front_online_t = None
     if _mid_cos_w > 0.0 or _need_front_capture:
         _canon = bool(getattr(model, "_canon_ready", False))
@@ -4063,24 +4066,29 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         _pool_store_t = {} if _canon else None
         img_tokens, valid_i, mid_online_i, front_online_i = encode_with_frontend_capture(
             model.image_online, img, _mid_cos_block if _mid_cos_w > 0.0 else None,
-            pool_store=_pool_store_i)
+            pool_store=_pool_store_i, update_frame_stats=_af_mode != "off")
         txt_tokens, valid_t, mid_online_t, front_online_t = encode_with_frontend_capture(
             model.text_online, txt, _mid_cos_block if _mid_cos_w > 0.0 else None,
-            pool_store=_pool_store_t, pad_id=pad_id)
+            pool_store=_pool_store_t, pad_id=pad_id,
+            update_frame_stats=_af_mode != "off")
         if _canon:
             model._frontend_pool_image = _pool_store_i["pool"].detach()
             model._frontend_pool_text = _pool_store_t["pool"].detach()
     else:
         if bool(getattr(model, "_canon_ready", False)):
             img_tokens, valid_i, _fpool_i = model.image_online(
-                img, return_frontend_pool=True)
+                img, return_frontend_pool=True,
+                update_frame_stats=_af_mode != "off")
             txt_tokens, valid_t, _fpool_t = model.text_online(
-                txt, pad_id=pad_id, return_frontend_pool=True)
+                txt, pad_id=pad_id, return_frontend_pool=True,
+                update_frame_stats=_af_mode != "off")
             model._frontend_pool_image = _fpool_i.detach()
             model._frontend_pool_text = _fpool_t.detach()
         else:
-            img_tokens, valid_i = model.image_online(img)
-            txt_tokens, valid_t = model.text_online(txt, pad_id=pad_id)
+            img_tokens, valid_i = model.image_online(
+                img, update_frame_stats=_af_mode != "off")
+            txt_tokens, valid_t = model.text_online(
+                txt, pad_id=pad_id, update_frame_stats=_af_mode != "off")
     if _need_pc_head:
         for handle in pc_head_handles:
             handle.remove()
@@ -5612,6 +5620,10 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         _af_t = model.text_online.adaptive_frame
         _zpi = masked_token_mean(img_tokens, valid_i)
         _zpt = masked_token_mean(txt_tokens, valid_t)
+        if bool(getattr(cfg, "adaptive_frame_sync_readout", False)):
+            # 编码器出口已变为 y=zM；估计器的二阶矩必须回到同一个物理 z 坐标。
+            _zpi = _af_i.to_physical(_zpi)
+            _zpt = _af_t.to_physical(_zpt)
         _paired = valid_i.any(dim=1) & valid_t.any(dim=1)
         if bool(_paired.any()):
             _zpi = _zpi[_paired]
@@ -5622,8 +5634,10 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                 af_info.update(observed=int(_n), rows=int(_est.rows.item()))
             elif _af_mode == "learnable":
                 # 两个模态共享同一可学习 U；z detach，主干不接收该辅助项梯度。
+                # 同步模式的 _zpi/_zpt 已逆变换回物理 z；若直接取 y 的前 k 列，
+                # frame_M 是无梯度 buffer，会切断 U 的唯一辅助梯度通路。
                 _qi = _zpi.detach() @ _af_i.U
-                _qt = _zpt.detach() @ _af_i.U
+                _qt = _zpt.detach() @ _af_t.U
                 adaptive_frame_loss, _al_info = adaptive_learnable_loss(
                     _qi, _qt, model.adaptive_queue_image, model.adaptive_queue_text,
                     tau=float(getattr(cfg, "adaptive_frame_tau", 0.07)),

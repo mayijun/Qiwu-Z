@@ -1,0 +1,12 @@
+import LeanMath.InfoTheory.MultiViewCCA
+
+#print axioms MultiViewCCA.pairScore_common_orthogonal
+#print axioms MultiViewCCA.gccaViewLoss_right_gauge
+#print axioms MultiViewCCA.sumcor_two_views_ordered
+#print axioms MultiViewCCA.sumcor_ordered_eq_frob_sum
+#print axioms MultiViewCCA.gccaViewLoss_common_orthogonal
+#print axioms MultiViewCCA.gccaViewLoss_normal_eq_optimal
+#print axioms MultiViewCCA.gccaViewLoss_min_eq_norm_sub_fit
+#print axioms MultiViewCCA.gccaLoss_min_eq_card_norm_sub_sum_fit
+#print axioms MultiViewCCA.frobSq_of_orthonormal_columns
+#print axioms MultiViewCCA.gccaViewLoss_zero_zero

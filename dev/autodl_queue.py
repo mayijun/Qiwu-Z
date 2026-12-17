@@ -826,9 +826,9 @@ def cmd_host_retire_done(_reg, args):
         reg.save()
     state = "仍启用（--keep-enabled）" if args.keep_enabled else "已停用（队列不会再分配）"
     print(f"已注销 {host} 的预约释放；主机元数据{state}。")
-    print("连接档案建议继续保留在 .env.autodl（集中入口，便于追溯/复用）；"
-          "确认不再需要时再注释对应 AUTODL_* 与 jepa_use_autodl case，而不是直接删除。")
-    print("若仍要复用该实例，先 `host prepare` 再 `host register --enable`。")
+    print("若实例已销毁，可从 .env.autodl 删除/注释对应 AUTODL_* 与 jepa_use_autodl case"
+          "（需要回滚时先在 .trae/ 留存私密备份）；仍可能复用时保留档案。")
+    print("若仍要复用该实例，先确认连接档案可用并执行 `host prepare`，再 `host register --enable`。")
 
 
 # ---------------------------------------------------------------- 队列提交 / 查看

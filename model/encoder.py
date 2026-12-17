@@ -99,6 +99,46 @@ def _pooled_protect_split(z_head, z_core, a):
     return z_head @ a + z_core - z_core @ a
 
 
+def protected_readout_basis(a, rank):
+    """从行算子 ``A`` 提取被保护读出泛函的标准正交行 ``Q``。
+
+    ``mode=head`` 时 ``A=Ux M^{-T} Uy^T`` 满足 ``A Ux=Ux``，其列空间就是
+    ``span(Ux)``；``mode=core`` 时对应 ``Uy``。取 A 的**左**奇异向量作为
+    Q 的行。两种情形都只需保持 ``Q @ weight`` 与 ``bias @ Q.T``，
+    无需假设 ``Q`` 是前 k 个物理输出坐标。
+
+    返回 ``[k, dim]`` 的 fp32 矩阵。SVD 只在安装/恢复约束时执行一次，
+    不进入训练前向；秩不足或数值非有限时 fail-closed。
+    """
+    k = int(rank)
+    if k <= 0:
+        raise ValueError("protected_readout_basis 需要 rank>0")
+    matrix = a.detach().float().cpu()
+    if matrix.dim() != 2 or matrix.size(0) != matrix.size(1):
+        raise ValueError(f"保护算子必须为方阵，实际 {tuple(matrix.shape)}")
+    if k > int(matrix.size(0)):
+        raise ValueError(f"rank={k} 超过 dim={int(matrix.size(0))}")
+    try:
+        u, s, _vh = torch.linalg.svd(matrix, full_matrices=False)
+    except RuntimeError as exc:
+        raise ValueError(f"保护算子 SVD 失败：{exc}") from exc
+    if not torch.isfinite(s).all():
+        raise ValueError("保护算子含非有限奇异值")
+    # A 的秩应为 k；相对阈值只用于吸收 fp32 求逆/矩阵乘误差，不接受退化基。
+    threshold = max(float(s[0].item()) * 1e-4, 1e-8)
+    numerical_rank = int((s > threshold).sum().item())
+    if numerical_rank != k:
+        raise ValueError(
+            f"保护算子数值秩必须恰为 k={k}，实际 {numerical_rank} "
+            f"个奇异值 > {threshold:.3e}；拒绝静默丢失额外方向或接受退化基")
+    # A 不一定对称：非零左奇异向量张成其列空间（A 的像），即受保护泛函空间。
+    q = u[:, :k].t().contiguous()
+    gram = q @ q.t()
+    if not torch.allclose(gram, torch.eye(k), atol=2e-4, rtol=0.0):
+        raise ValueError("保护基正交化失败")
+    return q
+
+
 def _sdpa_key_mask(valid):
     """返回 SDPA bool key mask ``[B,1,1,L]``，True=允许注意。
 
@@ -910,7 +950,8 @@ class ImageEncoder(nn.Module):
         nn.init.trunc_normal_(self.pos_embed, std=0.02)
         nn.init.trunc_normal_(self.mask_token, std=0.02)
 
-    def forward(self, x, mask=None, return_frontend_pool=False):
+    def forward(self, x, mask=None, return_frontend_pool=False,
+                update_frame_stats=False):
         if self.frontend_name == "siglip2":
             # 原始 patch 掩码必须在双向视觉塔注意力之前生效；不能先编码完整图像再覆盖特征。
             tokens = self.patch_embed(x, patch_mask=mask)  # [B,N,d_hidden]
@@ -931,7 +972,8 @@ class ImageEncoder(nn.Module):
             if gauge_R is not None:
                 raise RuntimeError("adaptive_frame 与 image_gauge_fix 不能同时开启")
             z = self.adaptive_frame(
-                z_in, z_core, h, frame_valid, self.head, update_stats=self.training)
+                z_in, z_core, h, frame_valid, self.head,
+                update_stats=bool(update_frame_stats and self.training))
         else:
             z = z_core
             if self.pooled_protect is not None:
@@ -951,6 +993,8 @@ class ImageEncoder(nn.Module):
         # core 输入端施加，这里不再重复。正交帧只换坐标，不改 Gram/PR。
         if gauge_R is not None and _pos != "pre_core":
             z = z @ gauge_R.to(device=z.device, dtype=z.dtype)
+        if self.adaptive_frame is not None:
+            z = self.adaptive_frame.canonicalize(z)
         if return_frontend_pool:
             # DEV §2.2.179：规范坐标蒸馏的目标由冻结前端池化算出。
             return z, valid, masked_token_mean(h, valid)
@@ -1150,7 +1194,7 @@ class TextEncoder(nn.Module):
         self.adaptive_frame = adaptive_frame
 
     def forward(self, ids, pad_id=None, valid=None, position_ids=None,
-                return_frontend_pool=False):
+                return_frontend_pool=False, update_frame_stats=False):
         """ids ``[B,L]``；``valid=True`` 表示真实内容（mask token 仍有效）。
 
         给 ``valid``/``pad_id`` 时启用 key mask、SSM pad 隔离。patch 前端默认
@@ -1186,12 +1230,15 @@ class TextEncoder(nn.Module):
             z_core = self.core(z_in, valid=valid)
             if self.adaptive_frame is not None:
                 z = self.adaptive_frame(
-                    z_in, z_core, h, valid, self.head, update_stats=self.training)
+                    z_in, z_core, h, valid, self.head,
+                    update_stats=bool(update_frame_stats and self.training))
             else:
                 z = _pooled_protect_split(z_in, z_core, self.pooled_protect)
             if self.z_bypass is not None:
                 z = z + self.z_bypass(
                     _tower_feat if self.z_bypass_source == "tower" else h)
+            if self.adaptive_frame is not None:
+                z = self.adaptive_frame.canonicalize(z)
             if return_frontend_pool:
                 return z, valid, masked_token_mean(h, valid)
             return z, valid
@@ -1214,11 +1261,14 @@ class TextEncoder(nn.Module):
         z_core = self.core(z_in, valid=valid)
         if self.adaptive_frame is not None:
             z = self.adaptive_frame(
-                z_in, z_core, h, valid, self.head, update_stats=self.training)
+                z_in, z_core, h, valid, self.head,
+                update_stats=bool(update_frame_stats and self.training))
         else:
             z = _pooled_protect_split(z_in, z_core, self.pooled_protect)
         if self.z_bypass is not None:
             z = z + self.z_bypass(h)
+        if self.adaptive_frame is not None:
+            z = self.adaptive_frame.canonicalize(z)
         if return_frontend_pool:
             return z, valid, masked_token_mean(h, valid)
         return z, valid

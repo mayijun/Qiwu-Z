@@ -11,6 +11,8 @@
 
 from __future__ import annotations
 
+import math
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -51,12 +53,15 @@ class CoordinateFrameAdapter(nn.Module):
 
     def __init__(self, dim: int, hidden_dim: int, k: int, mode: str,
                  center: bool, track_stats: bool,
-                 center_momentum: float = 0.02) -> None:
+                 center_momentum: float = 0.02,
+                 sync_readout: bool = False) -> None:
         super().__init__()
         if mode not in _MODES:
             raise ValueError(f"未知 adaptive_frame={mode!r}")
         if not 0 < k <= dim:
             raise ValueError(f"adaptive_frame k={k} 必须在 (0,dim={dim}]")
+        if sync_readout and mode == "off":
+            raise ValueError("adaptive_frame_sync_readout 需要 adaptive_frame!=off")
         self.dim = int(dim)
         self.hidden_dim = int(hidden_dim)
         self.k = int(k)
@@ -64,25 +69,100 @@ class CoordinateFrameAdapter(nn.Module):
         self.center = bool(center)
         self.track_stats = bool(track_stats)
         self.center_momentum = float(center_momentum)
+        # DEV §2.2.209：同步保护仿射读出，并把编码器出口规范化为
+        # y=[zU, zV]，供固定布局的 decoder/reader 使用。默认 False=C632 旧路径。
+        self.sync_readout = bool(sync_readout)
         U0 = torch.eye(self.dim, self.k)
         if mode == "learnable":
             self.U = nn.Parameter(U0)
         else:
             self.register_buffer("U", U0)
         self.register_buffer("left_inv", U0.t().clone(), persistent=False)
+        self.register_buffer("frame_B", torch.eye(self.dim)[:, self.k:].clone())
+        self.register_buffer("frame_M", torch.eye(self.dim))
+        self.register_buffer("frame_M_inv", torch.eye(self.dim))
+        self.register_buffer("readout_W", torch.zeros(self.k, self.hidden_dim))
+        self.register_buffer("readout_b", torch.zeros(self.k))
+        self.register_buffer("readout_ready", torch.zeros((), dtype=torch.bool))
         self.register_buffer("h_mean", torch.zeros(self.hidden_dim))
         self.register_buffer("ref_center", torch.zeros(self.k))
         self.register_buffer("center_initialized", torch.zeros((), dtype=torch.bool))
         self.register_buffer("dual_lambda", torch.zeros(()))
         self.aux_dual_loss = None
         self.last_dual_drift = None
+        self.last_readout_coord_err = 0.0
+        self._shared_U = False
 
     @torch.no_grad()
     def _rebuild_left_inv(self) -> None:
-        if self.mode == "learnable":
-            self.left_inv.copy_(self.U.detach().t())
+        U = self.U.detach()
+        if self.mode == "learnable" and not self.sync_readout:
+            # 旧 learnable 路径在 QR 回拉后 UᵀU=I；保持原计算口径。
+            left = U.t()
         else:
-            self.left_inv.copy_(_inverse_gram(self.U.detach())[1])
+            left = _inverse_gram(U)[1]
+        self.left_inv.copy_(left)
+        if self.sync_readout:
+            self._rebuild_frame_map()
+
+    @torch.no_grad()
+    def _rebuild_frame_map(self) -> None:
+        """构造可逆 ``M=[U,B]``，并尽量保持上一步补空间连续。
+
+        ``B`` 只需与 U 共同张成满秩 d×d 矩阵，不要求 UᵀB=0：ridge/CCA 的
+        U 允许各列尺度不同。优先投影旧 B 并 QR；极端跳变导致秩不足时，
+        退化为对 [U,B_old] 做完全 QR 补全。所有线性求解在 fp64 中完成。
+        """
+        d, k = self.dim, self.k
+        u = self.U.detach().double()
+        if not torch.isfinite(u).all():
+            raise ValueError("adaptive_frame U 含非有限值")
+        left = self.left_inv.double()
+        b_old = self.frame_B.double().to(u.device)
+        if k == d:
+            b = u.new_empty((d, 0))
+        elif torch.equal(u, torch.eye(d, k, dtype=torch.float64, device=u.device)):
+            # 初始/复位帧必须精确保持旧坐标，避免 QR 符号造成无关跳变。
+            b = torch.eye(d, dtype=torch.float64, device=u.device)[:, k:]
+        else:
+            projected = b_old - u @ (left @ b_old)
+            try:
+                q, _r = torch.linalg.qr(projected, mode="reduced")
+                if tuple(q.shape) == (d, d - k) and torch.isfinite(q).all():
+                    score = (q.t() @ b_old).diagonal()
+                    q = q * torch.where(
+                        score < 0, -torch.ones_like(score),
+                        torch.ones_like(score)).unsqueeze(0)
+                    b = q
+                else:
+                    raise RuntimeError("补空间形状异常")
+            except (RuntimeError, torch.linalg.LinAlgError):
+                q, _r = torch.linalg.qr(u, mode="complete")
+                b = q[:, k:]
+        m = torch.cat([u, b], dim=1)
+        try:
+            inv = torch.linalg.inv(m)
+        except torch.linalg.LinAlgError as exc:
+            raise ValueError("adaptive_frame [U,B] 不可逆；拒绝静默降维") from exc
+        if not torch.isfinite(inv).all():
+            raise ValueError("adaptive_frame 规范映射含非有限逆")
+        self.frame_B.copy_(b.float())
+        self.frame_M.copy_(m.float())
+        self.frame_M_inv.copy_(inv.float())
+
+    def canonicalize(self, z: torch.Tensor) -> torch.Tensor:
+        """物理 z → 固定布局 y=zM；前 k 列恰为 zU。"""
+        if not self.sync_readout:
+            return z
+        m = self.frame_M.to(device=z.device, dtype=z.dtype)
+        return z @ m
+
+    def to_physical(self, y: torch.Tensor) -> torch.Tensor:
+        """``canonicalize`` 的逆；供在线二阶矩继续使用同一物理坐标。"""
+        if not self.sync_readout:
+            return y
+        inv = self.frame_M_inv.to(device=y.device, dtype=y.dtype)
+        return y @ inv
 
     @torch.no_grad()
     def set_U(self, U: torch.Tensor, reset_center: bool = True) -> None:
@@ -94,14 +174,22 @@ class CoordinateFrameAdapter(nn.Module):
             self.center_initialized.fill_(False)
 
     @torch.no_grad()
-    def copy_runtime_from(self, other: "CoordinateFrameAdapter") -> None:
+    def copy_runtime_from(self, other: "CoordinateFrameAdapter", head=None) -> None:
         """online → EMA target/anchor：共享同一统计与坐标，不让 target 自行更新。"""
         self.U.copy_(other.U)
         self.left_inv.copy_(other.left_inv)
+        self.frame_B.copy_(other.frame_B)
+        self.frame_M.copy_(other.frame_M)
+        self.frame_M_inv.copy_(other.frame_M_inv)
+        self.readout_W.copy_(other.readout_W)
+        self.readout_b.copy_(other.readout_b)
+        self.readout_ready.copy_(other.readout_ready)
         self.h_mean.copy_(other.h_mean)
         self.ref_center.copy_(other.ref_center)
         self.center_initialized.copy_(other.center_initialized)
         self.dual_lambda.copy_(other.dual_lambda)
+        if head is not None and self.sync_readout:
+            self.enforce_readout_sync(head)
 
     @torch.no_grad()
     def retract_QR(self) -> None:
@@ -113,6 +201,74 @@ class CoordinateFrameAdapter(nn.Module):
         q = q * signs.unsqueeze(0)
         self.U.copy_(q.float())
         self._rebuild_left_inv()
+
+    @staticmethod
+    def _linear_head_weight_bias(head) -> tuple[torch.Tensor, torch.Tensor]:
+        weight = getattr(head, "weight", None)
+        if not isinstance(weight, torch.Tensor) or weight.ndim != 2:
+            raise ValueError(
+                "adaptive_frame_sync_readout 需要普通二维 weight 的 nn.Linear head；"
+                f"实际 {type(head).__name__}")
+        bias = getattr(head, "bias", None)
+        if bias is None:
+            bias = weight.new_zeros(weight.size(0))
+        return weight, bias
+
+    @torch.no_grad()
+    def initialize_readout(self, head) -> None:
+        """在 W_raw/init-from 最终权重落定后标定 C=UᵀW、c=Uᵀb。"""
+        if not self.sync_readout:
+            return
+        weight, bias = self._linear_head_weight_bias(head)
+        if tuple(weight.shape) != (self.dim, self.hidden_dim):
+            raise ValueError(
+                f"head.weight {tuple(weight.shape)} 与同步帧 {(self.dim, self.hidden_dim)} 不符")
+        u = self.U.detach().float()
+        self.readout_W.copy_(u.t() @ weight.detach().float())
+        self.readout_b.copy_(bias.detach().float() @ u)
+        self.readout_ready.fill_(True)
+
+    def ensure_readout(self, head) -> None:
+        if self.sync_readout and not bool(self.readout_ready.item()):
+            self.initialize_readout(head)
+
+    def project_readout_grads(self, head) -> None:
+        """裁剪前删除 G_W/G_b 的当前 U 保护分量（与 §2.2.207 同代数）。"""
+        if not self.sync_readout:
+            return
+        self.ensure_readout(head)
+        weight, bias = self._linear_head_weight_bias(head)
+        u = self.U.detach().float()
+        left = self.left_inv.float()
+        if weight.grad is not None:
+            gw = weight.grad
+            # Uᵀ(G-LᵀUᵀG)=0；非正交 U 不能用 UUᵀ 正交投影。
+            projected = left.t() @ (u.t() @ gw.float())
+            gw.sub_(projected.to(dtype=gw.dtype))
+        if bias.grad is not None:
+            gb = bias.grad
+            projected = (gb.float() @ u) @ left
+            gb.sub_(projected.to(dtype=gb.dtype))
+
+    @torch.no_grad()
+    def enforce_readout_sync(self, head) -> None:
+        """优化器后回缩，使当前 U 下仍有 UᵀW=C、bU=c。"""
+        if not self.sync_readout:
+            return
+        self.ensure_readout(head)
+        weight, bias = self._linear_head_weight_bias(head)
+        u = self.U.detach().float()
+        left = self.left_inv.float()
+        w = weight.detach().float()
+        b = bias.detach().float()
+        residual_w = self.readout_W.float() - u.t() @ w
+        residual_b = self.readout_b.float() - b @ u
+        self.last_readout_coord_err = max(
+            float(residual_w.abs().max().item()),
+            float(residual_b.abs().max().item()))
+        weight.add_((left.t() @ residual_w).to(dtype=weight.dtype))
+        if getattr(head, "bias", None) is not None:
+            bias.add_((residual_b @ left).to(dtype=bias.dtype))
 
     @torch.no_grad()
     def _update_h_mean(self, h: torch.Tensor, valid: torch.Tensor) -> None:
@@ -165,13 +321,14 @@ class CoordinateFrameAdapter(nn.Module):
             self.aux_dual_loss = self.dual_lambda.detach() * drift.to(z_core.dtype)
             z = z_core
         else:
-            P = U_main.float() @ self.left_inv  # U (UᵀU)⁻¹ Uᵀ
+            P = U_main.float() @ self.left_inv.float()  # U (UᵀU)⁻¹ Uᵀ
             z = z_core + (z_in - z_core) @ P.to(dtype=z_core.dtype)
 
         offset = self._reference_offset(head, U_main, z_in.dtype)
         if offset is not None:
             # δz U = -offset ⇒ δz = -offset (UᵀU)⁻¹Uᵀ。
-            delta = -offset.to(z.dtype) @ self.left_inv.to(z.dtype)
+            delta = -offset.float() @ self.left_inv.float()
+            delta = delta.to(z.dtype)
             z = z + delta.view(1, 1, self.dim)
         return z
 

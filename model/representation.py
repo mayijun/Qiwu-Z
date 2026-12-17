@@ -558,7 +558,8 @@ def _ema_params(online, target, decay):
     for o, t in zip(online.parameters(), target.parameters()):
         if not o.requires_grad:
             continue
-        t.mul_(decay).add_(o, alpha=1.0 - decay)
+        with torch.no_grad():
+            t.mul_(decay).add_(o, alpha=1.0 - decay)
 
 
 def _clean_param_name(name):
@@ -577,7 +578,8 @@ def _ema_thin_params(online, target, decay):
             raise RuntimeError(f"EMA 薄接口参数 {nt} 在在线编码器中不存在")
         if not o.requires_grad:
             continue
-        t.mul_(decay).add_(o, alpha=1.0 - decay)
+        with torch.no_grad():
+            t.mul_(decay).add_(o, alpha=1.0 - decay)
 
 
 @torch.no_grad()
@@ -586,7 +588,7 @@ def _sync_adaptive_frame(online, target):
     oa = getattr(online, "adaptive_frame", None)
     ta = getattr(target, "adaptive_frame", None)
     if oa is not None and ta is not None:
-        ta.copy_runtime_from(oa)
+        ta.copy_runtime_from(oa, getattr(target, "head", None))
 
 
 def update_target(model, decay, scope="joint"):

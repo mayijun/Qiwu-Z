@@ -11424,6 +11424,8 @@ A−ctrl = **−0.53pp**，配对 bootstrap CI [−1.59,+0.53]（跨 0）。
 
 判读：收窄是**词簇特有**的（(iii) 排除全局"万物变紧"），但其幅度与同批谱收缩（trace 18.18→11.87、top1 份额 .159→.227）**不可分离**（(i)(ii) 与 §2.2.113 T3 只保证各向同性缩放不变一致）。因此逐词角宽度在固定度量下确有可测对象，但该数值与全局度量变化共变，不能当作独立的类级压缩量；C379 的 cap 干预在读出上仍为负，故结论（不加 cap）不变，但**理由要更正**：不是"没有对象"，而是"有对象、量不可分离、且直接干预已为负"。同理，追因段"非逐词压窄"只适用于 100 步/1024 行/锚原点；300 步/4096 行/自质心下词簇确有收窄。
 
+**C386 修正案 02：200 步剂量点（2026-12-17，同口径 4096 行/88 词/200 bootstrap）。** 只补 w=.10、200 步（B200），与 B300 共用代码快照 `3780fe6`（六文件 sha 逐个一致；仅最终存盘改为旧序列化且不存 optimizer/RNG，不影响训练数值）。R̄ 中位 p0h .3516 → B200 .3760 → B300 .3790；B200−p0h 中位 ΔR̄ **+0.0177**、CI [+0.0093,+0.0207]、76% 词上升（对 p0h 仍为 G3）；**B200−B300 中位 −0.0123、CI [−0.0149,−0.0084]、仅 24% 词上升 ⇒ D1 剂量继续、未饱和**（CI 排除 0 且为负）。但 B200 与 B300 各自白化后差值 **0.0e-3**、同号词 51%：200→300 的额外收窄同样被全局谱重标定完全吸收。结论：同口径曲线只有 200/300 两点（C379 的 100 步因 1024 行/锚原点不可并入，不宣称三点单调）；剂量在继续，但继续变化的仍是与全局度量共变的 R̄，不构成独立宽度目标，也不支持为追该指标加步数。证据：`experiments/2026-12-14_c386-word-width-300/raw/dose200_vs_{p0h,300}.json`、`raw/dose200_serialization.patch`。
+
 **候选臂（C379，预注册）。** 基座 C358/C359 配方（0.3B、B=1、g=4、100 步、seed42、centered 读出）。
 - B0 = C359（w=.03）——当前最好；B1 = C358（w=.1）——形状失败参照。
 - A = B1 + (113.5)，ε=.1；B = B0 + (113.5)；C = B1 + **全局** \(\bar R\) 上限（单一阈值，控制“逐词是否必要”）。
@@ -15542,7 +15544,7 @@ s43 n4 100 新图像、同 ckpt/冻结评估器（`raw/axis_transplant_new541/su
 固定 modelB reader 在同一 B Z 的 32 目标输出 r，分别送 A/B decoder（`raw/decoder_gain/summary.json`）：主窗 A decoder margin sd .0225、`‖∂margin/∂r‖` .894、answer 位置梯度 .321、answer 占比 .360；B decoder margin sd .1966、梯度范数 2.481（2.78×）、answer 梯度 1.252（3.9×）、占比 .505；两 decoder 梯度方向余弦均值仅 .265。新窗几乎一致（sd .0194/.1811、范数比 2.79×、answer 占比 .360/.504、cos .262）。即 B decoder 在同一 reader 输出上有更大且更集中于 answer 位置的局部增益，并伴随方向重构；局部 Jacobian 比 2.8× 小于有限场宽 sd 比 ~9×，剩余来自方向/非线性与多层传播。s42 对照（同一 s42 B Z）：decoder 范数比 2.90×（同量级）、margin sd .0124→.0795，但 answer 位置占比 B 仅 .0147（A .3137，s43 .505）、grad cos .626（s43 .265），故 s42 的 decoder 放大不走向 answer 位置且方向更接近 A；s43 的宽场优势仍主要由 reader QK-uB 对齐贡献。门限与裁决不变。
 
 **reader 权重更新对准 uB（2026-12-17 续，[报告 §6.3](../experiments/2026-12-16_c573-snc-count-v2/README.md)）。**
-比较 A/B ckpt 的 `txt_from_img` q/k/v 投影矩阵（`raw/reader_update_alignment.json`；uB 取对应评估窗口轴，随机方向 2000 个）：s43 主窗 `W_k` 几乎不改 Fro 范数（B/A 1.007），但 `||W_k uB||` 比 A 大 **1.456×**（随机方向比 1.007±.009，uB 在 100th 百分位），ΔW_k 的 top singular 值 .687、右奇异向量 `|cos uB|=.700`、`||ΔW_k uB||=.491` 而随机方向 RMS=.060（8.2×）；新窗取轴为 1.451/.694/.486；s42 同方向但小（1.296/.690/.394，topSV .555）。q 的 ΔW topSV .915 但右奇异 `|cos uB|=.135`（uB 百分位 88.8% s43、9% s42，不对准 uB）；v 仅 1.065/.442 s43、1.022/.108 s42。即 SNC 对 reader key 投影的更新在输入空间显著对准 uB 方向，s43 幅度大于 s42，与 attention 尖锐度/head 对齐和 G4 场宽差异一致；权重更新对准本身为描述性证据，权重切片交换提供因果必要性（`raw/weight_swap/summary.json`）：s43 B 模型/B Z 上仅将 reader `qkv` 整体换回 A 权重使 100 目标场 sd/q90/frac `.201/.370/.32→.054/.117/.03`、32 目标 VJP top1/uB `.256/.295→.035/.040`、VJP 梯度均值方向份额（`energy_share_on_mean`）`.061→.757`（A 基线 `.724`）；单换 K/V/out 的 sd 为 `.110/.125/.141`，单换 Q 为 `.111` 但 top1/uB 保持 `.263/.306`，Q/K 单换恢复部分 VJP 梯度均值方向份额（`.405/.340`）而 V/out 不恢复（`.061/.066`），说明场宽放大需要 Q/K/V/out 权重共同参与，VJP 梯度均值方向份额的恢复更依赖 Q/K 侧（该份额是梯度对 token 均值的能量占比，不是 G3 pooled rank99）；该因果结果与 Q/K logit 消融（uB logit 场 sd `.201→.103`）方向一致。分组权重距离（`raw/update_profile.json`）显示 s43/s42 的 decoder blocks0–5/6–11/12–17/18–23 相对差分别 .091/.100、.082/.088、.085/.088、.084/.084（近均匀），pos_embed .147/.168 最大但功能替换无效，q_adapter/norm .002–.005 无效，head .024–.030 无效；A/B 全参数余弦 ≥.986。故参数改动幅度不能按分组排序功能；功能定位必须依赖模块/键前缀/slice 替换与 QK logit 消融。G3 pooled rank99 cross-seed 分解（`raw/g3_pooled_link.json`，300 图 pooled 特征）：s43 total/within/between rank99 73→50/93→92/2→2，between trace ×2.53、within ×.751，between/total .554→.807，类均值 2-3/2-4/3-4 距离 2.97/3.56/1.94→4.18/6.27/2.70；将 B 的 between trace 缩回 A 水平 rank99 50→67（A=73），缩 within 仅 50→56 ⇒ s43 主要由类间均值分离增强。s42 total 76→65、within 93→89，between ×1.07、within ×.646，between 缩回 A 后 rank99 65→66、within 缩回 A 后 65→71 ⇒ s42 主要由类内方差收缩。between 主方向与 uB |cos| s43 .133→.347、s42 .084→.199，说明 pooled rank99 与 G4 的 uB token top1 载体基本两套机制；图像编码器侧权重因果（`raw/encoder_swap/summary.json`，s43 B reader/decoder/query 固定，仅替换 `image_online.head`/`image_online.core` 并重编码 300 图；无替换 batch8 对照与基线逐位一致）：`swapAll`（head+core 全换 A）精确回到 A 的 Z 几何（token PR `.0804→.1106`、pooled r99 `50→73`、var_uB `7.28→3.03`）并使 B reader/decoder 的 margin 落回 `.858/.095/.217/.11`≈B-on-AZ baseline；单换 head 使 pooled r99 `50→66`、var_uB `5.04`、margin sd `.201→.141`、q90 `.370→.284`；单换 core attention blocks0–1 使 r99 `50→59`、sd `.169`；单换 core SSM blocks2–5 不恢复 r99（仍 50）而 class 距离升至 `4.64/6.93/2.93`、sd `.213`/q90 `.438`；core 0–5+norm 给 r99 58、token PR `.0949`、var_uB `4.80`、sd `.170`；按 A−B 差距恢复比例（0=B、1=A）：s43 head 恢复 between trace 85.8%、total trace 95.6%、rank99 69.6%、var_uB 52.7%，core attention between 50.9%、rank99 39.1%，core SSM between −36.8%、rank99 0%；s42 head 恢复 within trace 49.0%、rank99 72.7%、var_uB 55.5%，core attention rank99 27.3%、within −23.2%，SSM rank99 −9.1%；说明图像编码器的 head + core attention 是 G3 pooled 与 G4 场宽的共同上游因果载体，head 逆转了 s43 between 扩张与 s42 within 收缩两种 seed 特异主因，SSM blocks 不驱动 pooled rank99；s42 同型复现：head 单换 pooled r99 `65→73`、token PR `.0834→.0990`、var_uB `6.34→4.60`，core attention `65→68`，SSM 不恢复（64），swapAll 回到 A 几何（r99 76、token PR `.1140`、var_uB 3.21）且 margin `-2.218/.0994/.226/.15` 匹配 s42 B-on-AZ baseline；同缓存 B reader attention（`raw/encoder_swap/attention_summary.json`）：base entropy `.812`/top1 `.0642`/sd `.201`，head 单换 `.821/.0624/.141`，coreAttn `.838/.0567/.169`，coreSSM `.852/.0510/.213`，swapAll `.891/.0385/.095`——attention 整体保持尖锐，场宽变化主要来自 Z 的 uB 方差/几何而非 attention 均匀化；core attention 内部细拆（同 summary）：block0/block1 单换近似可加（r99 `50→55/54`、between trace `7.13→5.79/6.14`、var_uB `7.28→6.47/6.56`、sd `.201→.1844/.1864`），attention(qkv+out) 单换 r99 55、between trace 5.56（恢复 36%）而 token PR/var_uB 几乎不恢复（sd `.1955`，仅 5%），MLP 单换 r99 53、between 6.45（16%）但 token PR `.0860`（19%）、var_uB 5.84（34%）、sd `.1754`（24%），说明 core attention 混合权重主要驱动 pooled between 分离，MLP 主要驱动 uB 方差/场宽；s42 细拆同型：attn-only r99 `65→67`/between `2.71→2.35`/token PR `.0837`/var_uB `6.10`/sd `.0760`，MLP-only r99 67/between `2.40`/token PR `.0857`/var_uB `5.29`(33%)/sd `.0737`，whole coreAttn r99 68/var_uB 5.07/sd `.0662`，within trace 回升仍主要来自 head；独立窗口 seed_base=541000 复现编码器层级（`raw/encoder_swap/summary_new541.json`，n4 100 图，swapAll 与 A cache 误差 `2.9e-6`）：基线 B token PR `.0795`/var_uB `7.29`/sd `.1897`/q90 `.4486`/frac `.44`，head `.0924/5.02/.1406/.3337/.32`，coreAttn `.0866/5.82/.1593/.3760/.39`，coreSSM `.0899/6.29/.2038/.4878/.47`，swapAll `.1100/3.06`+margin `.859/.0987/.2305/.15`；tail shape（`raw/encoder_swap/tail_shape_summary.json`）：s43 partial swaps own margin Pearson `.957–.998`、`|Δctl|` Pearson `.912–.996`、top10 高 `|Δctl|` 图重叠 8–10/10，swapAll 降至 6/10 且 B-top10 中 `>0.2` 比例 `.70`；s42/new541 同型，说明 G4 尾部是固定图像级敏感度排序被共同增益放大，partial 编码器替换主要改全局幅度；head ΔW top-k SVD 子空间（`raw/encoder_swap/summary.json` 新增 `s43_headSVD{1,5,20}_A`，bias 保持 B）：rank1 即使 pooled r99 `50→66`（full 同）、between trace `7.13→2.97`（A 2.82），但 token PR `.0830`（9%）、var_uB `6.47`（19%）、sd `.1487`；rank5 `.0896/5.09/.1284`（30%/52%）；rank20 `.0923/4.96/.1442` 接近 full `.0941/5.04/.1411`，VJP uB `.223/.269/.257` vs full `.259`，说明 head 的 pooled 几何效应集中于 top-1 奇异方向，uB 方差/token PR/场宽需更高阶方向；top-1 功能对应（`raw/encoder_swap/head_top1_direction*.json`）：对冻结 frontend 隐状态计算 α=s1(h·v1)，image-mean α 的类间方差占比 s43 97.7%、s42 94.6%（类均值 s43 +.676/−.145/−.551、s42 −1.741/−1.480/−1.339），v1 读取的标量几乎纯编码 count；Z 空间 u1 上 pooled class-mean 投影 B 大于 A（s43 B +1.11/−.27/−.85 vs A +.24/−.09/−.15；s42 B −.48/+.13/+.35 vs A −.25/+.07/+.18），headSVD1/换回 A 缩小该投影（s43 .57/−.15/−.43）；但直接沿 u1 平移 Z 类均值（`raw/encoder_swap/u1_shift_test.json`）仅恢复 s43 between 15.0%/r99 8.7%、s42 between 53.7%/r99 0%，而 headSVD1 使 s43 between 7.13→2.97（96%）并把 orth 于 u1 的 class-mean 偏差范数拉回 A（A 2.07/1.18/1.63、B 3.25/1.03/2.77、headSVD1 2.06/.94/1.79），说明 top1 head 扰动经 core 混合到与 u1 正交的 Z 类均值方向，u1 一维平移不充分；沿全 A−B 类均值主导奇异方向 d1（cos u1 .329）平移 A 类均值则 s43 r99 73→59、between 2.82→7.26（≈B 7.13），s42 r99 76→74、between 2.54→2.98，即 s43 pooled r99 大头可由单一主导 class-mean 方向解释，s42 仍由 within-class 方差收缩主导；d1 平移后 B 模型 n4 margin probe 显示 G4 场只获得 A→B 差距的 sd 10.8%/q90 16.9%/frac 20.0%（sd .0951→.1065 vs B .2011，q90 .2170→.2428 vs B .3696），G3 pooled 与 G4 宽场可直接解耦；双向解离（`raw/g3_g4_dissociation.json`）：uB token-deviation 干预保持每图 pooled mean，s43/s42 pooled r99 完全不变（50/65；A_uB_transplant 仍 73/76）但 G4 场 sd 可降到 .105–.155、q90 .219–.298，而 d1 类均值平移主要改 G3 pooled、G4 只轻度外溢；组合 uB transplant+d1 平移（`raw/g3_g4_dissociation.json`）使 pooled r99 73→59（same as d1-only）且 G4 场恢复 A→B 差距的 sd 48.5%/q90 60.2%/frac 55.0%（uB-only 43.8/53.0/50.0%，d1-only 10.8/16.9/20.0%），两轴可同时重构约六成 G3 与约 50–60% G4；mean/dev 分拆（`raw/encoder_swap/mean_dev_caches/`）：`Amean_Bcen` 保持 A pooled 几何（r99 73/between 2.82）但导入 B token deviations（PR .0798/var_uB 7.28），margin sd .2037/q90 .390/frac .35（恢复 102.5/113.1/115%）；`Bmean_Acen` 保持 B pooled 几何（r99 50）但 token PR/var_uB 回 A（.1109/3.03），margin 仅恢复 28.7/33.4/60.0%（sd .1255）；仅 B 正交 token deviations（`Amean_Bcen_noUB`，uB 投影置零）margin 反降到 sd .0687/q90 .128/frac .03（低于 A，恢复 −24.9/−58.2/−45%），对比 A 正交+B uB（`A_uB_transplant_B` sd .1415）与 B 全 deviations（.2037）说明 uB 是宽场必要条件但充分放大依赖 B 同侧正交 deviations；同缓存 B reader attention（注：probe 记录的 corr p² 以各格自身共享 top1 轴定义；下列为固定 uB 口径）：Amean_Bcen 与 B 基线相同（entropy .812/top1 .0642/fixed-uB corr p² .852），Bmean_Acen entropy .8905/top1 .0385/fixed-uB corr p² .7177（局部轴 .458），Amean_Bcen_noUB near-uniform entropy .9562/top1 .0220（固定 uB 下 p≡0，corr 无定义；局部残余轴 −.084），表明 uB 是 attention 锐化/高 |p| 选择的必要条件；s42 mean/dev 复核（`raw/encoder_swap/mean_dev_caches_s42/`，s42 B 模型 n4 100 目标）：s42 B_on_BZ 场本窄于 A_on_AZ（sd .0843 vs .0993、q90 .1645 vs .2261、frac .07 vs .14），故 AZ→BZ 恢复比例无定义（gap≤1e-6 记 null）；绝对值 Amean_Bcen r99 76/var_uB 6.34 得 sd .1086/q90 .2517/frac .23，Bmean_Acen r99 65/var_uB 3.21 得 .0742/.1504/.03，Amean_Bcen_noUB r99 76/var_uB 0 得 .1027/.2172/.15（与 A 同量级而非像 s43 更低）；同缓存 s42 attention：Amean_Bcen 与 s42 B 基线逐项一致（entropy .913/top1 .0301/top10 .2065/fixed-uB corr p² .663），Bmean_Acen .9342/.0289/.1832 且 fixed-uB corr p² .4542（局部轴 .3425），Amean_Bcen_noUB 近均匀 .9638/.0191/.1331（固定 uB 下 p≡0，corr 无定义；局部残余轴 −.0678）⇒ 两 seed 都复现 uB 是 attention 锐化必要条件、均值平移不改 attention，但 uB×正交 deviations 的场宽协同爆炸只在 s43 强放大器下出现，s42 无此协同且 G4 通过；orth×uB 2×3 网格（mean=A，`raw/encoder_swap/orth_ub_grid_summary.json`）：s43 orth 效应随 uB 0→A→B 放大（sd +.0124/+ .0332/+ .0622，交互 +.0289；q90 交互 +.0555；frac 交互 +.08），attention 熵只随 uB 变化（Aorth .954/.891/.801、Borth .956/.899/.812，orth 效应 ≤.010；AuB/BuB fixed-uB corr p² 为 .718/.687 与 .854/.852），s42 同格交互仅 sd +.0044/q90 +.016/frac +.02、attention 熵 .959/.934/.910 与 .964/.937/.913，6 格 pooled r99 均保持 A（s43 73、s42 76）；独立窗口 seed_base=541000 复现（`orth_ub_grid_summary_new541.json`）：s43 交互 sd +.0284/q90 +.0671/frac +.01（尾部饱和）、orth 效应 sd +.0088/+ .0265/+ .0549、attention 熵 Aorth .954/.893/.802（orth 效应 ≤.013）、fixed-uB corr AuB/BuB .699/.666 与 .857/.856，s42 交互仅 sd +.0041/q90 +.0088/frac +.01，6 格 pooled r99=63 恒等；reader-state 分解（`grid_reader_link_summary.json`，s43/s42 主窗+new541，n4 32 目标，margin 与 probe maxerr=0）：B-reader 输出 r 的正交对比 RMS 从 uB=A 到 uB=B 放大 1.50×/1.54×（s43 主/新窗；s42 仅 1.27×），reader 正交交互范数 .0084/.0089 vs s42 .0027；decoder 梯度方向变化小（s43 grad cos .989–.993，s42 1.0000），端点一阶预测误差 orth ±6–7%、uB ±10–11%，参考格全格线性化 corr_all .9975–.9989（s42 .99994–.99997）、32 目标场宽交互实际 .0334/.0166 vs s42 .0050/.0036、一阶捕获 52–108% ⇒ 超加性交互已在 reader 输出（value×attention）形成，decoder 主要一阶读出并有轻度饱和；reader 路径分解（`grid_reader_decomp_summary.json`）显示该超加性由 value 路径承载：s43 固定 attention 权重只换 value 的路径 RMS 在 uB=A→B 放大 1.60×/1.66×（主/新窗），attention 权重变化 key 路径 1.00×/1.01×，交叉 0.94×；message h 的 value 份额 .902→.964、key 份额 .471→.328；decoder 一阶投影在 uB=B 时 val share 1.13–1.14、key −.02（s42 value 仅放大 1.30×且 key 投影份额 .63–.70）；同一网格 G3 n4 token PR/d 下降近似加性（s43 主窗 orth 效应 −.0200/−.0163、uB −.0148/−.0112、交互 +.0036；s42 −.0243/−.0222、−.0097/−.0076、+.0021；new541 s43 交互 +.0033），与场宽超加性交互 +.0289/+ .0284 分离；token 级 value 路径归因（`grid_token_attrib_summary.json`，token 和校验 maxerr ≤1.5e-7）：s43 正交对比 value 路径线性 margin 总贡献 uB=A→B 放大 2.68×（主窗 .0615→.1648、new541 .0752→.2017），top10 token |contrib| 份额 .378→.561/.401→.615、有效 token 10.7→6.1/9.5→5.6、top20 |p| 质量 .382→.616/.395→.648、corr(|contrib|,p²) .546→.709/.529→.720；s42 绝对贡献约低 6.2–7.4×且更分散（top10 .252/.261、eff 22.9/21.6、corr .459/.465）；count 依赖（`orth_ub_grid_counts_summary.json`，n2/n3 用 300 行 full-grid 缓存；原 axis_transplant 缓存仅改 n4 行）：s43 sd/q90 交互 n2 −.0005/−.0013、n3 +.0020/+ .0101、n4 +.0289/+ .0555（frac 0/0/+.08），与 B reader attention corr(a,p²) .533/.657/.852 同序；s42 三 count 交互 sd ≤.0044/q90 ≤.016，attention corr .618/.588/.663 无单调；该序与 B Z 沿 uB 份额同序（s43 n2/n3/n4 .028/.044/.111、var_uB 1.85/2.84/7.28；s42 .048/.075/.097），s43 n2 虽全谱更集中（token PR .0702/top1 .158）但 uB 份额低仍无交互；网格 token PR 的 orth 效应 s43 n2 −.0386（inter 0）、n3 −.0191/−.0182（+.0009）、n4 −.0200/−.0163（+.0036），s42 三 count −.0239～−.0269（inter ≤.0021），n2 退化最大但场宽交互 0；token 归因 count 对照：n2 .2076/.2058（ratio .991，eff 6.3 恒定）、n3 .0387/.0189（.489），仅 n4 .0615→.1648（2.68×、eff 10.7→6.1、corr .546→.709）；A/B decoder 交叉验证（`grid_decoder_gain_s43_summary.json`）：A decoder 在相同 B-reader 输出上仍得正交互但 sd/mean interaction 仅 B 的约 1/12–1/10（.0028/.0088 vs .0334/.0898），场宽 1/6–1/8，grad norm 比 2.36–2.81×、answer share .35/.49、grad cos .31–.39 ⇒ reader 输出已编码交互、B decoder 放大；count-specific 轴/decoder 对照（`count_axis_decoder_summary.json`）：n2 自身轴 share .148/corr .850、网格交互 sd .0020/q90 .0043，n3 .0028/.0106，n4 .0289/.0555；B decoder grad norm .417→1.171→2.481、B/A 1.18→1.95→2.78、answer share .434/.418/.505、margin sd .0229/.0460/.1966 ⇒ reader 轴对齐×decoder 灵敏度；词对/caption 对照（`decoder_pair_control_summary.json`）：同一 r 换词对/caption grad norm count2/4 .368–.440、count3/4 .629–.677、方向 cos −.906～−.977，固定词对 r 来源 n2/n4 .511–.658、n3/n4 .851–.911；基线梯度含词对×r×Z 因子（B/A .823/.971/1.185）；逐图配对 bootstrap（`interaction_bootstrap_summary.json`，B=2000、n=100）：s43 n4 主窗/new541 mean 交互 CI [.0798,.0943]/[.0904,.1052]、sd 交互 CI [.0182,.0382]/[.0197,.0363] 均排除 0，q90 CI [−.0184,+.1032]/[−.0210,+.1417] 含 0；s42 sd 交互小但 CI [.0026,.0064]/[.0017,.0064] 排除 0；own n2 mean CI [.0218,.0242] 排除 0 而 sd [−.0000,+.0042]、q90 [−.0110,+.0211] 含 0；fixed n2 sd CI 含 0、n3 sd CI 排除 0；bootstrap 不含 seed/model 变异；跨 seed 复核（`count_axis_decoder_summary_s42.json`、`decoder_pair_control_summary_s42.json`、`count_axis_cross_seed_summary.json`）：s42 自身轴网格 n2/n3/n4 sd 交互 .0011/.0008/.0044、q90 −.0002/.0003/.0160，reader 正交放大仅 1.277/1.165/1.274（s43 1.412/1.088/1.500；32 目标线性化 corr_all≥.9975，identity maxerr 0），B decoder answer 位置梯度份额 .097/.109/.015（s43 .434/.418/.505；total norm 2.99/2.21/6.65 但不在 answer 位置），词对/caption 因子 count2/4 .695–.848、count3/4 .244–.327 与 s43 .368–.440/.629–.677 相反，(reader excess×margin_sd_B) 与网格 sd 交互描述性 r .993/ρ .829（n=6 仅线索）；G4 场宽由 within-image token deviations（含 uB×正交协同）承载、G3 pooled 由 pooled class means 承载；场宽预测关系（`raw/encoder_swap/predictor_relationships.json`）：编码器替换 cells 中 margin sd 与 sqrt(var_uB×VJP uB share) 的 r s43 .982（n=13）/new541 .981（n=4），与 var_uB r .841、与 pooled r99 r −.963，而 s42 为负相关（amp −.661、var_uB −.800），d1 直接平移打破该关系（r99=59 时 sd .1065 vs 编码器 cells .169/.170）；训练事件只读轨迹（`raw/traj_metrics_summary.json`）：`token_pr_over_d_img` B/A 首次 `<.95` 在 step 27/28（s43/s42），`snc_delta` rolling5 首次 `≥.5` 在 step 29/31，B/A token PR 比与 Δ Spearman `−.74/−.59`，仅表明同窗共演化，无中间 ckpt/逐步权重不能确定 W_k 对准时间或因果先后；decoder key/value 线性/二阶非线性路径分解（`raw/decoder_kv_nonlin/summary.json`，s43 B 32 目标 own/same 64 例）：`B_uB_zero` 下 key/value/full `dm=-.660/-.589/-.669`、`lin=-.744/-.653/-.756`、`nl=+.084/+.064/+.086`（`|nl|/|dm|` 12.5/10.8/12.7%，actual/linear `.887/.902/.886`，二阶残差与 dm 反号为饱和衰减），`dm_cross=+.579`（占 full 86.5%），`nl_cross=-.062`；较小 `B_uB_scale_perimage_toA` 下 nl 占比 3.8/3.4/6.2%、cross 占 19.1%；s42 `B_uB_zero` 对照 nl 占比仅 2.6/2.1/2.5%、gain `.059–.063` vs s43 `.103–.108`；key 占 `sum|dm|` 52–54%，`cos(J_r,Δr)` 仅 `−.044–−.049`；逐 block 定位（`raw/decoder_kv_nonlin/s43_B_uB_zero_blockwise/summary.json`，边界 `nl_b=dm-<J_hb,Δh_b>`，`nl_last` 误差 ≤1.3e-6）：`B_uB_zero` full 残差 `+.0865` 分解为 decoder.norm `.0364`（42%）、blocks0–11 `.0400`（46%）、blocks12–23 `.0101`（12%），单 block top block0 `.0192`/block5 `.0121`/block1 `.0117`/block2 `.0096`，blocks6–8 负贡献部分抵消；scale 同型 norm 49%/blocks0–11 40%/后段 10%；逐输入 token Möbius（`raw/decoder_token_nonlin/summary.json`，s43 zero/scale + s42 zero，5 个有效 query token 枚举 32 子集，与 kv 汇总 maxerr ≤3.8e-6）：s43 zero 净 nl `.0865` = 单 token 局部 `.2189`（2.53×净） + 高阶交互 `−.1324`（−1.53×净），二阶 `−.1321` 中 93% 在 pair(2,4)=`−.1232`（位置2 count answer “ four” ×位置4 句尾结束符），三阶及以上绝对值 `.00064`（<1% 净），局部非线性 81.6% 在位置2；scale 同构（net `.0236`、local `.0621`、inter `−.0385`、pair(2,4) `−.0357`）；s42 zero net `.00325`、local `.00548`、inter `−.00223`、pair(2,4) `−.00286`，局部主位反转至位置4（79.8%）；局部与 full blockwise 差（交互块分布）blocks0–11 `−.0789`/norm `−.0326`/blocks12–23 `−.0209`；grid 逐 token 场宽分解（`raw/grid_token_nl_decomp/summary.json`，Aorth_AuB 参考，32 目标）：s43 主窗 sd 交互 actual `.03339`=linear `.02190`+局部曲率 `+.03649`+跨 token 交互 `−.02500`（net nonlinear `+.01149`，占 34.4%；linear 65.6%），new541 `.01659=.00858+.02527−.01727`（net `+.00801`，48.3%），s42 main `.00504=.00472+.00018+.00015`（net `+.00033`，6.5%）；各 cell nl/dm s43 主窗 10.2/7.2/12.2%（Aorth_BuB/Borth_AuB/Borth_BuB）、new541 10.2/5.9/12.4%、s42 1.4/1.2/2.3%；二阶仍由 pair(2,4) 主导（s43 主窗 Aorth_BuB `−.0756`/Borth_BuB `−.1214`，约 85–87%）；orthogonal QK 残差定位（`raw/orth_residual_localization/summary.json`）：s43 baseline−uB_only residual dm `.1109`、linear `95.8%`、nl `.00462`（4.17%）、local `+.01193`/inter `−.00731`、pair(2,4) `−.00648` 占二阶绝对值 85.2%；token2 占 `|lin|` 66.3%/非线性 80.7%，token4 占 `|lin|` 29.3%；blockwise 非线性 blocks0–11 `.00317`（68.6%）/norm `.00124`（26.9%）/blocks12–23 `.00021`（4.5%）；head 级去除/仅保留 perp 单头 own mean 变动最高 `±.25`（> residual gap `.1067`）、sd 恢复比例 `.58/.63/.20/.81`，softmax 重分配导致单 head 不可加；s42 residual dm `.0465`、linear `98.7%`、nl/dm `1.31%`、位置4占 `|lin|` 91.9%/nl 76.9%；源 token 归因（`perp_residual_tokens/summary.json`）：s43 主窗 residual dm `.1109`、top10 `.341`/top20 `.475`/eff `56.8`、与 `p²` corr `.570`/`|p|` `.461`/norm `.302`，head 线性能量 h0/h1/h2/h3 `.288/.380/.114/.218`，query 位置2 `+.1758`/位置4 `−.0760`；new541 复现 top10 `.321`/eff `63.1`/corr `.579`/query2 `+.1954`；s42 dm `.0465`/top10 `.232`/eff `96.5`/corr `p²` `.062`、query位置4 `+.0476`、head h3/h2 `.513/.339`；逐图 bootstrap（B=2000，`raw/recent_decomposition_bootstrap_summary.json`）：decoder token s43 zero `nl +.0865 [.0804,.0932]`/local `+.2189 [.1974,.2405]`/inter `−.1324 [−.1471,−.1176]`，grid s43 主窗 net nonlinear `+.0115 [.0058,.0164]`（local `+.0365 [.0188,.0511]`、cross `−.0250 [−.0350,−.0126]`）、new541 `+.0080 [.0045,.0109]`、s42 `.00033 [−.00002,.00066]` 含 0；orth 残差 s43 nl `.00462 [.00423,.00506]`；源 token top10 `.341 [.330,.353]`、corr `p²` `.570 [.542,.596]`；16×16 patch 几何（`perp_residual_tokens/geometry_summary.json`）：圆 patch 占 `7.2–7.4%`，贡献仅 `8.5%/9.3%/6.9%`（s43 主窗/new541/s42；per-token `1.17/1.32/0.93×` 背景），top10 圆 patch 占比 `.006/.005/.020`（top20 `.058/.082/.042`），尽管圆 `|p|` 更高（`2.95 vs 2.23`；s42 `4.08 vs 2.00`），orthogonal 残差主要来自背景/边缘 token；逐图耦合（`perp_residual_heads/coupling_summary.json`）：s43 `d_ctl~baseline ctl` r `.708`（Spearman `.556`、OLS slope `.205`/R² `.501`、top10 ctl 重叠 `5/10`、top10 baseline ctl 图占 residual `|d_ctl|` 质量 `.248`），s42 r `.431`、slope `.097`/R² `.185`、重叠 `0/10`、质量 `.103`（s43 部分放大既有尾部，s42 与基线尾部脱耦）；训练几何轨迹（`raw/traj_geometry_summary.json`，只读 tfevents）：step100 raw B/A s43 `between_top1 1.37/between_pr .64/between_trace 1.96`、`within_top1 1.59/within_pr .73`、`token_pr .64/top1 1.98`；s42 `between 1.11/.85/1.09`、`within_top1 1.52/within_pr .67`、`token_pr .68/top1 1.53`；between 5% 偏离 step `15–22` 早于 `token_pr <.95` `27/28` 与 `snc_delta rolling5≥.5` `29/31`；与 `snc_delta` 同窗 Spearman `token_pr −.894/−.692`、`token_top1 +.862/+.738`（s43/s42），但无中间权重、lag 随 tag/seed 不稳定，不定因果；全局 scalar 筛选（`raw/training_scalar_screen_summary.json`，712 共同 tag）：93 个跨 seed 同向（`min|log ratio|≥.05`）：`grad_clip_coef .240/.227`、`cross_txt .561/.661`、`cross_cos_sim .680/.599`、`gram_anchor .587/.534`、`native_residual_raw_image 1.716/1.599`、`token_pos_img_top1_energy 1.398/2.555`、between EMA `pr .508/.583`/`top1 1.534/1.571`（2 seed 多 tag 探索性、非因果）；最小权重级干预（`wk_ub_weight_edit/summary.json`）：`W_k'=W_k-(1-α)(W_k uB)uB^T` 与 activation uB logit 消融代数等价（B uB_zero α=0 复现 `1.526/.201/.370/.32→.889/.103/.211/.14`）；B 的 W_k uB 增益缩到 A（α=.6868）使 own sd `.2011→.1693`（−15.8%）、q90 `.3696→.3083`（−16.6%），仅占 full ablation 32.3%/38.7%，同 Fro 范数随机方向对照几乎不变；A 放大到 B（α=1.3858）sd `.00732→.00743` 几乎不变 ⇒ W_k uB 增益是部分而非充分权重杠杆；s42 B 缩到 A（α=.7717）sd `.0843→.0818`、q90 `.1645→.1686`，uB_zero 复现 ablate_uB `-1.960/.0748/.1684/.03`，A 放大到 B sd `.01404→.01416`，s42 权重杠杆更弱；逐 head query-aligned 匹配（`c_h=q_proj_h·(W_k,h uB)`：B/A `2.38/13.54/4.32/8.12`，γ `[.419,.074,.231,.123]`）使 B-on-BZ sd `.2011→.1108`（−44.9%）、q90 `.3696→.2208`（−40.3%），占 full uB ablation 差 `sd 91.9%/q90 94.0%`，说明 B 放大主因是逐 head query 与 k_uB 对齐而非全局 W_k uB 范数；直接 Q 投影沿 v_h 缩放（不改 W_k）同样使 B sd `.2011→.1025`/q90 `.3696→.2286`/frac `.32→.14`，占 full uB ablation 差 `100.2%/89.1%/100%`，确认 query 侧因果杠杆；跨 seed/反向：s42 B Q perhead sd `.0843→.0767`/q90 `.1645→.1627`（弱），s43 A Q 放大 sd `.00732→.01026`/q90 `.01393→.02140`（+40%/+54%；pos γ `.02455/.05683`）仍 frac0，单独放大仍不足以达到 B 失败场；count-specific uB query 幅度 B/A L2：s43 n2/n3/n4 `5.27/3.64/6.28`、s42 `6.42/3.39/3.72`（per-head 高达 15–24×），B 对齐非 s43/n4 独有，弱 n2/n3/s42 场由 decoder/readout 与 Z/value 门控解释；6 cell 事后因子（n=6 线索）：`qB_l2×margin_sd_B` `r=.991/rho=.943`，`qB_l2` 单独 `.895/.543`，`qB/A_l2` `.487/.257`，`margin_sd_B` 独自 `.977/.943`；单 head Q 缩放：h1/h2/h3 sd `.1602/.1755/.1534`（base `.2011`），h0 无作用，sum/all-head `sd 1.158×/q90 1.297×`，非单 head 主导；Q perhead 缩放使 n4 orth×uB 网格交互 s43 `.0871/.0289/.0555→-.0003/.0013/-.0004`（sd −95.4%），s42 `.0147/.0044/.0160→.0032/.0009/.0026`（−78.3%/−80.2%/−83.8%）；逐图配对 bootstrap（B=2000，seed 20261218，n=100，4 格与 baseline/edited 同下标）s43 edited own_sd `.0013 [.0004,.0022]`（delta `.0276 [.0177,.0364]`）、edited own_mean `-.0003 [-.0008,.0002]`、edited q90 `-.0004 [-.0105,.0206]`，s42 edited own_sd `.0009 [.0004,.0013]`（delta `.0035 [.0020,.0053]`）、edited own_mean `.0032 [.0028,.0036]`、edited q90 `.0026 [-.0047,.0091]`（两 seed sd 交互降幅 CI 均排除 0，q90 编辑后 CI 含 0；不含 seed/model 间变异）；Q per-head 对齐网格扩展（`grid_qperhead_extensions_summary.json`）：剂量 γ_t=1+t(γ−1) 两 seed own_mean/own_sd 交互随 t=0/.25/.5/.75/1 单调下降（s43 mean .0871→.0607→.0333→.0125→-.0003、sd .0289→.0218→.0130→.0058→.0013；s42 mean .0147→.0118→.0087→.0057→.0032、sd .0044→.0038→.0029→.0019→.0009；中间剂量 paired bootstrap delta CI 均排除 0，q90 CI 含 0）；s43 单 head：h0 无效（sd delta CI [-.0003,.0001]），h1/h2/h3 分别降 own_sd 44.2%/27.9%/50.5%（CI 均排除 0），占 all-head 减幅 .464/.292/.530（非可加）；A 模型沿 B 轴 uB 把 Q 放大到 B 幅度后网格交互仍近零（s43 own_mean .000095→.00142/sd ~0→-.00038/q90 -.00105→-.00269；s42 .00098→.00014/-.00007→.00009/-.00085→-.00196，B 基线 .0871/.0289/.0555 与 .0147/.0044/.0160），说明 Q×k_uB 幅度对齐是必要而非充分条件，需 B 侧 value/decoder 等共同门控；组件加回（addback_s43/s42）：将 decoder、reader K/V/out、norm1/norm2/mlp、text_online 换为 B 后仅对 A 的 Q 做 per-head uB 幅度匹配即可复现并略超 B 网格交互（s43 mean/sd .1043/.0373=120%/129% B 基线、s42 .0146/.0041=99%/92%；配对 bootstrap 增量 CI 排除 0；全换 B reader+decoder+text 精确复现 B 基线、QK/V/out/norm/MLP/decoder/text 换入 maxdiff 7.9e-5（q_adapter 未换）），缺 decoder/K/value-out/norm-MLP/text_online 时 s43 mean/sd 分别为 B 的 11/13%、34/23%、61/52%、97/100%、98/94%（text_online 主要使 q90 尾部由 .0685 降至 -.0230，B QK 换入无 norm/MLP 尾为 83%/78%）；B 模型组件必要性置换（necessity_s43，s43 B 基线 .0871/.0289/.0555/.08，逐项换回 A）：attA(qkv+out→A) 的 mean/sd 降至 2%/1%（减量 CI 均排除 0）、decA 9%/10%、kA 31%/26%、voutA 53%/47%、textA 63%/57%；尾段 mlpA 83%/78% 与 rdrtailA 相同（减量 CI 排除 0），normA 单独为 100%/100%（减量 CI 含 0）⇒ 尾段效应由 reader MLP 承载、LayerNorm 单独近无效；各置换后再做 per-head Q shrink 均把交互压近零；场宽翻译（field_qamp_edit_summary.json，s43 B-on-BZ n4 100 目标）：B 场 mean 1.526/sd .2011/q90 .3696/frac .32；A Q + 除 Q 外全部 B 组件在 Q 未放大时 mean 1.092/sd .1109/q90 .2204/frac .15，per-head Q 幅度匹配后 1.505/.2092/.3828/.31（B 的 99%/104%/104%/97%；配对增量 sd +.0983 [.0615,.1310]、q90 +.1624 [.1048,.2585]）；B 组件换回 A 必要性：attA 19%/23%/0%、decA 13%/10%/0%、kA 55%/59%/47%、voutA 42%/40%/16%、mlpA 80%/75%/62%、normA 100%/100%/100%、textA 96%/91%/75%（textA sd 减量 CI 含 0、mean 升至 3.665）；正向对照 maxdiff=0，normA+Q shrink 复现既有 B Q perhead 场 .1025/.2284/.14；s42 场宽对照（field_qamp_edit_summary_s42.json，B 基线 mean -1.8327/sd .0843/q90 .1645/frac .07；正向对照 maxdiff 3.3e-7）：A+除 Q 外全部 B 组件在 Q 未匹配时 sd/q90/frac 已达 B 的 88%/99%/57%，Q 匹配后 93%/100%/71%（配对 sd 增量 +.0042 [.0019,.0063]、q90 +.0010 [-.0101,.0295]）；B 换回 A：attA 29%/32%/0%、decA 16%/21%/0%、voutA 31%/31%/0%、kA 86%/100%/57%（q90 减量 CI 含 0）、mlpA 103%/104%/100%、normA 100%/100%/100%、textA 133%/136%/229%（移除 B text_online 反而加宽场，sd 减量 CI [-.0339,-.0225]），即 s42 场宽由 attention/value-out/decoder 主导，K/MLP/text_online 非限制因素；独立窗口 new541（field_qamp_edit_summary_s43new541.json，B 基线 mean 1.5382/sd .1897/q90 .4486/frac .44；正向对照与 axis_transplant_new541 baseline 差 ≤1.1e-6）：A+除 Q 外 B 组件未匹配 Q 时 sd/q90/frac 62%/60%/66%，匹配后 105%/96%/93%（配对 sd 增量 +.0816 [.0538,.1049]、q90 +.1630 [.1094,.3354]）；B 换 A：attA 23%/23%/0%、decA 12%/12%/0%、kA 62%/59%/70%、voutA 42%/41%/20%、mlpA 79%/78%/77%、normA 100%/100%/100%、textA 89%/87%/77%，逐项复现主窗组件矩阵；per-head K 换回 A（s43 实际场）：h0/h1/h2/h3 的 sd/q90 残差 96%/103%、85%/82%、90%/90%、79%/83%，sd 减量 CI 分别 .0078 [.0050,.0106]、.0306 [.0220,.0375]、.0204 [.0146,.0256]、.0418 [.0236,.0575]，h1/h3 为主且与 per-head Q shrink 模式一致；逐图形状（field_component_shape_summary.json）：A_minimum 的 Q 匹配恢复同一敏感度排序（s43 own_r .925→.992/slope .510→1.032/absctl_r .864→.986/top10 8→10；s42 .983→.993/.868→.927/9→9；new541 .906→.989/.559→1.036/6→9）；组件置换中 mlpA 近标量（s43 slope .797/absctl_r .996/top10 10/mean|ctl| .80；new541 .788/.997/10/.79；s42 1.024/.988/9/1.03），textA 近标量（s43 .948/.991/10/.88；s42 1.334/.999/9/1.35；new541 .886/.987/9/.85），voutA 近标量（s43 .414/.959/9/.43；new541 .407/.953/9/.43；s42 .277/.791/7/.33），kA 中间（s43 .497/.910/8/.60；s42 .846/.984/8/.91），attA/decA 重排更强（s43 .150/.772/6 与 .115/.907/8；s42 .247/.844/6 与 .066/.417/3），per-head K slope h0..h3 .956/.836/.896/.781、absctl_r .989/.973/.993/.971、top10 10/9/9/9；A_minimum 中 Q 匹配相对自身 baseline 非纯标量（s43 slope 1.719/absctl_r .855/top10 8；new541 1.493/.681/5；s42 1.046/.969/9），而是把敏感度排序对齐到 B 基线（对齐后 absctl_r .986/.972/.978）；reader 状态与 decoder 梯度（field_reader_state_summary.json，s43 B-on-BZ n4 100 目标）：各置换 reader 输出 norm ratio .981/1.000/.989/.988/1.027/1.015（attA/decA/kA/voutA/mlpA/textA）、cosine .987/1/.997/.990/.992/.981、去标量残差 .161/0/.073/.138/.128/.193；用 B decoder 梯度 <g_B,Δr> 预测 margin 变化：attA/kA/voutA/mlpA 相关 .9998/.9998/.9999/.9999、斜率 .86/.92/.88/.62，decA Δr=0 但场降至 13%/10%，textA 相关 -.74/slope 1.29（mean shift）⇒ 场宽差异来自 decoder 对 reader 方向残差的近线性放大而非 reader 范数；s42 对照（field_reader_state_summary_s42.json）：reader norm ratio/cosine/残差 attA .977/.989/.146、kA .997/.9998/.021、voutA .980/.990/.140、mlpA .951/.994/.110、textA .983/.993/.118；<g_B,Δr> corr .9998/.99997/.99985/.9926/.9993、slope .985/.982/.992/1.237/1.532（符号均一致；s42 textA 与梯度正相关 vs s43 -.74）；new541 复现（field_reader_state_summary_s43new541.json）：reader norm/cos/残差 attA .981/.987/.161、kA .989/.997/.074、voutA .987/.990/.138、mlpA 1.027/.992/.128、textA 1.015/.981/.193，<g_B,Δr> corr .9994/.9989/.9999/.99995/-.625、slope .862/.919/.880/.586/1.283（符号 attA/kA/voutA/textA 1.0，mlpA .84）；query 位置分解：s43 主窗/new541 梯度范数集中 pos2 7.09/6.04 与 pos4，attA/kA/voutA/mlpA pos2/pos4 abs share .61/.31、.71/.24、.47/.45、.46/.50（new541 .60/.32、.71/.23、.47/.46、.46/.51），pos2 与 dm 强正相关（.98-.99）、pos4 强负相关（-.72～-.96）近似抵消，textA pos2/pos4 .69/.27 corr -.73/+.76；s42 则 pos4 主导：kA/textA pos4 share .91/.92（corr .955/.995）、mlpA .66，attA/voutA pos2 .57/.53 但 pos2/pos4 同向正相关（.83-.99）；最小充分性链路（state_s43_n4_A_minimum，100 目标）：A_min baseline 相对 B reader norm/cos/残差 .989/.9972/.074、<g_B,Δr> corr .9998/slope .923/sign 1.0；Q 匹配相对 A_min baseline reader 1.011/.9975/.070、<g_B,Δr> corr .9995/slope .921/sign 1.0 ⇒ Q 匹配仅约 7% 方向残差经 B decoder 梯度放大为 sd .1109→.2092/q90 .2204→.3828；位置分解：A_min baseline/B 的 pos2/pos4 share .701/.241（corr .992/-.958），Q 匹配 baseline pos2/pos4 .732/.198（corr .995/-.961），同型反向抵消；new541 复现 A_min baseline/B reader .989/.9971/.075、Q 匹配 1.012/.9975/.071，corr .9991/.9988、slope .923/.921，pos2/pos4 .705/.237 与 .738/.192（corr .986/-.927、.996/-.958）；s42 A_min baseline/B .997/.9998/.021、Q 匹配 1.002/.9998/.019，corr 1.0/.9998、slope .978/.971，pos4 share .943/.913（corr .967/.932）；门限与裁决不变。
+比较 A/B ckpt 的 `txt_from_img` q/k/v 投影矩阵（`raw/reader_update_alignment.json`；uB 取对应评估窗口轴，随机方向 2000 个）：s43 主窗 `W_k` 几乎不改 Fro 范数（B/A 1.007），但 `||W_k uB||` 比 A 大 **1.456×**（随机方向比 1.007±.009，uB 在 100th 百分位），ΔW_k 的 top singular 值 .687、右奇异向量 `|cos uB|=.700`、`||ΔW_k uB||=.491` 而随机方向 RMS=.060（8.2×）；新窗取轴为 1.451/.694/.486；s42 同方向但小（1.296/.690/.394，topSV .555）。q 的 ΔW topSV .915 但右奇异 `|cos uB|=.135`（uB 百分位 88.8% s43、9% s42，不对准 uB）；v 仅 1.065/.442 s43、1.022/.108 s42。即 SNC 对 reader key 投影的更新在输入空间显著对准 uB 方向，s43 幅度大于 s42，与 attention 尖锐度/head 对齐和 G4 场宽差异一致；权重更新对准本身为描述性证据，权重切片交换提供因果必要性（`raw/weight_swap/summary.json`）：s43 B 模型/B Z 上仅将 reader `qkv` 整体换回 A 权重使 100 目标场 sd/q90/frac `.201/.370/.32→.054/.117/.03`、32 目标 VJP top1/uB `.256/.295→.035/.040`、VJP 梯度均值方向份额（`energy_share_on_mean`）`.061→.757`（A 基线 `.724`）；单换 K/V/out 的 sd 为 `.110/.125/.141`，单换 Q 为 `.111` 但 top1/uB 保持 `.263/.306`，Q/K 单换恢复部分 VJP 梯度均值方向份额（`.405/.340`）而 V/out 不恢复（`.061/.066`），说明场宽放大需要 Q/K/V/out 权重共同参与，VJP 梯度均值方向份额的恢复更依赖 Q/K 侧（该份额是梯度对 token 均值的能量占比，不是 G3 pooled rank99）；该因果结果与 Q/K logit 消融（uB logit 场 sd `.201→.103`）方向一致。分组权重距离（`raw/update_profile.json`）显示 s43/s42 的 decoder blocks0–5/6–11/12–17/18–23 相对差分别 .091/.100、.082/.088、.085/.088、.084/.084（近均匀），pos_embed .147/.168 最大但功能替换无效，q_adapter/norm .002–.005 无效，head .024–.030 无效；A/B 全参数余弦 ≥.986。故参数改动幅度不能按分组排序功能；功能定位必须依赖模块/键前缀/slice 替换与 QK logit 消融。G3 pooled rank99 cross-seed 分解（`raw/g3_pooled_link.json`，300 图 pooled 特征）：s43 total/within/between rank99 73→50/93→92/2→2，between trace ×2.53、within ×.751，between/total .554→.807，类均值 2-3/2-4/3-4 距离 2.97/3.56/1.94→4.18/6.27/2.70；将 B 的 between trace 缩回 A 水平 rank99 50→67（A=73），缩 within 仅 50→56 ⇒ s43 主要由类间均值分离增强。s42 total 76→65、within 93→89，between ×1.07、within ×.646，between 缩回 A 后 rank99 65→66、within 缩回 A 后 65→71 ⇒ s42 主要由类内方差收缩。between 主方向与 uB |cos| s43 .133→.347、s42 .084→.199，说明 pooled rank99 与 G4 的 uB token top1 载体基本两套机制；图像编码器侧权重因果（`raw/encoder_swap/summary.json`，s43 B reader/decoder/query 固定，仅替换 `image_online.head`/`image_online.core` 并重编码 300 图；无替换 batch8 对照与基线逐位一致）：`swapAll`（head+core 全换 A）精确回到 A 的 Z 几何（token PR `.0804→.1106`、pooled r99 `50→73`、var_uB `7.28→3.03`）并使 B reader/decoder 的 margin 落回 `.858/.095/.217/.11`≈B-on-AZ baseline；单换 head 使 pooled r99 `50→66`、var_uB `5.04`、margin sd `.201→.141`、q90 `.370→.284`；单换 core attention blocks0–1 使 r99 `50→59`、sd `.169`；单换 core SSM blocks2–5 不恢复 r99（仍 50）而 class 距离升至 `4.64/6.93/2.93`、sd `.213`/q90 `.438`；core 0–5+norm 给 r99 58、token PR `.0949`、var_uB `4.80`、sd `.170`；按 A−B 差距恢复比例（0=B、1=A）：s43 head 恢复 between trace 85.8%、total trace 95.6%、rank99 69.6%、var_uB 52.7%，core attention between 50.9%、rank99 39.1%，core SSM between −36.8%、rank99 0%；s42 head 恢复 within trace 49.0%、rank99 72.7%、var_uB 55.5%，core attention rank99 27.3%、within −23.2%，SSM rank99 −9.1%；说明图像编码器的 head + core attention 是 G3 pooled 与 G4 场宽的共同上游因果载体，head 逆转了 s43 between 扩张与 s42 within 收缩两种 seed 特异主因，SSM blocks 不驱动 pooled rank99；s42 同型复现：head 单换 pooled r99 `65→73`、token PR `.0834→.0990`、var_uB `6.34→4.60`，core attention `65→68`，SSM 不恢复（64），swapAll 回到 A 几何（r99 76、token PR `.1140`、var_uB 3.21）且 margin `-2.218/.0994/.226/.15` 匹配 s42 B-on-AZ baseline；同缓存 B reader attention（`raw/encoder_swap/attention_summary.json`）：base entropy `.812`/top1 `.0642`/sd `.201`，head 单换 `.821/.0624/.141`，coreAttn `.838/.0567/.169`，coreSSM `.852/.0510/.213`，swapAll `.891/.0385/.095`——attention 整体保持尖锐，场宽变化主要来自 Z 的 uB 方差/几何而非 attention 均匀化；core attention 内部细拆（同 summary）：block0/block1 单换近似可加（r99 `50→55/54`、between trace `7.13→5.79/6.14`、var_uB `7.28→6.47/6.56`、sd `.201→.1844/.1864`），attention(qkv+out) 单换 r99 55、between trace 5.56（恢复 36%）而 token PR/var_uB 几乎不恢复（sd `.1955`，仅 5%），MLP 单换 r99 53、between 6.45（16%）但 token PR `.0860`（19%）、var_uB 5.84（34%）、sd `.1754`（24%），说明 core attention 混合权重主要驱动 pooled between 分离，MLP 主要驱动 uB 方差/场宽；s42 细拆同型：attn-only r99 `65→67`/between `2.71→2.35`/token PR `.0837`/var_uB `6.10`/sd `.0760`，MLP-only r99 67/between `2.40`/token PR `.0857`/var_uB `5.29`(33%)/sd `.0737`，whole coreAttn r99 68/var_uB 5.07/sd `.0662`，within trace 回升仍主要来自 head；独立窗口 seed_base=541000 复现编码器层级（`raw/encoder_swap/summary_new541.json`，n4 100 图，swapAll 与 A cache 误差 `2.9e-6`）：基线 B token PR `.0795`/var_uB `7.29`/sd `.1897`/q90 `.4486`/frac `.44`，head `.0924/5.02/.1406/.3337/.32`，coreAttn `.0866/5.82/.1593/.3760/.39`，coreSSM `.0899/6.29/.2038/.4878/.47`，swapAll `.1100/3.06`+margin `.859/.0987/.2305/.15`；tail shape（`raw/encoder_swap/tail_shape_summary.json`）：s43 partial swaps own margin Pearson `.957–.998`、`|Δctl|` Pearson `.912–.996`、top10 高 `|Δctl|` 图重叠 8–10/10，swapAll 降至 6/10 且 B-top10 中 `>0.2` 比例 `.70`；s42/new541 同型，说明 G4 尾部是固定图像级敏感度排序被共同增益放大，partial 编码器替换主要改全局幅度；head ΔW top-k SVD 子空间（`raw/encoder_swap/summary.json` 新增 `s43_headSVD{1,5,20}_A`，bias 保持 B）：rank1 即使 pooled r99 `50→66`（full 同）、between trace `7.13→2.97`（A 2.82），但 token PR `.0830`（9%）、var_uB `6.47`（19%）、sd `.1487`；rank5 `.0896/5.09/.1284`（30%/52%）；rank20 `.0923/4.96/.1442` 接近 full `.0941/5.04/.1411`，VJP uB `.223/.269/.257` vs full `.259`，说明 head 的 pooled 几何效应集中于 top-1 奇异方向，uB 方差/token PR/场宽需更高阶方向；top-1 功能对应（`raw/encoder_swap/head_top1_direction*.json`）：对冻结 frontend 隐状态计算 α=s1(h·v1)，image-mean α 的类间方差占比 s43 97.7%、s42 94.6%（类均值 s43 +.676/−.145/−.551、s42 −1.741/−1.480/−1.339），v1 读取的标量几乎纯编码 count；Z 空间 u1 上 pooled class-mean 投影 B 大于 A（s43 B +1.11/−.27/−.85 vs A +.24/−.09/−.15；s42 B −.48/+.13/+.35 vs A −.25/+.07/+.18），headSVD1/换回 A 缩小该投影（s43 .57/−.15/−.43）；但直接沿 u1 平移 Z 类均值（`raw/encoder_swap/u1_shift_test.json`）仅恢复 s43 between 15.0%/r99 8.7%、s42 between 53.7%/r99 0%，而 headSVD1 使 s43 between 7.13→2.97（96%）并把 orth 于 u1 的 class-mean 偏差范数拉回 A（A 2.07/1.18/1.63、B 3.25/1.03/2.77、headSVD1 2.06/.94/1.79），说明 top1 head 扰动经 core 混合到与 u1 正交的 Z 类均值方向，u1 一维平移不充分；沿全 A−B 类均值主导奇异方向 d1（cos u1 .329）平移 A 类均值则 s43 r99 73→59、between 2.82→7.26（≈B 7.13），s42 r99 76→74、between 2.54→2.98，即 s43 pooled r99 大头可由单一主导 class-mean 方向解释，s42 仍由 within-class 方差收缩主导；d1 平移后 B 模型 n4 margin probe 显示 G4 场只获得 A→B 差距的 sd 10.8%/q90 16.9%/frac 20.0%（sd .0951→.1065 vs B .2011，q90 .2170→.2428 vs B .3696），G3 pooled 与 G4 宽场可直接解耦；双向解离（`raw/g3_g4_dissociation.json`）：uB token-deviation 干预保持每图 pooled mean，s43/s42 pooled r99 完全不变（50/65；A_uB_transplant 仍 73/76）但 G4 场 sd 可降到 .105–.155、q90 .219–.298，而 d1 类均值平移主要改 G3 pooled、G4 只轻度外溢；组合 uB transplant+d1 平移（`raw/g3_g4_dissociation.json`）使 pooled r99 73→59（same as d1-only）且 G4 场恢复 A→B 差距的 sd 48.5%/q90 60.2%/frac 55.0%（uB-only 43.8/53.0/50.0%，d1-only 10.8/16.9/20.0%），两轴可同时重构约六成 G3 与约 50–60% G4；mean/dev 分拆（`raw/encoder_swap/mean_dev_caches/`）：`Amean_Bcen` 保持 A pooled 几何（r99 73/between 2.82）但导入 B token deviations（PR .0798/var_uB 7.28），margin sd .2037/q90 .390/frac .35（恢复 102.5/113.1/115%）；`Bmean_Acen` 保持 B pooled 几何（r99 50）但 token PR/var_uB 回 A（.1109/3.03），margin 仅恢复 28.7/33.4/60.0%（sd .1255）；仅 B 正交 token deviations（`Amean_Bcen_noUB`，uB 投影置零）margin 反降到 sd .0687/q90 .128/frac .03（低于 A，恢复 −24.9/−58.2/−45%），对比 A 正交+B uB（`A_uB_transplant_B` sd .1415）与 B 全 deviations（.2037）说明 uB 是宽场必要条件但充分放大依赖 B 同侧正交 deviations；同缓存 B reader attention（注：probe 记录的 corr p² 以各格自身共享 top1 轴定义；下列为固定 uB 口径）：Amean_Bcen 与 B 基线相同（entropy .812/top1 .0642/fixed-uB corr p² .852），Bmean_Acen entropy .8905/top1 .0385/fixed-uB corr p² .7177（局部轴 .458），Amean_Bcen_noUB near-uniform entropy .9562/top1 .0220（固定 uB 下 p≡0，corr 无定义；局部残余轴 −.084），表明 uB 是 attention 锐化/高 |p| 选择的必要条件；s42 mean/dev 复核（`raw/encoder_swap/mean_dev_caches_s42/`，s42 B 模型 n4 100 目标）：s42 B_on_BZ 场本窄于 A_on_AZ（sd .0843 vs .0993、q90 .1645 vs .2261、frac .07 vs .14），故 AZ→BZ 恢复比例无定义（gap≤1e-6 记 null）；绝对值 Amean_Bcen r99 76/var_uB 6.34 得 sd .1086/q90 .2517/frac .23，Bmean_Acen r99 65/var_uB 3.21 得 .0742/.1504/.03，Amean_Bcen_noUB r99 76/var_uB 0 得 .1027/.2172/.15（与 A 同量级而非像 s43 更低）；同缓存 s42 attention：Amean_Bcen 与 s42 B 基线逐项一致（entropy .913/top1 .0301/top10 .2065/fixed-uB corr p² .663），Bmean_Acen .9342/.0289/.1832 且 fixed-uB corr p² .4542（局部轴 .3425），Amean_Bcen_noUB 近均匀 .9638/.0191/.1331（固定 uB 下 p≡0，corr 无定义；局部残余轴 −.0678）⇒ 两 seed 都复现 uB 是 attention 锐化必要条件、均值平移不改 attention，但 uB×正交 deviations 的场宽协同爆炸只在 s43 强放大器下出现，s42 无此协同且 G4 通过；orth×uB 2×3 网格（mean=A，`raw/encoder_swap/orth_ub_grid_summary.json`）：s43 orth 效应随 uB 0→A→B 放大（sd +.0124/+ .0332/+ .0622，交互 +.0289；q90 交互 +.0555；frac 交互 +.08），attention 熵只随 uB 变化（Aorth .954/.891/.801、Borth .956/.899/.812，orth 效应 ≤.010；AuB/BuB fixed-uB corr p² 为 .718/.687 与 .854/.852），s42 同格交互仅 sd +.0044/q90 +.016/frac +.02、attention 熵 .959/.934/.910 与 .964/.937/.913，6 格 pooled r99 均保持 A（s43 73、s42 76）；独立窗口 seed_base=541000 复现（`orth_ub_grid_summary_new541.json`）：s43 交互 sd +.0284/q90 +.0671/frac +.01（尾部饱和）、orth 效应 sd +.0088/+ .0265/+ .0549、attention 熵 Aorth .954/.893/.802（orth 效应 ≤.013）、fixed-uB corr AuB/BuB .699/.666 与 .857/.856，s42 交互仅 sd +.0041/q90 +.0088/frac +.01，6 格 pooled r99=63 恒等；reader-state 分解（`grid_reader_link_summary.json`，s43/s42 主窗+new541，n4 32 目标，margin 与 probe maxerr=0）：B-reader 输出 r 的正交对比 RMS 从 uB=A 到 uB=B 放大 1.50×/1.54×（s43 主/新窗；s42 仅 1.27×），reader 正交交互范数 .0084/.0089 vs s42 .0027；decoder 梯度方向变化小（s43 grad cos .989–.993，s42 1.0000），端点一阶预测误差 orth ±6–7%、uB ±10–11%，参考格全格线性化 corr_all .9975–.9989（s42 .99994–.99997）、32 目标场宽交互实际 .0334/.0166 vs s42 .0050/.0036、一阶捕获 52–108% ⇒ 超加性交互已在 reader 输出（value×attention）形成，decoder 主要一阶读出并有轻度饱和；reader 路径分解（`grid_reader_decomp_summary.json`）显示该超加性由 value 路径承载：s43 固定 attention 权重只换 value 的路径 RMS 在 uB=A→B 放大 1.60×/1.66×（主/新窗），attention 权重变化 key 路径 1.00×/1.01×，交叉 0.94×；message h 的 value 份额 .902→.964、key 份额 .471→.328；decoder 一阶投影在 uB=B 时 val share 1.13–1.14、key −.02（s42 value 仅放大 1.30×且 key 投影份额 .63–.70）；同一网格 G3 n4 token PR/d 下降近似加性（s43 主窗 orth 效应 −.0200/−.0163、uB −.0148/−.0112、交互 +.0036；s42 −.0243/−.0222、−.0097/−.0076、+.0021；new541 s43 交互 +.0033），与场宽超加性交互 +.0289/+ .0284 分离；token 级 value 路径归因（`grid_token_attrib_summary.json`，token 和校验 maxerr ≤1.5e-7）：s43 正交对比 value 路径线性 margin 总贡献 uB=A→B 放大 2.68×（主窗 .0615→.1648、new541 .0752→.2017），top10 token |contrib| 份额 .378→.561/.401→.615、有效 token 10.7→6.1/9.5→5.6、top20 |p| 质量 .382→.616/.395→.648、corr(|contrib|,p²) .546→.709/.529→.720；s42 绝对贡献约低 6.2–7.4×且更分散（top10 .252/.261、eff 22.9/21.6、corr .459/.465）；count 依赖（`orth_ub_grid_counts_summary.json`，n2/n3 用 300 行 full-grid 缓存；原 axis_transplant 缓存仅改 n4 行）：s43 sd/q90 交互 n2 −.0005/−.0013、n3 +.0020/+ .0101、n4 +.0289/+ .0555（frac 0/0/+.08），与 B reader attention corr(a,p²) .533/.657/.852 同序；s42 三 count 交互 sd ≤.0044/q90 ≤.016，attention corr .618/.588/.663 无单调；该序与 B Z 沿 uB 份额同序（s43 n2/n3/n4 .028/.044/.111、var_uB 1.85/2.84/7.28；s42 .048/.075/.097），s43 n2 虽全谱更集中（token PR .0702/top1 .158）但 uB 份额低仍无交互；网格 token PR 的 orth 效应 s43 n2 −.0386（inter 0）、n3 −.0191/−.0182（+.0009）、n4 −.0200/−.0163（+.0036），s42 三 count −.0239～−.0269（inter ≤.0021），n2 退化最大但场宽交互 0；token 归因 count 对照：n2 .2076/.2058（ratio .991，eff 6.3 恒定）、n3 .0387/.0189（.489），仅 n4 .0615→.1648（2.68×、eff 10.7→6.1、corr .546→.709）；A/B decoder 交叉验证（`grid_decoder_gain_s43_summary.json`）：A decoder 在相同 B-reader 输出上仍得正交互但 sd/mean interaction 仅 B 的约 1/12–1/10（.0028/.0088 vs .0334/.0898），场宽 1/6–1/8，grad norm 比 2.36–2.81×、answer share .35/.49、grad cos .31–.39 ⇒ reader 输出已编码交互、B decoder 放大；count-specific 轴/decoder 对照（`count_axis_decoder_summary.json`）：n2 自身轴 share .148/corr .850、网格交互 sd .0020/q90 .0043，n3 .0028/.0106，n4 .0289/.0555；B decoder grad norm .417→1.171→2.481、B/A 1.18→1.95→2.78、answer share .434/.418/.505、margin sd .0229/.0460/.1966 ⇒ reader 轴对齐×decoder 灵敏度；词对/caption 对照（`decoder_pair_control_summary.json`）：同一 r 换词对/caption grad norm count2/4 .368–.440、count3/4 .629–.677、方向 cos −.906～−.977，固定词对 r 来源 n2/n4 .511–.658、n3/n4 .851–.911；基线梯度含词对×r×Z 因子（B/A .823/.971/1.185）；逐图配对 bootstrap（`interaction_bootstrap_summary.json`，B=2000、n=100）：s43 n4 主窗/new541 mean 交互 CI [.0798,.0943]/[.0904,.1052]、sd 交互 CI [.0182,.0382]/[.0197,.0363] 均排除 0，q90 CI [−.0184,+.1032]/[−.0210,+.1417] 含 0；s42 sd 交互小但 CI [.0026,.0064]/[.0017,.0064] 排除 0；own n2 mean CI [.0218,.0242] 排除 0 而 sd [−.0000,+.0042]、q90 [−.0110,+.0211] 含 0；fixed n2 sd CI 含 0、n3 sd CI 排除 0；bootstrap 不含 seed/model 变异；跨 seed 复核（`count_axis_decoder_summary_s42.json`、`decoder_pair_control_summary_s42.json`、`count_axis_cross_seed_summary.json`）：s42 自身轴网格 n2/n3/n4 sd 交互 .0011/.0008/.0044、q90 −.0002/.0003/.0160，reader 正交放大仅 1.277/1.165/1.274（s43 1.412/1.088/1.500；32 目标线性化 corr_all≥.9975，identity maxerr 0），B decoder answer 位置梯度份额 .097/.109/.015（s43 .434/.418/.505；total norm 2.99/2.21/6.65 但不在 answer 位置），词对/caption 因子 count2/4 .695–.848、count3/4 .244–.327 与 s43 .368–.440/.629–.677 相反，(reader excess×margin_sd_B) 与网格 sd 交互描述性 r .993/ρ .829（n=6 仅线索）；G4 场宽由 within-image token deviations（含 uB×正交协同）承载、G3 pooled 由 pooled class means 承载；场宽预测关系（`raw/encoder_swap/predictor_relationships.json`）：编码器替换 cells 中 margin sd 与 sqrt(var_uB×VJP uB share) 的 r s43 .982（n=13）/new541 .981（n=4），与 var_uB r .841、与 pooled r99 r −.963，而 s42 为负相关（amp −.661、var_uB −.800），d1 直接平移打破该关系（r99=59 时 sd .1065 vs 编码器 cells .169/.170）；训练事件只读轨迹（`raw/traj_metrics_summary.json`）：`token_pr_over_d_img` B/A 首次 `<.95` 在 step 27/28（s43/s42），`snc_delta` rolling5 首次 `≥.5` 在 step 29/31，B/A token PR 比与 Δ Spearman `−.74/−.59`，仅表明同窗共演化，无中间 ckpt/逐步权重不能确定 W_k 对准时间或因果先后；decoder key/value 线性/二阶非线性路径分解（`raw/decoder_kv_nonlin/summary.json`，s43 B 32 目标 own/same 64 例）：`B_uB_zero` 下 key/value/full `dm=-.660/-.589/-.669`、`lin=-.744/-.653/-.756`、`nl=+.084/+.064/+.086`（`|nl|/|dm|` 12.5/10.8/12.7%，actual/linear `.887/.902/.886`，二阶残差与 dm 反号为饱和衰减），`dm_cross=+.579`（占 full 86.5%），`nl_cross=-.062`；较小 `B_uB_scale_perimage_toA` 下 nl 占比 3.8/3.4/6.2%、cross 占 19.1%；s42 `B_uB_zero` 对照 nl 占比仅 2.6/2.1/2.5%、gain `.059–.063` vs s43 `.103–.108`；key 占 `sum|dm|` 52–54%，`cos(J_r,Δr)` 仅 `−.044–−.049`；逐 block 定位（`raw/decoder_kv_nonlin/s43_B_uB_zero_blockwise/summary.json`，边界 `nl_b=dm-<J_hb,Δh_b>`，`nl_last` 误差 ≤1.3e-6）：`B_uB_zero` full 残差 `+.0865` 分解为 decoder.norm `.0364`（42%）、blocks0–11 `.0400`（46%）、blocks12–23 `.0101`（12%），单 block top block0 `.0192`/block5 `.0121`/block1 `.0117`/block2 `.0096`，blocks6–8 负贡献部分抵消；scale 同型 norm 49%/blocks0–11 40%/后段 10%；逐输入 token Möbius（`raw/decoder_token_nonlin/summary.json`，s43 zero/scale + s42 zero，5 个有效 query token 枚举 32 子集，与 kv 汇总 maxerr ≤3.8e-6）：s43 zero 净 nl `.0865` = 单 token 局部 `.2189`（2.53×净） + 高阶交互 `−.1324`（−1.53×净），二阶 `−.1321` 中 93% 在 pair(2,4)=`−.1232`（位置2 count answer “ four” ×位置4 句尾结束符），三阶及以上绝对值 `.00064`（<1% 净），局部非线性 81.6% 在位置2；scale 同构（net `.0236`、local `.0621`、inter `−.0385`、pair(2,4) `−.0357`）；s42 zero net `.00325`、local `.00548`、inter `−.00223`、pair(2,4) `−.00286`，局部主位反转至位置4（79.8%）；局部与 full blockwise 差（交互块分布）blocks0–11 `−.0789`/norm `−.0326`/blocks12–23 `−.0209`；grid 逐 token 场宽分解（`raw/grid_token_nl_decomp/summary.json`，Aorth_AuB 参考，32 目标）：s43 主窗 sd 交互 actual `.03339`=linear `.02190`+局部曲率 `+.03649`+跨 token 交互 `−.02500`（net nonlinear `+.01149`，占 34.4%；linear 65.6%），new541 `.01659=.00858+.02527−.01727`（net `+.00801`，48.3%），s42 main `.00504=.00472+.00018+.00015`（net `+.00033`，6.5%）；count 扩展（fixed/own n2/n3 共 8 个 32 目标数据集，`grid_token_nl_decomp/summary.json`）：s43 fixed n2/n3 sd 交互 `−.00102/+.00361 = linear −.00165/+.00361 + local −.00026/−.00099 + cross +.00089/+.00099`（net `+.00063/≈0`），n4 时 local/cross 幅度放大到 `+.03649/−.02500`；s43 own n2 抵消最强（`.00256=.00670−.00822+.00408`，net `−.00414`），own n3 回落（`.00258=.00224−.00012+.00047`）；s42 各 count local/cross 绝对值 `≤.00047`、仍近纯线性；token 级 records 均值（相对 Aorth_AuB 的局部 NL）：s43 n2 own 轴 `Aorth_BuB/Borth_BuB` 局部 NL 集中于 pos2 `−.0846/−.1216`、pos4 `−.0462/−.0572`、pos1 `−.0087/−.0122`，由 pair(2,4) 正项 `+.1008/+.1271` 部分抵消，`Borth_AuB` 近零（pos2 `−.0034`）；fixed n2 的 `Borth_AuB/Borth_BuB` 均出现同量级负局部/pair 抵消（pos2 `−.1168/−.1216`、pair24 `+.1192/+.1271`）；s43 fixed n3 pos2 局部三 cell 全负（`−.0050/−.0044/−.0038`）、pair24 正（`.0030/.0029/.0015`）；s43 n4 pos2 局部转正（`.1061/.1672`）、pair24 转负（`−.0756/−.1214`）；s42 幅度小约一个量级；Borth_BuB 两网格共享、token 值逐项一致；各 cell nl/dm s43 主窗 10.2/7.2/12.2%（Aorth_BuB/Borth_AuB/Borth_BuB）、new541 10.2/5.9/12.4%、s42 1.4/1.2/2.3%；二阶仍由 pair(2,4) 主导（s43 主窗 Aorth_BuB `−.0756`/Borth_BuB `−.1214`，约 85–87%）；orthogonal QK 残差定位（`raw/orth_residual_localization/summary.json`）：s43 baseline−uB_only residual dm `.1109`、linear `95.8%`、nl `.00462`（4.17%）、local `+.01193`/inter `−.00731`、pair(2,4) `−.00648` 占二阶绝对值 85.2%；token2 占 `|lin|` 66.3%/非线性 80.7%，token4 占 `|lin|` 29.3%；blockwise 非线性 blocks0–11 `.00317`（68.6%）/norm `.00124`（26.9%）/blocks12–23 `.00021`（4.5%）；head 级去除/仅保留 perp 单头 own mean 变动最高 `±.25`（> residual gap `.1067`）、sd 恢复比例 `.58/.63/.20/.81`，softmax 重分配导致单 head 不可加；s42 residual dm `.0465`、linear `98.7%`、nl/dm `1.31%`、位置4占 `|lin|` 91.9%/nl 76.9%；源 token 归因（`perp_residual_tokens/summary.json`）：s43 主窗 residual dm `.1109`、top10 `.341`/top20 `.475`/eff `56.8`、与 `p²` corr `.570`/`|p|` `.461`/norm `.302`，head 线性能量 h0/h1/h2/h3 `.288/.380/.114/.218`，query 位置2 `+.1758`/位置4 `−.0760`；new541 复现 top10 `.321`/eff `63.1`/corr `.579`/query2 `+.1954`；s42 dm `.0465`/top10 `.232`/eff `96.5`/corr `p²` `.062`、query位置4 `+.0476`、head h3/h2 `.513/.339`；逐图 bootstrap（B=2000，`raw/recent_decomposition_bootstrap_summary.json`）：decoder token s43 zero `nl +.0865 [.0804,.0932]`/local `+.2189 [.1974,.2405]`/inter `−.1324 [−.1471,−.1176]`，grid s43 主窗 net nonlinear `+.0115 [.0058,.0164]`（local `+.0365 [.0188,.0511]`、cross `−.0250 [−.0350,−.0126]`）、new541 `+.0080 [.0045,.0109]`、s42 `.00033 [−.00002,.00066]` 含 0；orth 残差 s43 nl `.00462 [.00423,.00506]`；源 token top10 `.341 [.330,.353]`、corr `p²` `.570 [.542,.596]`；16×16 patch 几何（`perp_residual_tokens/geometry_summary.json`）：圆 patch 占 `7.2–7.4%`，贡献仅 `8.5%/9.3%/6.9%`（s43 主窗/new541/s42；per-token `1.17/1.32/0.93×` 背景），top10 圆 patch 占比 `.006/.005/.020`（top20 `.058/.082/.042`），尽管圆 `|p|` 更高（`2.95 vs 2.23`；s42 `4.08 vs 2.00`），orthogonal 残差主要来自背景/边缘 token；逐图耦合（`perp_residual_heads/coupling_summary.json`）：s43 `d_ctl~baseline ctl` r `.708`（Spearman `.556`、OLS slope `.205`/R² `.501`、top10 ctl 重叠 `5/10`、top10 baseline ctl 图占 residual `|d_ctl|` 质量 `.248`），s42 r `.431`、slope `.097`/R² `.185`、重叠 `0/10`、质量 `.103`（s43 部分放大既有尾部，s42 与基线尾部脱耦）；训练几何轨迹（`raw/traj_geometry_summary.json`，只读 tfevents）：step100 raw B/A s43 `between_top1 1.37/between_pr .64/between_trace 1.96`、`within_top1 1.59/within_pr .73`、`token_pr .64/top1 1.98`；s42 `between 1.11/.85/1.09`、`within_top1 1.52/within_pr .67`、`token_pr .68/top1 1.53`；between 5% 偏离 step `15–22` 早于 `token_pr <.95` `27/28` 与 `snc_delta rolling5≥.5` `29/31`；与 `snc_delta` 同窗 Spearman `token_pr −.894/−.692`、`token_top1 +.862/+.738`（s43/s42），但无中间权重、lag 随 tag/seed 不稳定，不定因果；全局 scalar 筛选（`raw/training_scalar_screen_summary.json`，712 共同 tag）：93 个跨 seed 同向（`min|log ratio|≥.05`）：`grad_clip_coef .240/.227`、`cross_txt .561/.661`、`cross_cos_sim .680/.599`、`gram_anchor .587/.534`、`native_residual_raw_image 1.716/1.599`、`token_pos_img_top1_energy 1.398/2.555`、between EMA `pr .508/.583`/`top1 1.534/1.571`（2 seed 多 tag 探索性、非因果）；最小权重级干预（`wk_ub_weight_edit/summary.json`）：`W_k'=W_k-(1-α)(W_k uB)uB^T` 与 activation uB logit 消融代数等价（B uB_zero α=0 复现 `1.526/.201/.370/.32→.889/.103/.211/.14`）；B 的 W_k uB 增益缩到 A（α=.6868）使 own sd `.2011→.1693`（−15.8%）、q90 `.3696→.3083`（−16.6%），仅占 full ablation 32.3%/38.7%，同 Fro 范数随机方向对照几乎不变；A 放大到 B（α=1.3858）sd `.00732→.00743` 几乎不变 ⇒ W_k uB 增益是部分而非充分权重杠杆；s42 B 缩到 A（α=.7717）sd `.0843→.0818`、q90 `.1645→.1686`，uB_zero 复现 ablate_uB `-1.960/.0748/.1684/.03`，A 放大到 B sd `.01404→.01416`，s42 权重杠杆更弱；逐 head query-aligned 匹配（`c_h=q_proj_h·(W_k,h uB)`：B/A `2.38/13.54/4.32/8.12`，γ `[.419,.074,.231,.123]`）使 B-on-BZ sd `.2011→.1108`（−44.9%）、q90 `.3696→.2208`（−40.3%），占 full uB ablation 差 `sd 91.9%/q90 94.0%`，说明 B 放大主因是逐 head query 与 k_uB 对齐而非全局 W_k uB 范数；直接 Q 投影沿 v_h 缩放（不改 W_k）同样使 B sd `.2011→.1025`/q90 `.3696→.2286`/frac `.32→.14`，占 full uB ablation 差 `100.2%/89.1%/100%`，确认 query 侧因果杠杆；跨 seed/反向：s42 B Q perhead sd `.0843→.0767`/q90 `.1645→.1627`（弱），s43 A Q 放大 sd `.00732→.01026`/q90 `.01393→.02140`（+40%/+54%；pos γ `.02455/.05683`）仍 frac0，单独放大仍不足以达到 B 失败场；count-specific uB query 幅度 B/A L2：s43 n2/n3/n4 `5.27/3.64/6.28`、s42 `6.42/3.39/3.72`（per-head 高达 15–24×），B 对齐非 s43/n4 独有，弱 n2/n3/s42 场由 decoder/readout 与 Z/value 门控解释；6 cell 事后因子（n=6 线索）：`qB_l2×margin_sd_B` `r=.991/rho=.943`，`qB_l2` 单独 `.895/.543`，`qB/A_l2` `.487/.257`，`margin_sd_B` 独自 `.977/.943`；单 head Q 缩放：h1/h2/h3 sd `.1602/.1755/.1534`（base `.2011`），h0 无作用，sum/all-head `sd 1.158×/q90 1.297×`，非单 head 主导；Q perhead 缩放使 n4 orth×uB 网格交互 s43 `.0871/.0289/.0555→-.0003/.0013/-.0004`（sd −95.4%），s42 `.0147/.0044/.0160→.0032/.0009/.0026`（−78.3%/−80.2%/−83.8%）；逐图配对 bootstrap（B=2000，seed 20261218，n=100，4 格与 baseline/edited 同下标）s43 edited own_sd `.0013 [.0004,.0022]`（delta `.0276 [.0177,.0364]`）、edited own_mean `-.0003 [-.0008,.0002]`、edited q90 `-.0004 [-.0105,.0206]`，s42 edited own_sd `.0009 [.0004,.0013]`（delta `.0035 [.0020,.0053]`）、edited own_mean `.0032 [.0028,.0036]`、edited q90 `.0026 [-.0047,.0091]`（两 seed sd 交互降幅 CI 均排除 0，q90 编辑后 CI 含 0；不含 seed/model 间变异）；Q per-head 对齐网格扩展（`grid_qperhead_extensions_summary.json`）：剂量 γ_t=1+t(γ−1) 两 seed own_mean/own_sd 交互随 t=0/.25/.5/.75/1 单调下降（s43 mean .0871→.0607→.0333→.0125→-.0003、sd .0289→.0218→.0130→.0058→.0013；s42 mean .0147→.0118→.0087→.0057→.0032、sd .0044→.0038→.0029→.0019→.0009；中间剂量 paired bootstrap delta CI 均排除 0，q90 CI 含 0）；s43 单 head：h0 无效（sd delta CI [-.0003,.0001]），h1/h2/h3 分别降 own_sd 44.2%/27.9%/50.5%（CI 均排除 0），占 all-head 减幅 .464/.292/.530（非可加）；A 模型沿 B 轴 uB 把 Q 放大到 B 幅度后网格交互仍近零（s43 own_mean .000095→.00142/sd ~0→-.00038/q90 -.00105→-.00269；s42 .00098→.00014/-.00007→.00009/-.00085→-.00196，B 基线 .0871/.0289/.0555 与 .0147/.0044/.0160），说明 Q×k_uB 幅度对齐是必要而非充分条件，需 B 侧 value/decoder 等共同门控；组件加回（addback_s43/s42）：将 decoder、reader K/V/out、norm1/norm2/mlp、text_online 换为 B 后仅对 A 的 Q 做 per-head uB 幅度匹配即可复现并略超 B 网格交互（s43 mean/sd .1043/.0373=120%/129% B 基线、s42 .0146/.0041=99%/92%；配对 bootstrap 增量 CI 排除 0；全换 B reader+decoder+text 精确复现 B 基线、QK/V/out/norm/MLP/decoder/text 换入 maxdiff 7.9e-5（q_adapter 未换）），缺 decoder/K/value-out/norm-MLP/text_online 时 s43 mean/sd 分别为 B 的 11/13%、34/23%、61/52%、97/100%、98/94%（text_online 主要使 q90 尾部由 .0685 降至 -.0230，B QK 换入无 norm/MLP 尾为 83%/78%）；B 模型组件必要性置换（necessity_s43，s43 B 基线 .0871/.0289/.0555/.08，逐项换回 A）：attA(qkv+out→A) 的 mean/sd 降至 2%/1%（减量 CI 均排除 0）、decA 9%/10%、kA 31%/26%、voutA 53%/47%、textA 63%/57%；尾段 mlpA 83%/78% 与 rdrtailA 相同（减量 CI 排除 0），normA 单独为 100%/100%（减量 CI 含 0）⇒ 尾段效应由 reader MLP 承载、LayerNorm 单独近无效；各置换后再做 per-head Q shrink 均把交互压近零；场宽翻译（field_qamp_edit_summary.json，s43 B-on-BZ n4 100 目标）：B 场 mean 1.526/sd .2011/q90 .3696/frac .32；A Q + 除 Q 外全部 B 组件在 Q 未放大时 mean 1.092/sd .1109/q90 .2204/frac .15，per-head Q 幅度匹配后 1.505/.2092/.3828/.31（B 的 99%/104%/104%/97%；配对增量 sd +.0983 [.0615,.1310]、q90 +.1624 [.1048,.2585]）；B 组件换回 A 必要性：attA 19%/23%/0%、decA 13%/10%/0%、kA 55%/59%/47%、voutA 42%/40%/16%、mlpA 80%/75%/62%、normA 100%/100%/100%、textA 96%/91%/75%（textA sd 减量 CI 含 0、mean 升至 3.665）；正向对照 maxdiff=0，normA+Q shrink 复现既有 B Q perhead 场 .1025/.2284/.14；s42 场宽对照（field_qamp_edit_summary_s42.json，B 基线 mean -1.8327/sd .0843/q90 .1645/frac .07；正向对照 maxdiff 3.3e-7）：A+除 Q 外全部 B 组件在 Q 未匹配时 sd/q90/frac 已达 B 的 88%/99%/57%，Q 匹配后 93%/100%/71%（配对 sd 增量 +.0042 [.0019,.0063]、q90 +.0010 [-.0101,.0295]）；B 换回 A：attA 29%/32%/0%、decA 16%/21%/0%、voutA 31%/31%/0%、kA 86%/100%/57%（q90 减量 CI 含 0）、mlpA 103%/104%/100%、normA 100%/100%/100%、textA 133%/136%/229%（移除 B text_online 反而加宽场，sd 减量 CI [-.0339,-.0225]），即 s42 场宽由 attention/value-out/decoder 主导，K/MLP/text_online 非限制因素；独立窗口 new541（field_qamp_edit_summary_s43new541.json，B 基线 mean 1.5382/sd .1897/q90 .4486/frac .44；正向对照与 axis_transplant_new541 baseline 差 ≤1.1e-6）：A+除 Q 外 B 组件未匹配 Q 时 sd/q90/frac 62%/60%/66%，匹配后 105%/96%/93%（配对 sd 增量 +.0816 [.0538,.1049]、q90 +.1630 [.1094,.3354]）；B 换 A：attA 23%/23%/0%、decA 12%/12%/0%、kA 62%/59%/70%、voutA 42%/41%/20%、mlpA 79%/78%/77%、normA 100%/100%/100%、textA 89%/87%/77%，逐项复现主窗组件矩阵；per-head K 换回 A（s43 实际场）：h0/h1/h2/h3 的 sd/q90 残差 96%/103%、85%/82%、90%/90%、79%/83%，sd 减量 CI 分别 .0078 [.0050,.0106]、.0306 [.0220,.0375]、.0204 [.0146,.0256]、.0418 [.0236,.0575]，h1/h3 为主且与 per-head Q shrink 模式一致；逐图形状（field_component_shape_summary.json）：A_minimum 的 Q 匹配恢复同一敏感度排序（s43 own_r .925→.992/slope .510→1.032/absctl_r .864→.986/top10 8→10；s42 .983→.993/.868→.927/9→9；new541 .906→.989/.559→1.036/6→9）；组件置换中 mlpA 近标量（s43 slope .797/absctl_r .996/top10 10/mean|ctl| .80；new541 .788/.997/10/.79；s42 1.024/.988/9/1.03），textA 近标量（s43 .948/.991/10/.88；s42 1.334/.999/9/1.35；new541 .886/.987/9/.85），voutA 近标量（s43 .414/.959/9/.43；new541 .407/.953/9/.43；s42 .277/.791/7/.33），kA 中间（s43 .497/.910/8/.60；s42 .846/.984/8/.91），attA/decA 重排更强（s43 .150/.772/6 与 .115/.907/8；s42 .247/.844/6 与 .066/.417/3），per-head K slope h0..h3 .956/.836/.896/.781、absctl_r .989/.973/.993/.971、top10 10/9/9/9；A_minimum 中 Q 匹配相对自身 baseline 非纯标量（s43 slope 1.719/absctl_r .855/top10 8；new541 1.493/.681/5；s42 1.046/.969/9），而是把敏感度排序对齐到 B 基线（对齐后 absctl_r .986/.972/.978）；reader 状态与 decoder 梯度（field_reader_state_summary.json，s43 B-on-BZ n4 100 目标）：各置换 reader 输出 norm ratio .981/1.000/.989/.988/1.027/1.015（attA/decA/kA/voutA/mlpA/textA）、cosine .987/1/.997/.990/.992/.981、去标量残差 .161/0/.073/.138/.128/.193；用 B decoder 梯度 <g_B,Δr> 预测 margin 变化：attA/kA/voutA/mlpA 相关 .9998/.9998/.9999/.9999、斜率 .86/.92/.88/.62，decA Δr=0 但场降至 13%/10%，textA 相关 -.74/slope 1.29（mean shift）⇒ 场宽差异来自 decoder 对 reader 方向残差的近线性放大而非 reader 范数；s42 对照（field_reader_state_summary_s42.json）：reader norm ratio/cosine/残差 attA .977/.989/.146、kA .997/.9998/.021、voutA .980/.990/.140、mlpA .951/.994/.110、textA .983/.993/.118；<g_B,Δr> corr .9998/.99997/.99985/.9926/.9993、slope .985/.982/.992/1.237/1.532（符号均一致；s42 textA 与梯度正相关 vs s43 -.74）；new541 复现（field_reader_state_summary_s43new541.json）：reader norm/cos/残差 attA .981/.987/.161、kA .989/.997/.074、voutA .987/.990/.138、mlpA 1.027/.992/.128、textA 1.015/.981/.193，<g_B,Δr> corr .9994/.9989/.9999/.99995/-.625、slope .862/.919/.880/.586/1.283（符号 attA/kA/voutA/textA 1.0，mlpA .84）；query 位置分解：s43 主窗/new541 梯度范数集中 pos2 7.09/6.04 与 pos4，attA/kA/voutA/mlpA pos2/pos4 abs share .61/.31、.71/.24、.47/.45、.46/.50（new541 .60/.32、.71/.23、.47/.46、.46/.51），pos2 与 dm 强正相关（.98-.99）、pos4 强负相关（-.72～-.96）近似抵消，textA pos2/pos4 .69/.27 corr -.73/+.76；s42 则 pos4 主导：kA/textA pos4 share .91/.92（corr .955/.995）、mlpA .66，attA/voutA pos2 .57/.53 但 pos2/pos4 同向正相关（.83-.99）；最小充分性链路（state_s43_n4_A_minimum，100 目标）：A_min baseline 相对 B reader norm/cos/残差 .989/.9972/.074、<g_B,Δr> corr .9998/slope .923/sign 1.0；Q 匹配相对 A_min baseline reader 1.011/.9975/.070、<g_B,Δr> corr .9995/slope .921/sign 1.0 ⇒ Q 匹配仅约 7% 方向残差经 B decoder 梯度放大为 sd .1109→.2092/q90 .2204→.3828；位置分解：A_min baseline/B 的 pos2/pos4 share .701/.241（corr .992/-.958），Q 匹配 baseline pos2/pos4 .732/.198（corr .995/-.961），同型反向抵消；new541 复现 A_min baseline/B reader .989/.9971/.075、Q 匹配 1.012/.9975/.071，corr .9991/.9988、slope .923/.921，pos2/pos4 .705/.237 与 .738/.192（corr .986/-.927、.996/-.958）；s42 A_min baseline/B .997/.9998/.021、Q 匹配 1.002/.9998/.019，corr 1.0/.9998、slope .978/.971，pos4 share .943/.913（corr .967/.932）；实际场 Q shrink 剂量响应（field_s43_n4_q_dose，100 目标）：t=0/.25/.5/.75/1 时 sd .2011→.1771→.1478→.1210→.1025（降幅 11.9/26.5/39.8/49.0%）、q90 .3696→.3309→.2792→.2487→.2286（10.5/24.5/32.7/38.2%）、frac .32→.29→.26→.19→.14，t=.5 达全剂量 sd/q90 降幅 54.1%/64.1%，配对 bootstrap 中 t≥.5 三项减量 CI 均排除 0（t=.25 frac CI 含 0）。reader 状态（field_s43_n4_q_dose/reader_states.npz）：t=.25/.5/.75/1 的 norm .996/.992/.988/.984、cosine .9997/.9987/.9972/.9953、方向残差 .024/.050/.075/.096（≈线性）；<g_B,Δr> 对实际 margin 变化 corr .99996/.99988/.99974/.99955、sign 1.0、slope .978/.950/.922/.898（全剂量约 10% 饱和），pos2/pos4 share .692/.245→.716/.219，corr 反向 .98-.995/-.93-.97。门限与裁决不变。 **encoder→reader→decoder 统一读出**（`encoder_reader_state_summary.json`，s43 B-on-BZ n4 100 目标）：在 B 模型上换入 A 图像编码器组件后捕获 reader 输出并以 B baseline `g_B` 一阶预测——`swapHead_A` reader norm/cos/残差 `.990/.9956/.094`、Δmargin mean `−.4264`/rms `.4316`、corr `.9995`/slope `.919`/sign `1.0`（pos2/pos4 `.670/.265`，corr `.992/−.957`）；`swapCoreBlock1_A` `.998/.9998/.018`、Δmean `−.0364`/rms `.0409`、corr `1.0`/slope `.978`；`swapCoreSSM_A` `1.000/.9973/.073`、Δmean `+.0174`/rms `.0424`、corr `.9997`/slope `1.044`/sign `.906`；`swapAll_A` `.983/.9853/.171`、Δmean `−.6747`/rms `.6870`、corr `.9993`/slope `.849`/sign `1.0`（pos2/pos4 `.741/.185`）；`base_batch8` 恒等（corr/slope `1.0`）。图像编码器置换的场宽变化同样由 reader 小方向残差经 B decoder 梯度线性读出，与 reader/Q 组件干预统一。跨 seed/窗口复核（`encoder_reader_state_summary_s42.json`、`encoder_reader_state_summary_s43new541.json`）：s42 swapHead/swapCoreAttn(blocks0–1)/swapAll reader norm/cos/残差 `1.008/.9979/.065`、`.995/.9997/.026`、`.992/.9938/.111`，corr `.99986/.99998/.99931`、slope `1.018/.976/.909`、sign 均 `1.0`，pos4 与 pos2 同号正相关（pos4 share `.228/.719/.844`、corr `.969/.992/.993`；pos2 `.504/.162/.078`、corr `.594/.715/.803`），不反向抵消；new541 三 cell 残差 `.095/.036/.172`、corr `.9983/.99997/.99827`、slope `.918/.963/.848`、sign 均 `1.0`，pos2/pos4 `.670/.266`、`.258/.687`、`.739/.188`（corr pos2 `+.981/+.974/+.986`、pos4 `−.889/−.768/−.922`），逐位复现主窗。全 100 目标场指标一阶读出复核（`reader_readout_full100_summary.json`、`decoder_reader_full100/`）：除 textA（Δmargin 均值 +2.14、查询分布变化大，s43 中心化 corr −.19、new541 −.67、场宽预测失败）与 decA（decoder 侧 Δr=0 对照）外，各 reader/encoder/Q 干预的 100 目标 own/same Δmargin corr 多在 .994–1.0（多数 ≥.998），重建 sd/q90/frac 与逐目标 control 位移定量一致（s43/new541 编码器 sd/q90 捕获 .95–1.18、s42 swapAll 因实际场变太小高估 1.5–1.8×；attA/kA/voutA/mlpA sd 捕获 .987–1.107，mlpA 有 +.032 常数偏移但居中残差 .0004；Q shrink 剂量 sd 捕获 1.02–1.04、t=1 q90 捕获 .83；A_min Q 匹配用局部梯度 corr .9987、slope 1.10、sd/q90 捕获 .91/.94）；dctl corr .9915–.9999、top10 8–10/10。decoder 路径二次响应复核（`reader_readout_curvature_summary.json`）：除 textA 外，s43/s42/new541 各干预的一阶残差与 midpoint 二次项 `b_hat` corr `.985–1.000`，二次校正后残差/Δmargin RMS `.000–.006`（线性 `.011–.787`），100 目标 sd/q90/frac 与 actual 近逐位一致并消除 s42 swapAll/q dose t=1 的场宽偏差（s42 swapAll sd/q90 `.099/.224` vs `.099/.226`；s43 q dose absmean `.230/.14` vs `.229/.14`）；textA 仅部分改善（残差 `.232→.071`、`.230→.072`、`.347→.079`）仍有更高阶非线性（s43 sd/q90 `.235/.421` vs `.192/.338`）。100 目标 orth×uB 网格复核（`grid_reader_link_full100_summary.json`）：对称端点二次读出将四格 Δmargin 残差降到 `.000–.003`（单点线性 `.012–.109`），逐格场指标 capture `.95–1.00`；s43/new541 的 orth×uB 交互 sd/q90 actual `.0289/.0555` 与 `.0284/.0671`，单点线性仅捕获 sd `.61/.63`、q90 `.55/.53`，对称直接捕获 sd `.976/.974`、q90 `.946/.979`，沿边链式 `.99+`；s42 小交互（sd `.0044/.0041`）对称捕获 `≈1.0`，说明 G4 super-additive 交互可由 reader→decoder 二次读出闭合。encoder→reader 路径分解（`encoder_reader_decomp_summary.json`）：message 恒等式误差 ≤4e-6，公式与保存 reader 状态 maxdiff ≤3.7e-6；`swapHead_A` final r value/key/inter share `.978/.107/.034`（new541 `.977/.112/.037`；s42 `1.013/.109/.046`），margin 投影 value share `.913/.910`、key `.096/.100`（s42 value `1.24×`/key `−.23×`）；`swapAll_A` s43/new541 投影 mean value `.766/.773`、key `.391/.395`、inter `−.157/−.168`（s42 `.882/.127/−.008`）；`swapCoreBlock1_A` key 主导 margin（`−.035 vs −.003`），`swapCoreSSM_A` value/key 近抵消（`+.134/−.119`，net `−.0024`）；new541/s42 `swapCoreAttn_A` key 投影份额 `.73/.15`。扩展至全部 23 encoder cells（含 headSVD1/5/20、CoreBlock0/1、SubAttn/SubMLP、Core、SSM；probe_records 100 目标）：公式与保存状态 maxdiff ≤3.5e-6，二次校正后残差/Δmargin `.0001–.0057`（b_hat 与一阶残差 corr `.980–1.000`），sd/q90/frac 重建与 actual 近逐位一致（如 s43 headSVD1 `.1482/.293/.23` vs `.1487/.294/.23`、SubMLP `.1754/.331`、Core `.1703/.352`、SSM `.2129/.438`；s42 CoreSSM mean `−.488` 但 sd/q90 `.0758/.164` 与 actual `.0759/.164` 一致）；headSVD1/5/20 value 主导（val `−.551/−.525/−.419` vs key `+.064/−.017/−.043`），s43 SubMLP key `−.076` 主导（val `−.030`）、SubAttn margin 近零，s43 Core val `+.079`/key `−.219` 反号，s42 CoreAttn 仍 value 主导（`−.119/−.020`）。Z 轴 uB/uAperp 路径分解（`z_axis_reader_decomp_summary.json`）：uB 干预同时作用于 reader value 与 attention-key 路径——s43 `B_uB_zero` margin 投影 `−.728 = −.630 − .716 + .619`，`A_uB_transplant_B` `+.395 = +.151 + .142 + .102`，`B_uB_transplant_A` `−.473 = −.250 − .335 + .112`；uAperp 对照仅 `+.01/+.03`；new541 复现，s42 同型但幅度更小；二次读出重建 sd/q90/frac 近逐位一致（s43 `B_uB_zero` `.1040/.221/.14` vs `.1048/.219/.14`，`A_uB_transplant_B` `.1419/.299/.22` vs `.1415/.298/.22`）。reader-state 干预的 decoder token 非线性分解（`readout_cases_summary.json`）：Q shrink/encoder swaps 的 `b_hat` 与 `nl_total` 几乎一致（s43 swapAll `.1168` vs `.1199`；new541 `.1209` vs `.1241`），局部正曲率（s43 pos2 局部份额 `.83–.85`，s42 pos4 `.745`）与负 `2×4` pair 交互（order2 abs `.74–.84`）抵消；`textA` order3+ abs `.620`（其他 `≤.0066`）、`b−nl=+.151`、top pair `1×2`，解释其二次展开残留。reader 组件路径分解（`reader_component_path_decomp_summary.json`）：`kA` 100% attention（投影 `−.490`/actual `−.451`），`mlpA` 100% MLP tail，`voutA` value/out `.378/.539`（投影 `−.270/−.212`；s42 out `+.029` 反号），`attA` s43/new541 attention 主导（投影 `−.706/−.716` vs actual `−.586/−.597`）而 s42 value 主导（`−.228` vs attn `−.138`），`textA` final r 变化 `.928/.927` 为 query_resid（s42 `.981`）、attn 仅 `.072/.073`（`.019`），margin 投影 query_resid `1.749/1.755` vs actual `2.139/2.137`——解释其大均值位移与非线性来自 query 残差路径。reader-state 方向几何（`reader_state_direction_geometry_summary.json`）：Q shrink/kA/A_min 近共线（cos `.969/.964`）并与 encoder head/swapAll `.636/.712` 同向；value/out/MLP/text 形成第二簇（attA-voutA `.920`、voutA-mlpA `.763`、mlpA-textA `.628`）；PCA 前两方向解释 s43 `.483+.239`、new541 `.525+.259`、s42 `.423+.190`，new541 与 s43 几乎逐位复现，s42 同簇但更弱。Z 轴 uB 几何（`reader_zaxis_direction_geometry_summary.json`）：uB 干预均落入 QK 轴（s43 `B_uB_zero` vs `q_shrink`/`swap_kA` `.995/.958`、`AZ_uB_transplant_B −.952/−.934`；new541 同），uAperp 对照正交（`≤.29`）；s42 uB 同轴但 encoder head 不再对齐。orth×uB 网格方向几何（`grid_reader_direction_geometry_summary.json`）：orth 与 uB 位移近正交（s43 `.003`、s42 `−.101`）、跨水平近平行（`.944/.974`、`.983/.962`），四方向前两 PCA 解释 `.989/.996`；网格 uB 位移沿 QK 轴（`q_shrink` cos `−.952/−.977`、s42 `−.910/−.941`），orth 与 QK/value 轴仅 `.04–.28`。orth×uB 交互来源分解（`grid_bilinear_decomp_summary.json`）：s43 `own_mean` 交互 `.0871 = .0058 bilinear + .0813 coupling`、`own_sd .0289 = .0079 + .0210`、`q90 .0555 = .0242 + .0313`；new541 同型；s42/s42 new541 耦合更占主导（`own_sd .0044 = −.0007 + .0051`）；reader 状态耦合向量 `r11−r_lin` 平均范数 `1.061/1.118/.345/.360`，相对 reader 输出范数 `.0189/.0198/.0056/.0059`（约 1.9%/2.0%/0.56%/0.59%），但相对 orth@AuB 单轴位移范数达 `.644/.678/.342/.348`；路径分解（`grid_coupling_path_decomp_summary.json`）显示 value 路径主导：s43 耦合 norm `1.075`（value/key/inter 份额 `1.021/.241/.097`），decoder 投影 total `.0781` ≈ value `.0839` + key `−.0124` + inter `+.0066`（new541 `.0914/.1050/−.0175/+.0039`，s42 `.0136/.0134/+.0010/−.0008`，s42new541 `.0164/.0169/+.0004/−.0010`）。说明超加和由 uB 放大/改变 orth 诱导的 value 路径位移驱动，decoder 双线性只占少部分并放大该耦合。耦合分量 decoder 充分性（`grid_coupling_sufficiency_summary.json`）：s43 耦合 margin `.0837` 单 value 分量捕获 `1.072`（key `−.151`、inter `+.082`），own_sd capture `.856`；new541 `1.147/1.003`，s42 `.985/1.116`，s42new541 `1.033/1.100`——value 路径分量几乎单独复现耦合效应。耦合投影位置分解：s43 total pos2 `+.1046`（share `.697`）与 pos4 `−.0360`（`.240`）相消，new541 同型；s42/s42new541 由 pos4 主导（`.827/.851`）。计数/网格分解（`count_grid_bilinear_decomp_summary.json`，fixed n4 轴 n2/n3 已用 full-grid `Aorth_BuB` 重跑）：fixed n4 轴 n2/n3/n4 s43 own_sd `−.00102/+.00361/+.03339` = bilinear `−.00154/+.00251/+.00844` + coupling `+.00052/+.00110/+.02495`（capture `1.51/.695/.253`、coupling/orth `.032/.237/.644`）；s42 `+.00005/+.00154/+.00504` = bilinear `−.00025/+.00006/−.00077` + coupling `+.00030/+.00149/+.00581`（`.165/.237/.342`）；own-count 轴 n2/n3 s43 own_sd `.00256/.00258`（capture `54.8%/7.8%`、coupling `.00115/.00238`）、s42 `.00021/.00108`（`9.7%/8.9%`、`.00019/.00099`）。原 `A_uB_transplant_B` 缓存仅改 n4 行导致 fixed-grid n2/n3 伪影；已改用同一固定 n4 轴、逐行公式等价的 `orth_ub_grid_caches_*_full/s*_Amean_Aorth_BuB` 重跑并恢复。fixed n4 轴 coupling 随 count 增强，但两网格轴定义不同（仅 n4 一致），不能据此抽纯 count 标度。count 路径分解（`grid_coupling_path_decomp_summary.json` 新增 fixed_n2/fixed_n3、own_n2/n3；路径和 maxerr `≤1.5e-8`）：fixed n4 轴耦合仍由 value 路径主导（value norm share s43 n2/n3 `1.018/.981`、s42 `1.046/.975`；own 轴 s43 `.858/.964`、s42 `.919/.951`），fixed 轴耦合 norm 随 count 增大（s43 `.249/.335`→n4 `1.075`、s42 `.290/.315`→n4 `.347`），decoder 一阶投影与 coupling margin 同号且量级一致（s43 n2/n3 total `+.0033/−.0043` vs `+.0025/−.0045`；s42 `+.0085/−.0031` vs `+.0084/−.0033`），value 为 total 同号主项（s43 `+.0062/−.0064`、s42 `+.0135/−.0028`）；own n2 路径混合（s43 total `+.0327` value/key/inter `.0160/.0061/.0106`、share `.489/.186/.325`；s42 `.0079/.0075/−.0015`、share `.566/.540`），own n3 total 近零（s43 `+.0001`、s42 `−.0016`）且 val/key 抵消。同 count 目标 fixed/own 轴状态几何（`count_axis_state_geometry_summary.json`）：耦合向量逐目标 cos s43 n2/n3 `.354/.560`、s42 `.903/.944`，Aorth_BuB 位移 cos s43 `.242/.529`、s42 `.782/.957`，decoder 梯度几乎相同（g cos `.971–1.000`），s43 n2 own 轴耦合范数 `1.450` vs fixed `.249`（投影 `+.0327 vs +.0033`，own pos2 share `.742 vs .575`）；count token-NL 逐图配对 bootstrap（B=2000，`recent_decomposition_bootstrap_summary.json` 新增）：s43 own n2 total nl `−.00414 [−.00549,−.00236]`、local `−.00822 [−.01260,−.00228]` 排除 0；s43 fixed n3 actual `+.00361 [+.00086,+.00621]` 但 total nl CI 含 0；s43 fixed n2 actual `−.00102 [−.00274,+.00049]` 与 s42 fixed/own n2 actual CI 含 0；s42 fixed/own n3 total nl 均 `+.00021 [+.00008,+.00033]`。独立窗口 new541 count 复现（32 目标，现场编码）：fixed n4 轴 s43 own_sd n2/n3/n4 `−.00140/+.00125/+.01659`（coupling `−.00068/+.00089/+.01232`、coupling/orth `.029/.241/.678` vs 主窗 `.032/.237/.644`），s42 `−.00006/+.00108/+.00362`（`.158/.239/.348` vs `.165/.237/.342`）；own 轴 s43 n2/n3 `−.00126/+.00142`（`.556/.142` vs `.564/.135`），s42 `+.00070/+.00070`（`.338/.225` vs `.335/.209`）；s43 own n2 mean coupling `+.0305` 复现 `+.0291` 而 own_sd 小交互不跨窗稳定；token-NL s43 own n2 net `−.00277`（主 `−.00414`，两窗 CI 均排除 0）、s42 四格 net `.00005/.00021/.00011/.00022` 与主窗近一致；状态几何耦合 cos s43 `.393/.668`、s42 `.894/.940`（主 `.354/.560`/`.903/.944`），g cos `.973–1.000`。count grids 32 目标 bootstrap（B=2000）：s43 fixed n4 own_sd bilinear `.00844 [.00174,.01408]`/coupling `.02495 [.01265,.03579]` 排除 0；fixed n3 bilinear 排除 0 而 coupling 含 0；own n2 sd actual/bilinear/coupling 均含 0 但 mean coupling `.02915 [.02744,.03088]` 稳健；own n3 actual/coupling 两窗均排除 0；s42 n2 sd 全含 0、n3 fixed/own actual 与 coupling 排除 0。耦合路径 new541 count 复现：fixed n4 轴 s43 n2/n3 norm/value-share `.222/1.069`、`.336/.984`（主 `.249/1.018`、`.335/.981`），s42 `.286/1.039`、`.306/.981`；own 轴 s43 n2 norm `1.419`、value share `.864`、投影 `+.0341 = val +.0168 + key +.0063 + inter +.0109`（主 `1.450/.858/+.0327 = +.0160/+.0061/+.0106`），own n3 norm `.216/.955`；s42 own n2/n3 同型；token 级 new541 s43 own n2 `Aorth_BuB/Borth_BuB` pos2 `−.0822/−.1211`、pos4 `−.0437/−.0554`、pair24 `+.0967/+.1247`（主 `−.0846/−.1216`、`−.0462/−.0572`、`+.1008/+.1271`），fixed n3 pos2 `−.0046/−.0033/−.0031`、pair24 `.0027/.0019/.0008`。耦合分量充分性 count 扩展（read fit/margin err ≤1.3e-4/2.0e-5）：fixed n4 轴 n2/n3 coupling margin 由 value 捕获且超额（s43 fixed n2 `.0025` → value `1.843`/key `−.337`/inter `−.512`、n3 `−.0045` → `1.446/−.424/−.016`；s42 `.0084` → `1.579`、`−.0033` → `.923`），own n2 value 仅约半（s43 `.0291` → `.479/.205/.330`、s42 `.0139` → `.569/.537/−.105`），new541 复现（`.0305` → `.485/.205/.324`、`.0142` → `.581/.515/−.095`）；sd_capture 小效应分母近零不作强解释。decoder blockwise 定位（`grid_token_blockwise/summary.json`，10 数据集；校验 maxerr ≤7.6e-6/2.4e-6）：s43 n4 local curvature `+.03649` 主要由 decoder.norm `+.01871` + blocks0–11 `+.01308` + blocks12–23 `+.00419`，pair24 effect `−.02284` 由 norm `−.01338` + blocks0–11 `−.00761`（new541 n4 复现 local `+.02527` → norm `+.01401`/blocks0–11 `+.00697`、pair24 `−.01574` → norm `−.01083`/blocks0–11 `−.00421`）；s43 own n2 相反，local `−.00822` 由 blocks0–11 `−.00853` 主导、pair24 `+.00313` 由 blocks0–11 `+.00317` 主导（new541 own n2 同型 `−.00422/+.00077`）；s43 fixed n3 local `−.00099`/pair24 `+.00094` 分布较均匀，s42 fixed/own n2/n3 小项多在 blocks0–11。new541 6 格 32 目标 VJP（`orth_ub_grid_vjp_summary_new541.json`）：s43 gnorm 沿 Aorth uB 0/A/B `.0380/.0635/.1102`、Borth `.0414/.0687/.1188`，pooled 梯度份额 `.348/.149/.0608` 与 `.314/.139/.0604`，top1/top5 份额 `.078/.145/.214` 与 `.247/.464/.695`，网格交互 gnorm `+.0034`/pooled `+.0090`/top1 `+.0038`/top5 `−.0060`；s42 gnorm `.0447/.0505/.0569`（Aorth）与 `.0426/.0493/.0558`（Borth）、pooled `.606/.492/.404` 与 `.660/.526/.435`，交互 gnorm `+.0001`/pooled `−.0030`/top5 `−.0130`；own-same margin 差 ≤.02、gnorm 差 ≤.0007。
 
 坐标上，C573 两 seed 的 dw/dv 都有贡献：B−A correct-logit 差 +.377/+ .632，alt-logit 差
 −.335/−.555；own/diff/same 的全词表 LSE 的 B−A 在每 seed 内几乎相同（42 约 −.563，43 约 +.232），
@@ -20991,7 +20993,7 @@ $\Delta$ 是 §2.2.129 (129.1) 的**双差**（$w'$ 为同类控制词）。两�
 <a id="sec-2.2.140"></a>
 #### 2.2.140 配对交叉矩 FIFO、逐 ckpt 帧校准与 Z-only 判别头（DEV；Lean 已过；FIFO/CCA 与判别头均已 opt-in 实现，未训练）
 
-> **状态（2026-12-15）：推导 + Lean 门禁通过；交叉矩 FIFO 与帧/CCA 校准已在 `model/cross_modal_bridge.py` 上 opt-in 实现并通过 CPU 回归；Z-only 判别头已在 `model/itm_head.py` 上 opt-in 实现、接入 `forward_losses` 并通过 CPU/`tiny` 冒烟，尚未训练。**
+> **状态（2026-12-15）：推导 + Lean 门禁通过；交叉矩 FIFO 与帧/CCA 校准已在 `model/cross_modal_bridge.py` 上 opt-in 实现并通过 CPU 回归；Z-only 判别头已在 `model/itm_head.py` 上 opt-in 实现并通过 CPU/`tiny` 冒烟。首个 100 步短训 C531 为阴性（判据 a/b 未过、c 通过），详见 §2.2.140.1 末段。**
 
 **1. 问题与非目标。** 现有 $\bar M$ 只累积**模态内**矩；谱势类正则只依赖各模态协方差矩阵的特征多项式，对两模态之间的相对正交标架**严格不变**（`FrameBlindness`），因此谱健康不能当跨模态对应证据。唯一能直接表达「两模态是否建立对应」的统计对象是**配对交叉矩** $C_{it}=\mathbb E[z_i z_t^\top]$。本节要排除的失败是：*用一个陈旧或不可复现的在线矩去定帧*。非目标：不声称帧校准创造信息（正交映射不改变线性读出集合），不声称 FIFO/CCA 改善 raw Z 检索，不声称判别头一定学到语义。
 
@@ -21083,6 +21085,8 @@ $K-1$ 个负例在**样本内**构造（不分层混用）：随机、长度/名
 **阶段 A 实测（2026-12-16，itm100b/itm100c，100 步、0.3B、B=1/g=4、池 16、detach=1、seed42）。** 预注册的 held-out 门（eval 行 0–255 查询、不相交的 256–271 行入池，K=17，池不老化）在 **itm100c** 上**未通过**（itm100b 因门脚本元组 bug 未测，不能算第二次）：`loss=0.22829`，常数下界 `floor=0.22372`，`floor−loss=−0.00457`，bootstrap 95% CI **[−.00569, −.00343]**，即显著**高于**下界；argmax 准确率 **.0508**（K=17 的机会 top1≈.0588），own/other logit −2.865/−2.794（方向相反）；仅 29.3% 行低于下界。itm100b 训练行 `itm` 在 step 1/25/50/75/100 为 .497/.250/.221/.229/.247，step100 仍高于下界，非单调。**结论边界**：这只否定“该 100 步阶段 A 配方能在 held-out 行上做样本特异 ITM”，**不**否定 ITM 目标本身、更大容量/更久训练、端到端（detach=0）或其它池构造；也不能从训练行损失低于下界推断泛化。阶段 A 的 G3 内容词 Δ 为 +.00141/+ .00083 nat（门限 +.05，差 35–60×），direct Z 检索 MRR CI 跨 0，teacher-shared 两方向 cos 显著下降 ⇒ 也不支持“判别头把语义写进生成通路”。
 
 **一个已做初步排除的实现疑点。** 同一 reader 在 `txt_from_img` 的常规 cross 路径与 ITM 路径中，query/memory 的组织方式不同：常规路径逐文本行编码，ITM 把一个图像源扩展到 K 个候选、以候选文本为 query。若 reader 内部存在按 batch 维的归一化、缓存或位置约定，K 扩展可能改变语义。2026-12-16 在 CPU/tiny、`CrossModalReader(d=32, heads=4, mlp_ratio=2)`、eval 模式、含无效 source 位置的输入上做了 `B=1` 与 `K=17` expand 的逐位对照：最大绝对差 **4.77e-7**（`a` 的范数 20.43），`allclose(atol=rtol=1e-5)` 通过；代码路径（q_adapter/SDPA/LayerNorm/MLP）也没有跨样本统计。因此 **attention reader 的 K 扩展等价性在该测试范围内成立**，但尚未用 0.3B 实际 ckpt、bf16 与其它 reader（relation_field/linear）复核；ITM 的负面结论仍限定于当前实现与评估口径。
+
+**C531 实测（100 步、B=1/g=4、k=16、seed42）：阴性。** 判据 a（`itm_acc` vs `1/16=0.0625`）：step 76–100 为 **2/25=0.0800**、单侧二项 **p=0.469**，step 10–100 为 10/91=0.1099、p=0.058；判据 b（`itm` vs 下界 0.2338）：step 76–100 均值 **0.2436**、全程最低 0.2359，**始终在下界之上**（间隙约 0.010 nat）；判据 c（`pos_frac`）：全程均值 **0.4520**、step 76–100 为 0.5387 ⇒ **通过**，排除位置泄漏。补充：`logit_own=−2.906` **低于** `logit_other=−2.719`，正负两支未出现方向正确的分离。⇒ 100 步内 ITM 头学到的是与 Z 无关的常数预测，**不构成接入证据**。边界：单 seed；`k=16` 时单行 acc 是 0/1 伯努利、25 步仅 25 次观测，统计功效极低；无同批对照。按实验闭环停止条件，无新假设时不得仅靠延长训练或扫 `itm_weight`/温度重复该臂。
 
 **Lean 证据。** `lean-math/LeanMath/Encoder/PairedCrossMoment.lean`：`chanScatterPair`、`chanScatterMono`、`procrustesSign_min`、`procrustesSign_noWorse`、`oneSidedCalibration_changes_crossGram`、`canonicalQuotient_scale`、`crossEntropy_ge_self`、`balancedFloor_pos`、`negLogistic_zero`、`negLogistic_strictAnti`、`twoSidedSoftplus_even`；`lake build LeanMath.Encoder.PairedCrossMoment` 通过，无 `sorry`。
 
@@ -24289,6 +24293,33 @@ image .1986/.1190、text .2934/.1559，而模态独立 ridge cos 仍 .8181/.8877
 结论仅限该冻结共享 W/100 步/0.5 权重配方：**cross 目标切换无实质收益**，不扫参、
 不延长。后续若继续，应单变量检验模态独立冻结 W 或坐标归一化/共享约束。
 
+**C634：共享 W → 模态独立冻结 \(W_i/W_t\)（2026-12-17，G0/G1 PASS、G2 FAIL）。**
+仍用 C568 实际源码快照，仅加入默认关闭的 modality-specific 接线；在同一 p0h
+fit4096 上分别 ridge 拟合两头（cos_fit .8299/.8954，p0h eval self .8064/.8820；
+共享 W 为 .6687/.7723），self 目标、其余配方不变。两步真实数据预检确认 cfg、
+两头 bf16 存档与装入值逐位一致、54 个在线参数张量更新且有限，前向未用 `no_grad`
+切断上游。正式 100 步首/末 20 步 cos image .194→.540（+.345）、text
+.595→.798（+.202），主干仍被推动；按明确 query 方向，final `z→u` 为
+**图像→文本 .4238、文本→图像 .4893**（C568 .4180/.4834，Δ+.0058/+.0059；
+C626 .4199/.4834），图像未过 .46、文本过 .46 未过 .50，两侧 .50 门仍失败；
+precore 对应 .4570/.5029。旧 `analysis_c567.json` 的 text `t2i=.4580` 实际是
+“图像 query→预测文本”的列方向，不是文本 query→图像；新脚本保留旧字段并增加
+无歧义 `i2t_query/t2i_query`。固定 \(W_i/W_t\) 的 eval self/cross cos 为
+.5201/.2682、.7312/.3687，模态独立重拟合 ridge self cos 仍 **.8373/.8886**，
+但同一投影的正确配对 cross cos 仅 .422/.439、correct−best-rival 均值
+−.034/−.016；自身 u 的 \(R^2=.700/.789\)，配对 u 仅 .005/−.036。
+因此高分只证明**自身模态 u 仍可线性读出**，不证明配对身份信息或坐标对齐仍强；
+固定头自身的 query top1 仅 .175/.395，重拟合 W 后才到 .424/.489。
+长度残差化几乎不改变 top1，Procrustes/完整 96→96 映射也基本不能恢复图像侧；
+真实 u 自身的跨模态上限仅 .528/.533，G1 增量主要是早期低谷恢复而非超过 step1。
+residual PR image .2007（S0 +8.3%）、text .0549（S0 带 FAIL，但较 p0h .0506
+仅 +8.5%）；text 长度 \(R^2=.1344\)、去长度 PR/d=.1690，不能据 S0 .0282
+宣称本臂塌缩。结论仅限单 seed/100 步/0.5 权重：**解除跨模态 W 共享无实质检索
+收益**，不扫参、不延长；坐标归一化、降低对抗梯度或保护已拟合方向须另行预注册。
+每个独立 \(W_i\) 仍满足 `CanonicalHeadRank` 的 k<d 核存在与核方向损失不变性，
+这些定理不证明优化、泛化或语义对齐。完整归因与不可唯一分解的边界见 C634
+README §3.5。
+
 <a id="sec-2.2.181"></a>
 #### 2.2.181 时间作为可选控制 token：四钟分离、内容/控制隔离、注意力路由与 PSCO/decoder 兼容（DEV；T1–T7 有限标量核心已 Lean，未实现）
 
@@ -26742,6 +26773,31 @@ B 的验收：\(W_t,Q_t,n_{\rm eff}\) 与闭式一致、\(r_t\le n_{\rm eff}-1\)
 caption 门禁显著退化，保留 DEV 阴性并停止调 \(\beta/r/w\)。C630 的训练对照、固定探针
 和裁决阈值以实验目录 `preregistration.json` 为准；单 seed/短训不支持默认化。
 
+**C630 实测（2026-12-17，westb4090/L0764，6×200 步，seed42，无 ckpt）。**
+三主臂 `fifo/sufficient/ema` 与各一次同 seed 重复均 EXIT=0、step200、参数数
+123,522,112、初始化与 split 一致、G3 健康门全过。**A 的局部等价成立**：CPU
+连续 5 microbatch 非零 hinge 下 PR/loss/梯度对齐，Lean 全量 build 通过；远程
+前 100 步 eval 读数与 step100 loss（差约 \(10^{-6}\)）一致，但 step125 后分叉，
+200 步逐点等价门 FAIL。`fifo_repeat` 自身晚期也漂移（post-val .5625→.5260、
+pre-val .2760→.2135、PR .1465→.1359），故不能把长程差异全归因于记账；但也
+不能声称 200 步优化轨迹等价。sufficient 首次 G5 FAIL（pre-val gap .0625、
+pre-fit top1 .1641），重复 PASS（.1563/.2656）。两次均值：fifo post-val
+**.5443**、post-fit **.6836**、post-val CE **2.5575**、pre-fit **.2617**、
+PR/d **.1412**；sufficient 分别 **.4766/.5820/2.5658/.2148/.1420**，未显示
+平均读出收益。
+
+**B 为同 seed 强候选正结果。** EMA 两次几乎完全一致（post/pre top1 逐项相同，
+CE 差约 \(10^{-5}\)），均值 post-val **.6510**、post-fit **.7891**、post-val CE
+**2.42065**、post-fit CE **2.32404**、pre-val/gap **.2917/.2292**、pre-fit
+**.3203**、PR/d **.14970**；相对 fifo 两次均值 post-val +.1068、post-fit
++.1055、val CE −.1369 nat、fit CE −.1837 nat、pre-fit +.0586、PR +.0085。
+window hinge 均值约 \(8.4\times10^{-6}\)（fifo \(3.88\times10^{-4}\)），
+mean hinge .00184（fifo .01123），且 CE 同降，不是仅靠守卫项缩小总 loss。
+⇒ EMA 冷启动 \(n_{\rm eff}\) 秩收缩/指数平滑在本合成 cloze 协议中稳定且更好；
+**但仅单 seed42、16 词 cloze、每25步 ridge 重标定，未验证自然 caption、多 seed、
+语义/自由生成、DDP 或 resume；不转默认，不继续扫 β/r/K/w。** 证据：
+`experiments/2026-12-17_c630-c625-cotrain-adaptive-fifo/`。
+
 <a id="sec-2.2.202"></a>
 #### 2.2.202 自适应坐标帧：绑定均值、在线 ridge/CCA、可学习子空间与对偶软保护（DEV；Lean `AdaptiveCoordinateFrame` 已过；C632 预注册）
 
@@ -26835,6 +26891,16 @@ C623 的 W_raw+M4 统一短程协议以 C632 `preregistration.json` 为准。若
 数值非有限、辅助梯度为零、raw 检索/源消费/自然 caption 或几何显著退化，则对应臂保留
 DEV 阴性，不通过调 \(\lambda,\eta,k\) 事后救 arm。
 
+**C632 实测（2026-12-17 13:35，westc4090/L0763，七臂 100 步 seed42，ckpt 已删）。** 同源码 off/frozen/center/ridge/cca/learnable/dual，统一 C620/C622 实际 argv（`token_center_anchor_weight=0`，非 C623 的 0.1）、W_raw+16k 保护基、M4、B=1/g=4、schedule100。全部 step100、无 NaN、几何 dead_dims=0。512 源探针 ΔCE（95% CI）/natural96 top1/protected raw i2t,t2i：
+- off +.0214 [+.0095,+.0341] / .1876 / .418,.324；
+- frozen +.0329 [+.0128,+.0530] / .1721 / **.715,.754**（精确复现 C623）；
+- center +.0482 [+.0121,+.0836] / .1429 / .457,.406（natural top1 门 FAIL）；
+- ridge +.0304 [+.0062,+.0559] / .0392 / .039,.012；
+- cca +.0076 [−.0069,+.0225] / .0743 / .031,.012；
+- learnable +.0477 [+.0306,+.0667] / .1766 / .418,.348（唯一 G1–G4 全过的自适应臂，但未达 frozen 的 90%）；
+- dual +.0090 [−.0090,+.0271] / .1602 / .012,.004，末 loss 159.6、对偶 λ 接近上限。
+⇒ 没有自适应臂达到替代 frozen 的预注册标准；learnable 仅保留 DEV 候选，center 不默认化，ridge/CCA/dual 当前工作点阴性。关键边界：U 旋转后 W_raw head 与 decoder/reader 的固定坐标读出没有同步变换，因此“换 U”不等于学会完整新坐标系；后续必须先解决接口共同变换或固定坐标下只调统计/门控，不先扫 λ/η/k。六臂 ckpt 因磁盘回收先于最终统一 cfg 导出删除，只有 dual 有直接 ckpt JSON；其余以实际 argv、日志、step 保存与探针成功加载为证据，不声称已直接核验保存 cfg。详见 `experiments/2026-12-17_c632-adaptive-frame-online/README.md`。
+
 **C627 实测（2026-12-17 09:02，westc4090/L0759，100 步 seed43，ckpt 已删）。**
 C623 完全同配方仅换 seed43：EXIT=0、step100、无 NaN；loss 6.6834→5.9445→
 7.6693→8.9475→**8.5311**（≤8.756）；head 不漂移与 C623 逐位级一致（cos
@@ -26865,3 +26931,819 @@ G2 natural96 hidden≥.02；G3 natural96 own CE≤6.20/top1≥.15/source_z>0；
 G4 content_protected raw i2t/t2i≥.55 且 centered≥.60；G5 几何同前；G6 长步不变性
 vs C623 raw/centered 差≤.05。不改模型主干/损失/数据、不扫参；边界：单 seed42
 100→200 剂量、冻结行失去适应、不证优化收益/自由生成/组合语义/4k、不转默认。
+
+**C628 实测（2026-12-17 10:20，westc4090/L0761，200 步 seed42，ckpt 已删）。**
+C623 完全同配方仅 `--steps 200 --schedule-steps 100`（终态 S3 续训 100 步）：EXIT=0、
+step200、无 NaN；loss 6.6834→5.7820→7.6583→8.3985→7.3211→7.8354→8.6098→7.7341→
+**8.2032**（step≥125 均值 8.0956≤9.0）；head 不漂移与 C623/C627 逐位级一致
+（cos .99999875、行范数比 1.000005/.999986、bias max diff .0038）⇒ G0 PASS。
+**G1 PASS（512）**：own/other 6.02454/6.06167，ΔCE **+0.03713**，CI
+**[+0.00266,+0.07052]**（278/512；std .3913；256 前缀 +.02563 CI 跨 0）。
+**G2 PASS**：hidden **.5081**。**G3 PASS（natural96 贴线）**：own CE **5.9024**、
+top1 **.15474**（≥.15 余量 .0047）、ΔCE +.06197、ridge +.00990；32 对 top1
+.1586。**G4 PASS 且 G6 精确不变**：`content_protected` raw **i2t .71484/t2i
+.75391**、centered .71875/.74609，与 C623/C627 差 0/0 ⇒ 保护坐标 100→200 步
+与跨 seed 数值不变。**G5 PASS**：content centered PR/d .18584/.14874、protected
+.50129/.48041、dead_dims=0。**探索性迭代掩码生成探针**（64 样本 6 步，内容
+全掩码按置信填充，target 长度/特殊骨架给定；非预注册门）：token
+own−other −0.0042（.1727 vs .1769）、word Jaccard own−other +.0056（.0406 vs
+.0350）、own/other 生成词 Jaccard .565 ⇒ 轻量生成下 decoder 源身份依赖仍弱，
+teacher-forced G1 效应未强转化为生成内容差异。⇒ 冻结保护行在 200 步完全保持
+保护坐标与几何、G1/G3 贴线过；边界：单 seed42/200步、schedule固定100、冻结行
+失去适应、迭代探针探索性、4k、不转默认。
+
+**C629 预注册（冻结保护 head 行 200 步 seed43 复现）。** C623/C627/C628 已证冻结
+保护坐标跨 seed/步骤数值不变（raw .7148–.7188/.7539，centered .7188/.7461）：
+C623（100步 seed42）G0–G5 全 PASS；C628（200步 seed42）G0–G6 全 PASS 但
+natural96 G3 贴线（own CE 5.9024/top1 .15474、ridge +.0099）；C627（100步 seed43）
+G1 512 +.03705 过但 G3 FAIL（CE 6.0145/top1 .1325、ridge +.0044）。C629 = C628
+完全同配方仅换 seed43，检验 200 步是否恢复 seed43 自然输出健康并保持保护坐标
+不变性/源消费/几何。判据 G0–G6 同 C628（G6 vs C623 参考 .71484/.75391、
+.71875/.74609 差≤.05）；次级源探针/自然/几何/可选探索生成探针。不改模型/
+损失/数据、不扫参；边界单 seed43/200步、冻结行失去适应、不证优化收益/
+自由生成/4k、不转默认。
+
+**C640 预注册（冻结保护 head 行 + 固定 curriculum 300 步剂量，seed42）。** C623/C627/C628/C629
+已证冻结保护坐标跨 seed/步骤数值不变（raw .7148–.7227/.7539，centered
+.7188–.7188/.7461–.75）；100 步（C623/C627）与 200 步（C628/C629）全部通过
+G0–G6，但 C628（200 步 seed42）natural96 输出健康贴线（own CE 5.9024/top1
+.15474、ridge +.0099）、G1 512 +.03713 且 256 前缀 CI 跨 0，而 C629（200 步
+seed43）G1 +.10053、natural96 CE 5.6958/top1 .17233；C629 训练 `cross_txt`
+从 step1 7.794 降到 step100 7.153、step200 4.922。C640 = C628 配方唯一改
+`--steps 300 --schedule-steps 100`（终态 S3 续训 100 步，seed42，无 curriculum
+拉伸），沿 100→200→300 阶梯检验：保护坐标/语义/几何是否在 300 步保持（G6 vs
+C623 差≤.05），decoder 源消费与 natural96 输出健康余量是否随更长训练继续改善。
+判据：G0 机械（step300 无 NaN、step≥200 日志 loss 均值≤9.0、末 loss≤10.0、
+cfg/head 不漂移同 C623）；G1 512 源探针 ΔCE≥.01 且 CI 下界>0；G2 natural96
+hidden≥.02；G3 natural96 own CE≤6.20/top1≥.15/source_z>0；G4
+`content_protected` raw i2t/t2i≥.55 且 centered≥.60；G5 几何同前；G6 长步不变性
+vs C623 差≤.05。次级：源探针 512/256/128/32、token breakdown/records、
+natural 96/32、表示/几何、loss 轨迹 vs C628/C623、与 C628 同 512/96 样本的
+逐样本配对 ΔCE 差值（探索性非门）、decoder 路径分解探针（reader-only vs
+cross-attn-only vs both、cross-attn/reader 消融；只读探索非门）。不改模型主干/
+损失/数据、不扫参；边界：单 seed42 200→300 剂量、冻结保护行失去适应、
+不证优化收益/自由生成/组合语义/4k、不转默认。
+
+**C635 预注册（M4b pre-decoder source cross-attn + 冻结保护头单变量）。** 基线 =
+C623 完全同配方（100 步 seed42，freeze_protected_head，M4 post cross-attn 固定
+gate=1.0 lr×25），唯一新增 `--decoder-source-cross-attn-pre 1`（主干前第二个
+`SourceCrossAttention` 残差，固定 gate=1.0，与 post 同入 decoder_cross_attn
+lr×25 组；新增约0.26M 参数；零 gate 逐位恢复旧路径，Lean
+`DecoderSourceCrossAttnPre` 已过）。判据：G0 机械（EXIT=0 step100 无 NaN
+末 loss≤8.756；cfg 两 cross-attn/pre 开、两 gate=1.0、freeze/头不漂移同 C623）；
+G1 512 源探针 ΔCE≥.01 且 CI 下界>0；G2 natural96 hidden≥.02；G3 natural96
+own CE≤6.20/top1≥.15/source_z>0；G4 `content_protected` raw i2t/t2i≥.55 且
+centered≥.60；G5 几何同前；G6 与 C623 保护坐标不变性差≤.05；**G7 配对源消费
+提升**：同一 512 评估样本逐样本 `Δ_new − Δ_C623` 均值>0 且配对 bootstrap
+95% CI 下界>0（直接检验 pre-cross-attn 是否真正增强源敏感度）。次级：源探针
+512/256/128/32、natural 96/32、表示/几何、loss、可选探索解码探针。不改
+W_raw/保护/冻结/数据/seed、不扫参；边界：单 seed/100步、双 cross-attn 可能
+冗余或抵消（Lean 无下界保证）、不证自由生成/组合语义、4k、不转默认。
+
+<a id="sec-2.2.203"></a>
+#### 2.2.203 Pre-decoder source cross-attention 残差（DEV；Lean `DecoderSourceCrossAttnPre` 已过；候选 M4b）
+
+**动机（C620–C628 后的最大缺口）。** 冻结保护 head 行使保护坐标 raw 语义检索
+稳定在 .715–.719/.754，且 M4 post-decoder 源 cross-attn 带来 G1 512 ΔCE
++.037–+.047（CI 下界>0）、natural hidden 源差 .27–.51；但 natural96 输出健康
+余量小（C628 top1 .1547、ridge +.010；C627 seed43 G3 FAIL），探索性迭代掩码
+生成下 own/other 生成高度相似（词 Jaccard 差 +.0056，且多步退化为重复高频词）。
+当前 M4 cross-attn 只在完整 decoder 主干之后对输出 hidden 加残差，主干各层
+self-attention 在计算中看不到 source token；候选 M4b 在**主干之前**再增加一条
+source cross-attention 残差，让源信息经 `z_pre = z + γ_pre O_pre Attn(LN(z),
+K/V(source))` 进入 decoder 主干全部层，再经主干 `D` 与 post cross-attn 输出：
+`h = D(z_pre + pos); out = h + γ_post O_post Attn(LN(h), K/V(source))`。
+`γ_pre=γ_post=0` 时逐位恢复旧 decoder 路径；新增参数为单个
+`SourceCrossAttention`（dim=256 时约 0.26M，SDPA 路径与原 M4 相同，GPU 友善），
+opt-in 默认关闭。
+
+**数学边界（Lean `DecoderSourceCrossAttnPre`）。**
+1. `pre_post_zero_gate_recovers`：γ_pre=γ_post=0 ⇒ 输出逐位等于旧的 `D z`；
+2. `pre_post_linear_decomp`：线性主干 `D` 下
+   `D(z+γ_pre m_pre)+γ_post m_post = D z + γ_pre D m_pre + γ_post m_post`；
+3. `pre_post_source_diff_bound`：线性主干下两源输出差满足
+   `‖Δout‖ ≤ γ_pre‖D(Δm_pre)‖ + γ_post‖Δm_post‖`（三角上界，无下界，可能抵消）；
+4. `pre_gate_nonzero_separates_source`：γ_pre≠0 且两源 pre message 不同时，
+   送入主干的输入必不同（源差确实进入主干输入）。
+   **不证**：不证 softmax 权重归一/非负、`m_pre/m_post` 实际依赖 hidden 的完整
+   非线性、不证 CE/源消费/生成/收敛改善，也不证上下界紧；是否有效由预注册实验
+   判定，若阴性则不采纳。C635 预注册见上（§2.2.200 末尾追加）。
+
+<a id="sec-2.2.204"></a>
+#### 2.2.204 多视图 CCA 与 GCCA：SUMCOR、共同表示最小二乘及秩/样本边界（DEV；Lean `MultiViewCCA` 核心代数已过）
+
+> **状态（2026-12-17）**：仅数学推导、数值 witness 与 Lean 有限矩阵证明；没有生产实现、默认开关、真实多模态训练或检索/控制收益证据。这里的 **MCCA 特指 SUMCOR 型多集 CCA，GCCA 特指 MAXVAR/共同表示最小二乘型广义 CCA**；“GCCA”在文献中还可能指其他目标，不能混用名称。
+
+**1. 对象与非目标。** 有 \(M\) 个模态 \(a\in\mathcal A\)，同一批 \(n\) 个实例均有观测（缺失模态见 §6），中心化特征为
+\[
+X_a\in\mathbb R^{n\times d_a},\qquad W_a\in\mathbb R^{d_a\times k},\qquad
+Y_a=X_aW_a\in\mathbb R^{n\times k}.
+\]
+当前 JEPA 的图/文只是 \(M=2,d_i=d_t=1024\) 的特例；音频、触觉、动作等需要真实的同实例/时间同步配对。本文不证明这些模态共享相同语义，也不证明增加视图会增加 \(Z\) 的信息。
+
+**2. MCCA/SUMCOR。** 若 \(C_{aa}=n^{-1}X_a^\top X_a\) 正定，先取白化因子使
+\[
+W_a^\top C_{aa}W_a=I_k,
+\]
+则每个 \(Y_a\) 有 \(n^{-1}Y_a^\top Y_a=I_k\)。采用相关系数口径，有序 SUMCOR 定义为
+\[
+\mathcal J_{\rm SC}(\{W_a\})
+=\frac1n\sum_{a,b}\operatorname{tr}(Y_a^\top Y_b)
+=\frac1n\left\|\sum_aY_a\right\|_F^2.
+\]
+只优化非对角项时，去掉常数 \(\frac1n\sum_a\operatorname{tr}(Y_a^\top Y_a)=Mk\) 即可；无序视图对写法中每对只出现一次，因此交叉项没有有序写法的因子 2。两视图时非对角部分为 \(\frac2n\operatorname{tr}(Y_1^\top Y_2)\)，最大化它就退化为标准 CCA 的前 \(k\) 个典型方向求和（在各自白化约束下）。若使用未除 \(n\) 的 \(\sum_{ab}\operatorname{tr}(Y_a^\top Y_b)\)，对角常数相应为 \(nMk\)；Lean `sumcor_ordered_eq_frob_sum` 证明的是这个未缩放版本，除以 \(n\) 只是整体正缩放。
+
+**共同右乘** \(Q^\top Q=I\) 时，所有 \(Y_aQ\) 的逐对交叉迹与 Frobenius 范数不变，所以共同坐标旋转仍不可辨识。反之，各视图分别旋转 \(Y_aQ_a\) 一般会改变 \(\operatorname{tr}(Y_a^\top Y_b)\)：这正是 SUMCOR 与下面 GCCA 投影子空间目标的重要差别。
+
+**3. GCCA/MAXVAR。** 不加约束时，
+\[
+\min_{G,W_a}\sum_a\|X_aW_a-G\|_F^2
+\]
+被 \(G=0,W_a=0\) 以 0 取到，因此必须规定 \(G^\top G=I_k\)（或等价的非零归一化）。固定 \(G\)，每个视图独立求解
+\[
+\min_{W_a}\|X_aW_a-G\|_F^2.
+\]
+任一解都满足正规方程
+\[
+X_a^\top(X_aW_a-G)=0.
+\]
+不要求 \(X_a^\top X_a\) 可逆；若 \(R_a\) 可逆，则坐标规范
+\[
+X_a\mapsto X_aR_a,\qquad W_a\mapsto R_a^{-1}W_a
+\]
+保持 \(X_aW_a\) 与损失不变。因此 GCCA 在此形式下主要选择各视图的**列空间/投影子空间**，不凭自身确定视图内部的相对坐标旋转。
+
+令 \(H_a=X_a(X_a^\top X_a)^+X_a^\top\) 为正交投影到 \(\operatorname{col}(X_a)\) 的矩阵。任意正规方程解给出 \(X_aW_a=H_aG\)，且
+\[
+\min_{W_a}\|X_aW_a-G\|_F^2
+=\|G\|_F^2-\|H_aG\|_F^2
+=\|(I-H_a)G\|_F^2.
+\]
+对 \(a\) 求和并使用 \(G^\top G=I_k\)，得到
+\[
+\min_{\{W_a\},G^\top G=I_k}\mathcal J_G
+=Mk-\max_{G^\top G=I_k}\operatorname{tr}\!\left[
+G^\top\Big(\sum_aH_a\Big)G\right].
+\]
+因此理想的全局 \(G\) 是 \(S_H=\sum_aH_a\) 的前 \(k\) 个特征向量，最优值（Ky Fan 谱和）为
+\[
+\mathcal J_G^\star=Mk-\sum_{j=1}^k\lambda_j(S_H).
+\]
+这也说明为什么不能只对 \(\sum_aY_a\) 做一次普通 SVD 就宣称求得全局最优：必须先在每个视图内消去 \(W_a\)，再对 \(S_H\) 求谱。
+
+**4. 两视图对应。** 在两侧白化、至少有 \(k\) 个配对典型方向的标准 CCA 情形，令典型相关为 \(\rho_j\in[0,1]\)。在成对典型方向上，\(H_1+H_2\) 的相应特征值为 \(1+\rho_j\)；未匹配方向为 1、单侧独有方向为 1，正负配对组合还可出现 \(1-\rho_j\)。故前 \(k\) 个匹配方向上
+\[
+\sum_{j=1}^k\lambda_j(H_1+H_2)=k+\sum_{j=1}^k\rho_j,\qquad
+\mathcal J_{G,2}^\star=k-\sum_{j=1}^k\rho_j.
+\]
+这与“最大化典型相关之和”一致。**三视图以上一般不等价于逐对相关之和**：\(S_H\) 同时包含所有视图的一致与冲突，不能仅由 \(\rho_{ab,j}\) 的两两列表重建。
+
+**5. 交替最小二乘/Procrustes。** 固定 \(W_a\)，记 \(P=\sum_aX_aW_a\)，则
+\[
+\sum_a\|Y_a-G\|_F^2=\text{const}+Mk-2\operatorname{tr}(G^\top P).
+\]
+最大化 \(\operatorname{tr}(G^\top P)\) 且 \(G^\top G=I_k\) 的标准极分解解为：若 \(P=U\Sigma V^\top\)，取 \(G=UV^\top\)（秩亏时取任一合适的正交极因子）。固定 \(G\) 再解各视图最小二乘，构成精确交替更新；每次精确更新不增加目标，但**不据此声称全局收敛、收敛速率或无局部最优**。
+
+**6. 小 batch、秩亏与缺失模态。**
+
+- 首先，\(G^\top G=I_k\) 要求 **\(k\le n\)**；若 \(k>n\)，可行集合为空，不能讨论该归一化下的最优解。MCCA 的逐视图白化约束同样要求有足够的有效秩（或先做明确的岭化/降维）。
+- 上述 \(H_a\) 不需要 \(d_a\le n\)，也不需要 \(X_a^\top X_a\) 可逆；但 \(\operatorname{rank}(H_a)\le d_a\)。中心化后每列和为零，进一步有 \(\operatorname{rank}(X_a)\le n-1\)。因此 \(n=1\) 时所有中心化 \(X_a=0\)，\(H_a=0\)；在 \(k=1\) 的可行情形下，任意单位 \(G\) 的总损失都是 \(M\)，没有配对对齐信息。\(B=1,g=4,n=4,k=96\) 时首先因 \(k>n\) 而无可行 \(G\)；即使把 \(k\) 降到 4，中心化后也最多只有 3 个方向，不能直接估计稳定的 96 维帧。
+- 若要在线更新，必须跨 microbatch/step 保存行计数、均值、\(X_a^\top X_a\) 与必要的配对统计，并定义驱逐/EMA、DDP 聚合、checkpoint 恢复与 stale 语义；不能把当前 microbatch 的伪满秩协方差当作稳定白化矩阵。当前仓库的图/文 CCA 是在 16k 行前端特征上**离线**标定，不是 B=1 在线估计算法。
+- 缺失模态不能简单填 0 后当作真实观测。至少要按样本使用观测掩码、只对可用视图求和，并重新定义 \(G^\top G=I\) 的样本行与有效视图数；若某些视图系统性缺失，\(S_H\) 的谱会被观测模式主导。该推广尚未在本文证明或验证。
+- 共享 \(k\) 维坐标必然是信息瓶颈。合理的后续结构应允许“共享内容子空间 + 各模态私有残差”，而不是要求动作、力矩、私有传感器信息全部可由共同 \(G\) 重建。
+
+**7. 替代构造与代价。** 两两 CCA 最简单且可复用现有 §2.2.173 工具，但 \(M\) 大时产生 \(O(M^2)\) 个相对规范且可能不传递；生成树/星型锚可把关系降到 \(O(M)\)，但会带上锚偏差。SUMCOR 直接优先后者的 pairwise 相关，GCCA 更接近统一数据库/共同表示。对当前图/文两视图，二者没有本质的新信息来源；对真正多视图，应先比较“两两、星型、SUMCOR、GCCA、共享+私有”的 held-out 配对检索与跨域稳定性。
+
+离线成本主要是各视图 Gram/协方差 \(O(\sum_a nd_a^2)\)、特征分解或求逆 \(O(\sum_ad_a^3)\)，以及 \(S_H\) 的前 \(k\) 个特征方向；不应显式构造稠密 \(n\times n\) 的 \(H_a\)，大 \(n\) 时用 \(X_a\) 的算子作用、QR/SVD 或迭代特征求解。若未来在线化，每步协方差更新约 \(O(\sum_aBd_a^2)\)，内存 \(O(\sum_ad_a^2)\)；这只是成本估计，尚未实现、编译到模型或做三档 benchmark。
+
+**8. Lean 与数值验证范围。** 新模块 `LeanMath/InfoTheory/MultiViewCCA.lean` 已通过 `lake env lean`，并加入根模块；2026-12-17 全量 `lake build LeanMath` 成功（18,938 jobs）。`#print axioms` 对下列定理只报告 `propext / Classical.choice / Quot.sound`，无 `sorryAx` 或新增公理：
+
+- `pairScore_common_orthogonal`、`sumcor_two_views_ordered`、
+  `sumcor_ordered_eq_frob_sum`、`sumcor_ordered_diag_eq_card_mul_k`；
+- `gccaViewLoss_right_gauge`、`gccaViewLoss_common_orthogonal`；
+- `gccaViewLoss_normal_eq_optimal`（Pythagoras 全局最优）、
+  `gccaViewLoss_min_eq_norm_sub_fit`、
+  `gccaLoss_min_eq_card_norm_sub_sum_fit`；
+- `frobSq_of_orthonormal_columns`、`gccaViewLoss_zero_zero`。
+
+数值 witness（`.trae/mcca_verify/numeric_checks.json`，本地）覆盖 \(n=24,k=2,d=(5,6,4)\)：正规方程最大绝对残差约 \(1.1\times10^{-15}\)，GCCA 消元公式与 Pythagoras 误差约 \(2\times10^{-15}/9\times10^{-16}\)；两视图 \(k=1\) 时 \(\lambda_{\max}=1+\rho\) 和 \(\mathcal J^\star=1-\rho\) 的误差均为 \(2\times10^{-16}\)。另用一维三视图的符号翻转展示“各视图内部正交变换不改 \(H_a\)，却改变 SUMCOR 交叉分”。
+
+**尚未形式化**：对称正定白化平方根存在、典型相关 \(\rho_j\le1\)、Ky Fan  top-\(k\) 谱和、完整 SVD/极分解最优性、交替更新全局收敛、有限样本 split-half 稳定性、缺失掩码、非线性/核 GCCA、语义配对或机器人闭环收益。下一步若有真实多模态数据，应先做**只读 held-out 探针**：配对置换 null、逐视图同模态读出上限、split-half 方向稳定性、缺失/时间延迟敏感性，以及共享坐标之外私有信息的保留；在这些通过前不进入训练实现。
+
+<a id="sec-2.2.205"></a>
+#### 2.2.205 多模态 Ridge：逐模态分解、拼接耦合与缺失观测边界（DEV；Lean `MultimodalRidge` 核心代数已过）
+
+> **状态（2026-12-17）**：只完成有限矩阵推导、数值恒等式和 Lean 证明；没有新生产实现、默认开关、真实多模态数据训练、在线估计或收益证据。本节承接 C634 的两模态 \(W_i/W_t\)，回答“ridge 能否扩展到任意模态”，不改变当前 CCA 帧或任何训练契约。
+
+**1. 独立模态形式。** 设实例数为 \(n\)，模态 \(m\in\{1,\dots,M\}\) 的输入为
+\(X_m\in\mathbb R^{n\times d_m}\)，共同目标为 \(Y\in\mathbb R^{n\times k}\)，映射为
+\(W_m\in\mathbb R^{d_m\times k}\)。每个模态独立最小化
+
+\[
+J_m(W_m)=\|X_mW_m-Y\|_F^2+\lambda_m\|W_m\|_F^2,
+\qquad \lambda_m>0,
+\]
+
+总目标 \(J=\sum_mJ_m\)。因为每一项只含自己的 \(W_m\)，所以每个 \(W_m\) 分别达到自身全局最小，当且仅当它们共同使 \(J\) 达到全局最小；不需要假设 \(X_m\) 同维、模态间独立或 \(X_i^\top X_j=0\)。这就是“一个公共 \(Y\) + 每模态一本翻译手册”的严格可分解性。
+
+对每个 \(m\)，未缩放 Gram 的正规方程与显式解为
+
+\[
+(X_m^\top X_m+\lambda_mI_{d_m})W_m=X_m^\top Y,
+\qquad
+W_m^\star=(X_m^\top X_m+\lambda_mI)^{-1}X_m^\top Y.
+\]
+
+\(\lambda_m>0\) 时 \(X_m^\top X_m+\lambda_mI\) 正定且可逆，因此多输出 \(k\) 任意时正规方程解唯一。以 \(W_0=W_m^\star\) 展开：
+
+\[
+J_m(W_0+D)=J_m(W_0)
++\|X_mD\|_F^2+\lambda_m\|D\|_F^2
++2\operatorname{tr}\!\left[D^\top
+\big(X_m^\top(X_mW_0-Y)+\lambda_mW_0\big)\right],
+\]
+
+一阶项由正规方程为零，故
+
+\[
+J_m(W)-J_m(W^\star)
+=\|X_m(W-W^\star)\|_F^2+\lambda_m\|W-W^\star\|_F^2\ge0.
+\]
+
+等号时 \(D=0\)，所以原目标的最小解也唯一。这里使用未除以 \(n\) 的平方和；若改用 \(n^{-1}\) 或加权均值，只需相应缩放 \(\lambda\)，解本身不变。
+
+**2. 拼接所有模态不等于同一组独立 ridge。** 若改为 \(X=[X_1\ X_2]\)、\(W=[W_1;W_2]\)，仍预测同一个 \(Y\)，则目标是
+
+\[
+J_{\rm joint}=\|X_1W_1+X_2W_2-Y\|_F^2
++\lambda_1\|W_1\|_F^2+\lambda_2\|W_2\|_F^2.
+\]
+
+第一块正规方程为
+
+\[
+X_1^\top X_1W_1+X_1^\top X_2W_2+\lambda_1W_1=X_1^\top Y,
+\]
+
+第二块同理含 \(X_2^\top X_1W_1\)。**分块对角惩罚并没有去掉数据项的交叉耦合**；此时一个模态的最优权重依赖另一个模态的当前权重，且联合预测是 \(X_1W_1+X_2W_2\)，不再是“每个模态各自给出一份预测”。只有 \(X_1^\top X_2=0\)（并假设其他块也无交叉）时，第一块才与 \(W_2\) 解耦。若 \(Y=[Y_1\ Y_2]\) 且输出也按模态分块，则交叉项只出现在相应输出列中，不同目标块仍可分别求解；这与“所有模态共同预测同一个 \(Y\)”不是同一个问题。
+
+一维反例：取 \(X_1=X_2=Y=1\)、\(\lambda_1=\lambda_2=1\)。两个独立问题各自为
+\((w-1)^2+w^2\)，最优 \(w_1=w_2=1/2\)；联合问题为
+\((w_1+w_2-1)^2+w_1^2+w_2^2\)，最优是 \(w_1=w_2=1/3\)，且等号仅在该点成立。
+因此不能把“支持多模态拼接”宣传成“等价于多个独立 ridge”。
+
+**3. 缺失模态：只有掩码目标恒等式，没有自动统计保证。** 若样本 \(i\) 缺少模态 \(m\)，可引入 \(r_{im}\in\{0,1\}\) 并定义
+
+\[
+J_m^{\rm obs}(W_m)=\sum_i r_{im}\|X_{im}W_m-Y_i\|_2^2
++\lambda_m\|W_m\|_F^2.
+\]
+
+它在代数上等价于只对 \(R_m=\operatorname{diag}(r_{im})\) 选中的行拟合，正规方程改为
+\(X_m^\top R_mX_mW_m+\lambda_mW_m=X_m^\top R_mY\)。这证明“不把缺失行当真实零特征参与平方误差”可以实现，但**不证明**：缺失随机、样本选择无偏、系统缺失某些场景后仍可泛化、各模态有效样本量足够，或公共 \(Y_i\) 在该样本上可靠。把缺失特征填 0 且继续使用无掩码平方损失，会把“没有观测”误写成“观测到零向量”，两者必须区分。
+
+**4. 与 CCA/GCCA 的分工和非目标。** Ridge 只学习“给定 \(Y\) 后的线性翻译”，不负责发现公共坐标 \(Y\)。多模态 CCA/MCCA/GCCA 可提供候选公共坐标，但不改变上述结论；若 \(Y\) 自身缺少跨模态配对判别信息，各模态 self-ridge 的高余弦仍不等于唯一实例检索。对机器人的动作、力矩、触觉等，应保留“共享内容 + 模态私有残差”的接口，不能为了进入同一 \(k\) 维 \(Y\) 而声称所有私有信息都可重建。
+
+**5. 小 batch、在线状态与成本边界。** \(n=1\) 时 \(X_m^\top X_m\) 秩至多 1，但 \(\lambda_m>0\) 仍使正规方程可逆；这只是数值可解，**不是统计上已估计出可靠方向**。独立离线拟合要求积累足够多行并使用与 eval 不重叠的标定窗口。若改为流式更新，必须按模态保存 \(G_m=X_m^\top R_mX_m\)、\(H_m=X_m^\top R_mY\)、有效样本/掩码计数、标准化参数和随机/游标状态（如需要），并定义跨 microbatch、DDP、resume 与陈旧行语义；不能每个 `B=1` step 用当前样本重算后把高拟合度当泛化。成本约为每模态 \(O(nd_m^2+nd_mk+d_m^3)\)（直接 Cholesky/求逆）和 \(O(d_m^2+d_mk)\) 存储；高维小样本可用对偶/SVD，但本次没有实现或 benchmark，不宣称三档效率。
+
+**6. Lean 与数值验证。** 新模块 `LeanMath/InfoTheory/MultimodalRidge.lean` 已通过 `lake env lean`，并加入根模块与 Lean README；`lake build LeanMath` 全量构建成功（18,940 jobs）。`#print axioms` 对 `ridgeSolution_unique`、`ridgeObjective_min_of_normal`、`ridge_eq_solution_of_objective_eq`、`independent_sum_minimizer`、`joint_normal_left`、`joint_scalar_unique_min_iff` 均只报告 `propext / Classical.choice / Quot.sound`，无 `sorryAx` 或新增公理。覆盖：
+
+- `independent_sum_minimizer`：任意有限 \(M\)、不同 \(d_m\) 的目标和分解；
+- `ridgeSolution_normal` / `ridgeSolution_unique`：显式解与正规方程唯一性；
+- `ridgeObjective_expand_about` / `ridgeObjective_min_of_normal` /
+  `ridge_eq_solution_of_objective_eq`：全局最小与同值解唯一；
+- `joint_normal_left/right`、`joint_left_decouples`：拼接交叉耦合及解耦条件；
+- `joint_scalar_unique_min_iff`：独立 \(1/2\) 与联合 \(1/3\) 的反例。
+
+另用 NumPy 对 \(n=24,d_1=3,d_2=2,k=4\) 的随机矩阵核验正规方程残差、一般联合解与独立解不同、正交交叉块时一致，以及标量最优点。**尚未形式化**：缺失掩码矩阵版定理、加权/标准化 ridge、对偶解、在线充分统计量恢复、DDP 归约、样本外误差界、最优模态加权、非线性/核方法、时间对齐或任何语义/控制收益。下一步若要使用，应先作为离线只读标定与独立 held-out 探针验证；进入训练或在线实现前另过源码、小 batch、checkpoint 与预注册门禁。
+
+**C629 实测（2026-12-17 12:15，westb4090/L0765，200 步 seed43，ckpt 已删）。**
+C628 完全同配方仅换 seed43：EXIT=0、step200、无 NaN；loss 6.6796→5.9659→
+7.5616→8.9405→8.6294→7.5642→7.5992→7.6641→**7.7093**（step≥125 均值
+7.6342≤9.0）；head 不漂移与 C623/C627/C628 一致（cos .99999875）。**G1 PASS
+（512，系列最强）**：own/other 5.79441/5.89494，ΔCE **+0.10053**，CI
+**[+0.08179,+0.12025]**（356/512；target logit −.0999）；256 前缀 +.11305 CI
+[+.08444,+.14106]；128 +.12235；32 +.09932 CI [+.01268,+.17342]（32 也显著）。
+**G2 PASS**：hidden .4012。**G3 PASS（natural96 健康恢复）**：own CE **5.6958**、
+top1 **.17233**、ΔCE +.12892、ridge +.0080（弱）；32 对 top1 .19515。
+**G4 PASS + G6**：`content_protected` raw i2t/t2i **.72266/.75391**、centered
+**.71875/.75000**，与 C623 差 .0078/0/0/.0039 ⇒ 保护坐标 seed/步数不变。
+**G5 PASS**：content centered PR/d .19880/.13510、protected .50131/.48040、
+dead_dims=0。**逐 token 诊断**（256样本2428内容token，事后探索）：content
+own/other/zero CE 5.7599/5.8712/6.0096（Δ+.1113；zero−own +.2497）；按相对
+位置 Δ 前25% +.177 > .0955 > .0921 > 后25% +.0715；按评估词频 罕见 +.207 >
+中 .115 > 常见 .059 ⇒ 源贡献集中在早期罕见内容词，常见词被先验稀释。⇒ 200 步
+冻结配方在 seed43 全门 PASS 且源消费翻倍、自然输出健康恢复；边界：单新
+seed/200步、schedule固定100、冻结行失去适应、ridge 仍弱、token 诊断探索性、
+不转默认。
+
+<a id="sec-2.2.206"></a>
+#### 2.2.206 时间分量进入 CCA：增广、残差化、独立时间视图与错位边界（DEV；Lean `TimeCCA` 核心代数已过）
+
+> **状态（2026-12-17）**：只回答“时间以不同数学身份进入时，CCA 的什么量会变”。没有时间 CCA 生产实现、训练、真实机器人轨迹验证或语义/控制收益。当前图/文样本的 `text_length`、采集先后和 episode 时间不是同一个变量，不能互相替代。
+
+**1. 四种“加入时间”必须分开。** 设同一批 \(n\) 个配对样本有原特征 \(X\in\mathbb R^{n\times d_x}\)、\(Y\in\mathbb R^{n\times d_y}\)，标量时间分别为 \(t,s\in\mathbb R^n\)（通常先减各自均值）：
+
+1. **额外特征列**：\(X_t=[t\ X]\)、\(Y_s=[s\ Y]\)，再在增广特征上做 CCA；
+2. **回归掉时间**：\(X_r=(I-P_t)X\)、\(Y_r=(I-P_s)Y\)，其中 \(P_t,P_s\) 是各自时间列上的最小二乘投影，再对残差做 CCA；
+3. **独立第三视图**：保留 \(X,Y\)，另加 \(T\in\mathbb R^{n\times d_t}\)，使用 MCCA/GCCA；
+4. **改变行配对/时间对齐**：把第 \(i\) 个 \(X_i\) 与 \(Y_{\pi(i)}\)、\(s_{\pi(i)}\) 配对，或按时间戳重新采样/滞后对齐。这会改变样本行本身，不是给原矩阵多加一列。
+
+时间也可以是正余弦、lag、相对 episode 时间、时间差或多个尺度；它们只是不同的 \(T\) 列。非线性时间编码会改变张成空间，但不改变下面关于“新增列/投影/行置换”的论证方式。
+
+**2. 额外时间列：交叉协方差精确分块。** 未除以 \(n\) 的交叉 Gram 为
+\[
+X_t^\top Y_s=
+\begin{pmatrix}
+t^\top s & t^\top Y\\
+X^\top s & X^\top Y
+\end{pmatrix}.
+\]
+因此：
+
+- 原特征—原特征块 \(X^\top Y\) **逐位不变**；
+- 新增时间—时间 \(t^\top s\)、时间—特征 \(t^\top Y\)、特征—时间 \(X^\top s\) 三个块；
+- 若 \(t,s\) 是常数且已经按样本均值中心化，则 \(t=s=0\)，所有新增块消失；
+- 若只是原始未中心化的常数时间，它通常不为零；必须先说明 CCA 是否做中心化，不能声称“常数时间天然无影响”。
+
+**3. 什么时候完整 CCA 不变？** 仅有 \(X^\top Y\) 不变并不足够，因为 \(X_t^\top X_t\)、\(Y_s^\top Y_s\) 也会进入白化：
+\[
+X_t^\top X_t=
+\begin{pmatrix}t^\top t&t^\top X\\X^\top t&X^\top X\end{pmatrix},
+\qquad
+Y_s^\top Y_s=
+\begin{pmatrix}s^\top s&s^\top Y\\Y^\top s&Y^\top Y\end{pmatrix}.
+\]
+所以完整典型谱不变至少要求新增时间方向可被忽略，例如时间列在中心化后为零、时间列已经是原特征的线性组合且采用完全相同的奇异/投影处理，或所有新增块及白化影响均为零。若只知道 \(t^\top X=0\)，只能推出该侧时间回归不改变 \(X\)，**不能单独推出另一侧协方差和完整 CCA 不变**。
+
+对固定 \(k\)、无岭且协方差可逆的理想 CCA，旧投影 \(W_x,W_y\) 可在新增时间行填 0，得到 \(\widetilde W_x,\widetilde W_y\)。此时
+\[
+X_t\widetilde W_x=XW_x,\qquad Y_s\widetilde W_y=YW_y,
+\]
+所以旧白化约束与旧交叉目标仍可实现，可行集合是扩大的。由此，**top-\(k\) 典型相关之和在理论上不应变差**（还需标准紧性/谱最优性前提）；但这不等于每个 \(\rho_j\) 都逐项单调，也不等于 top-1 或检索 top1 必提高。若使用岭正则、改变标准化、改变 \(k\)、奇异值截断或在线近似，必须重新比较实际目标，不能套用这个单调性。
+
+**4. 时间可能制造“伪完美相关”。** 若两侧共享同一时间轴 \(t=s\)，且 \(t^\top t>0\)，则新增时间方向的归一化相关为 1；即使原内容的 \(X^\top Y=0\)，增广交叉矩阵也会出现一个强时间—时间块。显式四维 witness：
+\[
+t=(-1,-1,1,1),\quad x=(-1,1,1,-1),\quad y=(-1,-1,1,1),
+\]
+满足 \(t^\top x=t^\top y=x^\top y=0\)，但 \(t^\top t=4\)。所以“加入时间后第一典型相关变高”可能只表示**采集顺序/时段/轨迹阶段同步**，不表示图像与文本的内容对应变强。若 \(t\) 与 \(s\) 被错位成 \(t=(-1,-1,1,1)\)、\(s=(-1,1,-1,1)\)，则 \(t^\top s=0\)，该时间相关又会消失。
+
+**5. 回归掉时间：减去秩一项。** 当 \(t^\top t\ne0\)，定义
+\[
+\alpha=(t^\top X)/(t^\top t),\quad
+\beta=(s^\top Y)/(s^\top s),\quad
+X_r=X-t\alpha,\quad Y_s^{(r)}=s\beta.
+\]
+在**同一时间列** \(t=s\) 时，
+\[
+X_r^\top Y_r
+=X^\top Y-\frac{(X^\top t)(t^\top Y)}{t^\top t}.
+\]
+这只是从交叉 Gram 中减去一个秩一矩阵；若 \(t^\top X=0\)，则 \(\alpha=0\)，该侧特征逐位不变。对不同的 \(t,s\)，一般形式是
+\[
+X_r^\top Y_r
+=X^\top Y-X^\top s\,\beta-\alpha^\top t^\top Y
++\alpha^\top(t^\top s)\beta,
+\]
+不能把三项误写成只减一个固定秩一项。
+
+去时间 CCA 回答的是“**去掉可由该标量时间线性解释的部分后，剩余内容是否仍对应**”，不是“加入更多时间信息”。它可能降低由时间共模产生的虚假相关，也可能删掉真实且有用的阶段/动作信息；若时间与内容相关，两者不可兼得，除非另建“共享内容 + 时间私有/条件分量”。
+
+**6. 时间作为独立 MCCA 视图。** 原有 \(X,Y\) 的得分与交叉项不变；有序 SUMCOR 只增加
+\[
+\underbrace{\operatorname{tr}(T^\top T)}_{\text{时间自项}}
++\underbrace{2\operatorname{tr}(T^\top XW_x+T^\top YW_y)}_{\text{时间—原视图项}}
+\]
+（矩阵形状匹配时；未除 \(n\)）。GCCA 则把 \(\sum_aH_a\) 改为 \(H_X+H_Y+H_T\)，可能提高共同表示对时间阶段的解释，但不会自动提高原两视图的 \(H_X+H_Y\)，也不会修复错误的行对应。
+
+**7. 时间对齐不是 CCA 能自动解决的。** CCA 只观察“同一行”的向量。若第 \(i\) 个图像与第 \(i+\delta\) 个动作/文本配对，时间列本身仍可拟合出高相关，但不代表物理时间同步正确。需要先用时间戳、episode 边界、采样频率和已知滞后构造配对，再比较不同滞后/置换的 held-out 结果；不能用 CCA 的高相关反推 \(\delta\) 正确。对机器人尤其要区分全局墙上时间、episode 内相对时间、动作执行延迟与观测时间。
+
+**8. 小 batch、统计与验证边界。** 时间列使有效维度增加 1；若 \(n\le d_x\) 或 \(n\) 很小，协方差仍可能秩亏。\(n=1\) 且做过去均值时 \(t=0\)，无法估计时间回归或相关；B=1/g=4 的 4 行也不足以稳定估计多尺度时间 CCA。在线版本必须保存时间均值、\(t^\top t\)、\(t^\top X\)、各视图协方差与配对窗口，并处理跨 episode 时间重置、时钟漂移、DDP 聚合、resume 和陈旧行；不能把不同 episode 的绝对时间拼成一条连续轴。
+
+**9. Lean 与数值验证。** 新模块 `LeanMath/InfoTheory/TimeCCA.lean` 已通过 `lake env lean` 并加入根模块；2026-12-17 全量 `lake build LeanMath` 成功（18,944 jobs，含并发会话的 `TimeWeightedRidge`）。13 个核心定理的 `#print axioms` 只报告 `propext / Classical.choice / Quot.sound`，无 `sorryAx` 或新增公理，覆盖：
+
+- `augmentTime_cross_{time_time,feature_feature,time_feature,feature_time}`：四个交叉块；
+- `augmentTime_mul_padTimeProjection`、`padTimeProjection_gram`、
+  `padTimeProjection_pairScore`：旧解填零可嵌入增广空间；
+- `centerRows_const_time`：常数时间中心化后为零；
+- `timeDot_residualTime`：时间残差与时间正交；
+- `residualTime_cross_eq`：同时间残差化的秩一修正；
+- `residualTime_eq_of_time_orthogonal`：时间正交时特征不变；
+- `time_pairing_witness`、`content_cross_zero_witness`：时间配对/内容零交叉反例；
+- `threeViewSumcor_adds_time`：独立时间视图的增量分解。
+
+数值 witness（`.trae/time_verify/numeric_checks.json`，本地）中，残差秩一公式与时间正交误差约 \(1.8\times10^{-15}/6.0\times10^{-16}\)，增广原交叉块误差约 \(3.6\times10^{-15}\)。随机 32 行、5/4 维、\(k=2\) 的数值案例显示增广后第一相关可接近 1、top-2 和上升，但该例使用微小岭项稳定求逆，**只作 witness，不证明逐个 \(\rho_j\) 的序单调或真实数据收益**。
+
+**尚未形式化**：完整 CCA 的 SVD/Ky Fan 最优性、top-k 谱和严格不减、典型向量稳定性、非线性时间编码、未知滞后估计、跨 episode 时间模型、时间序列有效样本量、在线统计恢复、语义/因果解释或机器人控制收益。若未来要使用时间 CCA，应先做只读对照：同一行的时间戳置换、episode 内置换、滞后扫描、去时间/保时间双口径、split-half 稳定性和独立 eval 检索；并明确“时间相关”是否正是目标，而不是把它误报为内容对齐。
+
+#### 2.2.205-T 时间分量进入 Ridge：何时保持、何时耦合（DEV；Lean `TimeWeightedRidge`/`TemporalJointRidge` 已过）
+
+本节只讨论 Ridge，不与上面的时间增广 CCA 混为一个机制。设时间以三种不同方式进入，结论不同。
+
+**T1. 时间戳/时间 embedding 作为额外输入或输出坐标：保持。** 把输入从 \(X_m\) 改为
+\([X_m,\phi(t)]\)，只是把 \(d_m\) 换成 \(d_m+d_t\)；把 \(Y\) 或输出扩成包含预测时间、
+剩余时间或动力学量，只是把 \(k\) 换成 \(k+k_t\)。§2.2.205 的任意维矩阵定理逐字适用：
+独立模态仍可分解，\(\lambda>0\) 时解仍唯一。若时间与模态交互，可加入
+\(X_m\odot\phi(t)\) 等列；这仍是扩充后的线性设计矩阵，不改变代数。但它不证明
+“时间特征应当共享”或“时间信息有助于内容检索”，也不证明外推到未见过的时间间隔有效。
+
+**T2. 时间衰减、样本权重或观测掩码：保持，但必须使用加权正规方程。** 给第 \(i\) 行
+权重 \(r_i\ge0\)（可为 \(\gamma^{t_0-t_i}\)、\(r_i=r^{\rm time}_ir^{\rm obs}_i\)），定义
+
+\[
+J_{m,r}(W_m)=\sum_i r_i\|X_{im}W_m-Y_i\|_2^2
++\lambda_m\|W_m\|_F^2.
+\]
+
+令 \(R=\operatorname{diag}(r_i)\)、\(S=\operatorname{diag}(\sqrt{r_i})\)。因为 \(r_i\ge0\)，
+\(S^\top S=R\)，于是
+
+\[
+\sum_i r_i\|X_{im}W_m-Y_i\|^2
+=\|S(X_mW_m-Y)\|_F^2.
+\]
+
+所以它严格等价于对 \(SX_m,SY\) 做普通 Ridge，正规方程为
+
+\[
+(X_m^\top R X_m+\lambda_mI)W_m=X_m^\top RY.
+\]
+
+在 \(r_i\ge0,\lambda_m>0\) 下，加权 Gram 仍正定，显式解唯一，原加权目标全局最小且同值解唯一。
+\(r_i=0\) 的行不提供数据约束；即使所有权重为零，\(\lambda_mI\) 仍保证数值可逆，
+但此时解为 \(W=0\)，**没有数据信息**。负的时间权重不满足平方根恒等式，且可能破坏凸性，
+不能使用这一结论。时间衰减还改变“有效样本”的含义：高权重行变少、相邻帧相关时，
+不能把 \(n\) 或 \(\sum_i r_i\) 当作独立样本数。
+
+**T3. 分时段或逐时刻独立参数：保持分解。** 若每个时间段 \(t\) 有自己的
+\(X_t,Y_t,W_t\)，目标为 \(\sum_tJ_t(W_t)\)，则各时段可独立求解，§2.2.205 的和式最小化成立。
+若多个时刻共享同一个 \(W\)，则应把所有时刻的行堆叠成一个设计矩阵，使用同一个 Gram；
+这仍可求解，但它不是“每个时刻各自最优”，而是在共享参数下折中。
+
+**T4. 跨时间平滑、循环状态或动力学耦合：一般不再逐时刻独立。** 例如
+
+\[
+J(w_1,w_2)=w_1^2+(w_2-2)^2+\beta(w_1-w_2)^2,\qquad \beta=1.
+\]
+
+没有平滑项时独立最优为 \((0,2)\)；加入 \((w_1-w_2)^2\) 后联合最优为
+\((2/3,4/3)\)，最小目标值 \(4/3\)。Lean 证明了该平方分解和同值唯一条件。
+因此一旦加入 \(\beta\sum_t\|W_t-W_{t-1}\|_F^2\)、时序 Laplacian、
+\(W_{t+1}=AW_t\) 或循环 latent，就必须解联合系统或做交替/动态优化；
+不能再声称每个时间点的 Ridge 正规方程彼此独立。线性高斯状态空间下可得到
+Kalman 平滑/滤波等相应解法，但本次没有形式化这些递推、稳定性或收敛性。
+
+**T4-J. 耦合状态的联合正规方程与 Schur 解（DEV；Lean `TemporalJointRidge` 核心已过）。** 为把“必须联合求解”写成可计算系统，令每个时刻的状态为 \(W_t\in\mathbb R^{d\times k}\)，数据 Gram/右端为
+
+\[
+G_t=X_t^\top R_tX_t\succeq0,\qquad H_t=X_t^\top R_tY_t,\qquad Q_t=G_t+\lambda_tI_d,
+\]
+
+并考虑对称时间平滑 \(\beta\ge0\)：
+
+\[
+\mathcal J(W_{0:T-1})
+=\sum_t\big[\operatorname{tr}(W_t^\top G_tW_t)-2\operatorname{tr}(H_t^\top W_t)
++\lambda_t\|W_t\|_F^2\big]
++\beta\sum_{t=0}^{T-2}\|W_{t+1}-W_t\|_F^2+\text{const}_Y.
+\]
+
+对 \(W_t\) 求变分，得到**块三对角正规方程**
+
+\[
+Q_tW_t+\beta\mathcal L_t(W)=H_t,
+\]
+
+其中端点与内部点分别为
+
+\[
+\begin{aligned}
+t=0:&\quad (Q_0+\beta I_d)W_0-\beta W_1=H_0,\\
+0<t<T-1:&\quad -\beta W_{t-1}+(Q_t+2\beta I_d)W_t-\beta W_{t+1}=H_t,\\
+t=T-1:&\quad -\beta W_{T-2}+(Q_{T-1}+\beta I_d)W_{T-1}=H_{T-1}.
+\end{aligned}
+\]
+
+\(T=1\) 时没有邻居，方程就是 \(Q_0W_0=H_0\)。把所有 \(W_t\) 按列向量堆叠后，大矩阵的对角块是 \(Q_t+\beta d_tI_d\)（\(d_t=1\) 或 \(2\)），相邻非对角块是 \(-\beta I_d\)；每个输出列 \(o\) 共用同一个 \(Td\times Td\) 系数矩阵，但右端有 \(k\) 列。它**不是** \(T\) 个独立的 \(d\times d\) 逆，而是一个联合稀疏系统。
+
+以任意驻点 \(V=(V_t)\) 为基点，精确能量差为
+
+\[
+\mathcal J(W)-\mathcal J(V)
+=\sum_t\operatorname{tr}\!\left[(W_t-V_t)^\top Q_t(W_t-V_t)\right]
++\beta\sum_t\|(W_{t+1}-W_t)-(V_{t+1}-V_t)\|_F^2.
+\]
+
+一阶项由驻点方程消去。因为 \(G_t\succeq0,\lambda_t>0\)，所以 \(Q_t\succ0\)，右端非负；若目标值相同，则每个 \(W_t-V_t=0\)。Lean 的 `temporalQuad_min_of_variational` 与 `temporalQuad_unique_of_variational` 对任意有限 \(T\) 的标量状态证明了这一“驻点全局最小且同值解唯一”；矩阵状态可逐列应用。进一步令 \(D\) 为相邻差分矩阵，联合 Hessian 为 \(A=\operatorname{diag}(Q_t)+\beta D^\top D\)。由于 \(\operatorname{diag}(Q_t)\succ0\)、\(\beta D^\top D\succeq0\)，有 \(A\succ0\)，故 \(AW=H\) 对任意右端可解；`temporalMatrix_posDef`、`temporalVariational_exists` 与 `temporalQuad_exists_unique_min` 已把“任意有限 \(T\) 的标量状态存在唯一全局最小”完整形式化；块算子版本 `blockAop_surjective`、`blockTemporalQuad_shift`、`blockTemporalQuad_exists_unique_min` 与 `ridgeBlockTemporalQuad_exists_unique_min` 进一步对任意有限 \(T,d\) 和 \(Q_t\succ0\) 证明正规方程可解、\(J(V+\Delta)=J(V)+\Delta^\top A\Delta\) 及唯一全局最小，并可直接取 \(Q_t=G_t+\lambda_tI\)。多输出 \(k\) 列分别应用同一块定理，未另立整体矩阵 \(W\in\mathbb R^{d\times k}\) 的定理。这里只证明存在性，不提供显式递推或可执行三对角求解器；实际数值上可由正定稀疏系统或增广最小二乘求解。
+
+两块 \(T=2\) 时，记 \(A_0=G_0+\lambda_0+\beta\)、\(A_1=G_1+\lambda_1+\beta\)（Lean 为标量 \(g_0,g_1,h_0,h_1\)），则
+
+\[
+\begin{bmatrix}A_0&-\beta\\-\beta&A_1\end{bmatrix}
+\begin{bmatrix}w_0\\w_1\end{bmatrix}
+=\begin{bmatrix}h_0\\h_1\end{bmatrix},
+\qquad
+D=A_0A_1-\beta^2>0.
+\]
+
+正性来自 \(A_0>\beta,A_1>\beta\)（\(\lambda_0,\lambda_1>0\)、\(g_0,g_1\ge0\)）。Schur 解为
+
+\[
+w_0=\frac{A_1h_0+\beta h_1}{D},\qquad
+w_1=\frac{\beta h_0+A_0h_1}{D}.
+\]
+
+Lean 已证明 `twoTime_normal_left/right`、`twoTime_det_pos`、`twoTime_min_of_normal`、`twoTime_unique_of_normal` 与 `twoTime_explicit_unique`，包括任意满足正规方程的解都等于上述显式公式。\(\beta=0\) 时 \(D=A_0A_1\)，解退化为 \(h_0/(g_0+\lambda_0)\)、\(h_1/(g_1+\lambda_1)\)，与 `joint_beta_zero_uncoupled` 一致。
+
+**非对称状态转移。** 若把对称差分改为 \(W_t-a_tW_{t-1}\)，单个转移项为
+\(\beta\|W_1-aW_0\|_F^2\)，则两块方程变为
+
+\[
+\begin{aligned}
+(G_0+\lambda_0+\beta a^2I)W_0-\beta aW_1&=H_0,\\
+-\beta aW_0+(G_1+\lambda_1+\beta I)W_1&=H_1.
+\end{aligned}
+\]
+
+耦合仍是对称的 \(-\beta aI\)，但第一对角块含 \(a^2\)；\(a=1\) 才回到普通平滑。Lean 的 `transitionPair_normal_forms` 与 `transition_a_one_reduces_to_smooth` 验证了这个二次型展开。若 \(a_t\) 是矩阵 \(A_t\)，则项为 \(\|W_t-A_tW_{t-1}\|_F^2\)，相邻块会出现 \(-A_t^\top\) 与 \(-A_t\)，并在前一块对角出现 \(A_t^\top A_t\)；本次未形式化一般矩阵 \(A_t\)、稳定性、可控性或 Kalman 递推。
+
+**计算成本。** 直接 dense 求解 \(Td\) 维系统约 \(O((Td)^3)\)，存储 \(O(T^2d^2)\)；块三对角 Cholesky/LDL 或 Thomas 型消元可降到约 \(O(Td^3)\) 时间、\(O(Td^2)\) 块存储（多输出右端另计 \(O(Td^2k)\)），但这只是算法复杂度推导，尚未实现或 benchmark。若用梯度法/ADMM，每步主要是各模态 \(X_t\) 乘法与邻居差分，适合 GPU，但收敛迭代数、预条件和小 batch 稳定性未证。
+
+**数值核验。** 另用 \(T=7\)、每时刻 \(n=9\)、标量状态、\(\beta=.37\)、\(\lambda_t\in[.1,.6]\) 的随机系统：三对角 `solve` 残差约 \(8.9\times10^{-16}\)，与“原始数据行 + \(\sqrt{\lambda_t}\) 正则行 + \(\sqrt\beta\) 差分伪行”的增广 `lstsq` 解最大差约 \(3.6\times10^{-16}\)，最小特征值约 \(6.17\)。这是有限维 sanity check，不是统计或收益证据。
+
+**Lean 验证范围。** 新模块 `LeanMath/InfoTheory/TemporalJointRidge.lean` 的标量、任意 \(T\) 存在性及一般 \(T,d\) 块定理均已通过 `lake env lean`，全量 `lake build LeanMath` 成功（18,952 jobs，退出码 0）。`jointEnergy_beta_zero`/`joint_beta_zero_uncoupled` 证明 β=0 解耦；`temporalQuad_expand` 给出任意有限 \(T\) 的精确平方展开；`temporalMatrix_posDef`/`temporalVariational_exists`/`temporalQuad_exists_unique_min` 用 \(D^\top D\) 证明标量联合 Hessian 正定、正规方程可解及唯一全局最小存在；`blockAop_surjective`/`blockTemporalQuad_shift`/`blockTemporalQuad_exists_unique_min`/`ridgeBlockTemporalQuad_exists_unique_min` 进一步覆盖任意 \(T,d\) 的矩阵块 \(Q_t\succ0\) 与 \(G_t\succeq0,\lambda_t>0\)，多输出 \(k\) 列分别应用；`temporalQuad_min_of_variational`/`temporalQuad_unique_of_variational` 证明任意标量变分驻点全局最小、同值最优状态相同；`twoTime_det_pos`、`twoTime_normal_left/right`、`twoTime_min_of_normal`、`twoTime_unique_of_normal`、`twoTime_explicit_unique` 覆盖两块正定性、正规方程、Schur 公式和唯一性；`transitionPair_normal_forms`/`transition_a_one_reduces_to_smooth` 覆盖 \(a\) 标量转移展开及 \(a=1\) 退化。上述 `#print axioms` 审计仅 `propext/Classical.choice/Quot.sound`，无 `sorryAx`。标量状态为 `Fin T → ℝ`，块状态为 `Fin T → Fin d → ℝ`；尚未另立同时含全部 \(k\) 输出列的整体矩阵定理。一般 \(T\) 的显式递推/三对角算法实现与一般转移矩阵 \(A_t\) 仍未形式化。
+
+**T5. 在线累积与 checkpoint：代数保持，系统命题未证。** 若按时间流式加入行，
+只需按模态累积 \(G_m\leftarrow G_m+X_{im}^\top r_iX_{im}\)、
+\(H_m\leftarrow H_m+X_{im}^\top r_iY_i\)，并保存 \(\lambda_m\)、标准化、权重/掩码计数和必要的
+时间游标；resume 必须恢复相同统计口径，DDP 需先明确是对行还是对梯度归约。
+这些是实现约束，不等于已证明 FIFO/EMA 无陈旧偏差、与全量重算一致或可精确恢复。
+`B=1` 时加权 Gram 的数据部分仍至多秩一，\(\lambda>0\) 只保证可解，不保证方向已被充分估计。
+
+**Lean 与数值验证。** 新模块 `LeanMath/InfoTheory/TimeWeightedRidge.lean` 已通过
+`lake env lean`、`#print axioms` 和全量 `lake build LeanMath`（18,944 jobs；下列定理公理审计均为标准公理）。其中（`timeWeightedSolution_unique`、
+`timeWeightedObjective_min`、`timeWeighted_eq_solution_of_objective_eq`、
+`time_stratified_sum_minimizer`、`coupled_time_unique_min_iff` 均仅
+`propext/Classical.choice/Quot.sound`）。它证明平方根权重变换、加权正规方程唯一性、
+全局最小/同值唯一、分时段和式分解及跨时间耦合反例。NumPy 数值核验使用含两个零权重的
+12 行矩阵：加权正规方程最大残差约 \(4.4\times10^{-16}\)，与 \(SX,SY\) 解法差约
+\(1.1\times10^{-16}\)；耦合反例最优点与最小值也吻合。
+
+**边界。** 以上不证明时间戳与机器人状态已正确同步、滞后已知、时间衰减符合分布漂移、
+时间序列有效样本量充足、跨 episode 可泛化、在线恢复正确、动力学稳定，或加入时间后
+检索/预测/控制会改善。若要进入实现，仍需单独预注册时间定义、权重/掩码、 episode 边界、
+独立 eval 与时间置换对照，并完成 checkpoint、B=1/g=4 和 GPU 路径验证。
+
+**C635 实测（2026-12-17 12:36，westb4090/L0766，100 步 seed42，ckpt 已删；阴性）。**
+C623 配方唯一新增 `--decoder-source-cross-attn-pre 1`（M4b 主干前第二源 cross-attn
+固定 gate=1.0 lr×25）：EXIT=0、step100、loss 6.7234→5.8099→7.7315→8.4182→
+**7.7381**（≤8.756）；cfg 两 gate=1.0、head 不漂移与 C623 一致 ⇒ G0 PASS。
+**G1 PASS**：own/other 6.6888/6.7487，ΔCE **+0.0599** CI [+0.0090,+0.1104]，但
+std **.592**（C623 .245），256 前缀 +.0349 CI 跨 0；**G7 FAIL**：与 C623 同 512
+样本配对差 **+0.0130** CI **[−0.0392,+0.0639]** 跨 0，未显著提升源消费。
+**G3 FAIL（输出健康崩坏）**：natural96 own CE **6.6389**（>6.20）、top1
+**.0547**（<.15）、ΔCE +.0132、ridge +.0038、32 对 top1 .0572。**G4/G5/G6 PASS**：
+保护坐标 raw .7188/.7539、centered .7188/.7500、几何 content .2013/.1823、
+protected .5013/.4804、dead_dims0、与 C623 差 .0039/0/.0/.0039 ⇒ 破坏在 decoder
+训练侧而非保护坐标。按预注册门禁 **不采纳**，不盲扫 lr/gate/层数；边界单
+seed42/100步、不证长期/其他配置阴性、不转默认。
+
+<a id="sec-2.2.207"></a>
+#### 2.2.207 保护读出子空间的更新解耦：投影累积梯度 + 优化器后仿射回缩（DEV；Lean `ProtectedSubspaceUpdate` 已过；已实现 opt-in，未跑 GPU A/B）
+
+**问题与非目标。** §2.2.200/C623 的恢复只适用于恒等坐标 \(Q=[e_1,\ldots,e_k]\)
+对应的前 k 个物理 head 行；§2.2.163 的一般 `pooled_protect` 保护的是
+\(\operatorname{span}(U_x)\)（head 模式）或 \(\operatorname{span}(U_y)\)（core 模式），
+并不等价于固定物理行。C632 的 `center` 只抵消运行均值处的漂移，raw 语义保持
+显著弱于 C623（content_protected .457/.406 vs .715/.754），`ridge` 在线换基则
+破坏固定坐标（.039/.012）。本节把“保持标定读出”推广到任意保护子空间，
+**不**重新选择子空间、不提高教师 ceiling、不创造跨模态共享信息，也不证明
+语义、源消费、自然生成、收敛或长训收益。
+
+**对象与约束（每个模态独立）。** 令 \(h\in\mathbb R^H\) 为 head 输入，
+\(W\in\mathbb R^{d\times H}\)、\(b\in\mathbb R^d\) 为行向量前向
+\(z_{\rm in}=hW^\top+b\)。从实际保护算子 \(A_m\) 的列空间取标准正交行
+\(Q_m\in\mathbb R^{k\times d}\)，即 \(Q_mQ_m^\top=I_k\)，且
+\(\operatorname{row}(Q_m)=\operatorname{col}(A_m)\)。标定后固定
+\[
+C_m=Q_mW_m^0\in\mathbb R^{k\times H},\qquad
+c_m=Q_m b_m^0\in\mathbb R^k .
+\]
+对任意 \(h\)，保护坐标 \(Q_m z_{\rm in}^\top=(Q_mW_m)h+Q_mb_m\)。
+因此约束 \(Q_mW_m=C_m,\ Q_mb_m=c_m\) 保持的是**整个输入上的仿射读出泛函**，
+不只是某个样本或 batch 均值。恒等 \(Q=[I_k\ 0]\) 时退化为 C623 的前 k 行/bias。
+
+**两步更新（缺一不可）。**
+1. 全部 microbatch 反向和梯度累积完成后、全局梯度裁剪前，对 head 梯度
+\[
+G_W\leftarrow(I-Q^\top Q)G_W,\qquad
+g_b\leftarrow(I-Q^\top Q)g_b .
+\]
+这避免不可用的保护方向继续推高 total norm、压缩其他参数的有效裁剪系数。
+DDP all-reduce 已在 backward 内完成；各 rank 使用同一静态 Q，投影一致。
+2. 任意 optimizer 更新（Adam/AdamW 的逐维归一化、moment、weight decay）后执行
+\[
+W\leftarrow W+Q^\top(C-QW),\qquad
+b\leftarrow b+(c-bQ^\top)Q .
+\]
+仅投影梯度**不够**：Adam 的二阶矩归一化与 decoupled weight decay 会重新引入
+保护分量。回缩不修改 optimizer moment；被约束方向的历史 moment 可继续存在，
+但每步结果被精确投影。Q/C/c 是本次运行的非持久标定状态，不入 state_dict；
+新 `--init-from` 在 `apply_head_frame_init` 后安装，resume 在恢复权重后以
+**当前 checkpoint 的 QW/Qb** 为新基准，不把历史漂移拉回 init。
+
+**Lean 证据与边界。** 新模块 `LeanMath/InfoTheory/ProtectedSubspaceUpdate.lean`
+已通过 `lake env lean` 与全量 `lake build LeanMath`（18,946 jobs）；7 个核心定理
+`#print axioms` 仅报告 `propext / Classical.choice / Quot.sound`，无 `sorryAx`
+或新增公理。核心定理：`coord_comb`（\(QQ^\top=I\) 时 \(Q(Q^\top c)=c\)）、
+`coord_projectComplement`（投影梯度的保护坐标为 0）、
+`projectComplement_idempotent`、`coord_retract`（回缩后 \(Qx=c_0\)）、
+`projectComplement_retract`（不改正交补）、`runRetract_coord`（任意多步后保持）、
+`coord_stdRows`（恒等基退化为物理行）。**未形式化** Adam 更新公式、weight decay、
+bf16/fp32 舍入、DDP、优化收敛或语义收益；矩阵实现按列分别使用这些向量定理。
+
+**小 batch、代价与三档。** 不使用任何 batch/跨样本统计，故 \(B=1,g=1\) 有定义；
+\(g>1\) 只在累积后投影一次，\(B>1\) 同理。Q 的 SVD 只在安装时执行一次，
+每步额外代价为 \(O(kdH+kd)\)（0.3B：\(96\times256\times1024\approx25\)M 次乘加/模态）
+和等量 bias 计算，相对整步前反向很小；无新增可训练参数、队列或 checkpoint 体积。
+tiny/small、0.3B–7B 共用同一实现；不在前向或 attention 中增加算子。
+失败关闭：保护算子缺失、非有限或数值秩 ≠k、head 非带 bias 的 `nn.Linear`
+（低秩头/Identity）均直接报错；与 `freeze_protected_head`、`adaptive_frame` 互斥。
+
+**已运行的临时 CPU 验证（候选机制未达 tests/ 准入，未新增仓库测试）。**
+曾在现有测试文件中临时加入 9 项候选检查，运行后按 tests/ 准入规则撤回新增用例，覆盖：
+随机非对角、各向异性保护基在 head/core 两种模式下 Q 张成正确子空间；
+真实 tiny `B=1/g=4 + AdamW(weight_decay=.1)` 与 `B=1/g=1 + Adam` 一步后
+QW/Qb 误差 ≤3e−5、正交补仍更新；bf16 checkpoint 保存/恢复后以当前坐标重新安装；
+旧 cfg 缺省 False、resume 显式覆盖、互斥与缺 artifact 校验。相关既有 58 项测试
+（pooled protect、adaptive frame、head geometry、checkpoint/visual）通过，
+另有 28 项训练/配置回归通过；原 `tests/test_pooled_protect_split.py` 3 项保持通过。
+真实 `protect_frame_teacher16k_k96.npz` 的图像/文本算子 SVD 秩均为 96、
+正交误差 0、列空间相对残差 0。**尚未运行** GPU 训练、远程 A/B、
+多 seed/长训；候选能力通过实验并转入现行契约后，才把上述不变量固化进既有测试模块。
+
+**下一实验（预注册后才运行）。** 基线 C623/C628/C629 的 W_raw+M4 配方，
+唯一变量 `--subspace-protected-head 1`（与 `--freeze-protected-head 0`）。
+先做 3 步 preflight 核对实际 cfg、QW/Qb 误差和正交补更新，再 100 步 seed42；
+主比较对象是 C623（恒等基时二者的**保护约束**等价，但训练轨迹不必相同：
+C643 在裁剪前投影梯度，且 Adam moment/weight decay 路径不同；这些差异不是实现
+bug，也不能把数值接近当作唯一验收），随后才在非恒等保护基上验证同一约束。
+验收必须同时报告：
+QW/Qb 漂移、head 正交补相对更新、raw/centered protected 检索、512 源探针、
+natural96 输出健康、PR/dead dims、loss/grad/step time。若恒等基不能保持
+QW/Qb 或正交补完全不更新，先查实现；检索/源消费/健康不必与 C623 相同。
+若一般基不能保持 raw 坐标或损害源消费/健康，保留 DEV 阴性，不扫描 lr/k/权重。
+
+<a id="sec-2.2.208"></a>
+#### 2.2.208 带投影范数 Ridge 的 GCCA：完整消元、收缩矩阵与时间预处理补证（DEV；Lean `RidgeGCCA`/`TimePreprocess` 已过；未实现）
+
+> **状态（2026-12-17）**：本节回答“给 GCCA 的 \(W_a\) 加 ridge 后目标如何推导”，并补证 §2.2.206 中只作解释的仿射时钟、加权去时间和时间投影代数。没有生产实现、默认参数、真实数据验证或语义/控制收益。
+
+**1. 先固定是哪一种 ridge。** 对视图 \(a\) 使用
+\[
+\boxed{
+\min_{G^\top G=I_k,\;W_a}
+\mathcal J_{\lambda}(G,\{W_a\})
+=\sum_a\left[
+\|X_aW_a-G\|_F^2+\lambda_a\|W_a\|_F^2
+\right],\qquad \lambda_a>0.
+}
+\]
+这里 \(X_a\in\mathbb R^{n\times d_a}\)，\(W_a\in\mathbb R^{d_a\times k}\)，\(G\in\mathbb R^{n\times k}\)。惩罚直接作用于 \(W_a\) 的 Frobenius 范数，不是对 CCA 白化协方差单独加 \(\lambda I\)；两者在非标准坐标、各向异性协方差和多视图目标下不等价。
+
+若数据协方差采用 \(C_a=n^{-1}X_a^\top X_a\)，而希望目标写成
+\[
+n^{-1}\|X_aW_a-G\|^2+\rho_a\|W_a\|^2,
+\]
+则将原目标除以 \(n\)，对应 \(\lambda_a=n\rho_a\)。若使用 \(n-1\) 归一化，则按相同比例换算；不要在不同实验间直接比较 \(\lambda\) 数值。
+
+**2. 固定 \(G\) 后单视图是凸二次问题。** 省略 \(a\)，展开：
+\[
+\begin{aligned}
+J_\lambda(W)
+={}&\operatorname{tr}(W^\top X^\top XW)
+-2\operatorname{tr}(W^\top X^\top G)
++\operatorname{tr}(G^\top G)
++\lambda\operatorname{tr}(W^\top W)\\
+={}&\operatorname{tr}\!\left[W^\top(X^\top X+\lambda I)W\right]
+-2\operatorname{tr}(W^\top X^\top G)+\|G\|_F^2.
+\end{aligned}
+\]
+对 \(W\) 求梯度并令其为零：
+\[
+\boxed{X^\top(XW-G)+\lambda W=0}
+\]
+等价于
+\[
+\boxed{(X^\top X+\lambda I)W=X^\top G.}
+\]
+因为 \(\lambda>0\)，对任意 \(v\ne0\)，
+\[
+v^\top(X^\top X+\lambda I)v=\|Xv\|^2+\lambda\|v\|^2>0,
+\]
+所以 \(A_\lambda=X^\top X+\lambda I\) 正定且可逆，解唯一：
+\[
+\boxed{W^\star=A_\lambda^{-1}X^\top G.}
+\]
+不需要 \(n\ge d\)，也不需要伪逆。由完成平方，对任意 \(V\)，
+\[
+J_\lambda(V)
+=J_\lambda(W^\star)
++\operatorname{tr}\!\left[(V-W^\star)^\top
+A_\lambda(V-W^\star)\right],
+\]
+故 \(W^\star\) 不只是驻点，而是唯一全局最小解。该唯一性与 \(G\) 的列是否正交无关。
+
+**3. 代入后得到收缩矩阵 \(K_\lambda\)。** 定义
+\[
+\boxed{K_\lambda=X(X^\top X+\lambda I)^{-1}X^\top\in\mathbb R^{n\times n},}
+\]
+则
+\[
+XW^\star=K_\lambda G.
+\]
+在最优解处，由 \(X^\top(G-XW^\star)=\lambda W^\star\)，有
+\[
+\operatorname{tr}(G^\top XW^\star)
+=\|XW^\star\|_F^2+\lambda\|W^\star\|_F^2.
+\]
+将 \(G=E+XW^\star\)（其中 \(E=G-XW^\star\)）代入原损失，或用上述交叉恒等式，得到
+\[
+\boxed{
+\min_WJ_\lambda(W)
+=\|G\|_F^2-\operatorname{tr}(G^\top K_\lambda G)
+}
+\]
+等价地，
+\[
+\min_WJ_\lambda(W)
+=\|G\|_F^2-\|XW^\star\|_F^2-\lambda\|W^\star\|_F^2.
+\]
+注意 \(K_\lambda\) **一般不是正交投影**。一维 \(X=[1]\) 时 \(A_\lambda=1+\lambda\)、\(K_\lambda=1/(1+\lambda)\)；\(\lambda=1\) 时 \(K=1/2\)，\(K^2=1/4\ne1/2\)。因此不能把普通 GCCA 的 \(H_a=X_aX_a^+\) 直接替换为 \(K_a\) 后仍称其为“三个投影矩阵”。
+
+在 \(X\) 列满秩且固定非零奇异值的子空间上，\(\lambda\to0\) 时 \(K_\lambda\to H=X(X^\top X)^{-1}X^\top\)；秩亏时应在非零奇异子空间上理解极限，数值实现需对小奇异值设置阈值。\(\lambda\to\infty\) 时 \(W^\star\to0\)、\(K_\lambda\to0\)，各视图无法解释 \(G\)。
+
+**4. 多视图消元与 \(G\) 的谱目标。** 每个视图独立取 \(W_a^\star\) 后，
+\[
+\min_{\{W_a\}}\mathcal J_\lambda(G,\{W_a\})
+=M\|G\|_F^2-
+\operatorname{tr}\!\left[G^\top
+\left(\sum_aK_a(\lambda_a)\right)G\right].
+\]
+在 \(G^\top G=I_k\) 下 \(\|G\|_F^2=k\)，所以
+\[
+\boxed{
+\mathcal J_\lambda^\star(G)
+=Mk-\operatorname{tr}(G^\top S_KG),\qquad
+S_K=\sum_aK_a.
+}
+\]
+因此固定全部 \(W_a\) 时，\(G\) 的更新仍可写成 Procrustes；先消去 \(W_a\) 后，理想的全局联合谱问题则是最大化 \(\operatorname{tr}(G^\top S_KG)\)。在 \(S_K\) 对称且具备标准紧性的前提下，前 \(k\) 个特征向量给出 Ky Fan 意义下的最优值：
+\[
+\mathcal J_{\lambda}^{\star\star}
+=Mk-\sum_{j=1}^k\lambda_j^\downarrow(S_K).
+\]
+**本次 Lean 未证明** \(K_a\) 的对称性/半正定/特征界、Ky Fan 定理、特征向量存在性、SVD/极分解最优性或交替更新的全局收敛。上述谱公式是标准有限维谱推导，不应被描述为已全部形式化。
+
+**5. 与“协方差加岭的 CCA”不是一回事。** 常见正则化 CCA 写成
+\[
+\max_{W_x,W_y}\operatorname{tr}(W_x^\top X^\top YW_y)
+\]
+并约束
+\[
+W_x^\top(X^\top X+\lambda_xI)W_x=I,\qquad
+W_y^\top(Y^\top Y+\lambda_yI)W_y=I.
+\]
+此时 \(\lambda I\) 改变的是白化/尺度约束，并不等价于在 GCCA 目标中加 \(\lambda\|W\|^2\)。它也不自动产生上面的 \(K_\lambda\) 消元式。若采用这种 CCA 正则，应重新推导广义特征问题、尺度和 top-k 目标，不能直接引用本节结论。
+
+**6. 计算步骤与成本。** 固定 \(G\) 时，每个视图用 Cholesky/Solve 求
+\[
+W_a^\star=(X_a^\top X_a+\lambda_aI)^{-1}X_a^\top G,
+\]
+并通过 \(K_aG=X_aW_a^\star\) 计算矩阵作用，避免显式形成 \(n\times n\) 的 \(K_a\)。若 \(d_a\) 很大而 \(n\) 较小，可用 Woodbury/对偶形式或 QR/SVD；大 \(n\) 时用迭代特征求解 \(S_Kv=\sum_aX_a[A_a^{-1}(X_a^\top v)]\)。成本主要是各视图 Gram/分解 \(O(nd_a^2+d_a^3)\) 或相应的核/迭代成本，内存 \(O(\sum_ad_a^2)\)；这些只是估算，未做三档 benchmark。
+
+**7. 时间预处理的补证。** 上一轮流程中，以下代数现在由 `TimePreprocess.lean` 形式化：
+
+- 仿射时钟 \(\tau=a+b\widetilde t\) 在 \(b\ne0\) 时可精确正向/逆向恢复；这只证明可逆性，不证明估计出的 \(a,b\) 是真实漂移；
+- 对任意时间设计矩阵 \(T\) 和已知样本权重 \(R\)，若 \(T^\top RTB=T^\top RX\)，则普通加权去时间残差满足 \(T^\top R(X-TB)=0\)；
+- 若 \((T^\top RT+\lambda I)B=T^\top RX\)，则
+  \[
+  \boxed{T^\top R(X-TB)=\lambda B,}
+  \]
+  所以 ridge 去时间通常不是精确正交，不能声称“时间成分被完全去除”；
+- 单时间列 \(\tau\ne0\) 时 \(H_\tau=\tau\tau^\top/(\tau^\top\tau)\) 对称、幂等，且
+  \[
+  \operatorname{tr}(G^\top H_\tau G)
+  =\frac{\|\tau^\top G\|_F^2}{\tau^\top\tau};
+  \]
+- 多列时间基若满足 \(Q^\top Q=I\)，则 \(H_Q=QQ^\top\) 幂等；三个视图的迹满足
+  \[
+  \operatorname{tr}[G^\top(H_I+H_T+H_\tau)G]
+  =\sum_{a\in\{I,T,\tau\}}\operatorname{tr}(G^\top H_aG).
+  \]
+
+**未由这些 Lean 定理覆盖**：时钟漂移参数估计、未知动作滞后、最优时间基容量、跨 episode 对齐、缺失时间插补、时间序列有效样本量、在线协方差/状态恢复，以及去时间后的检索或控制收益。
+
+**8. Lean 与数值证据。** 新模块 `LeanMath/InfoTheory/RidgeGCCA.lean` 与 `TimePreprocess.lean` 已通过 `lake env lean`。`RidgeGCCA` 复用 `MultimodalRidge.ridgeObjective_min_of_normal` 和 `ridgeSolution_unique`，新增 `ridgeFit_eq_hat_mul_G`、`ridge_normal_gradient`、`ridgeObjective_min_expand`、`ridgeHat_trace_eq_fit_plus_penalty`、`project_global_min`、`ridgeObjective_min_eq_norm_sub_hat`、`totalObjective_min_eq_card_norm_sub_sum_hat`、`totalObjective_min_eq_card_k_sub_trace` 等；`TimePreprocess` 覆盖上述仿射、加权/ridge 残差、单时间与多列正交基投影、迹相加。19 个核心命题的 `#print axioms` 仅报告标准公理，无 `sorryAx` 或新增公理。
+
+NumPy/PyTorch 数值 witness（`.trae/ridgegcca_verify/numeric_checks.json`，本地；实际为 PyTorch float64）使用 \(n=20,k=3,d=(5,4,6),\lambda=(.7,1.1,.4)\)：\(XW^\star-KG\) 最大误差约 \(9.7\times10^{-17}\)，正规方程约 \(8.8\times10^{-16}\)，单视图目标消元约 \(4.4\times10^{-16}\)，三视图总和约 \(1.8\times10^{-15}\)；加权 ridge 时间残差误差约 \(2.2\times10^{-15}\)，\(H_\tau^2=H_\tau\) 误差约 \(2.8\times10^{-17}\)。另验证 \(\lambda=10^{-10}\) 时 \(K_\lambda\) 接近列满秩 \(H\)，最大差约 \(3.2\times10^{-12}\)，这只是数值极限 witness，不是一致误差界。

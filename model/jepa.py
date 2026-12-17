@@ -112,7 +112,8 @@ class MultimodalJEPA(nn.Module):
                 k=_af_k, mode=_af_mode,
                 center=bool(getattr(cfg, "adaptive_frame_center", True)),
                 track_stats=True,
-                center_momentum=float(getattr(cfg, "adaptive_frame_momentum", 0.02)))
+                center_momentum=float(getattr(cfg, "adaptive_frame_momentum", 0.02)),
+                sync_readout=bool(getattr(cfg, "adaptive_frame_sync_readout", False)))
             self._adaptive_factories = {
                 "image": lambda: CoordinateFrameAdapter(**_af_kw),
                 "text": lambda: CoordinateFrameAdapter(**_af_kw)}
@@ -227,6 +228,11 @@ class MultimodalJEPA(nn.Module):
             self.text_online.patch_embed.text
             if cfg.text_frontend == "siglip2_text" and cfg.freeze_text_tower else None
         )
+        if _af_on and _af_mode == "learnable":
+            # 两个模态共享同一个 Uθ；text 侧只复用 Parameter，不能再次注册，
+            # 否则 named_parameters 去重前会出现 non-leaf Tensor 并使 optimizer 失败。
+            self.text_online.adaptive_frame.U = self.image_online.adaptive_frame.U
+            self.text_online.adaptive_frame._shared_U = True
         self.image_target = ImageEncoder(
             cfg.image_size, cfg.patch_size, cfg.image_channels, cfg.dim,
             cfg.heads, cfg.depth, cfg.mlp_ratio,
@@ -399,6 +405,14 @@ class MultimodalJEPA(nn.Module):
             for _enc in (self.image_online, self.text_online,
                          self.image_target, self.text_target):
                 _enc.adaptive_frame._rebuild_left_inv()
+            if bool(getattr(cfg, "adaptive_frame_sync_readout", False)):
+                for _enc in (self.image_online, self.text_online):
+                    _enc.adaptive_frame.initialize_readout(_enc.head)
+                # 构造时 target 与 online 同权；C/c 也必须一致。
+                self.image_target.adaptive_frame.copy_runtime_from(
+                    self.image_online.adaptive_frame, self.image_target.head)
+                self.text_target.adaptive_frame.copy_runtime_from(
+                    self.text_online.adaptive_frame, self.text_target.head)
         if _af_on and _af_mode == "dual":
             _lam0 = float(getattr(cfg, "adaptive_frame_dual_lambda0", 1.0))
             for enc in (self.image_online, self.text_online,
@@ -2137,12 +2151,46 @@ class MultimodalJEPA(nn.Module):
                         raise ValueError(
                             f"{_name} head 类型 {type(_head).__name__} 不支持帧初始化；"
                             "请用 --text-head-lowrank-rank 0 或线性头")
+                _af = getattr(_enc, "adaptive_frame", None)
+                if _af is not None and _af.sync_readout:
+                    # online/target/anchor 的 head 都刚被同一 W_raw 覆盖，分别重定 C/c；
+                    # 不能保留加载前或随机构造时的参考读出。
+                    _af.initialize_readout(_head)
 
-    def _protected_head_modules(self):
-        """返回 (online head, k) 列表；freeze_protected_head 要求 nn.Linear + bias。"""
+    def _adaptive_sync_encoders(self, include_targets=True):
+        if str(getattr(self.cfg, "adaptive_frame", "off") or "off") == "off":
+            return []
+        names = ["image_online", "text_online"]
+        if include_targets:
+            names += ["image_target", "text_target", "anchor_image", "anchor_text"]
+        return [(name, enc) for name in names
+                if (enc := getattr(self, name, None)) is not None
+                and getattr(enc, "adaptive_frame", None) is not None]
+
+    def project_adaptive_readout_grads(self):
+        """C641：累积梯度完成后、裁剪前投影当前 U 的保护 head 分量。"""
+        if not bool(getattr(self.cfg, "adaptive_frame_sync_readout", False)):
+            return False
+        for _name, enc in self._adaptive_sync_encoders(include_targets=False):
+            enc.adaptive_frame.project_readout_grads(enc.head)
+        return True
+
+    def enforce_adaptive_readout_sync(self):
+        """C641：optimizer 后恢复 UᵀW=C、bU=c，并返回最大回缩前误差。"""
+        if not bool(getattr(self.cfg, "adaptive_frame_sync_readout", False)):
+            return 0.0
+        err = 0.0
+        for _name, enc in self._adaptive_sync_encoders(include_targets=False):
+            af = enc.adaptive_frame
+            af.enforce_readout_sync(enc.head)
+            err = max(err, float(af.last_readout_coord_err))
+        return err
+
+    def _protected_head_modules(self, mode="freeze"):
+        """返回 (mod, online head, k)；两种保护更新都要求带 bias 的 nn.Linear。"""
         k = int(getattr(self.cfg, "pooled_protect_rank", 0) or 0)
         if k <= 0:
-            raise ValueError("freeze_protected_head 需要 pooled_protect_rank>0")
+            raise ValueError(f"{mode}_protected_head 需要 pooled_protect_rank>0")
         out = []
         for mod in ("image", "text"):
             enc = getattr(self, f"{mod}_online", None)
@@ -2151,13 +2199,19 @@ class MultimodalJEPA(nn.Module):
             head = getattr(enc, "head", None)
             if not isinstance(head, nn.Linear) or head.bias is None:
                 raise ValueError(
-                    f"freeze_protected_head 要求 {mod}_online.head 为带 bias 的 nn.Linear，"
+                    f"{mode}_protected_head 要求 {mod}_online.head 为带 bias 的 nn.Linear，"
                     f"实际 {type(head).__name__}")
             if int(head.weight.size(0)) < k:
                 raise ValueError(
-                    f"freeze_protected_head: {mod}_online.head 行数 "
+                    f"{mode}_protected_head: {mod}_online.head 行数 "
                     f"{int(head.weight.size(0))} < k={k}")
-            out.append((head, k))
+            if mode == "subspace":
+                matrix = getattr(enc, "pooled_protect", None)
+                if matrix is None:
+                    raise ValueError(
+                        f"subspace_protected_head 需要 {mod}_online.pooled_protect；"
+                        "请提供与训练一致的 pooled_protect_basis")
+            out.append((mod, head, k))
         return out
 
     def install_protected_head_freeze(self):
@@ -2165,7 +2219,7 @@ class MultimodalJEPA(nn.Module):
         if not bool(getattr(self.cfg, "freeze_protected_head", False)):
             return
         snap = {}
-        for head, k in self._protected_head_modules():
+        for _mod, head, k in self._protected_head_modules("freeze"):
             snap[id(head)] = (
                 head.weight[:k].detach().clone(),
                 head.bias[:k].detach().clone(),
@@ -2185,12 +2239,95 @@ class MultimodalJEPA(nn.Module):
             return False
         k = int(getattr(self, "_protected_head_k", 0) or 0)
         with torch.no_grad():
-            for head, _ in self._protected_head_modules():
+            for _mod, head, _ in self._protected_head_modules("freeze"):
                 w, b = snap[id(head)]
                 head.weight[:k].copy_(
                     w.to(device=head.weight.device, dtype=head.weight.dtype))
                 head.bias[:k].copy_(
                     b.to(device=head.bias.device, dtype=head.bias.dtype))
+        return True
+
+    def install_protected_head_subspace(self):
+        """DEV §2.2.207：标定 ``Q W0`` / ``Q b0``，启用仿射子空间更新解耦。
+
+        Q 的行是保护读出泛函空间的标准正交基。快照只存在于本次运行：
+        新 ``--init-from`` 在 apply_head_frame_init 后安装；``--resume``
+        在加载 ckpt 后安装，因此续训以恢复出的当前受保护坐标为基准。
+        """
+        if not bool(getattr(self.cfg, "subspace_protected_head", False)):
+            return
+        from .encoder import protected_readout_basis
+        snap = {}
+        for mod, head, k in self._protected_head_modules("subspace"):
+            matrix = getattr(getattr(self, f"{mod}_online"), "pooled_protect")
+            q = protected_readout_basis(matrix, k).to(
+                device=head.weight.device, dtype=torch.float32)
+            w0 = head.weight.detach().float()
+            b0 = head.bias.detach().float()
+            snap[id(head)] = {
+                "q": q,
+                "weight": q @ w0,
+                "bias": b0 @ q.t(),
+                "modality": mod,
+            }
+        self._protected_subspace_snapshot = snap
+
+    def _protected_subspace_state(self):
+        snap = getattr(self, "_protected_subspace_snapshot", None)
+        if not snap:
+            self.install_protected_head_subspace()
+            snap = getattr(self, "_protected_subspace_snapshot", None)
+        return snap or {}
+
+    def project_protected_head_grads(self):
+        """梯度裁剪前删去 ``Q W`` / ``Q b`` 方向的不可用梯度。
+
+        必须在全部 microbatch backward 完成、梯度累积之后调用。只改 ``grad``，
+        不改参数、优化器状态或 DDP 通信；DDP 梯度 all-reduce 已在 backward 内
+        完成，因此各 rank 使用相同 Q 与相同投影。
+        """
+        if not bool(getattr(self.cfg, "subspace_protected_head", False)):
+            return False
+        snap = self._protected_subspace_state()
+        with torch.no_grad():
+            for _mod, head, _k in self._protected_head_modules("subspace"):
+                state = snap[id(head)]
+                q = state["q"]
+                wgrad = head.weight.grad
+                if wgrad is not None:
+                    qg = q @ wgrad.float()
+                    wgrad.sub_((q.t() @ qg).to(dtype=wgrad.dtype))
+                bgrad = head.bias.grad
+                if bgrad is not None:
+                    qg = bgrad.float() @ q.t()
+                    bgrad.sub_((qg @ q).to(dtype=bgrad.dtype))
+        return True
+
+    def enforce_protected_head_subspace(self):
+        """优化器/weight decay 后回缩，使 ``Q W``、``Q b`` 回到标定值。
+
+        不假设 Adam 更新位于正交补：逐元素二阶矩和 weight decay 都会把已投影
+        的梯度重新引入保护分量，因此 step 后回缩是不变性的必要第二道处理。
+        """
+        if not bool(getattr(self.cfg, "subspace_protected_head", False)):
+            return False
+        snap = self._protected_subspace_state()
+        max_coord_err = 0.0
+        with torch.no_grad():
+            for _mod, head, _k in self._protected_head_modules("subspace"):
+                state = snap[id(head)]
+                q = state["q"]
+                w = head.weight.float()
+                b = head.bias.float()
+                max_coord_err = max(
+                    max_coord_err,
+                    float((q @ w - state["weight"]).abs().max().item()),
+                    float((b @ q.t() - state["bias"]).abs().max().item()))
+                head.weight.add_(
+                    (q.t() @ (state["weight"] - q @ w)).to(head.weight.dtype))
+                head.bias.add_(
+                    ((state["bias"] - b @ q.t()) @ q).to(head.bias.dtype))
+        self._protected_subspace_last_coord_err = max_coord_err
         return True
 
     def load_state_dict_for_restore(self, state_dict, *, strict=True):
@@ -2773,11 +2910,13 @@ class MultimodalJEPA(nn.Module):
         if str(getattr(self.cfg, "adaptive_frame", "off") or "off") != "off":
             # C632：旧 ckpt 没有在线帧状态；U=I、零矩/空队列是显式初始状态。
             # 新 ckpt 的同名 buffer 仍正常恢复，不能清空。
-            allowed_missing += ("adaptive_frame.U", "adaptive_frame.h_mean",
-                                "adaptive_frame.ref_center",
-                                "adaptive_frame.center_initialized",
-                                "adaptive_frame.dual_lambda",
-                                "adaptive_frame_estimator.",
+            allowed_missing += tuple(
+                f"{_enc}.adaptive_frame." for _enc in (
+                    "image_online", "text_online", "image_target", "text_target",
+                    "anchor_image", "anchor_text")) + (
+                        "image_online.adaptive_frame.", "text_online.adaptive_frame.",
+                        "image_target.adaptive_frame.", "text_target.adaptive_frame.")
+            allowed_missing += ("adaptive_frame_estimator.",
                                 "adaptive_queue_image.", "adaptive_queue_text.")
         if getattr(self, "relational_metric", None) is not None:
             # DEV §2.2.159：关系度量的 FIFO/计数是新运行状态；旧 ckpt（含 p0h）没有这些键时
@@ -2847,7 +2986,12 @@ class MultimodalJEPA(nn.Module):
                          getattr(self, "anchor_image", None),
                          getattr(self, "anchor_text", None)):
                 if _enc is not None and getattr(_enc, "adaptive_frame", None) is not None:
-                    _enc.adaptive_frame._rebuild_left_inv()
+                    _af = _enc.adaptive_frame
+                    _af._rebuild_left_inv()
+                    if _af.sync_readout and not bool(_af.readout_ready.item()):
+                        # 旧 ckpt 没有 C/c：只从当前恢复出的 head 建立基准，
+                        # 不声称反推出了历史 W_raw；新 ckpt 的 ready=True 不会被覆盖。
+                        _af.initialize_readout(_enc.head)
         return result
 
     def state_dict_for_save(self):

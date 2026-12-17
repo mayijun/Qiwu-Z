@@ -100,6 +100,25 @@ def _retrieval(q, k):
     }
 
 
+def _whitened_pair(qi, qt, lam=1e-3):
+    """配对白化视图：只去除各侧二阶尺度，不学习跨模态旋转。
+
+    用于区分“共同坐标旋转破坏 raw cosine”与“跨模态关系消失”；不是 CCA
+    检索（后者还会从同一批评测行估计跨模态旋转，存在拟合乐观偏差）。
+    """
+    out = []
+    for x in (qi, qt):
+        x = x.float()
+        xc = x - x.mean(dim=0, keepdim=True)
+        n, d = xc.shape
+        cov = xc.t() @ xc / max(n - 1, 1)
+        scale = float(cov.diagonal().mean().clamp_min(1e-12))
+        ev, Q = torch.linalg.eigh(cov + lam * scale * torch.eye(d))
+        w = (Q * ev.clamp_min(lam * scale).rsqrt().unsqueeze(0)) @ Q.t()
+        out.append(xc @ w)
+    return out[0], out[1]
+
+
 def _geometry(x):
     """Read-only participation-ratio / dead-dim diagnostics of a [N,d] matrix."""
     x = x.float()
@@ -338,9 +357,13 @@ def main(argv=None):
             has_std = "image_std_head" in pz and "text_std_head" in pz
         if ui.shape[0] == dim and ut.shape[0] == dim:
             reps["content_protected"] = (CI @ ui, CT @ ut)
+            _pi = CI @ ui
+            _pt = CT @ ut
             reps["content_protected_centered"] = (
-                CI @ ui - (CI @ ui).mean(dim=0, keepdim=True),
-                CT @ ut - (CT @ ut).mean(dim=0, keepdim=True))
+                _pi - _pi.mean(dim=0, keepdim=True),
+                _pt - _pt.mean(dim=0, keepdim=True))
+            _wi, _wt = _whitened_pair(_pi, _pt)
+            reps["content_protected_whitened"] = (_wi, _wt)
             if has_std:
                 si = torch.from_numpy(np.asarray(pz["image_std_head"], dtype=np.float32))
                 st = torch.from_numpy(np.asarray(pz["text_std_head"], dtype=np.float32)).clamp_min(1e-6)
