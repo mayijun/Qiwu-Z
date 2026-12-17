@@ -2061,6 +2061,9 @@ def main():
     parser.add_argument("--decoder-cross-attn-msg-cap-mode", choices=["hard", "soft"],
                         default=None,
                         help="C647（DEV §2.2.211）：上界饱和函数 hard=min(1,R/r) | soft=R/sqrt(r²+R²)")
+    parser.add_argument("--decoder-cross-attn-qk-norm", choices=["none", "cosine"],
+                        default=None,
+                        help="C652（DEV §2.2.212）：Q/K 归一化 none=旧路径 | cosine=逐 token ℓ2 余弦 logits")
     parser.add_argument("--decoder", choices=["transformer", "mamba", "hybrid"], default=None,
                         help="解码器主干（transformer|mamba|hybrid）")
     parser.add_argument("--backbone", choices=["transformer", "mamba", "hybrid"], default=None,
@@ -3416,6 +3419,7 @@ def main():
         decoder_cross_attn_gate_learnable=args.decoder_cross_attn_gate_learnable,
         decoder_cross_attn_msg_ratio_cap=args.decoder_cross_attn_msg_ratio_cap,
         decoder_cross_attn_msg_cap_mode=args.decoder_cross_attn_msg_cap_mode,
+        decoder_cross_attn_qk_norm=args.decoder_cross_attn_qk_norm,
         attn_layers=args.attn_layers,
         text_frontend=args.text_frontend,
         siglip2_text_model=args.siglip2_text_model,

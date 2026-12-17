@@ -71,6 +71,8 @@ class MJEPAConfig:
     decoder_cross_attn_msg_ratio_cap: float = 0.0
     # DEV §2.2.211 / C647：上界饱和函数形状 hard=min(1,R/r) | soft=R/sqrt(r²+R²)。
     decoder_cross_attn_msg_cap_mode: str = "hard"
+    # DEV §2.2.212 / C652：source cross-attn Q/K 归一化 none=旧路径 | cosine=逐 token ℓ2 余弦 logits。
+    decoder_cross_attn_qk_norm: str = "none"
     core_ema_blocks: int = 0           # 追加的标量门控 EMA 块数（0=不追加）
     attn_layers: int = 2       # 前端 hybrid 下前 attn_layers 层为注意力，其余为 SSM。
     share_trunk: bool = False   # 图文共享同一个 d 维 Z 关系核心；前端仍按模态独立。
@@ -1555,6 +1557,13 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
     if str(getattr(cfg, "decoder_cross_attn_msg_cap_mode", "hard")) not in (
             "hard", "soft"):
         raise ValueError("decoder_cross_attn_msg_cap_mode 只支持 hard|soft")
+    if str(getattr(cfg, "decoder_cross_attn_qk_norm", "none")) not in (
+            "none", "cosine"):
+        raise ValueError("decoder_cross_attn_qk_norm 只支持 none|cosine")
+    if str(getattr(cfg, "decoder_cross_attn_qk_norm", "none")) == "cosine" and not bool(
+            getattr(cfg, "decoder_source_cross_attn", False)):
+        raise ValueError(
+            "decoder_cross_attn_qk_norm=cosine 需要 decoder_source_cross_attn=True")
     _ppr = int(getattr(cfg, "pooled_protect_rank", 0) or 0)
     if _ppr < 0 or _ppr > int(cfg.dim):
         raise ValueError("pooled_protect_rank 必须在 [0, dim] 内")

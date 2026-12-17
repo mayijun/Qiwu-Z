@@ -27840,7 +27840,7 @@ W_a^\star=(X_a^\top X_a+\lambda_aI)^{-1}X_a^\top G,
 NumPy/PyTorch 数值 witness（`.trae/ridgegcca_verify/numeric_checks.json`，本地；实际为 PyTorch float64）使用 \(n=20,k=3,d=(5,4,6),\lambda=(.7,1.1,.4)\)：\(XW^\star-KG\) 最大误差约 \(9.7\times10^{-17}\)，正规方程约 \(8.8\times10^{-16}\)，单视图目标消元约 \(4.4\times10^{-16}\)，三视图总和约 \(1.8\times10^{-15}\)；加权 ridge 时间残差误差约 \(2.2\times10^{-15}\)，\(H_\tau^2=H_\tau\) 误差约 \(2.8\times10^{-17}\)。另验证 \(\lambda=10^{-10}\) 时 \(K_\lambda\) 接近列满秩 \(H\)，最大差约 \(3.2\times10^{-12}\)，这只是数值极限 witness，不是一致误差界。
 
 <a id="sec-2.2.210"></a>
-#### 2.2.210 W_raw 保护读出与坐标旋转同步：q→qR、C/c 迁移和投影不变性（DEV；Lean `CoordinateSyncRotation` 全量构建已过；opt-in 已实现，CPU 已验，未跑 GPU A/B）
+#### 2.2.210 W_raw 保护读出与坐标旋转同步：q→qR、C/c 迁移和投影不变性（DEV；Lean `CoordinateSyncRotation` 全量构建已过；opt-in 已实现；C651 GPU A/B 未恢复 raw 坐标）
 
 **问题与非目标。** C632 只更新 \(U\)，没有同步 W_raw 保护仿射读出与固定坐标消费者，导致 raw 检索崩坏。本节明确“同步旋转”的精确含义：保护坐标主动从 \(q=zU\) 变为 \(q'=qR\)，其中 \(U'=UR\)、\(R\in\mathbb R^{k\times k}\) 可逆；同时迁移 head 的 \(C=U^\top W,c=bU\) 与均值中心。**不**证明任意 ridge/CCA 跨子空间更新可由一个 \(k\times k\) 旋转无损表示，**不**证明 LayerNorm、注意力、decoder、reader、predictor 对一般正交矩阵等变，也**不**声称语义、源消费、自然生成、收敛或长训收益。
 
@@ -27882,9 +27882,11 @@ P'=UR(R^\top U^\top U R)^{-1}R^\top U^\top=P.
 
 **4. 小 batch、EMA、resume 与代价。** 不依赖 batch 协方差，B=1/g=1 有定义；ridge/CCA 的矩仍来自跨样本累积。\(U,C,c,\)readout 基准、中心与初始化标志均为持久状态；`left_inv` 非持久，恢复后重建。online/target/anchor 共享 \(U\) 与统计，但 **EMA/冻结 head 的权重不同，各自维护 \(C,c\)**，不能把 online 的参考直接复制给 target/anchor。learnable 共享 Parameter 在 QR 后分别推进两侧参考。新 `--adaptive-frame-sync-readout 1` 默认 False；旧 ckpt 迁移为 False，因此 C632 及更早路径逐位保持原行为。每步额外代价为 \(O(kdH+kd)\) 的 head 投影/回缩和周期性 \(O(d^3)\) 选向，不进入 attention；tiny/small、0.3B–7B 共用同一实现。DDP 全局矩、跨 rank 同步、bf16 精确不变性和长训 resume 数值一致不在已证范围。
 
-**5. CPU 证据（2026-12-17）。** `tests/test_adaptive_coordinate_frame.py` 11 项通过；相关 adaptive/pooled-protect/head/checkpoint 回归 **67 passed + 2 subtests passed**。覆盖非正交 \(U\) 的 \(C,c\) 回缩与梯度投影、纯随机正交 \(R\) 下 \(P,z\) 不变而 \(q,C,c,c_0\) 按 \(R\) 变换、真实 `ImageDecoder` 输出不变、state_dict 恢复与 target 各自参考。真实 tiny B=1/g=1 的 learnable/ridge/CCA 与 learnable g=4 完成前向、反向、优化、step1 和保存；ridge/CCA/learnable 保存后恢复成功。直接随机配对 ridge refresh 实测跨子空间 \(\delta_{\rm span}\approx0.895/0.845\)，回缩后 \(U^\top W-C\)、\(bU-c\) 误差 \(<3\times10^{-5}\)；该数值只证明机制可执行，不证明选向质量或 decoder 无损。**尚未运行 GPU C641、远程探针或多 seed/长训。**
+**5. CPU 证据（2026-12-17）。** `tests/test_adaptive_coordinate_frame.py` 11 项通过；相关 adaptive/pooled-protect/head/checkpoint 回归 **67 passed + 2 subtests passed**。覆盖非正交 \(U\) 的 \(C,c\) 回缩与梯度投影、纯随机正交 \(R\) 下 \(P,z\) 不变而 \(q,C,c,c_0\) 按 \(R\) 变换、真实 `ImageDecoder` 输出不变、state_dict 恢复与 target 各自参考。真实 tiny B=1/g=1 的 learnable/ridge/CCA 与 learnable g=4 完成前向、反向、优化、step1 和保存；ridge/CCA/learnable 保存后恢复成功。直接随机配对 ridge refresh 实测跨子空间 \(\delta_{\rm span}\approx0.895/0.845\)，回缩后 \(U^\top W-C\)、\(bU-c\) 误差 \(<3\times10^{-5}\)；该数值只证明机制可执行，不证明选向质量或 decoder 无损。**尚未运行多 seed/长训。**
 
-**6. 后续实验判读。** 纯旋转/QR 与跨子空间 ridge/CCA 必须分开报告：前者检查 \(P,z\) 数值不变与 W_raw 坐标连续，后者还必须报告 \(\delta_{\rm span}\)、decoder/reader 健康和 raw/centered 检索。若跨子空间臂仍崩坏，不能仅凭“已同步 C/c”否定或肯定选向；其失败可能来自硬投影改变了消费者输入。任何“完整坐标系主动旋转且 decoder 函数等价”的主张，都需要另外显式变换全部消费者及其统计，不能引用本节作为依据。
+**6. C651 GPU A/B（2026-12-17，100 步 seed42，单卡 westb4090，C632 配方）。** 四臂 `ridge0/ridge1/cca0/cca1`，唯一变量 `--adaptive-frame-sync-readout`。G0 全过（step100、`readout_ready=true`、bf16 `UᵀW-C`/`bU-c` 残差 `<7e-4`）。**主判据 G3 raw 坐标 FAIL**：protected raw i2t/t2i `ridge0 .020/.004 → ridge1 .008/.027`、`cca0 .004/.004 → cca1 .008/.023`，差异均 `<0.05`，未恢复；G1 source 全 FAIL（`ridge1 +.0059 [+.0031,+.0089]` 仍低于 .01；`cca1` CI 跨 0）；`ridge1` G2 top1 .1497 差 .0003 未过，`cca1` G2 PASS；sync=1 两臂 text `content_centered` PR/d .0098/.0107 低于 .01226 阈值，G4 FAIL；G6 未触发。按预注册判为 **`no_effect`**，`sync_win` 不成立，默认保持 False。**机制诊断**：events 中 `adaptive_subspace_shift_i/t` 中位数 0.60–0.74（最大 0.92），即 ridge/CCA 每次 refresh 换到几乎不同子空间，不满足同子空间 `q→qR` 前提；ridge 第 25 步 `R=L_old U_new` 近奇异使回缩前 `coord_err` 尖峰 2.04e7（cca1 0.758），说明跨子空间直接迁移 C/c 需按 `subspace_shift`/条件数门控或重置。次级观察：sync=1 的末步 loss（7.19/7.20）与 natural96 CE/top1（5.81/.150、5.85/.173）明显好于 sync=0（8.33/9.63、7.15/.014、7.86/.019），说明 head 回缩稳住了模型函数，但不恢复保护坐标的跨模态检索。报告见 `experiments/2026-12-17_c651-sync-readout-rotation/README.md`。
+
+**7. 后续实验判读。** 纯旋转/QR 与跨子空间 ridge/CCA 必须分开报告：前者检查 \(P,z\) 数值不变与 W_raw 坐标连续，后者还必须报告 \(\delta_{\rm span}\)、decoder/reader 健康和 raw/centered 检索。若跨子空间臂仍崩坏，不能仅凭“已同步 C/c”否定或肯定选向；其失败可能来自硬投影改变了消费者输入。任何“完整坐标系主动旋转且 decoder 函数等价”的主张，都需要另外显式变换全部消费者及其统计，不能引用本节作为依据。
 
 <a id="sec-2.2.209"></a>
 #### 2.2.209 Decoder source cross-attention 残差范数上界（DEV；Lean `DecoderSourceCrossAttnCap` 已过；C646 预注册）
@@ -28039,3 +28041,89 @@ G7 PASS）、attention 熵 **.01589**、有效 key **1.143/256**（C646 .0130/
 同量级；**退化的主因不是饱和形状，而是 attention 分配坍缩到单个 key**
 （有效 key≈1.14、熵≈.016），residual 成为近似常量方向。后续不能再调 ρ 或
 饱和函数，须针对注意力集中（熵/覆盖约束）或让 reader 通路分担源敏感。
+
+<a id="sec-2.2.212"></a>
+#### 2.2.212 Decoder source cross-attention 余弦归一化 Q/K：有界 logit 与注意力覆盖下界（DEV；Lean `CosineSourceAttention` 已过；C652 预注册）
+
+**动机（C647 失败模式）。** C647 软饱和把 message 的 RMS 上界
+\(\mathrm{RMS}(\tilde m_t)\le \rho\mathrm{RMS}(h_t)\) 与自然 CE 健康同时保住，
+但 `decoder_path_split` 显示 source cross-attention 的注意力分配坍缩到单个
+key：归一化熵 **.01589**、有效 key 数 **1.143/256**；G1 512 源探针
+\(\Delta\mathrm{CE}=+.00153\)、G2 natural96 hidden 差 **.00774** 仍远低门限。
+collapse 的结构原因：C613/C647 配方给 cross-attn 分支 lr×25，而 q/k 投影
+无任何尺度归一（C613 早已记录 q/k 范数随训练 9→15.7）；source token 自身
+范数也不等。logit \(q\cdot k/\sqrt{d_h}\) 随权重范数或源 token 范数增长后
+可任意大，softmax 退化为 one-hot，message 近似单 key V 投影的常量方向，
+换源时 CE/hidden 几乎不变。
+
+**候选结构。** 保留 C647 的固定 gate=1.0、lr×25、软饱和上界与全部其它模型
+/损失/数据不变，唯一改动：在 cross-attention 内部对每个头、每个 query 与
+key token 做逐 token \(\ell_2\) 单位归一化（余弦注意力）：
+\[
+\hat q_t=\frac{q_t}{\|q_t\|_2},\qquad \hat k_s=\frac{k_s}{\|k_s\|_2}
+\quad(\|q_t\|_2,\|k_s\|_2>0),
+\]
+并使用标准温度 1 的线性注意力 logits
+\[
+\ell_{t,s}=\hat q_t^\top \hat k_s\in[-1,1],\qquad
+p_{t,s}=\frac{e^{\ell_{t,s}}}{\sum_{r\in S}e^{\ell_{t,r}}},
+\]
+其中 \(S\) 为当前 query 的有效源 key 集合（`source_valid` 掩码后的 key，
+\(|S|=n\)；无有效源时沿用旧路径 message 置零）。随后仍走原 soft saturation
+上界。实现可用 SDPA 融合核：归一化 q 后乘以 \(\sqrt{d_h}\) 抵消 SDPA 默认
+\(1/\sqrt{d_h}\) 缩放（或等价 `scale=1.0`），不新增参数，逐 token 归一化
+\(O(BLd)\)，B=1 无跨样本统计、GPU 友好。
+
+**数学性质（Lean `CosineSourceAttention`，已通过 `.lean` 与模块 build）。**
+对任意非空有限 key 集 \(S\subseteq\{1,\dots,n\}\) 与满足
+\(|\ell_s|\le1\) 的 logits（余弦内积由 Cauchy–Schwarz 满足）：
+1. `softmaxW_ratio_le` / `softmaxW_lower_ratio`：任意两 key 权重比
+   \(e^{-2}\le p_i/p_j\le e^{2}\)；
+2. `softmaxW_le_max_bound`：每个 key 权重
+   \[
+   p_i\le \frac{1}{1+(n-1)e^{-2}}=\frac{e^2}{e^2+n-1};
+   \]
+3. `effectiveKeys_ge`：逆参与度有效 key 数满足
+   \[
+   \frac{1}{\sum_i p_i^2}\ge 1+(n-1)e^{-2}
+   \]
+   （\(n=256\) 时 \(\ge 35.51\)，C647 实测为 1.143）；
+4. `softmaxW_ge_min`：每个有效 key 权重
+   \(p_i\ge e^{-2}/n>0\)（\(n=256\) 时 \(\ge 5.29\times10^{-4}\)），
+   即所有有效源 token 都获得非零权重，不存在被完全忽略的 key；
+5. `cos_abs_le_one`：单位向量的余弦内积绝对值 \(\le1\)。
+此外由 `QkRmsStability.rms_dir_smul_invariant` 可知归一化方向对 q/k 投影
+权重的各向同性尺度漂移不变；由 \(\log\) 凹性/Jensen 可得 Shannon 熵
+\(H(p)\ge \log\bigl(1+(n-1)e^{-2}\bigr)\)（此熵推论为 prose 派生，未单独
+Lean 化；Lean 已证有效 key 下界）。
+
+**结构边界（不证与风险）。** 不证 CE、源敏感恢复、训练收敛/泛化、语义或
+自由生成收益；不证数值实现的 bf16 舍入、零范数 token（实现用 eps clamp，
+方向未定义时已超出单位向量假设）或 mask 边界；归一化去掉可学习的注意力
+尺度/温度，可能限制需要尖锐注意力选择的任务表达能力，C647 的 G3 输出健康
+门与 G1/G2 源敏感门共同裁决。余弦 logit 使注意力分布接近均匀，message
+方向由多 token V 的加权平均决定而非单 key，这是「从结构性注意力坍缩转为
+分散覆盖」的直接机制候选；若 CE 或自然输出健康被破坏则否定。
+
+**C652 预注册（单变量：C647 配方 + cross-attn Q/K 余弦归一化）。** 基线 =
+C647 完全同配方（300 步，schedule_steps=100，seed42，Wraw 帧 +
+`pooled_protect_rank=96` + `freeze_protected_head` + post M4 cross-attn
+固定 gate=1.0 lr×25 + 软饱和 ρ=0.2041241452319315），唯一新增
+`--decoder-cross-attn-qk-norm cosine`（默认 `none` 保持旧路径；不扫参）。
+判据：G0 机械（EXIT=0 step300 无 NaN、step≥200 loss 均值≤9.0、末 loss≤10.0、
+cfg 记录 qk_norm=cosine 与 C647 基参数、head 不漂移同 C623）；
+G1 512 源探针 \(\Delta\mathrm{CE}\ge.01\) 且 CI 下界>0；
+G2 natural96 hidden 差≥.02；
+G3 natural96 own CE≤6.20 且 top1≥.15 且 source_z>0；
+G4/G5/G6 同 C647（保护坐标 raw/centered、几何健康、与 C623 差≤.05）；
+**G7 机制覆盖**：`decoder_path_split` 的 `ca_msg_over_h` 均值≤0.2242（保持
+软上界），effective keys 均值≥10 且归一化 attention 熵均值≥0.30
+（C647 为 1.143/.01589；余弦 logit 理论下界 35.51，实现/mask 留余量）；
+次级：源探针全档/token breakdown、natural96/32、路径分解（含
+reader-only/cross-only/no-cross/delta）、one-shot 内容重建、与 C647 同
+eval 样本配对比较（探索性非门）。决策：全部 G0–G7 通过且 G1/G2/G3 全过 ⇒
+`cosine_win`（可按表现考虑作为 cross-attn 默认），若仅 G7 通过而
+G1/G2 仍失败 ⇒ `attention_cover_only`（需后续让 message 携带源差），若
+G3 或 G7 失败 ⇒ `negative`（否定余弦注意力，回退）；不改 ρ/其它结构/损失/
+数据、不扫参；边界单 seed42/300 步、不同主机轨迹非确定性、不证优化收益/
+自由生成/4k、不转默认。
