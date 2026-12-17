@@ -1,16 +1,18 @@
-'通用诊断：核对 model.scan.diagonal_scan 各后端与 torch 参考的数值一致性。\n\n用途：在 GPU 机器上装了 fla / mamba extra 后，确认成熟内核路径与手写\nassociative_scan 参考实现等价（扫描前已施加谱夹层 a ∈ (δ,1-γ)，数学契约不变，\n见 math.md §3.7.3 与 lean-math Reasoning/Affine.lean）。CPU 机器上 fla/mamba 会\n因无 CUDA / 缺 triton 自动回退 torch，本脚本仍可跑（验证回退不崩 + torch 自洽）。\n\n通用化：所有分析对象（后端、设备、尺寸、阈值）都由命令行传入，不焊死任何 run /\n模型版本 / 权重配方。无参数时打印 usage 并退出（不报静默分析某个旧 run）。\n\n用法：\n  uv run python dev/check_scan_backends.py --backend all\n  uv run python dev/check_scan_backends.py --backend fla mamba --device cuda --T 64 --K 32 --D 256\n';from __future__ import annotations;import argparse,os,sys;sys.path.insert(0,os.path.dirname(os.path.dirname(os.path.abspath(__file__))));import torch;from model.psco import associative_scan;from model.scan import available_backends,diagonal_scan,resolved_backend
-def parse_args():p=argparse.ArgumentParser(description='核对 diagonal_scan 各后端与 torch 参考的数值一致性');p.add_argument('--backend',nargs='+',default=['all'],choices=['all','auto','torch','fla','mamba'],help='要核对的后端；all = 全部四个');p.add_argument('--device',default=None,help='cpu / cuda / cuda:0；默认按可用性选');p.add_argument('--T',type=int,default=32,help='扫描步数（递推长度）');p.add_argument('--K',type=int,default=16,help='batch / 独立序列数');p.add_argument('--D',type=int,default=64,help='通道维 d');p.add_argument('--delta',type=float,default=.05,help='谱夹层下界 δ（a 的采样下界）');p.add_argument('--gamma',type=float,default=.1,help='谱夹层上界 (1-γ)（a 的采样上界）');p.add_argument('--atol',type=float,default=.0001);p.add_argument('--rtol',type=float,default=.0001);p.add_argument('--seed',type=int,default=20240607);p.add_argument('--check-grad',action='store_true',help='额外校验梯度有限性');return p.parse_args()
+'通用诊断：核对 model.scan.diagonal_scan 各后端与 torch 参考的数值一致性。\n\n用途：在 GPU 机器上装了 fla / mamba extra 后，确认成熟内核路径与手写\nassociative_scan 参考实现等价（扫描前已施加谱夹层 a ∈ (δ,1-γ)，数学契约不变，\n见 math.md §3.7.3 与 lean-math Reasoning/Affine.lean）。CPU 机器上 fla/mamba 会\n因无 CUDA / 缺 triton 自动回退 torch，本脚本仍可跑（验证回退不崩 + torch 自洽）。\n\n通用化：所有分析对象（后端、设备、尺寸、阈值）都由命令行传入，不焊死任何 run /\n模型版本 / 权重配方。无参数时打印 usage 并退出（不报静默分析某个旧 run）。\n\n用法：\n  uv run python dev/check_scan_backends.py --backend all\n  uv run python dev/check_scan_backends.py --backend fla mamba --device cuda --T 64 --K 32 --D 256\n'
+from __future__ import annotations
+import argparse, os, sys; sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__)))); import torch; from model.psco import associative_scan; from model.scan import available_backends, diagonal_scan, resolved_backend
+def parse_args(): p = argparse.ArgumentParser(description='核对 diagonal_scan 各后端与 torch 参考的数值一致性'); p.add_argument('--backend', nargs='+', default=['all'], choices=['all', 'auto', 'torch', 'fla', 'mamba'], help='要核对的后端；all = 全部四个'); p.add_argument('--device', default=None, help='cpu / cuda / cuda:0；默认按可用性选'); p.add_argument('--T', type=int, default=32, help='扫描步数（递推长度）'); p.add_argument('--K', type=int, default=16, help='batch / 独立序列数'); p.add_argument('--D', type=int, default=64, help='通道维 d'); p.add_argument('--delta', type=float, default=0.05, help='谱夹层下界 δ（a 的采样下界）'); p.add_argument('--gamma', type=float, default=0.1, help='谱夹层上界 (1-γ)（a 的采样上界）'); p.add_argument('--atol', type=float, default=0.0001); p.add_argument('--rtol', type=float, default=0.0001); p.add_argument('--seed', type=int, default=20240607); p.add_argument('--check-grad', action='store_true', help='额外校验梯度有限性'); return p.parse_args()
 def main():
-	args=parse_args()
-	if args.device:device=torch.device(args.device)
-	else:device=torch.device('cuda'if torch.cuda.is_available()else'cpu')
-	J=['auto','torch','fla','mamba']if'all'in args.backend else args.backend;print(f"torch {torch.__version__} | cuda available={torch.cuda.is_available()} | device={device}");print(f"probe 可用后端: {available_backends()}");g=torch.Generator(device=device).manual_seed(args.seed);a=torch.rand(args.K,args.D,generator=g,device=device)*(1-args.gamma-args.delta)+args.delta;a=a.unsqueeze(0).expand(args.T,-1,-1).contiguous();b=torch.randn(args.T,args.K,args.D,generator=g,device=device);K,L,S=associative_scan(a,b);C=False
-	for B in J:
-		M=resolved_backend(B,device);N,O=diagonal_scan(a,b,backend=B);D=(O-L).abs().max().item();E=(N-K).abs().max().item();A=D<=args.atol and E<=args.atol;F=''
-		if args.check_grad and A:G=a.detach().clone().requires_grad_(True);H=b.detach().clone().requires_grad_(True);P,Q=diagonal_scan(G,H,backend=B);(Q.sum()+P.sum()).backward();I=torch.isfinite(G.grad).all().item()and torch.isfinite(H.grad).all().item();F=f" | grad_finite={I}";A=A and I
-		R='PASS'if A else'FAIL'
-		if not A:C=True
-		print(f"  [{R}] request={B:6s} actual={M:6s} max|Δb|={D:.2e} max|Δa|={E:.2e}{F}")
-	if C:print('RESULT: FAIL（有后端与参考不一致，请检查库版本 / 形状映射）');sys.exit(1)
-	print('RESULT: PASS（所有被测后端与 torch 参考一致）')
-if __name__=='__main__':main()
+    args = parse_args()
+    if args.device: device = torch.device(args.device)
+    else: device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+    J = ['auto', 'torch', 'fla', 'mamba'] if 'all' in args.backend else args.backend; print(f'torch {torch.__version__} | cuda available={torch.cuda.is_available()} | device={device}'); print(f'probe 可用后端: {available_backends()}'); g = torch.Generator(device=device).manual_seed(args.seed); a = torch.rand(args.K, args.D, generator=g, device=device) * (1 - args.gamma - args.delta) + args.delta; a = a.unsqueeze(0).expand(args.T, -1, -1).contiguous(); b = torch.randn(args.T, args.K, args.D, generator=g, device=device); K, L, S = associative_scan(a, b); C = False
+    for B in J:
+        M = resolved_backend(B, device); N, O = diagonal_scan(a, b, backend=B); D = (O - L).abs().max().item(); E = (N - K).abs().max().item(); A = D <= args.atol and E <= args.atol; F = ''
+        if args.check_grad and A: G = a.detach().clone().requires_grad_(True); H = b.detach().clone().requires_grad_(True); P, Q = diagonal_scan(G, H, backend=B); (Q.sum() + P.sum()).backward(); I = torch.isfinite(G.grad).all().item() and torch.isfinite(H.grad).all().item(); F = f' | grad_finite={I}'; A = A and I
+        R = 'PASS' if A else 'FAIL'
+        if not A: C = True
+        print(f'  [{R}] request={B:6s} actual={M:6s} max|Δb|={D:.2e} max|Δa|={E:.2e}{F}')
+    if C: print('RESULT: FAIL（有后端与参考不一致，请检查库版本 / 形状映射）'); sys.exit(1)
+    print('RESULT: PASS（所有被测后端与 torch 参考一致）')
+if __name__ == '__main__': main()
