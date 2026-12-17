@@ -20,6 +20,15 @@ It is a weak, caption-word-level proxy: it does not prove compositional
 understanding, entailment, or human-verified semantic labels.  Read-only: loads
 a checkpoint, never writes weights, and does not build target/anchor/decoder.
 
+Optional `--protect-npz` adds protected-frame representations (`content_protected`,
+`content_protected_head`, `content_protected_centered`); `content_centered` is
+always reported for diagnosing modal mean offsets.
+
+Every report also includes read-only geometry diagnostics (`geometry`):
+centered/raw participation ratio over dimension, dead dimensions and minimum
+per-dim std for `content`, `content_centered`, `content_protected`, `g_jl_ln`.
+These monitor representation collapse/rank loss without modifying weights.
+
 Usage:
   JEPA_REPO=/root/JEPA python dev/probe_semantic_alignment.py CKPT MANIFEST \
     --output /root/autodl-tmp/semantic.json --samples 512 --seed 123
@@ -91,6 +100,31 @@ def _retrieval(q, k):
     }
 
 
+def _geometry(x):
+    """Read-only participation-ratio / dead-dim diagnostics of a [N,d] matrix."""
+    x = x.float()
+    n, d = x.shape
+    xc = x - x.mean(dim=0, keepdim=True)
+    cov = xc.t() @ xc / max(n - 1, 1)
+    tr = cov.trace()
+    tr2 = (cov * cov).sum().clamp_min(1e-12)
+    pr_c = tr * tr / tr2
+    m2 = x.t() @ x / max(n, 1)
+    tr_r = m2.trace()
+    tr2_r = (m2 * m2).sum().clamp_min(1e-12)
+    pr_r = tr_r * tr_r / tr2_r
+    var = xc.pow(2).mean(dim=0)
+    return {
+        "n": int(n),
+        "dim": int(d),
+        "centered_pr_over_d": float(pr_c / d),
+        "raw_pr_over_d": float(pr_r / d),
+        "centered_trace": float(tr),
+        "dead_dims": int((var < 1e-10).sum()),
+        "min_dim_std": float(var.sqrt().min()),
+    }
+
+
 def _semantic(sim, words):
     """Caption-word semantic overlap of top-1 retrieval, plus random baseline."""
     n = sim.size(0)
@@ -141,6 +175,13 @@ def main(argv=None):
     p.add_argument("--seed", type=int, default=123)
     p.add_argument("--eval-pt", default=None,
                    help="固定导出 eval 集（dev/export_eval_set.py）；提供时忽略 manifest 流")
+    p.add_argument("--protect-npz", default=None,
+                   help="可选保护帧 npz（image_basis/text_basis）；提供时增加 content_protected 表示")
+    p.add_argument("--adaptive-frame-from-ckpt", action="store_true",
+                   help="C632：使用 ckpt 内 online adaptive_frame.U 作为保护基，"
+                        "并导出该 npz；与 --protect-npz 互斥")
+    p.add_argument("--export-frame-npz", default=None,
+                   help="可选：把实际使用的保护基/标准化统计写出，供复核")
     p.add_argument("--output", required=True)
     args = p.parse_args(argv)
 
@@ -152,6 +193,21 @@ def main(argv=None):
     model.eval()
     pad_id = tokenizer.pad_id
     dim = int(cfg.dim)
+    if args.adaptive_frame_from_ckpt and args.protect_npz:
+        raise SystemExit("--adaptive-frame-from-ckpt 与 --protect-npz 互斥")
+    adaptive_basis = None
+    if args.adaptive_frame_from_ckpt:
+        ai = getattr(getattr(model, "image_online", None), "adaptive_frame", None)
+        at = getattr(getattr(model, "text_online", None), "adaptive_frame", None)
+        if ai is None or at is None:
+            raise SystemExit("ckpt 没有 adaptive_frame；不能使用 --adaptive-frame-from-ckpt")
+        adaptive_basis = {
+            "image_basis": ai.U.detach().float().cpu().numpy(),
+            "text_basis": at.U.detach().float().cpu().numpy(),
+        }
+        if args.export_frame_npz:
+            import numpy as _np
+            _np.savez(args.export_frame_npz, **adaptive_basis)
 
     if args.eval_pt:
         images, text_ids, captions, _meta = load_fixed_eval(args.eval_pt)
@@ -188,7 +244,8 @@ def main(argv=None):
         start = max(args.skip, 0)
         for offset in range(min(int(args.samples), n_total - start)):
             if stream is not None:
-                d, ids = next(stream)
+                item = next(stream)
+                d, ids = item[0], item[1]
                 cap = None
             else:
                 idx = start + offset
@@ -249,6 +306,7 @@ def main(argv=None):
     CT = torch.stack(c_t)
 
     reps = {
+
         "g_jl_ln": (GI_jl, GT_jl),
         "g_only": (GI, GT),
         "g_l2": (GIl, GTl),
@@ -266,6 +324,29 @@ def main(argv=None):
             torch.cat([GTl, 0.5 * F.normalize(CT, dim=-1)], dim=1),
         ),
     }
+    if args.protect_npz or adaptive_basis is not None:
+        import numpy as np
+        if adaptive_basis is not None:
+            pz = adaptive_basis
+            ui = torch.from_numpy(np.asarray(pz["image_basis"], dtype=np.float32))
+            ut = torch.from_numpy(np.asarray(pz["text_basis"], dtype=np.float32))
+            has_std = False
+        else:
+            pz = np.load(args.protect_npz)
+            ui = torch.from_numpy(np.asarray(pz["image_basis"], dtype=np.float32))
+            ut = torch.from_numpy(np.asarray(pz["text_basis"], dtype=np.float32))
+            has_std = "image_std_head" in pz and "text_std_head" in pz
+        if ui.shape[0] == dim and ut.shape[0] == dim:
+            reps["content_protected"] = (CI @ ui, CT @ ut)
+            reps["content_protected_centered"] = (
+                CI @ ui - (CI @ ui).mean(dim=0, keepdim=True),
+                CT @ ut - (CT @ ut).mean(dim=0, keepdim=True))
+            if has_std:
+                si = torch.from_numpy(np.asarray(pz["image_std_head"], dtype=np.float32))
+                st = torch.from_numpy(np.asarray(pz["text_std_head"], dtype=np.float32)).clamp_min(1e-6)
+                reps["content_protected_head"] = (CI @ (ui / si.unsqueeze(1)), CT @ (ut / st.unsqueeze(1)))
+    reps["content_centered"] = (
+        CI - CI.mean(dim=0, keepdim=True), CT - CT.mean(dim=0, keepdim=True))
     fbh = getattr(model, "frozen_bank_head", None)
     if fbh is not None:
         with torch.no_grad():
@@ -319,6 +400,11 @@ def main(argv=None):
             **inst, **sem,
             "holdout": {**hinst, **hsem},
         }
+    report["geometry"] = {
+        name: {"image": _geometry(qi), "text": _geometry(qt)}
+        for name, (qi, qt) in reps.items()
+        if name in ("content", "content_centered", "content_protected", "g_jl_ln")
+    }
     qi0, qt0 = reps["g_only"]
     report["debug"] = {
         "R_sum": float(R.sum()),

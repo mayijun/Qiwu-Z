@@ -108,7 +108,7 @@ SSM 主干的成熟化 = **GPU 用 `mamba-ssm`（选择性扫描）+ CPU 保留�
 
 ### 5.2 结论
 
-`hybrid` 是 0.3B–7B 中型档的**推荐默认**：前段注意力抓局部 / 位置敏感模式，后段 SSM 做长程压缩，兼顾表达力与线性复杂度（§2.2.5 候选 2）。配置上只需 `backbone="hybrid"` + `attn_layers`，与现有 `PRESETS` / CLI 完全同构，无需改调用约定。
+`hybrid` 是 0.3B–7B 中型档的**推荐默认**：前段注意力抓局部 / 位置敏感模式，后段 SSM 做长程压缩，兼顾表达力与线性复杂度（§2.2.5 候选 2）。配置上只需 `encoder/trunk_backbone/decoder="hybrid"` + `attn_layers`，与现有 `PRESETS` / CLI 完全同构，无需改调用约定。
 
 ---
 
@@ -181,7 +181,7 @@ SSM 主干的成熟化 = **GPU 用 `mamba-ssm`（选择性扫描）+ CPU 保留�
 mamba = ["mamba-ssm>=2.2"]
 ```
 
-第 1 档 CPU 冒烟**不装** `mamba` extra，`backbone="mamba"` 时自动落到手写对角 SSM 回退；第 2/3 档 GPU 环境装 `mamba` extra 后走 `mamba-ssm`。
+第 1 档 CPU 冒烟**不装** `mamba` extra，主干设为 `mamba` 时自动落到手写对角 SSM 回退；第 2/3 档 GPU 环境装 `mamba` extra 后走 `mamba-ssm`。
 
 ---
 
@@ -189,10 +189,10 @@ mamba = ["mamba-ssm>=2.2"]
 
 现有 [config.py](file:///home/simon-ma/JEPA/model/config.py) 已具备同构切换，无需改调用约定：
 
-- `MJEPAConfig.backbone ∈ {transformer, mamba, hybrid}`（[config.py](file:///home/simon-ma/JEPA/model/config.py#L21-L21)）；
-- `MJEPAConfig.attn_layers`（hybrid 下前 N 层为注意力，[config.py](file:///home/simon-ma/JEPA/model/config.py#L22-L22)）；
-- `PRESETS` 同构只调超参（[config.py](file:///home/simon-ma/JEPA/model/config.py#L71-L81)）；
-- CLI：`--backbone` / `--attn-layers`（[train.py](file:///home/simon-ma/JEPA/training/train.py#L82-L83)）。
+- `MJEPAConfig.encoder` / `trunk_backbone` / `decoder ∈ {transformer, mamba, hybrid}`（`trunk_backbone=""` 表示沿用 `encoder`；[config.py](file:///home/simon-ma/JEPA/model/config.py#L43-L51)）；
+- `MJEPAConfig.attn_layers`（hybrid 下前 N 层为注意力，[config.py](file:///home/simon-ma/JEPA/model/config.py#L52-L52)）；
+- `PRESETS` 同构只调超参；
+- CLI：`--encoder` / `--trunk-backbone` / `--decoder` / `--attn-layers`（旧 `--backbone` / `--core-backbone` 仍作兼容别名）。
 
 **成熟化落地需补的两处**（本文不实现）：① [encoder.py](file:///home/simon-ma/JEPA/model/encoder.py#L143-L149) 的 `build_backbone` 在 `backbone="mamba"` 时增加 `mamba-ssm` 分支（GPU 可用则用 `Mamba2`，否则回退 `SSMBlock`）；② 在 `Mamba2` 外层加 Δ 重参数化 + 谱正则，兑现 §4.3 的 C3 契约。
 
@@ -290,6 +290,6 @@ $L=(\text{image\_size}/\text{patch\_size})^2$，$d=d_{\text{hidden}}$（主干�
 **前置门禁（已完成 ✅）**：把主干 `SSMBlock` 内部扫描换成 `mamba-ssm` 属于模型改进，按 AGENTS 规则须先 `math.md` 推导 + Lean 形式化验证通过，才允许落码。该门禁已完成：见 [math.md §3.7.4](file:///home/simon-ma/JEPA/math.md)（连续 SSM → ZOH 离散化的谱夹层契约）与 [LeanMath/Reasoning/SelectiveScanSpectral.lean](file:///home/simon-ma/JEPA/lean-math/LeanMath/Reasoning/SelectiveScanSpectral.lean)（`lake build` 通过，无 sorry / 无新增公理）。证明：$\bar A=\exp(\Delta A)$ 自动落 $(0,1)$、有界区间内落谱夹层、常数退化时与手写 `SSMBlock` 逐字等价（满射）。
 
 1. ~~加 `mamba` extra（[pyproject.toml](file:///home/simon-ma/JEPA/pyproject.toml)）~~ ✅ 已加（当前供 Ψ 渐近段 [model/scan.py](file:///home/simon-ma/JEPA/model/scan.py) 的 `scan_backend` 用作备选后端）。
-2. ~~`build_backbone` 增加 `mamba-ssm` 分支 + Δ 重参数化 + 谱正则 $\mathcal L_{\text{spec}}$ 兜底（兑现 §4.3 的 C3）~~ ✅ **已实现**：新增 [SelectiveSSMBlock](file:///home/simon-ma/JEPA/model/encoder.py)（对角 $N=1$ 选择性扫描，$A=-\exp(A_{\log})$、$\Delta=\mathrm{clip}(\mathrm{softplus}(\cdot),\Delta_{\min},\Delta_{\max})$、$\bar A=\exp(\Delta\odot A)$），`ssm_selective=True` 时 `MambaEncoder`/`HybridEncoder` 的 SSM 层用它；CUDA 且 `mamba_ssm` 可用走融合 `selective_scan` 核（首次自检与 torch 参考 `allclose` 对比，不一致自动回退），否则回退同一递推的 `psco.associative_scan`。`L_spec=\mathrm{mean}(\mathrm{relu}(\bar A-(1-\gamma))^2)` 由各层存入 `.spec_loss`，[training/losses.py](file:///home/simon-ma/JEPA/training/losses.py) 聚合进总损失（`--ssm-spec-weight`，默认 0 关闭 → 逐字等价旧行为）。CLI：`--ssm-selective`（auto = CUDA 且 backbone∈{mamba,hybrid}）、`--ssm-spec-weight`。配置字段见 [model/config.py](file:///home/simon-ma/JEPA/model/config.py)（`ssm_selective / ssm_delta_min / ssm_delta_max / ssm_spec_gamma / ssm_spec_weight`）。**GPU 实测待补**（本机 CPU-only，融合核路径仅能验证首次自检逻辑与回退数值等价）。
-3. ~~冒烟档跑 `--preset tiny --backbone transformer/mamba/hybrid` 验证三路 loss 均下降、$Z$ 不塌缩~~ ✅ **CPU 回退路径已验证**：三路 4 步 loss 均下降（transformer 7.34→5.98、mamba 7.23→6.07、hybrid 同基线），`var>0`、重建下降，无塌缩；`ssm_spec=0.0`（weight=0 时正确旁路）。CPU 恒走 torch 回退，`mamba` 融合核分支需在 GPU 环境验证。Ā 谱夹层监控见 [dev/probe_ssm_spectral.py](file:///home/simon-ma/JEPA/dev/probe_ssm_spectral.py)（参数化，可对任意 preset/backbone 跑）。
-4. ⏳ GPU 档 `--preset 0.3b --backbone hybrid` 验证 `mamba-ssm` 显存与单步耗时；监控 $\min_i\bar A_i$ 不逼近 0、$\max_i\bar A_i<1$（§3.7.4 诚实边界），并确认 `mamba` 自检未静默降级。**待 GPU 环境执行。**
+2. ~~`build_backbone` 增加 `mamba-ssm` 分支 + Δ 重参数化 + 谱正则 $\mathcal L_{\text{spec}}$ 兜底（兑现 §4.3 的 C3）~~ ✅ **已实现**：新增 [SelectiveSSMBlock](file:///home/simon-ma/JEPA/model/encoder.py)（对角 $N=1$ 选择性扫描，$A=-\exp(A_{\log})$、$\Delta=\mathrm{clip}(\mathrm{softplus}(\cdot),\Delta_{\min},\Delta_{\max})$、$\bar A=\exp(\Delta\odot A)$），`ssm_selective=True` 时 `MambaEncoder`/`HybridEncoder` 的 SSM 层用它；CUDA 且 `mamba_ssm` 可用走融合 `selective_scan` 核（首次自检与 torch 参考 `allclose` 对比，不一致自动回退），否则回退同一递推的 `psco.associative_scan`。`L_spec=\mathrm{mean}(\mathrm{relu}(\bar A-(1-\gamma))^2)` 由各层存入 `.spec_loss`，[training/losses.py](file:///home/simon-ma/JEPA/training/losses.py) 聚合进总损失（`--ssm-spec-weight`，默认 0 关闭 → 逐字等价旧行为）。CLI：`--ssm-selective`（auto = CUDA 且任一主干∈{mamba,hybrid}）、`--ssm-spec-weight`。配置字段见 [model/config.py](file:///home/simon-ma/JEPA/model/config.py)（`ssm_selective / ssm_delta_min / ssm_delta_max / ssm_spec_gamma / ssm_spec_weight`）。**GPU 实测待补**（本机 CPU-only，融合核路径仅能验证首次自检逻辑与回退数值等价）。
+3. ~~冒烟档跑 `--preset tiny` 且三处主干取 transformer/mamba/hybrid 验证三路 loss 均下降、$Z$ 不塌缩~~ ✅ **CPU 回退路径已验证**：三路 4 步 loss 均下降（transformer 7.34→5.98、mamba 7.23→6.07、hybrid 同基线），`var>0`、重建下降，无塌缩；`ssm_spec=0.0`（weight=0 时正确旁路）。CPU 恒走 torch 回退，`mamba` 融合核分支需在 GPU 环境验证。Ā 谱夹层监控见 [dev/probe_ssm_spectral.py](file:///home/simon-ma/JEPA/dev/probe_ssm_spectral.py)（参数化，可对任意 preset/backbone 跑）。
+4. ⏳ GPU 档 `--preset 0.3b --encoder hybrid --trunk-backbone hybrid --decoder hybrid` 验证 `mamba-ssm` 显存与单步耗时；监控 $\min_i\bar A_i$ 不逼近 0、$\max_i\bar A_i<1$（§3.7.4 诚实边界），并确认 `mamba` 自检未静默降级。**待 GPU 环境执行。**

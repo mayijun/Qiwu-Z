@@ -541,7 +541,7 @@ def main(argv=None):
 			                  else args.skip+2*i)
 			other_stream_index=own_stream_index+1
 			if args.eval_pt:R,ids,M=fixed_at(own_stream_index);S,T,s=fixed_at(other_stream_index)
-			else:R,ids,M=next(a);S,T,s=next(a)
+			else:R,ids,M,*_=next(a);S,T,s,*_=next(a)  # 忽略 source 后的 image_path/good_view 可选元数据
 			R=R.unsqueeze(0).to(device=device,dtype=l);S=S.unsqueeze(0).to(device=device,dtype=l);ids=torch.as_tensor(ids,dtype=torch.long).unsqueeze(0).to(device);T=torch.as_tensor(T,dtype=torch.long).unsqueeze(0).to(device);D=ids!=pad_id;AM=T!=pad_id;H=text_content_mask(ids,tokenizer,pad_id);donor_content=text_content_mask(T,tokenizer,pad_id);q=H.to(torch.long).cumsum(dim=1)-1;B=D if args.all_valid_targets else H&(q[0]%2==1)&(H.sum()>=4)
 			if int(B.sum())==0:r+=1;continue
 			b=apply_query_mask(ids,H,pad_id,k,args.query_mask,loss_mask=B)
@@ -569,7 +569,7 @@ def main(argv=None):
 						try:z=model.txt_from_img(V,image_z,q_valid=D,source_valid=image_valid)
 						finally:H.remove()
 					else:z=model.txt_from_img(V,image_z,q_valid=D,source_valid=image_valid)
-				extra=({'source_tokens':image_z,'source_mask':image_valid} if (getattr(cfg,'cross_text_source_access','off')=='append' and args.source_kind=='image') else {});extra=({**extra,'readout':source_word_scores(swr_proj,image_z,image_valid,model.text_decoder.head.weight.detach(),tau=args.source_word_readout_tau,chunk=args.source_word_readout_chunk),'readout_weight':args.source_word_readout_weight} if (swr_proj is not None and args.source_kind=='image') else extra);J,logits,A=text_reconstruction_loss(model.text_decoder,z,ids,pad_id,source_is_text=False,valid=D if args.decoder_valid else None,loss_valid=B,decoder_input_float=args.decoder_fp32,**extra);I=F.cross_entropy(logits.float(),ids[A]);return I,z,logits,int(A.sum())
+				extra=({'source_tokens':image_z,'source_mask':image_valid} if ((getattr(cfg,'cross_text_source_access','off')=='append' or bool(getattr(cfg,'decoder_source_cross_attn',False))) and args.source_kind=='image') else {});extra=({**extra,'readout':source_word_scores(swr_proj,image_z,image_valid,model.text_decoder.head.weight.detach(),tau=args.source_word_readout_tau,chunk=args.source_word_readout_chunk),'readout_weight':args.source_word_readout_weight} if (swr_proj is not None and args.source_kind=='image') else extra);J,logits,A=text_reconstruction_loss(model.text_decoder,z,ids,pad_id,source_is_text=False,valid=D if args.decoder_valid else None,loss_valid=B,decoder_input_float=args.decoder_fp32,**extra);I=F.cross_entropy(logits.float(),ids[A]);return I,z,logits,int(A.sum())
 			Q,u,J,A9=P(I,N);W,AA,c,K=P(O,U);X,AB,d,K=P(I,N,zero_attention=True)
 			if semantic_anchor is not None:
 				present,gold,active=concept_labels(ids,D,semantic_ids)

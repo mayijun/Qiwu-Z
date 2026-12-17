@@ -1,0 +1,120 @@
+"""自适应坐标帧的代数、梯度与 checkpoint 契约（DEV §2.2.202 / C632）。"""
+
+import torch
+
+from model.adaptive_frame import (
+    AdaptiveFrameEstimator,
+    CoordinateFrameAdapter,
+    adaptive_learnable_loss,
+    dual_project,
+)
+from model.config import build_config, config_from_checkpoint
+from model.encoder import _pooled_protect_split
+from model.sample_contrast import SampleQueue
+
+
+def test_identity_frame_matches_legacy_hard_split_and_protects_readout():
+    d, k = 32, 8
+    adapter = CoordinateFrameAdapter(d, 64, k, "ridge", center=False, track_stats=False)
+    head = torch.nn.Linear(64, d)
+    z_in = torch.randn(2, 5, d)
+    z_core = torch.randn(2, 5, d)
+    h = torch.randn(2, 5, 64)
+    valid = torch.ones(2, 5, dtype=torch.bool)
+    out = adapter(z_in, z_core, h, valid, head)
+    R = torch.diag(torch.cat([torch.ones(k), torch.zeros(d - k)]))
+    expected = _pooled_protect_split(z_in, z_core, R)
+    assert torch.allclose(out, expected, atol=1e-5)
+    assert torch.allclose(out @ adapter.U, z_in @ adapter.U, atol=1e-5)
+
+
+def test_tied_mean_removes_weight_drift_at_running_mean():
+    d, k = 16, 4
+    adapter = CoordinateFrameAdapter(d, 32, k, "center", center=True, track_stats=True)
+    adapter.center_initialized.fill_(True)
+    adapter.ref_center.zero_()
+    head = torch.nn.Linear(32, d)
+    mean = torch.randn(32)
+    adapter.h_mean.copy_(mean)
+    h = mean.view(1, 1, 32)
+    valid = torch.ones(1, 1, dtype=torch.bool)
+
+    def protected():
+        z_in = head(h)
+        out = adapter(z_in, z_in, h, valid, head)
+        return (out @ adapter.U).detach()
+
+    before = protected()
+    with torch.no_grad():
+        head.weight.add_(torch.randn_like(head.weight) * 1e-3)
+        head.bias.add_(torch.randn_like(head.bias) * 1e-3)
+    after = protected()
+    assert torch.allclose(before, after, atol=2e-5)
+
+
+def test_ridge_and_cca_fit_paired_directions_and_restore_state():
+    d, k = 16, 4
+    torch.manual_seed(7)
+    xi = torch.randn(64, d)
+    mix = torch.linalg.qr(torch.randn(d, d)).Q
+    xt = xi @ mix + 0.05 * torch.randn(64, d)
+    for mode in ("ridge", "cca"):
+        est = AdaptiveFrameEstimator(d, k, mode, min_rows=8, refresh_every=1)
+        image = CoordinateFrameAdapter(d, 32, k, mode, False, False)
+        text = CoordinateFrameAdapter(d, 32, k, mode, False, False)
+        assert est.observe(xi, xt) == 64
+        info = est.refresh(image, text)
+        assert info["updated"], info
+        assert torch.isfinite(image.U).all() and torch.isfinite(text.U).all()
+        # 新帧必须列满秩，且与初始前 k 维不同（该随机配对几乎必然旋转）。
+        gram = image.U.t() @ image.U
+        assert torch.linalg.matrix_rank(gram) == k
+        state = est.state_dict()
+        restored = AdaptiveFrameEstimator(d, k, mode, min_rows=8)
+        restored.load_state_dict(state)
+        assert torch.equal(restored.s_ti, est.s_ti)
+        assert int(restored.rows) == 64
+
+
+def test_low_rows_and_nonfinite_moments_keep_identity():
+    d, k = 8, 2
+    est = AdaptiveFrameEstimator(d, k, "ridge", min_rows=64)
+    image = CoordinateFrameAdapter(d, 16, k, "ridge", False, False)
+    before = image.U.clone()
+    est.observe(torch.randn(2, d), torch.randn(2, d))
+    info = est.refresh(image, CoordinateFrameAdapter(d, 16, k, "ridge", False, False))
+    assert not info["updated"] and info["reason"] == "min_rows"
+    assert torch.equal(image.U, before)
+
+
+def test_learnable_loss_updates_only_U_and_queues_detached_rows():
+    d, k, b = 16, 4, 2
+    U = torch.eye(d, k, requires_grad=True)
+    qi = torch.randn(b, d) @ U
+    qt = torch.randn(b, d) @ U
+    queue_i, queue_t = SampleQueue(16, k), SampleQueue(16, k)
+    queue_i.enqueue(torch.randn(3, k))
+    queue_t.enqueue(torch.randn(3, k))
+    loss, info = adaptive_learnable_loss(qi, qt, queue_i, queue_t, var_weight=0.0)
+    assert loss.requires_grad and info["valid"]
+    loss.backward()
+    assert U.grad is not None and torch.isfinite(U.grad).all()
+    assert float(U.grad.abs().sum()) > 0.0
+    assert int(queue_i.size) == b + 3
+
+
+def test_dual_project_nonnegative_bounded_and_budget_sensitive():
+    assert dual_project(0.0, 0.0, eps=0.1, eta=0.01, cap=10.0) == 0.0
+    high = dual_project(1.0, 1.0, eps=0.1, eta=0.5, cap=1.2)
+    low = dual_project(1.0, 0.0, eps=0.1, eta=0.5, cap=2.0)
+    assert high == 1.2 and abs(low - 0.95) < 1e-6
+    assert dual_project(100.0, 100.0, eps=0.1, eta=1.0, cap=5.0) == 5.0
+
+
+def test_legacy_checkpoint_defaults_off_and_new_config_keeps_fields():
+    old = config_from_checkpoint({"dim": 16})
+    assert old.adaptive_frame == "off"
+    cfg = build_config("tiny", dim=16, adaptive_frame="ridge", adaptive_frame_k=4)
+    assert cfg.adaptive_frame == "ridge" and cfg.adaptive_frame_k == 4
+    restored = config_from_checkpoint(cfg.__dict__)
+    assert restored.adaptive_frame == "ridge"

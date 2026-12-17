@@ -3331,7 +3331,7 @@ def _consumer_exposure(argv=None):
 
 @command("trajectory_budget")
 def _trajectory_budget(argv=None):
-    """S1/S2 轨迹预算只读审计：Nf 收敛、常数拉回路径长度、同候选选择分解。"""
+    """S1/S2 轨迹预算只读审计：Nf 收敛、常数拉回路径长度、同候选选择分解、V7 条件残差与来源门禁。"""
     import json
     from pathlib import Path
 
@@ -3357,6 +3357,17 @@ def _trajectory_budget(argv=None):
     ap.add_argument("--all-valid-targets", action="store_true")
     ap.add_argument("--self-check", action="store_true",
                     help="运行 V6 已知代数阳性对照，不需要 ckpt/数据")
+    ap.add_argument("--resume", action="store_true",
+                    help="从 --output 的逐行 checkpoint 复用已完成查询（协议必须一致）")
+    ap.add_argument("--nonlinear-metric", action="store_true",
+                    help="对前 --nonlinear-samples 行记录 decoder hidden 方向速度（昂贵）")
+    ap.add_argument("--nonlinear-samples", type=int, default=4)
+    ap.add_argument("--fm-t", default="0.1,0.5,0.9",
+                    help="V7 条件残差的时间点，逗号分隔；各条件共享同一 z0 抽样")
+    ap.add_argument("--no-reinit-control", dest="reinit_control",
+                    action="store_false",
+                    help="跳过 V7-2 velocity 随机重初始化对照（默认在第 1 行执行一次）")
+    ap.set_defaults(reinit_control=True)
     args = ap.parse_args(argv)
     if args.self_check:
         result = self_check()
@@ -3384,6 +3395,53 @@ def _trajectory_budget(argv=None):
              "l2_vs_lg_benefit": d["l2_vs_lg_benefit"]["benefit_mean"],
              "same_index_rate": d["l2_lg_same_index_rate"]}
         for nf, d in s["depths"].items()}}, ensure_ascii=False, indent=1))
+    return 0
+
+
+@command("lipschitz_c0")
+def _lipschitz_c0(argv=None):
+    """C0 经验 Lipschitz 两点/JVP 标定；只给下界与近似，不认证 q<1。"""
+    import json
+
+    ap = argparse.ArgumentParser(prog="dev/probe.py lipschitz_c0")
+    ap.add_argument("--ckpt", required=True, help="任意兼容 JEPA checkpoint")
+    ap.add_argument("--eval-pt", required=True,
+                    help="含 images/text_ids 的 eval .pt；图像 uint8 自动 /255")
+    ap.add_argument("--output", required=True, help="JSON 结果（本机记录）")
+    ap.add_argument("--samples", type=int, default=8)
+    ap.add_argument("--jvp-samples", type=int, default=2)
+    ap.add_argument("--jvp-steps", type=int, default=10)
+    ap.add_argument("--jvp-tolerance", type=float, default=1e-4)
+    ap.add_argument("--input-scale", type=float, default=1e-3,
+                    help="图像高斯扰动相对输入 RMS 的比例")
+    ap.add_argument("--latent-scale", type=float, default=1e-3,
+                    help="Z 高斯扰动相对有效 Z RMS 的比例")
+    ap.add_argument("--text-replace-frac", type=float, default=0.1)
+    ap.add_argument("--text-reencode", action="store_true",
+                    help="额外测 argmax token→文本 encoder 的离散两点差")
+    ap.add_argument("--soft-cycle", action="store_true",
+                    help="额外测 softmax token embedding 连续闭环（仅 patch 文本前端）")
+    ap.add_argument("--save-rows", action="store_true")
+    ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument("--device", default="cuda" if __import__("torch").cuda.is_available() else "cpu")
+    args = ap.parse_args(argv)
+    if args.samples <= 0:
+        ap.error("--samples 必须为正")
+    if args.jvp_steps < 0 or args.jvp_samples < 0:
+        ap.error("JVP 参数不能为负")
+    if args.input_scale < 0 or args.latent_scale < 0:
+        ap.error("扰动尺度不能为负")
+    from dev.common.lipschitz_c0 import run_audit
+    result = run_audit(args)
+    print(json.dumps({
+        "status": result["status"],
+        "samples": result["samples"],
+        "summary": {k: {"pair_l2_max": v["pair_l2"]["max"],
+                        "pair_l2_median": v["pair_l2"]["median"]}
+                    for k, v in result["summary"].items()},
+        "jvp": result["jvp"],
+        "output": args.output,
+    }, ensure_ascii=False, indent=2))
     return 0
 
 

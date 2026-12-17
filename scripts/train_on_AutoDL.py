@@ -62,7 +62,7 @@ TEMPLATES = [
 
 # —— AutoDL 环境 / 规模特异常量（集中默认之外，仅此一处定义；其余一律不传 → model.config 接管）——
 AUTODL_IMAGE_SIZE = 256      # 单卡 A800 3b 的 L=1024 计算量选择（3b preset 默认 512 超显存）
-AUTODL_SAVE_DTYPE = "bf16"   # 大规模 checkpoint（model.config 默认 fp32 是冒烟安全值）
+AUTODL_SAVE_DTYPE = "bf16"   # 2026-12-17 起 model.config 默认即 bf16；保留常量仅为历史引用
 
 # 数据源优先级：AutoDL「公开数据」→「共享数据」→ 公网下载。
 PUBLIC_DATA_ROOTS = ("/root/autodl-pub",)   # 控制台「公开数据」，只读挂载
@@ -690,6 +690,7 @@ def run_train(args, manifest_path, ckpt, logdir):
     # argparse 的 None 表示未显式覆盖，由训练器回填 DEFAULTS；这里先解析出实际值，
     # 避免“显式 --grad-accum 1 因 >1 条件不成立而被静默忽略”。
     grad_accum = args.grad_accum if args.grad_accum is not None else DEFAULTS.grad_accum
+    batch_size = args.batch_size if args.batch_size is not None else DEFAULTS.batch_size
     argv = [
         "train_on_AutoDL",
         # —— AutoDL 特殊标注项：环境/规模特异，不等于 model.config 集中默认；其余一律不传 → 集中默认接管 ——
@@ -697,9 +698,10 @@ def run_train(args, manifest_path, ckpt, logdir):
         "--image-size", str(AUTODL_IMAGE_SIZE),           # L=1024 计算量（3b preset 默认 512 超显存）
         "--data", "real", "--data-config", str(manifest_path),  # 真实数据 + manifest（集中默认 synthetic）
         "--optim", optim,                                  # GPU 检测：adamw8bit 可用则用，否则 adafactor
-        "--batch-size", str(args.batch_size),
+        "--batch-size", str(batch_size),
         "--steps", str(args.steps), "--flow-stage-steps", str(args.flow_steps),
-        "--save", str(ckpt), "--save-dtype", AUTODL_SAVE_DTYPE,  # 大规模 bf16（集中默认 fp32）
+        # save_dtype 不显式转发：由 model.config.DEFAULTS 统一接管（2026-12-17 起默认 bf16）。
+        "--save", str(ckpt),
         "--eval-samples", str(args.eval_samples),
         "--logdir", str(logdir),                           # AutoDL /root/tf-logs（集中默认 runs/tensorboard）
     ]
@@ -895,6 +897,27 @@ def run_train(args, manifest_path, ckpt, logdir):
         ("--cross-txt-q-adapter-beta", getattr(args, "cross_txt_q_adapter_beta", None)),
         ("--cross-txt-q-adapter-threshold", getattr(args, "cross_txt_q_adapter_threshold", None)),
         ("--cross-txt-q-adapter-steps", getattr(args, "cross_txt_q_adapter_steps", None)),
+        # 0.3b_real 配方必需标定产物（per-init W_raw 帧 + 16k 保护基；缺任一 fail-closed）
+        ("--head-frame-init", getattr(args, "head_frame_init", None)),
+        ("--head-frame-init-seed", getattr(args, "head_frame_init_seed", None)),
+        ("--pooled-protect-rank", getattr(args, "pooled_protect_rank", None)),
+        ("--pooled-protect-basis", getattr(args, "pooled_protect_basis", None)),
+        ("--pooled-protect-mode", getattr(args, "pooled_protect_mode", None)),
+        ("--adaptive-frame", getattr(args, "adaptive_frame", None)),
+        ("--adaptive-frame-k", getattr(args, "adaptive_frame_k", None)),
+        ("--adaptive-frame-center", getattr(args, "adaptive_frame_center", None)),
+        ("--adaptive-frame-momentum", getattr(args, "adaptive_frame_momentum", None)),
+        ("--adaptive-frame-lam", getattr(args, "adaptive_frame_lam", None)),
+        ("--adaptive-frame-decay", getattr(args, "adaptive_frame_decay", None)),
+        ("--adaptive-frame-refresh", getattr(args, "adaptive_frame_refresh", None)),
+        ("--adaptive-frame-min-rows", getattr(args, "adaptive_frame_min_rows", None)),
+        ("--adaptive-frame-tau", getattr(args, "adaptive_frame_tau", None)),
+        ("--adaptive-frame-var-weight", getattr(args, "adaptive_frame_var_weight", None)),
+        ("--adaptive-frame-queue-size", getattr(args, "adaptive_frame_queue_size", None)),
+        ("--adaptive-frame-dual-eps", getattr(args, "adaptive_frame_dual_eps", None)),
+        ("--adaptive-frame-dual-eta", getattr(args, "adaptive_frame_dual_eta", None)),
+        ("--adaptive-frame-dual-lambda0", getattr(args, "adaptive_frame_dual_lambda0", None)),
+        ("--adaptive-frame-dual-lambda-max", getattr(args, "adaptive_frame_dual_lambda_max", None)),
         ("--cross-txt-q-adapter-gamma", getattr(args, "cross_txt_q_adapter_gamma", None)),
         ("--native-pool-distill-weight", getattr(args, "native_pool_distill_weight", None)),
         ("--native-pool-text-last-nomask", getattr(args, "native_pool_text_last_nomask", None)),
@@ -983,8 +1006,8 @@ def run_train(args, manifest_path, ckpt, logdir):
     argv += ["--grad-accum", str(grad_accum)]
     if getattr(args, "grad_checkpoint", None) is not None:
         argv += ["--grad-checkpoint", str(int(bool(args.grad_checkpoint)))]
-    print(f"[train] optim={optim} batch={args.batch_size} grad_accum={grad_accum} "
-          f"effective_batch={args.batch_size * grad_accum} steps={args.steps}+{args.flow_steps}"
+    print(f"[train] optim={optim} batch={batch_size} grad_accum={grad_accum} "
+          f"effective_batch={batch_size * grad_accum} steps={args.steps}+{args.flow_steps}"
           + (f" | resume={args.resume}" if args.resume else "")
           + (f" | save_every={args.save_every}" if args.save_every else ""))
     old = sys.argv
@@ -1034,15 +1057,15 @@ def parse_args():
                    help="公网下载每个 split 的图片上限（仅调试用，0=全量）")
     p.add_argument("--holdout", type=int, default=20, help="无 val 目录时每类切出的评测张数")
     p.add_argument("--preset", type=str, default="1b",
-                   help="模型预设（tiny/small/base/0.3b/1b/3b/7b；默认 1b，3b/7b 显式覆盖）")
+                   help="模型预设（tiny/small/base/0.3b/0.3b_real/1b/3b/7b；默认 1b，3b/7b 显式覆盖）")
     p.add_argument("--attn-layers", type=int, default=None,
                    help="仅覆盖各模态 hybrid 前端的前 N 层注意力分配；共享核心用 core_attn_layers，"
                         "不传则保留 preset")
     p.add_argument("--relation-norm-position", choices=["pre", "post"], default=None,
                    help="C169：关系核心 attention 与跨模态 reader 的 Norm 位置；默认 pre，resume 禁切")
     p.add_argument("--modality-update-mode",
-                   choices=["all", "text", "image", "cycle", "phases"], default=None,
-                   help="C192：按 step 限制参数/EMA；phases 例：text:100,image:100,joint:300")
+                   choices=["all", "text", "image", "text_decoder", "cycle", "phases"], default=None,
+                   help="C192：按 step 限制参数/EMA；text_decoder=仅文本解码器；phases 例：text:100,image:100,joint:300")
     p.add_argument("--modality-update-pattern", default=None,
                    help="cycle 模式 pattern，如 text,image,joint,joint")
     p.add_argument("--modality-update-schedule", default=None,
@@ -1075,12 +1098,36 @@ def parse_args():
     p.add_argument("--frontend-z-bypass", type=lambda s: s.lower() in ("1", "true", "yes"), default=None)
     p.add_argument("--freeze-text-head", type=lambda s: s.lower() in ("1", "true", "yes"), default=None)
     p.add_argument("--text-head-polar-retract", type=lambda s: s.lower() in ("1", "true", "yes"), default=None)
+    # 0.3b_real 配方标定产物（按 init 生成；不设默认路径）。
+    p.add_argument("--head-frame-init", type=str, default=None,
+                   help="DEV §2.2.199：0.3b_real 的 W_raw 坐标保持帧 .pt（按 init 标定）")
+    p.add_argument("--head-frame-init-seed", type=int, default=None)
+    p.add_argument("--pooled-protect-rank", type=int, default=None,
+                   help="DEV §2.2.163：池化侧坐标保护秩（0.3b_real 默认 96）")
+    p.add_argument("--pooled-protect-basis", type=str, default=None,
+                   help="DEV §2.2.163：16k 保护基 npz（按 init 标定）")
+    p.add_argument("--pooled-protect-mode", choices=["head", "core"], default=None)
+    p.add_argument("--adaptive-frame", choices=["off", "center", "ridge", "cca", "learnable", "dual"], default=None)
+    p.add_argument("--adaptive-frame-k", type=int, default=None)
+    p.add_argument("--adaptive-frame-center", type=int, default=None)
+    p.add_argument("--adaptive-frame-momentum", type=float, default=None)
+    p.add_argument("--adaptive-frame-lam", type=float, default=None)
+    p.add_argument("--adaptive-frame-decay", type=float, default=None)
+    p.add_argument("--adaptive-frame-refresh", type=int, default=None)
+    p.add_argument("--adaptive-frame-min-rows", type=int, default=None)
+    p.add_argument("--adaptive-frame-tau", type=float, default=None)
+    p.add_argument("--adaptive-frame-var-weight", type=float, default=None)
+    p.add_argument("--adaptive-frame-queue-size", type=int, default=None)
+    p.add_argument("--adaptive-frame-dual-eps", type=float, default=None)
+    p.add_argument("--adaptive-frame-dual-eta", type=float, default=None)
+    p.add_argument("--adaptive-frame-dual-lambda0", type=float, default=None)
+    p.add_argument("--adaptive-frame-dual-lambda-max", type=float, default=None)
     p.add_argument("--steps", type=int, default=10000)
     p.add_argument("--schedule-steps", type=int, default=None,
                    help="课程/PAC/交叉掩码归一化分母（默认=steps）；短程复现长训练课程时设为原总步数")
     p.add_argument("--flow-steps", type=int, default=1000)
-    p.add_argument("--batch-size", type=int, default=4,
-                   help="云端冷启动 microbatch（默认 4，可按显存放大）；机器人在线默认 B=1，资源、延迟与样本独立性允许时也可显式放宽")
+    p.add_argument("--batch-size", type=int, default=None,
+                   help="microbatch 大小（不传=model.config 集中默认 B=1；资源、延迟与样本独立性允许时可显式放宽，如 --batch-size 2/4）")
     p.add_argument("--lr", type=float, default=None,
                    help="学习率（不传=model.config 集中默认 2e-4）")
     p.add_argument("--eval-samples", type=int, default=64)

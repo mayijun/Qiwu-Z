@@ -81,7 +81,7 @@ class MultimodalJEPA(nn.Module):
         # —— 共享主干（§2.8 共享 E）：图文复用同一条 trunk，薄接口每模态一份 ——
         if cfg.share_trunk:
             trunk_kwargs = dict(
-                backbone=(getattr(cfg, "core_backbone", "") or cfg.backbone),
+                backbone=(getattr(cfg, "trunk_backbone", "") or cfg.encoder),
                 dim=cfg.dim, heads=cfg.heads,
                 depth=cfg.core_depth, mlp_ratio=cfg.mlp_ratio,
                 attn_layers=cfg.core_attn_layers,
@@ -96,11 +96,49 @@ class MultimodalJEPA(nn.Module):
             self.shared_online = None
             self.shared_target = None
 
+        # —— DEV §2.2.202：自适应坐标帧（默认 off，不创建模块）——
+        _af_mode = str(getattr(cfg, "adaptive_frame", "off") or "off")
+        _af_on = _af_mode != "off"
+        _af_k = int(getattr(cfg, "adaptive_frame_k", 0) or 0)
+        if _af_k == 0:
+            _af_k = int(getattr(cfg, "pooled_protect_rank", 0) or 96)
+        self.adaptive_frame_estimator = None
+        self.adaptive_queue_image = None
+        self.adaptive_queue_text = None
+        if _af_on:
+            from .adaptive_frame import AdaptiveFrameEstimator, CoordinateFrameAdapter
+            _af_kw = dict(
+                dim=int(cfg.dim), hidden_dim=int(cfg.hidden_dim or cfg.dim),
+                k=_af_k, mode=_af_mode,
+                center=bool(getattr(cfg, "adaptive_frame_center", True)),
+                track_stats=True,
+                center_momentum=float(getattr(cfg, "adaptive_frame_momentum", 0.02)))
+            self._adaptive_factories = {
+                "image": lambda: CoordinateFrameAdapter(**_af_kw),
+                "text": lambda: CoordinateFrameAdapter(**_af_kw)}
+            if _af_mode in ("ridge", "cca"):
+                self.adaptive_frame_estimator = AdaptiveFrameEstimator(
+                    int(cfg.dim), _af_k, _af_mode,
+                    lam=float(getattr(cfg, "adaptive_frame_lam", 1e-2)),
+                    decay=float(getattr(cfg, "adaptive_frame_decay", 1.0)),
+                    refresh_every=int(getattr(cfg, "adaptive_frame_refresh", 25)),
+                    min_rows=int(getattr(cfg, "adaptive_frame_min_rows", 64)))
+            if _af_mode == "learnable":
+                from .sample_contrast import SampleQueue
+                _qsize = int(getattr(cfg, "adaptive_frame_queue_size", 256))
+                self.adaptive_queue_image = SampleQueue(_qsize, _af_k)
+                self.adaptive_queue_text = SampleQueue(_qsize, _af_k)
+        else:
+            self._adaptive_factories = None
+
+        def _af_arg(modality: str):
+            return self._adaptive_factories[modality]() if _af_on else None
+
         # —— 编码（在线，接收梯度）——
         self.image_online = ImageEncoder(
             cfg.image_size, cfg.patch_size, cfg.image_channels, cfg.dim,
             cfg.heads, cfg.depth, cfg.mlp_ratio,
-            hidden_dim=cfg.hidden_dim, backbone=cfg.backbone, attn_layers=cfg.attn_layers,
+            hidden_dim=cfg.hidden_dim, backbone=cfg.encoder, attn_layers=cfg.attn_layers,
             frontend_depth=cfg.frontend_depth, core_depth=cfg.core_depth,
             core_attn_layers=cfg.core_attn_layers,
             core_norm_position=getattr(cfg, "relation_norm_position", "pre"),
@@ -110,18 +148,19 @@ class MultimodalJEPA(nn.Module):
                                and str(getattr(cfg, "frontend_z_bypass_source",
                                               "frontend")) != "tower"),
             grad_checkpoint=cfg.grad_checkpoint, shared_encoder=self.shared_online,
-            core_backbone=str(getattr(cfg, "core_backbone", "") or ""),
+            core_backbone=str(getattr(cfg, "trunk_backbone", "") or ""),
             core_norm_kind=str(getattr(cfg, "core_norm_kind", "layernorm")),
             core_ema_blocks=int(getattr(cfg, "core_ema_blocks", 0) or 0),
             gauge_position=str(getattr(cfg, "image_gauge_fix_position", "post_core")),
             pooled_protect_rank=int(getattr(cfg, "pooled_protect_rank", 0) or 0),
             pooled_protect_basis=str(getattr(cfg, "pooled_protect_basis", "") or ""),
             pooled_protect_mode=str(getattr(cfg, "pooled_protect_mode", "head") or "head"),
+            adaptive_frame=_af_arg("image"),
             **ssm_kw,
         )
         self.text_online = TextEncoder(
             vocab_size, length, cfg.dim, cfg.heads, cfg.depth, cfg.mlp_ratio,
-            hidden_dim=cfg.hidden_dim, backbone=cfg.backbone, attn_layers=cfg.attn_layers,
+            hidden_dim=cfg.hidden_dim, backbone=cfg.encoder, attn_layers=cfg.attn_layers,
             frontend_depth=cfg.frontend_depth, core_depth=cfg.core_depth,
             core_attn_layers=cfg.core_attn_layers,
             core_norm_position=getattr(cfg, "relation_norm_position", "pre"),
@@ -145,8 +184,9 @@ class MultimodalJEPA(nn.Module):
             pooled_protect_rank=int(getattr(cfg, "pooled_protect_rank", 0) or 0),
             pooled_protect_basis=str(getattr(cfg, "pooled_protect_basis", "") or ""),
             pooled_protect_mode=str(getattr(cfg, "pooled_protect_mode", "head") or "head"),
+            adaptive_frame=_af_arg("text"),
             grad_checkpoint=cfg.grad_checkpoint, shared_encoder=self.shared_online,
-            core_backbone=str(getattr(cfg, "core_backbone", "") or ""),
+            core_backbone=str(getattr(cfg, "trunk_backbone", "") or ""),
             core_norm_kind=str(getattr(cfg, "core_norm_kind", "layernorm")),
             core_ema_blocks=int(getattr(cfg, "core_ema_blocks", 0) or 0),
             **ssm_kw,
@@ -190,7 +230,7 @@ class MultimodalJEPA(nn.Module):
         self.image_target = ImageEncoder(
             cfg.image_size, cfg.patch_size, cfg.image_channels, cfg.dim,
             cfg.heads, cfg.depth, cfg.mlp_ratio,
-            hidden_dim=cfg.hidden_dim, backbone=cfg.backbone, attn_layers=cfg.attn_layers,
+            hidden_dim=cfg.hidden_dim, backbone=cfg.encoder, attn_layers=cfg.attn_layers,
             frontend_depth=cfg.frontend_depth, core_depth=cfg.core_depth,
             core_attn_layers=cfg.core_attn_layers,
             core_norm_position=getattr(cfg, "relation_norm_position", "pre"),
@@ -201,18 +241,19 @@ class MultimodalJEPA(nn.Module):
                                               "frontend")) != "tower"),
             grad_checkpoint=cfg.grad_checkpoint, shared_encoder=self.shared_target,
             shared_vision=shared_vision,
-            core_backbone=str(getattr(cfg, "core_backbone", "") or ""),
+            core_backbone=str(getattr(cfg, "trunk_backbone", "") or ""),
             core_norm_kind=str(getattr(cfg, "core_norm_kind", "layernorm")),
             core_ema_blocks=int(getattr(cfg, "core_ema_blocks", 0) or 0),
             gauge_position=str(getattr(cfg, "image_gauge_fix_position", "post_core")),
             pooled_protect_rank=int(getattr(cfg, "pooled_protect_rank", 0) or 0),
             pooled_protect_basis=str(getattr(cfg, "pooled_protect_basis", "") or ""),
             pooled_protect_mode=str(getattr(cfg, "pooled_protect_mode", "head") or "head"),
+            adaptive_frame=_af_arg("image"),
             **ssm_kw,
         )
         self.text_target = TextEncoder(
             vocab_size, length, cfg.dim, cfg.heads, cfg.depth, cfg.mlp_ratio,
-            hidden_dim=cfg.hidden_dim, backbone=cfg.backbone, attn_layers=cfg.attn_layers,
+            hidden_dim=cfg.hidden_dim, backbone=cfg.encoder, attn_layers=cfg.attn_layers,
             frontend_depth=cfg.frontend_depth, core_depth=cfg.core_depth,
             core_attn_layers=cfg.core_attn_layers,
             core_norm_position=getattr(cfg, "relation_norm_position", "pre"),
@@ -241,8 +282,9 @@ class MultimodalJEPA(nn.Module):
             pooled_protect_rank=int(getattr(cfg, "pooled_protect_rank", 0) or 0),
             pooled_protect_basis=str(getattr(cfg, "pooled_protect_basis", "") or ""),
             pooled_protect_mode=str(getattr(cfg, "pooled_protect_mode", "head") or "head"),
+            adaptive_frame=_af_arg("text"),
             grad_checkpoint=cfg.grad_checkpoint, shared_encoder=self.shared_target,
-            core_backbone=str(getattr(cfg, "core_backbone", "") or ""),
+            core_backbone=str(getattr(cfg, "trunk_backbone", "") or ""),
             core_norm_kind=str(getattr(cfg, "core_norm_kind", "layernorm")),
             core_ema_blocks=int(getattr(cfg, "core_ema_blocks", 0) or 0),
             **ssm_kw,
@@ -353,6 +395,19 @@ class MultimodalJEPA(nn.Module):
         for module in target_modules:
             for p in module.parameters():
                 p.requires_grad_(False)
+        if _af_on:
+            for _enc in (self.image_online, self.text_online,
+                         self.image_target, self.text_target):
+                _enc.adaptive_frame._rebuild_left_inv()
+        if _af_on and _af_mode == "dual":
+            _lam0 = float(getattr(cfg, "adaptive_frame_dual_lambda0", 1.0))
+            for enc in (self.image_online, self.text_online,
+                        self.image_target, self.text_target):
+                enc.adaptive_frame.dual_lambda.fill_(_lam0)
+        if _af_on and _af_mode == "learnable":
+            # 只有 Uθ 由自适应 InfoNCE 训练；主干损失对它 stop-grad。
+            for enc in (self.image_target, self.text_target):
+                enc.adaptive_frame.U.requires_grad_(False)
 
         # —— 冻结初始化锚点 f₀（Human-JEPA / SALT，§2.2.4(d) + DINOv3 Gram teacher）——
         # 在线编码器的冻结副本：永不 EMA 更新，为逐 token Gram-anchoring 提供不漂移的
@@ -917,12 +972,20 @@ class MultimodalJEPA(nn.Module):
         self.image_decoder = ImageDecoder(
             cfg.image_size, cfg.vision_patch, cfg.image_channels, cfg.dim,
             dec_heads, cfg.depth, cfg.mlp_ratio,
-            backbone=cfg.backbone, attn_layers=cfg.attn_layers, grad_checkpoint=cfg.grad_checkpoint,
+            backbone=cfg.decoder, attn_layers=cfg.attn_layers, grad_checkpoint=cfg.grad_checkpoint,
         )
         self.text_decoder = TextDecoder(
             vocab_size, length, cfg.dim, dec_heads, cfg.depth, cfg.mlp_ratio,
-            backbone=cfg.backbone, attn_layers=cfg.attn_layers, grad_checkpoint=cfg.grad_checkpoint,
+            backbone=cfg.decoder, attn_layers=cfg.attn_layers, grad_checkpoint=cfg.grad_checkpoint,
+            source_skip=float(getattr(cfg, "decoder_source_skip", 0.0) or 0.0),
+            source_cross_attn=bool(getattr(cfg, "decoder_source_cross_attn", False)),
         )
+        if (getattr(self.text_decoder, "source_cross_attn", None) is not None
+                and not bool(getattr(cfg, "decoder_cross_attn_gate_learnable", True))):
+            # C616：固定 unit gate=1.0 标准残差（不参与优化，避免 gate 收缩）。
+            self.text_decoder.source_cross_attn.gate.requires_grad_(False)
+            with torch.no_grad():
+                self.text_decoder.source_cross_attn.gate.fill_(1.0)
         self.image_flow = None
         if float(getattr(cfg, "image_flow_weight", 0.0) or 0.0) > 0.0:
             from model.image_flow import ImageFlowDecoder
@@ -1020,50 +1083,10 @@ class MultimodalJEPA(nn.Module):
         # （hidden_dim → dim）head 的行空间，其余 dim−k 维取固定的正交补。于是
         # precore 的前 k 维就是 u 的固定线性函数（Lean C3：任意补块都不损失帧坐标）。
         # 纯初始化：不新增参数、不新增前向路径；默认关闭 ⇒ 旧路径逐位不变。
-        _hfi = str(getattr(cfg, "head_frame_init", "") or "")
-        if _hfi:
-            _hfk = torch.load(_hfi, map_location="cpu", weights_only=False)
-            _hd = int(cfg.dim)
-            _hdi = int(getattr(cfg, "hidden_dim", 0) or cfg.dim)
-            for _mod, _enc in (("image", self.image_online), ("text", self.text_online)):
-                _Q = _hfk[_mod].float()
-                _k = int(_Q.size(1))
-                if int(_Q.size(0)) != _hdi:
-                    raise ValueError(
-                        f"head_frame_init[{_mod}] 宽 {int(_Q.size(0))} != hidden_dim {_hdi}")
-                if not 0 < _k < _hd:
-                    raise ValueError(
-                        f"head_frame_init[{_mod}] k={_k} 必须在 (0, dim={_hd}) 内")
-                _gen = torch.Generator(device="cpu").manual_seed(
-                    int(getattr(cfg, "head_frame_init_seed", 0) or 20261216))
-                _r = torch.randn(_hdi, _hd - _k, generator=_gen, dtype=torch.float64)
-                _r = _r - _Q.double() @ (_Q.double().t() @ _r)
-                _comp, _ = torch.linalg.qr(_r)
-                _w = torch.cat([_Q.t(), _comp.t().float()], dim=0)  # [dim, hidden_dim]
-                _head = _enc.head
-                with torch.no_grad():
-                    if isinstance(_head, nn.Linear):
-                        if tuple(_head.weight.shape) != (_hd, _hdi):
-                            raise ValueError(
-                                f"{_mod} head.weight 形状 {tuple(_head.weight.shape)} "
-                                f"与 ({_hd}, {_hdi}) 不一致")
-                        _head.weight.copy_(_w)
-                        if _head.bias is not None:
-                            _head.bias.zero_()
-                    elif hasattr(_head, "base"):
-                        # LowRankJLHead：固定 JL 基 + 可训练低秩残差；覆盖 base 即可，
-                        # 残差 v 初值为 0 ⇒ 前向在 init 时正好是 W h。
-                        if tuple(_head.base.shape) != (_hd, _hdi):
-                            raise ValueError(
-                                f"{_mod} head.base 形状 {tuple(_head.base.shape)} "
-                                f"与 ({_hd}, {_hdi}) 不一致")
-                        _head.base.copy_(_w)
-                        if getattr(_head, "bias", None) is not None:
-                            _head.bias.zero_()
-                    else:
-                        raise ValueError(
-                            f"{_mod} head 类型 {type(_head).__name__} 不支持帧初始化；"
-                            "请用 --text-head-lowrank-rank 0 或线性头")
+        # 注意：train.py 的 init-from 会用 p0h 同形 head 权重覆盖本次写入（2026-12-16
+        # C569 首轮实测 image 侧被覆盖，见 math/dev.md §2.2.182），因此 init-from 加载后
+        # 需要再次调用本方法。
+        self.apply_head_frame_init()
         # DEV §2.2.179 规范坐标蒸馏（C567）：帧 A/B + 标准化参数是常数缓冲，
         # 只有共享线性头 `canonical_head` 参与训练。默认关闭 ⇒ 不建任何模块。
         self.canonical_head = None
@@ -1084,14 +1107,22 @@ class MultimodalJEPA(nn.Module):
             if int(self.canon_text_map.size(1)) != _k:
                 raise ValueError(
                     f"canonical_k={_k} 与帧维数 {int(self.canon_text_map.size(1))} 不一致")
-            # 帧的输入宽必须等于前端（trunk 输出）宽，否则目标算不出来。
-            # 不能用 head.in_features：文本侧 head 可能是 LowRankJLHead / Identity
-            # （无该属性），而池化行取的是 trunk 输出（宽 = hidden_dim）。
-            _fw = int(getattr(cfg, "hidden_dim", 0) or int(cfg.dim))
+            # 帧的输入宽必须等于目标来源的宽，否则目标算不出来。
+            # frontend：trunk 池化行（宽 = hidden_dim）。不能用 head.in_features：
+            #   文本侧 head 可能是 LowRankJLHead / Identity（无该属性）。
+            # teacher（C571）：冻结 SigLIP2 pooler（宽 = canonical_teacher_dim）。
+            _src = str(getattr(cfg, "canonical_source", "frontend") or "frontend").lower()
+            if _src not in ("frontend", "teacher"):
+                raise ValueError(
+                    f"canonical_source={_src} 不支持（frontend / teacher）")
+            if _src == "teacher":
+                _fw = int(getattr(cfg, "canonical_teacher_dim", 768) or 768)
+            else:
+                _fw = int(getattr(cfg, "hidden_dim", 0) or int(cfg.dim))
             if (int(self.canon_image_map.size(0)) != _fw
                     or int(self.canon_text_map.size(0)) != _fw):
                 raise ValueError(
-                    "canonical 帧宽与前端宽不一致："
+                    f"canonical 帧宽与 {_src} 宽不一致："
                     f"{int(self.canon_image_map.size(0))}/{_fw}, "
                     f"{int(self.canon_text_map.size(0))}/{_fw}")
             self.canonical_head = nn.Linear(int(cfg.dim), _k, bias=False)
@@ -2025,6 +2056,143 @@ class MultimodalJEPA(nn.Module):
         # 与 pretrain 分支一致返回三元组 (loss, parts, stats)；flow 阶段暂无额外诊断统计。
         return loss, {"flow": flow, "flow_cond": flow_cond}, {}
 
+    def apply_head_frame_init(self):
+        """DEV §2.2.182（C569）：把帧基写入 image/text 的 online/target/anchor head。
+
+        纯初始化：不新增参数、不改前向。默认 ``cfg.head_frame_init`` 为空时不做任何事。
+        每个模态独立构造 ``W = [Q^T; 残差补块^T]``（固定 seed 的补块），因此三个副本
+        （online / EMA target / 冻结 anchor）都落在同一帧保持初始化上；``init-from``
+        加载旧 ckpt 后需要再次调用它，否则同形 ``head.weight`` 会被覆盖（C569 首轮
+        image 侧即此故障）。文本头若为 LowRankJLHead 则覆盖其固定 ``base`` 并把残差
+        清零，使前向在初始化时正好是 ``W h``。
+        ARTIFACT §2.2.199：artifact 的 ``image``/``text`` 可以是**非正交**坐标保持
+        矩阵（``W_raw``）；此时用 ``pinv(Q)`` 构造正交补块，并可选读取
+        ``{mod}_bias`` 写入 head bias 前 k 维（旧正交 artifact 仍走原逐位路径）。
+        """
+        _hfi = str(getattr(self.cfg, "head_frame_init", "") or "")
+        if not _hfi:
+            return
+        _hfk = torch.load(_hfi, map_location="cpu", weights_only=False)
+        _hd = int(self.cfg.dim)
+        _hdi = int(getattr(self.cfg, "hidden_dim", 0) or self.cfg.dim)
+        for _mod, _names in (
+                ("image", ("image_online", "image_target", "anchor_image")),
+                ("text", ("text_online", "text_target", "anchor_text"))):
+            _Q = _hfk[_mod].float()
+            _k = int(_Q.size(1))
+            if int(_Q.size(0)) != _hdi:
+                raise ValueError(
+                    f"head_frame_init[{_mod}] 宽 {int(_Q.size(0))} != hidden_dim {_hdi}")
+            if not 0 < _k < _hd:
+                raise ValueError(
+                    f"head_frame_init[{_mod}] k={_k} 必须在 (0, dim={_hd}) 内")
+            _gen = torch.Generator(device="cpu").manual_seed(
+                int(getattr(self.cfg, "head_frame_init_seed", 0) or 20261216))
+            _r = torch.randn(_hdi, _hd - _k, generator=_gen, dtype=torch.float64)
+            _q64 = _Q.double()
+            # 正交帧保持旧投影逐位路径；非正交 W_raw 帧（DEV §2.2.199）用
+            # 伪逆把随机补块投影到列空间正交补，保证补块与帧方向正交。
+            _gram_err = float(torch.max(torch.abs(
+                _q64.t() @ _q64 - torch.eye(_k, dtype=torch.float64))).item())
+            if _gram_err < 1e-4:
+                _r = _r - _q64 @ (_q64.t() @ _r)
+            else:
+                _r = _r - _q64 @ (torch.linalg.pinv(_q64) @ _r)
+            _comp, _ = torch.linalg.qr(_r)
+            _w = torch.cat([_Q.t(), _comp.t().float()], dim=0)  # [dim, hidden_dim]
+            _bias_h = None
+            try:
+                _bias_h = _hfk.get(f"{_mod}_bias")
+            except AttributeError:
+                _bias_h = None
+            for _name in _names:
+                _enc = getattr(self, _name, None)
+                if _enc is None:
+                    continue
+                _head = _enc.head
+                with torch.no_grad():
+                    if isinstance(_head, nn.Linear):
+                        if tuple(_head.weight.shape) != (_hd, _hdi):
+                            raise ValueError(
+                                f"{_name} head.weight 形状 {tuple(_head.weight.shape)} "
+                                f"与 ({_hd}, {_hdi}) 不一致")
+                        _head.weight.copy_(_w)
+                        if _head.bias is not None:
+                            _head.bias.zero_()
+                            if _bias_h is not None:
+                                _head.bias[: _k].copy_(_bias_h.float())
+                    elif hasattr(_head, "base"):
+                        # LowRankJLHead：固定 JL 基 + 可训练低秩残差；覆盖 base 即可，
+                        # 残差 v 初值为 0 ⇒ 前向在 init 时正好是 W h。
+                        if tuple(_head.base.shape) != (_hd, _hdi):
+                            raise ValueError(
+                                f"{_name} head.base 形状 {tuple(_head.base.shape)} "
+                                f"与 ({_hd}, {_hdi}) 不一致")
+                        _head.base.copy_(_w)
+                        if getattr(_head, "bias", None) is not None:
+                            _head.bias.zero_()
+                            if _bias_h is not None:
+                                _head.bias[: _k].copy_(_bias_h.float())
+                    else:
+                        raise ValueError(
+                            f"{_name} head 类型 {type(_head).__name__} 不支持帧初始化；"
+                            "请用 --text-head-lowrank-rank 0 或线性头")
+
+    def _protected_head_modules(self):
+        """返回 (online head, k) 列表；freeze_protected_head 要求 nn.Linear + bias。"""
+        k = int(getattr(self.cfg, "pooled_protect_rank", 0) or 0)
+        if k <= 0:
+            raise ValueError("freeze_protected_head 需要 pooled_protect_rank>0")
+        out = []
+        for mod in ("image", "text"):
+            enc = getattr(self, f"{mod}_online", None)
+            if enc is None:
+                continue
+            head = getattr(enc, "head", None)
+            if not isinstance(head, nn.Linear) or head.bias is None:
+                raise ValueError(
+                    f"freeze_protected_head 要求 {mod}_online.head 为带 bias 的 nn.Linear，"
+                    f"实际 {type(head).__name__}")
+            if int(head.weight.size(0)) < k:
+                raise ValueError(
+                    f"freeze_protected_head: {mod}_online.head 行数 "
+                    f"{int(head.weight.size(0))} < k={k}")
+            out.append((head, k))
+        return out
+
+    def install_protected_head_freeze(self):
+        """DEV §2.2.200 / C623：快照 online 保护 head 前 k 行/bias，供每 step 恢复。"""
+        if not bool(getattr(self.cfg, "freeze_protected_head", False)):
+            return
+        snap = {}
+        for head, k in self._protected_head_modules():
+            snap[id(head)] = (
+                head.weight[:k].detach().clone(),
+                head.bias[:k].detach().clone(),
+            )
+        self._protected_head_snapshot = snap
+        self._protected_head_k = int(getattr(self.cfg, "pooled_protect_rank", 0) or 0)
+
+    def enforce_protected_head_freeze(self):
+        """把 online 保护 head 前 k 行/bias 恢复为 install 时快照（幂等）。"""
+        if not bool(getattr(self.cfg, "freeze_protected_head", False)):
+            return False
+        snap = getattr(self, "_protected_head_snapshot", None)
+        if not snap:
+            self.install_protected_head_freeze()
+            snap = getattr(self, "_protected_head_snapshot", None)
+        if not snap:
+            return False
+        k = int(getattr(self, "_protected_head_k", 0) or 0)
+        with torch.no_grad():
+            for head, _ in self._protected_head_modules():
+                w, b = snap[id(head)]
+                head.weight[:k].copy_(
+                    w.to(device=head.weight.device, dtype=head.weight.dtype))
+                head.bias[:k].copy_(
+                    b.to(device=head.bias.device, dtype=head.bias.dtype))
+        return True
+
     def load_state_dict_for_restore(self, state_dict, *, strict=True):
         """恢复在线权重，兼容 compile / DDP 与旧版重复共享主干 checkpoint。
 
@@ -2113,6 +2281,18 @@ class MultimodalJEPA(nn.Module):
         _sample_head_mismatch = False
         _sample_pool_missing = False
         _sample_pool_mismatch = False
+        # DEV §2.2.182（C569）：文本头可能是 LowRankJLHead（固定 JL 基 + 低秩残差，
+        # ckpt 键为 head.u/head.v）或普通 nn.Linear（head.weight）。两者互换时：
+        # 多余的旧键必须丢弃、新键允许缺失（从帧初始化或自身初始化开始）。
+        if isinstance(getattr(getattr(self, "text_online", None), "head", None), nn.Linear):
+            _drop_prefixes.extend((
+                "text_online.head.u", "text_online.head.v",
+                "text_target.head.u", "text_target.head.v",
+                "anchor_text.head.u", "anchor_text.head.v"))
+            _text_head_linear_missing = ("text_online.head.weight",)
+        else:
+            # 反向：旧 ckpt 是普通线性头时，JL 头的 u/v 允许缺失（v 零初始化即旧行为）。
+            _text_head_linear_missing = ("text_online.head.u", "text_online.head.v")
         if getattr(self, "native_pool_image", None) is None:
             # NP 蒸馏关闭时（例如 P0 阶梯臂），旧 ckpt 的适配器键不属于当前模型。
             _drop_prefixes.extend(("native_pool_image.", "native_pool_text."))
@@ -2141,8 +2321,7 @@ class MultimodalJEPA(nn.Module):
             _drop_prefixes.append("conditional_memory.")
         if getattr(self, "hard_pair_token_bank", None) is None:
             _drop_prefixes.append("hard_pair_token_bank.")
-        if getattr(self, "hard_pair_text_token_bank", None) is None:
-            _drop_prefixes.append("hard_pair_text_token_bank.")
+        if getattr(self, "hard_pair_text_token_bank", None) is None:            _drop_prefixes.append("hard_pair_text_token_bank.")
         if getattr(self, "teacher_key_head", None) is None:
             _drop_prefixes.append("teacher_key_head.")
             _drop_prefixes.extend((
@@ -2417,6 +2596,8 @@ class MultimodalJEPA(nn.Module):
                            "teacher_memory_distill.",
                            "sample_contrast.", "sample_queue_image.",
                            "sample_queue_text.")
+        # DEV §2.2.182（C569）：文本头换型后的新键允许缺失（见上方 _drop_prefixes 的说明）。
+        allowed_missing += _text_head_linear_missing
         if getattr(self, "conditional_memory", None) is not None:
             # §2.2.37 条件记忆是新增运行状态；从旧 checkpoint 初始化时从空 bank 开始。
             allowed_missing += ("conditional_memory.",)
@@ -2589,6 +2770,15 @@ class MultimodalJEPA(nn.Module):
             # DEV §2.2.154：旧 ckpt 没有帧；从恒等初始化开始（frame 是坐标变换，
             # 恒等起步不会破坏已有读出）。
             allowed_missing += ("pooled_frame.",)
+        if str(getattr(self.cfg, "adaptive_frame", "off") or "off") != "off":
+            # C632：旧 ckpt 没有在线帧状态；U=I、零矩/空队列是显式初始状态。
+            # 新 ckpt 的同名 buffer 仍正常恢复，不能清空。
+            allowed_missing += ("adaptive_frame.U", "adaptive_frame.h_mean",
+                                "adaptive_frame.ref_center",
+                                "adaptive_frame.center_initialized",
+                                "adaptive_frame.dual_lambda",
+                                "adaptive_frame_estimator.",
+                                "adaptive_queue_image.", "adaptive_queue_text.")
         if getattr(self, "relational_metric", None) is not None:
             # DEV §2.2.159：关系度量的 FIFO/计数是新运行状态；旧 ckpt（含 p0h）没有这些键时
             # 从空队列开始，行数未达 min_rows 前损失为连接零（不污染日志分母、不伪造历史）。
@@ -2622,6 +2812,10 @@ class MultimodalJEPA(nn.Module):
             # DEV §2.2.165：旧 ckpt 没有旁路参数；gate 零初始化 ⇒ 逐位等价旧路径。
             allowed_missing += ("txt_from_img.bypass_gate", "txt_from_img.bypass_gain",
                                 "txt_from_img.bypass_u", "txt_from_img.bypass_v")
+        if getattr(getattr(self, "text_decoder", None), "source_cross_attn", None) is not None:
+            # DEV §2.2.198：M4 cross-attn 是 opt-in 新模块；旧 ckpt 没有这些参数时从
+            # 初始化开始，开启后由训练学习（关闭时模块不存在，不影响旧路径）。
+            allowed_missing += ("text_decoder.source_cross_attn.",)
         def _allowed_new_ssm_readout(key):
             # C282：旧 ckpt 没有 cd_rms 的 c_proj/d/gamma；它们使用零门控初始化。
             # 仅当前结构确实为 cd_rms 时放行，不能吞掉其他缺失张量。
@@ -2646,6 +2840,14 @@ class MultimodalJEPA(nn.Module):
             # 显式 strict=False 是只读诊断工具的兼容通道；普通推理/resume 不使用它。
             print(f"[warn] {message}")
         self._tie_shared_frontend_projs()
+        if str(getattr(self.cfg, "adaptive_frame", "off") or "off") != "off":
+            for _enc in (self.image_online, self.text_online,
+                         getattr(self, "image_target", None),
+                         getattr(self, "text_target", None),
+                         getattr(self, "anchor_image", None),
+                         getattr(self, "anchor_text", None)):
+                if _enc is not None and getattr(_enc, "adaptive_frame", None) is not None:
+                    _enc.adaptive_frame._rebuild_left_inv()
         return result
 
     def state_dict_for_save(self):

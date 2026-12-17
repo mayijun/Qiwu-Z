@@ -6,7 +6,7 @@ def tiny_cfg(**overrides):
     values.update(overrides); return build_config('tiny', **values)
 class DecoderProjectionTests(unittest.TestCase):
     def setUp(self):
-        torch.manual_seed(117); cfg = tiny_cfg(); self.model = MultimodalJEPA(cfg, 32); self.decoder = self.model.text_decoder
+        torch.manual_seed(117); cfg = tiny_cfg(decoder_source_cross_attn=False); self.model = MultimodalJEPA(cfg, 32); self.decoder = self.model.text_decoder
         self.ids = torch.tensor([[1, 2, 3, 4, 3, 3, 3, 3]]); self.valid = torch.ones_like(self.ids, dtype=torch.bool)
         self.loss_valid = torch.zeros_like(self.valid); self.loss_valid[0, 1:4] = True; self.z = torch.randn(1, 8, 16, requires_grad=True)
     def _ce(self, z, block):

@@ -40,9 +40,19 @@ family = "ops"
 why = "任意 AutoDL 主机的实验产物配额审计、镜像一致性核验、CKPT 引用/租约保护与先归档后删除；路径、run、模型结构和实验编号均由远端清单与参数决定，不写死特定产物"
 
 [[tool]]
+name = "probe_semantic_alignment"
+family = "metrics"
+why = "任意兼容 JEPA ckpt + manifest/固定 eval 的只读跨模态检索、语义 overlap 与 PR/dead-dim 几何审计；保护基可由外部 npz 或 ckpt 内 adaptive_frame.U 提供，样本数/seed/tap/输出均参数化，不绑定某个 run、维度或实验编号"
+
+[[tool]]
 name = "pooled_geometry"
 family = "geometry"
 why = "任意 export_eval_pooled_features npz 的逐模态 PR/top1/excitation/mean-share；反塌缩门禁共用，不绑定 run/ckpt/配方"
+
+[[tool]]
+name = "probe:lipschitz_c0"
+family = "metrics"
+why = "任意兼容 JEPA ckpt + 含 images/text_ids 的 eval 张量的 C0 经验 Lipschitz 标定：参数化扰动尺度/样本/JVP 步数，测输入 encoder、Z decoder、predictor、可选 softmax 连续闭环与离散重编码的两点 L2/RMS 比及局部 JVP 近似；不绑定 run、维度或实验编号，只给已测下界，不认证 q<1"
 
 [[tool]]
 name = "probe:trajectory_budget"

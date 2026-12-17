@@ -6,6 +6,7 @@
 
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
 from .encoder import build_backbone, content_position_ids
 
@@ -41,6 +42,65 @@ class ImageDecoder(nn.Module):
         )
 
 
+class SourceCrossAttention(nn.Module):
+    """目标 query hidden → 源 Z token 的单层残差 cross-attention（DEV §2.2.198）。
+
+    ``h_out = h + gate * O · Attn(LN(h), K(Z_source), V(Z_source))``；
+    ``source_valid=False`` 的 key 不参与 softmax；整行无有效源时 message 置零，
+    输出逐位等于输入。``gate=0`` 时恢复旧 hidden（Lean `ca_zero_gate_recovers`）。
+    """
+
+    def __init__(self, dim, heads, gate_init=1.0, out_std=0.02):
+        super().__init__()
+        if int(dim) % int(heads) != 0:
+            raise ValueError(f"dim({dim}) 必须能被 heads({heads}) 整除")
+        self.dim = int(dim)
+        self.heads = int(heads)
+        self.head_dim = int(self.dim // self.heads)
+        self.norm = nn.LayerNorm(self.dim)
+        self.q_proj = nn.Linear(self.dim, self.dim)
+        self.kv_proj = nn.Linear(self.dim, 2 * self.dim)
+        self.out_proj = nn.Linear(self.dim, self.dim)
+        self.gate = nn.Parameter(torch.tensor(float(gate_init)))
+        nn.init.normal_(self.out_proj.weight, mean=0.0, std=float(out_std))
+        if self.out_proj.bias is not None:
+            nn.init.zeros_(self.out_proj.bias)
+
+    def forward(self, h, source, source_valid=None):
+        B, L, d = h.shape
+        if source is None:
+            return h
+        if (source.ndim != 3 or source.size(0) != B or source.size(2) != d):
+            raise ValueError(
+                f"decoder source 形状 {tuple(source.shape)} 与 h {tuple(h.shape)} 不兼容")
+        Ls = source.size(1)
+        if Ls == 0:
+            return h
+        q = self.q_proj(self.norm(h)).view(B, L, self.heads, self.head_dim).transpose(1, 2)
+        k, v = self.kv_proj(source).chunk(2, dim=-1)
+        k = k.view(B, Ls, self.heads, self.head_dim).transpose(1, 2)
+        v = v.view(B, Ls, self.heads, self.head_dim).transpose(1, 2)
+        if source_valid is None:
+            attn_mask = None
+            has_source = torch.ones(B, dtype=torch.bool, device=h.device)
+        else:
+            sv = source_valid.to(device=h.device, dtype=torch.bool)
+            if sv.dim() == 1:
+                sv = sv.unsqueeze(0).expand(B, -1)
+            if sv.shape != (B, Ls):
+                raise ValueError(
+                    f"source_valid 形状 {tuple(sv.shape)} 与 source 前两维 {(B, Ls)} 不符")
+            has_source = sv.any(dim=1)
+            safe = torch.where(has_source.unsqueeze(1), sv, torch.ones_like(sv))
+            attn_mask = safe.unsqueeze(1).unsqueeze(1)
+        msg = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask)
+        msg = msg.transpose(1, 2).contiguous().view(B, L, d)
+        msg = self.out_proj(msg)
+        if source_valid is not None:
+            msg = msg * has_source.view(B, 1, 1).to(msg.dtype)
+        return h + self.gate.to(dtype=h.dtype) * msg
+
+
 class TextDecoder(nn.Module):
     """g：把潜 token [B,L,d] 还原成字符 logits [B,L,V]（共享：文本 token 与图像 token 都走它）。
 
@@ -48,12 +108,23 @@ class TextDecoder(nn.Module):
     """
 
     def __init__(self, vocab_size, max_len, dim, heads, depth,
-                 mlp_ratio=4.0, backbone="hybrid", attn_layers=2, grad_checkpoint=False):
+                 mlp_ratio=4.0, backbone="hybrid", attn_layers=2, grad_checkpoint=False,
+                 source_skip=0.0, source_cross_attn=False):
         super().__init__()
         self.pos_embed = nn.Parameter(torch.zeros(1, max_len, dim))
         self.decoder = build_backbone(backbone, dim, heads, depth, mlp_ratio, attn_layers, grad_checkpoint)
         self.head = nn.Linear(dim, vocab_size)
+        # DEV §2.2.194：可选 reader Z 残差直通（α=0 时逐位旧路径）。
+        self.source_skip = float(source_skip)
+        # DEV §2.2.198 / M4：可选 decoder hidden → source Z cross-attention 残差。
+        self.source_cross_attn = (
+            SourceCrossAttention(dim, heads) if bool(source_cross_attn) else None)
         nn.init.trunc_normal_(self.pos_embed, std=0.02)
+
+    def _apply_source_skip(self, h, z):
+        if self.source_skip == 0.0:
+            return h
+        return h + self.source_skip * z.to(dtype=h.dtype)
 
     def forward(self, z, return_logits=True, valid=None, position_ids=None,
                 source=None, source_valid=None, source_position_id=None):
@@ -76,12 +147,19 @@ class TextDecoder(nn.Module):
         pos = torch.nn.functional.embedding(position_ids.long(), self.pos_embed[0])
         if source is None:
             h = self.decoder(z + pos, valid=valid)
+            h = self._apply_source_skip(h, z)
             return self.head(h) if return_logits else h
         if source.ndim != 3 or source.size(0) != z.size(0) or source.size(2) != z.size(2):
             raise ValueError(
                 f"decoder source 形状 {tuple(source.shape)} 与 z {tuple(z.shape)} 不兼容")
         if source.size(1) == 0:
             h = self.decoder(z + pos, valid=valid)
+            h = self._apply_source_skip(h, z)
+            return self.head(h) if return_logits else h
+        if self.source_cross_attn is not None:
+            h = self.decoder(z + pos, valid=valid)
+            h = self.source_cross_attn(h, source, source_valid)
+            h = self._apply_source_skip(h, z)
             return self.head(h) if return_logits else h
         Ls = source.size(1)
         slot = (self.pos_embed.size(1) - 1) if source_position_id is None else int(source_position_id)
@@ -100,4 +178,5 @@ class TextDecoder(nn.Module):
                          if source_valid is None else source_valid.to(torch.bool))
             cat_valid = torch.cat([text_valid, src_valid], dim=1)
         h = self.decoder(cat, valid=cat_valid)[:, :L]
+        h = self._apply_source_skip(h, z)
         return self.head(h) if return_logits else h

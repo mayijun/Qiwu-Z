@@ -35,7 +35,8 @@ theorem hinge_eq_zero_iff (m delta : ℝ) : hinge m delta = 0 ↔ m ≤ delta :=
   · intro h
     have hz : max 0 (m - delta) = 0 := by
       have hsq : max 0 (m - delta) ^ 2 = 0 := h
-      exact pow_eq_zero hsq
+      have hnonneg : 0 ≤ max 0 (m - delta) := le_max_left _ _
+      nlinarith [sq_nonneg (max 0 (m - delta))]
     by_contra hnot
     have hpos : 0 < m - delta := by linarith
     have hmax : max 0 (m - delta) = m - delta := max_eq_right hpos.le
@@ -77,7 +78,7 @@ theorem empty_set_bypass : (0 : ℝ) / 1 = 0 := by norm_num
 
 /-- 每 query 均值：总和除以计数。计数为正时，均值非负。 -/
 theorem per_query_mean_nonneg (sum : ℝ) (count : ℕ)
-    (hsum : 0 ≤ sum) (hc : 0 < count) : 0 ≤ sum / (count : ℝ) := by
+    (hsum : 0 ≤ sum) (_hc : 0 < count) : 0 ≤ sum / (count : ℝ) := by
   apply div_nonneg hsum
   exact Nat.cast_nonneg count
 

@@ -76,6 +76,7 @@ import datetime as dt
 import fcntl
 import json
 import os
+import queue as _queue
 import re
 import shlex
 import signal
@@ -95,6 +96,11 @@ from dev.common import autodl_data as dataops  # noqa: E402
 
 DEFAULT_INTERVAL = 2.0
 DEFAULT_PROBE_INTERVAL = 60.0
+DEFAULT_PROBE_WORKERS = 4
+DEFAULT_PROBE_BACKOFF_MAX = 600.0
+DEFAULT_PRUNE_KEEP_DAYS = 14.0
+DEFAULT_PRUNE_INTERVAL_HOURS = 24.0
+DEFAULT_LOG_MAX_BYTES = 2 * 1024 * 1024
 DEFAULT_WAIT_TIMEOUT_HOURS = 12.0
 DEFAULT_POLL_SECONDS = 0.5
 DAEMON_STOP_GRACE_SECONDS = 5.0
@@ -140,6 +146,7 @@ def _ensure_queue(reg):
     q.setdefault("next_id", 1)
     q.setdefault("jobs", [])
     q.setdefault("last_tick_at", None)
+    q.setdefault("last_prune_at", None)
     reg.data.setdefault("hosts", {})
     return q
 
@@ -745,14 +752,14 @@ def cmd_host_retire(_reg, args):
         return 5
 
     print(f"\n[retire] 1/2 空闲检查 drain-check --host {host}")
-    ns_check = argparse.Namespace(env=args.env, host=host, timeout=args.timeout)
-    with lease.Registry(args.registry) as reg:
-        try:
-            lease.cmd_drain_check(reg, ns_check)
-            check_rc = 0
-        except SystemExit as exc:
-            code = exc.code
-            check_rc = code if isinstance(code, int) and code != 0 else (0 if code is None else 1)
+    ns_check = argparse.Namespace(env=args.env, host=host, timeout=args.timeout,
+                                  registry=args.registry)
+    try:
+        lease.cmd_drain_check(None, ns_check)
+        check_rc = 0
+    except SystemExit as exc:
+        code = exc.code
+        check_rc = code if isinstance(code, int) and code != 0 else (0 if code is None else 1)
     if check_rc != 0:
         print(f"\n[retire] 停止：drain-check 返回 {check_rc}（busy 请等实验结束重跑；"
               f"unreachable 请确认是否已关机，关机后执行 host retire-done --host {host}）。")
@@ -767,14 +774,13 @@ def cmd_host_retire(_reg, args):
     ns_archive = argparse.Namespace(
         env=args.env, host=host, dest=str(dest), run_glob=args.run_glob,
         logs=True, runs=True, repo=True, allow_active=args.allow_active,
-        dry_run=False, timeout=args.timeout)
-    with lease.Registry(args.registry) as reg:
-        try:
-            lease.cmd_drain_archive(reg, ns_archive)
-            archive_rc = 0
-        except SystemExit as exc:
-            code = exc.code
-            archive_rc = code if isinstance(code, int) and code != 0 else (0 if code is None else 1)
+        dry_run=False, timeout=args.timeout, registry=args.registry)
+    try:
+        lease.cmd_drain_archive(None, ns_archive)
+        archive_rc = 0
+    except SystemExit as exc:
+        code = exc.code
+        archive_rc = code if isinstance(code, int) and code != 0 else (0 if code is None else 1)
     if archive_rc != 0:
         print(f"\n[retire] 归档失败/中止（rc={archive_rc}）；预约保留，可修复后重跑 host retire。")
         return archive_rc
@@ -820,8 +826,9 @@ def cmd_host_retire_done(_reg, args):
         reg.save()
     state = "仍启用（--keep-enabled）" if args.keep_enabled else "已停用（队列不会再分配）"
     print(f"已注销 {host} 的预约释放；主机元数据{state}。")
-    print("若实例已销毁，请同步从 .env.autodl 移除对应 AUTODL_* 档案；"
-          "若仍要复用，先 `host prepare` 再 `host register --enable`。")
+    print("连接档案建议继续保留在 .env.autodl（集中入口，便于追溯/复用）；"
+          "确认不再需要时再注释对应 AUTODL_* 与 jepa_use_autodl case，而不是直接删除。")
+    print("若仍要复用该实例，先 `host prepare` 再 `host register --enable`。")
 
 
 # ---------------------------------------------------------------- 队列提交 / 查看
@@ -844,17 +851,23 @@ def cmd_queue_submit(_reg, args):
     host_scope = (args.host or "any").strip().lower()
     if host_scope != "any" and host_scope not in hosts:
         _die(2, f"未知主机档案 '{args.host}'；可选：any, {', '.join(hosts)}")
-    if args.eta_hours <= 0:
-        _die(2, "--eta-hours 必须为正数")
-    ttl = args.ttl_hours if args.ttl_hours is not None else args.eta_hours + lease.DEFAULT_ETA_SLACK_HOURS
-    if ttl < args.eta_hours:
-        _die(2, f"--ttl-hours={ttl:g} 早于 --eta-hours={args.eta_hours:g}，TTL 不得短于 ETA")
     if args.max_wait_hours <= 0:
         _die(2, "--max-wait-hours 必须为正数")
     tags = _norm_tags(args.tag or [])
     with lease.Registry(args.registry) as reg:
         q = _ensure_queue(reg)
         t = _now()
+        advice_hosts = [host_scope] if host_scope != "any" else list(hosts)
+        if tags and host_scope == "any":
+            matched = [h for h in hosts
+                       if set(tags).issubset(set(_host_meta(reg, h)["tags"]))]
+            if matched:
+                advice_hosts = matched
+        eta_hours = lease._resolve_eta_hours(
+            reg, advice_hosts, t, args.eta_hours, label="候选主机")
+        ttl = args.ttl_hours if args.ttl_hours is not None else eta_hours + lease.DEFAULT_ETA_SLACK_HOURS
+        if ttl < eta_hours:
+            _die(2, f"--ttl-hours={ttl:g} 早于 --eta-hours={eta_hours:g}，TTL 不得短于 ETA")
         if not args.parallel:
             dup_lease = _live_lease_for(reg, args.experiment, t)
             if dup_lease:
@@ -873,6 +886,10 @@ def cmd_queue_submit(_reg, args):
             _die(lease.EXIT_RESERVED,
                  f"主机 {host_scope} 已预约释放，禁止排新实验（reason={res.get('reason') or '-'}）；"
                  f"请改用 --host any 或取消目标主机。")
+        if host_scope != "any" and not _host_meta(reg, host_scope)["enabled"]:
+            _die(2, f"主机 {host_scope} 已在 registry 停用（通常已 retire-done），"
+                    f"固定到该主机的队列任务不会被分配；请改用 --host any，"
+                    f"或重新 `host prepare/register --enable`。临时手工操作可显式 acquire --host {host_scope}。")
         job_id = f"Q{int(q['next_id']):04d}"
         q["next_id"] = int(q["next_id"]) + 1
         job = {
@@ -885,7 +902,7 @@ def cmd_queue_submit(_reg, args):
             "host": host_scope,
             "tags": tags,
             "parallel": bool(args.parallel),
-            "eta_hours": args.eta_hours,
+            "eta_hours": eta_hours,
             "ttl_hours": ttl,
             "code_rev": lease._git_rev(),
             "submitted_by": lease._session_id(),
@@ -903,7 +920,7 @@ def cmd_queue_submit(_reg, args):
     json_mode = bool(args.wait and args.json)
     out_stream = sys.stderr if json_mode else sys.stdout
     print(f"已入队 {job_id}：position={position} experiment={args.experiment} "
-          f"host={host_scope}{'/' + ','.join(tags) if tags else ''} ETA={args.eta_hours:g}h "
+          f"host={host_scope}{'/' + ','.join(tags) if tags else ''} ETA={eta_hours:g}h "
           f"最长等待={args.max_wait_hours:g}h", file=out_stream)
     print(f"  领取租约：python dev/autodl_queue.py queue wait --id {job_id}", file=out_stream)
     if not args.no_autostart:
@@ -1070,10 +1087,13 @@ def cmd_board(reg, args):
             meta = _host_meta(reg, name)
             leases = [dict(x, health=lease.lease_health(x, t))
                       for x in live_leases if x["host"] == name]
+            assigned_jobs = [j["id"] for j in q_jobs
+                             if j["state"] == ASSIGNED and j.get("assigned_host") == name]
             host_rows.append({
                 "host": name, "in_env": name in hosts, **meta,
                 "reserved_release": reservations.get(name),
                 "leases": leases,
+                "assigned_jobs": assigned_jobs,
                 "state": RESERVED_STATE if name in reservations else (
                     leases[0]["health"] if leases else "free"),
             })
@@ -1091,7 +1111,7 @@ def cmd_board(reg, args):
         print(f"队列守护：stopped  last_tick={last_tick or '-'}  "
               f"（python dev/autodl_queue.py queue start 或 submit 自动拉起）")
     print()
-    print(f"{'host':<12} {'en':<3} {'tags':<18} {'state':<14} {'lease':<7} {'experiment':<24} "
+    print(f"{'host':<12} {'en':<3} {'tags':<18} {'state':<18} {'lease':<7} {'experiment':<24} "
           f"{'run':<18} {'eta':>7} {'dur':>6}  detail")
     known = list(hosts)
     for name in sorted(set((reg.data.get("hosts") or {})) - set(hosts)):
@@ -1100,14 +1120,14 @@ def cmd_board(reg, args):
         meta = _host_meta(reg, name)
         res = reservations.get(name)
         leases = [x for x in live_leases if x["host"] == name]
-        if res:
+        if res and not leases:
             state = RESERVED_STATE
             detail = f"reason={res.get('reason') or '-'} deadline={res.get('deadline') or '-'}"
             ri = res.get("retire") or {}
             if ri.get("archive_dest"):
                 detail += f" archive={ri['archive_dest']}"
             print(f"{name:<12} {'yes' if meta['enabled'] else 'no':<3} "
-                  f"{','.join(meta['tags']) or '-':<18} {state:<14} {'-':<7} {'-':<24} "
+                  f"{','.join(meta['tags']) or '-':<18} {state:<18} {'-':<7} {'-':<24} "
                   f"{'-':<18} {'-':>7} {'-':>6}  {detail}")
             continue
         if not leases:
@@ -1117,9 +1137,12 @@ def cmd_board(reg, args):
                 detail += f" prepared={lp['at']} cuda_extra={lp.get('cuda_extra') or '-'}"
             detail += _data_brief(meta)
             if name not in hosts:
-                detail = "⚠ 不在 .env.autodl；" + detail
+                if meta["enabled"]:
+                    detail = "⚠ 不在 .env.autodl；" + detail
+                else:
+                    detail = "已停用/退役，.env.autodl 未保留连接档案；" + detail
             print(f"{name:<12} {'yes' if meta['enabled'] else 'no':<3} "
-                  f"{','.join(meta['tags']) or '-':<18} {'free':<14} {'-':<7} {'-':<24} "
+                  f"{','.join(meta['tags']) or '-':<18} {'free':<18} {'-':<7} {'-':<24} "
                   f"{'-':<18} {'-':>7} {'-':>6}  {detail}")
             continue
         for lease_obj in leases:
@@ -1127,12 +1150,18 @@ def cmd_board(reg, args):
             eta_ts = _ts(lease_obj.get("expected_done_at"))
             eta = "-" if not eta_ts else f"{(eta_ts - t).total_seconds() / 3600:+.1f}h"
             dur = lease._age_str((lease._duration_min(lease_obj, t) or 0.0) * 60.0)
+            state = RESERVED_STATE if res else health
             detail = f"mode={lease_obj.get('mode') or 'manual'}"
+            if res:
+                detail += (f" lease_health={health} reason={res.get('reason') or '-'} "
+                           f"deadline={res.get('deadline') or '-'}")
+            if lease_obj.get("queue_job"):
+                detail += f" job={lease_obj['queue_job']}"
             detail += _data_brief(meta)
             if lease_obj.get("probe"):
                 detail += f" probe={lease._probe_note(lease_obj['probe'])}"
             print(f"{name:<12} {'yes' if meta['enabled'] else 'no':<3} "
-                  f"{','.join(meta['tags']) or '-':<18} {health:<14} {lease_obj['id']:<7} "
+                  f"{','.join(meta['tags']) or '-':<18} {state:<18} {lease_obj['id']:<7} "
                   f"{lease_obj.get('experiment') or '-':<24} "
                   f"{lease_obj.get('run') or '-':<18} {eta:>7} {dur:>6}  {detail}")
     if reservations:
@@ -1212,6 +1241,62 @@ def _daemon_status(registry_path):
     return {"state": "stopped", "pid": None}
 
 
+_DROP_ENV_EXACT = {
+    "LD_PRELOAD", "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS",
+    "DESKTOP_SESSION", "GNOME_DESKTOP_SESSION_ID", "XDG_CURRENT_DESKTOP",
+    "QT_ACCESSIBILITY", "GTK_MODULES", "GIO_LAUNCHED_DESKTOP_FILE",
+    "GIO_LAUNCHED_DESKTOP_FILE_PID", "MANAGERPID", "MANAGERPIDFDID",
+    "MEMORY_PRESSURE_WATCH", "MEMORY_PRESSURE_WRITE", "INVOCATION_ID",
+    "JOURNAL_STREAM", "SYSTEMD_EXEC_PID",
+}
+_DROP_ENV_PREFIXES = ("VSCODE_", "ICUBE_", "ELECTRON_", "CHROME_", "TRAE_SANDBOX_", "TOOLHOST_")
+
+
+def _daemon_env(log_path=None):
+    """清理守护进程继承的 GUI / sandbox 环境，避免子进程在日志里刷 crashpad 噪声。"""
+    env = os.environ.copy()
+    for key in list(env):
+        if key in _DROP_ENV_EXACT or key.startswith(_DROP_ENV_PREFIXES):
+            env.pop(key, None)
+    if log_path is not None:
+        env["AUTODL_QUEUE_LOG_PATH"] = str(log_path)
+    return env
+
+
+def _rotate_log_file(path, max_bytes=DEFAULT_LOG_MAX_BYTES):
+    """超过大小阈值时把日志轮转为 path.1；返回备份路径，未轮转返回 None。"""
+    path = Path(path)
+    try:
+        if not path.exists() or path.stat().st_size < max_bytes:
+            return None
+        backup = path.with_name(path.name + ".1")
+        os.replace(path, backup)
+        return backup
+    except OSError:
+        return None
+
+
+def _maybe_rotate_daemon_log(max_bytes=DEFAULT_LOG_MAX_BYTES):
+    """后台 daemon 自己的日志轮转：轮转后把 stdout/stderr 重新指向新日志文件。"""
+    log_path = os.environ.get("AUTODL_QUEUE_LOG_PATH")
+    if not log_path:
+        return False
+    try:
+        if not Path(log_path).exists() or Path(log_path).stat().st_size < max_bytes:
+            return False
+        sys.stdout.flush()
+        sys.stderr.flush()
+        if _rotate_log_file(log_path, max_bytes=max_bytes) is None:
+            return False
+        fd = os.open(str(log_path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+        os.dup2(fd, 1)
+        os.dup2(fd, 2)
+        os.close(fd)
+        return True
+    except OSError:
+        return False
+
+
 def _ensure_daemon(args, quiet=False):
     """确保守护进程在跑；未跑则后台拉起。返回是否新拉起。"""
     if _daemon_status(args.registry)["state"] == "running":
@@ -1231,7 +1316,7 @@ def _ensure_daemon(args, quiet=False):
     with open(log_path, "a", encoding="utf-8") as log_fh:
         subprocess.Popen(cmd, cwd=str(ROOT), stdin=subprocess.DEVNULL,
                          stdout=log_fh, stderr=subprocess.STDOUT,
-                         start_new_session=True)
+                         start_new_session=True, env=_daemon_env(log_path))
     deadline = time.monotonic() + 5.0
     while time.monotonic() < deadline:
         st = _daemon_status(args.registry)
@@ -1280,8 +1365,110 @@ def cmd_queue_stop(reg, args):
     print(f"队列守护进程未在 {DAEMON_STOP_GRACE_SECONDS:g}s 内退出，已强制终止 pid={pid}")
 
 
-def _tick(args):
-    """一次调度循环：集中探测可疑租约 → 结算/过期/分配；返回变更说明。"""
+class _ProbeRunner:
+    """后台并行探测可疑租约；daemon 主循环只提交任务与收集结果，不被 ssh 阻塞。"""
+
+    def __init__(self, max_workers=DEFAULT_PROBE_WORKERS):
+        self._items = _queue.Queue()
+        self._done = _queue.Queue()
+        self._lock = threading.Lock()
+        self._inflight = set()
+        self._stop = threading.Event()
+        for idx in range(max(1, int(max_workers))):
+            threading.Thread(target=self._worker, name=f"queue-probe-{idx}",
+                             daemon=True).start()
+
+    def _worker(self):
+        while not self._stop.is_set():
+            try:
+                item = self._items.get(timeout=0.5)
+            except _queue.Empty:
+                continue
+            lease_id, profile, log_path, timeout, prev_probe = item
+            try:
+                probe = lease._probe_remote(profile, log_path, timeout, prev_probe)
+            except Exception as exc:  # 探测异常转为 unreachable，不拖垮 daemon
+                probe = {"at": lease._iso(lease._now()), "verdict": "unreachable",
+                         "detail": f"probe error: {exc}"}
+            self._done.put((lease_id, probe))
+
+    def submit(self, target):
+        lid = target["lease_id"]
+        with self._lock:
+            if lid in self._inflight:
+                return False
+            self._inflight.add(lid)
+        self._items.put((lid, target["profile"], target.get("log") or "",
+                         target["timeout"], target.get("prev_probe")))
+        return True
+
+    def active_ids(self):
+        with self._lock:
+            return set(self._inflight)
+
+    def poll(self):
+        done = []
+        while True:
+            try:
+                lid, probe = self._done.get_nowait()
+            except _queue.Empty:
+                break
+            with self._lock:
+                self._inflight.discard(lid)
+            done.append((lid, probe))
+        return done
+
+    def shutdown(self):
+        self._stop.set()
+
+
+def _probe_due_seconds(x, args):
+    base = float(getattr(args, "probe_interval", DEFAULT_PROBE_INTERVAL))
+    streak = max(int(x.get("probe_fail_streak") or 0), 0)
+    if streak <= 1:
+        return base
+    return min(base * (2 ** min(streak - 1, 4)), DEFAULT_PROBE_BACKOFF_MAX)
+
+
+def _probe_due(x, now, args):
+    probe_at = _ts(x.get("probe_at"))
+    if not probe_at:
+        return True
+    return (now - probe_at).total_seconds() >= _probe_due_seconds(x, args)
+
+
+def _prune_registry(reg, t, keep_days=DEFAULT_PRUNE_KEEP_DAYS):
+    """清理超过保留期的已释放租约与已终结队列任务；返回 (dropped_leases, dropped_jobs)。"""
+    cutoff = t - dt.timedelta(days=float(keep_days))
+    leases = reg.data.get("leases") or []
+    keep_leases, dropped_l = [], 0
+    for x in leases:
+        rel = _ts(x.get("released_at"))
+        if rel is not None and rel < cutoff:
+            dropped_l += 1
+        else:
+            keep_leases.append(x)
+    q = _ensure_queue(reg)
+    keep_jobs, dropped_j = [], 0
+    for j in q.get("jobs") or []:
+        fin = _ts(j.get("finished_at"))
+        if j.get("state") in TERMINAL and fin is not None and fin < cutoff:
+            dropped_j += 1
+        else:
+            keep_jobs.append(j)
+    if dropped_l:
+        reg.data["leases"] = keep_leases
+    if dropped_j:
+        q["jobs"] = keep_jobs
+    return dropped_l, dropped_j
+
+
+def _tick(args, probe_runner=None):
+    """一次调度循环：提交/收集可疑租约探测 → 结算/过期/分配；返回变更说明。
+
+    探测默认在后台线程并行执行（probe_runner），调度循环不等待 ssh；未传 probe_runner
+    时同步探测（便于单测/单次调用）。
+    """
     notes = []
     now = _now()
     # 阶段 1：锁内挑出需要探测的可疑租约（快照），避免持锁做 ssh
@@ -1289,49 +1476,79 @@ def _tick(args):
     with lease.Registry(args.registry) as reg:
         _ensure_queue(reg)
         profiles = lease.parse_profiles(args.env)
+        inflight = probe_runner.active_ids() if probe_runner is not None else set()
         for x in reg.data["leases"]:
             if x.get("released_at"):
+                continue
+            if x["id"] in inflight:
                 continue
             health = lease.lease_health(x, now)
             if health not in lease.SUSPECT:
                 continue
-            probe_at = _ts(x.get("probe_at"))
-            if probe_at and (now - probe_at).total_seconds() < args.probe_interval:
+            if not _probe_due(x, now, args):
                 continue
             profile = profiles.get(x["host"])
             if not profile:
                 continue
             targets.append({"lease_id": x["id"], "host": x["host"],
-                            "log": x.get("log") or "", "profile": profile})
-    # 阶段 2：锁外远端探测
+                            "log": x.get("log") or "", "profile": profile,
+                            "timeout": args.probe_timeout,
+                            "prev_probe": x.get("probe")})
+    # 阶段 2：锁外探测（后台线程或同步）
     probes = []
-    for tgt in targets:
-        probe = lease._probe_remote(tgt["profile"], tgt["log"], args.probe_timeout)
-        probes.append((tgt, probe))
+    if probe_runner is not None:
+        for tgt in targets:
+            probe_runner.submit(tgt)
+        probes = probe_runner.poll()
+    else:
+        for tgt in targets:
+            probes.append((tgt["lease_id"], lease._probe_remote(
+                tgt["profile"], tgt["log"], tgt["timeout"], tgt["prev_probe"])))
     # 阶段 3：锁内结算探测、过期排队、回收任务、FIFO 分配
     with lease.Registry(args.registry) as reg:
         q = _ensure_queue(reg)
         t = _now()
         changed = False
         leases_by_id = {x["id"]: x for x in reg.data["leases"]}
-        for tgt, probe in probes:
-            x = leases_by_id.get(tgt["lease_id"])
+        for lease_id, probe in probes:
+            x = leases_by_id.get(lease_id)
             if not x or x.get("released_at"):
                 continue
             health = lease.lease_health(x, t)
             if health not in lease.SUSPECT:
                 continue
+            old_verdict = (x.get("probe") or {}).get("verdict")
             allow_reap = lease.lease_reapable(x, health)
             outcome, idle_min = lease._settle_probe(reg, x, probe, args.grace_minutes,
-                                                    allow_reap=allow_reap)
+                                                    allow_reap=allow_reap, save=False)
             changed = True
+            new_verdict = probe.get("verdict")
             if outcome == "reaped":
                 notes.append(f"回收孤儿租约 {x['id']}（{x['host']}，远端 idle，"
                              f"{lease._probe_note(probe)}）")
-            elif outcome == "idle_pending" and allow_reap:
+            elif new_verdict == "unreachable":
+                if old_verdict != "unreachable":
+                    streak = int(x.get("probe_fail_streak") or 0)
+                    notes.append(f"租约 {x['id']}（{x['host']}）远端 unreachable，退避探测"
+                                 f"（第 {streak} 次；{lease._probe_note(probe)}）")
+            elif outcome == "idle_pending" and old_verdict not in ("idle", "stale_python"):
                 wait = max(args.grace_minutes - (idle_min or 0.0), 0.0)
-                notes.append(f"租约 {x['id']}（{x['host']}）远端 idle，等待二次观测"
-                             f"（{wait:.0f}m 后满足 grace 回收）")
+                label = "stale_python" if new_verdict == "stale_python" else "idle"
+                suffix = (f"{wait:.0f}m 后满足 grace 回收" if allow_reap
+                          else f"当前 {health} 暂不满足回收条件")
+                notes.append(f"租约 {x['id']}（{x['host']}）远端 {label}，等待二次观测"
+                             f"（{suffix}；{lease._probe_note(probe)}）")
+            elif outcome == "busy" and old_verdict in ("idle", "stale_python", "unreachable"):
+                notes.append(f"租约 {x['id']}（{x['host']}）恢复 busy（{lease._probe_note(probe)}）")
+            if new_verdict == "stale_python" and outcome != "reaped":
+                stale_since = _ts(x.get("stale_since"))
+                if (stale_since
+                        and (t - stale_since).total_seconds() >= lease.STALE_PYTHON_ALERT_MINUTES * 60
+                        and not x.get("stale_alerted_at")):
+                    x["stale_alerted_at"] = _iso(t)
+                    notes.append(f"长期 stale_python 租约 {x['id']}（{x['host']}）持续 "
+                                 f"{(t - stale_since).total_seconds() / 60:.0f}min："
+                                 f"{lease._probe_note(probe)}")
         # 过期未分配任务
         for job in q["jobs"]:
             if job["state"] == QUEUED:
@@ -1351,6 +1568,15 @@ def _tick(args):
                     changed = True
                     notes.append(f"任务 {job['id']} 结算为 done（租约 "
                                  f"{job.get('lease_id')} 已释放）")
+        # 定期清理很旧的已释放租约/已终结任务，避免 registry 无限膨胀
+        last_prune = _ts(q.get("last_prune_at"))
+        if last_prune is None or (t - last_prune).total_seconds() >= DEFAULT_PRUNE_INTERVAL_HOURS * 3600:
+            dropped_l, dropped_j = _prune_registry(reg, t)
+            q["last_prune_at"] = _iso(t)
+            changed = True
+            if dropped_l or dropped_j:
+                notes.append(f"registry prune：清理 {dropped_l} 条已释放租约、"
+                             f"{dropped_j} 个已终结任务")
         # 逐台空闲主机按 FIFO 分配
         hosts = lease.parse_hosts(args.env)
         for host in hosts:
@@ -1370,7 +1596,11 @@ def _tick(args):
                     continue
                 if not job.get("parallel"):
                     dup_lease = _live_lease_for(reg, job["experiment"], t)
-                    dup_job = _active_job_for(reg, job["experiment"], ignore_job_id=job["id"])
+                    # 只被已分配任务阻塞；同为 queued 的同名任务不能互相死锁，
+                    # 让更早的任务先分配，后一个随后会被新租约阻塞。
+                    dup_job = any(
+                        j["id"] != job["id"] and j.get("experiment") == job["experiment"]
+                        and j.get("state") == ASSIGNED for j in q["jobs"])
                     if dup_lease or dup_job:
                         continue
                 picked = job
@@ -1415,19 +1645,24 @@ def cmd_queue_serve(reg, args):
             signal.signal(sig, _handle)
         except (ValueError, OSError):
             pass
+    _maybe_rotate_daemon_log()
     print(f"[{_iso(_now())}] queue daemon 启动 pid={os.getpid()} registry={args.registry} "
-          f"interval={args.interval:g}s probe_interval={args.probe_interval:g}s", flush=True)
+          f"interval={args.interval:g}s probe_interval={args.probe_interval:g}s "
+          f"probe_workers={DEFAULT_PROBE_WORKERS}", flush=True)
+    runner = _ProbeRunner(max_workers=DEFAULT_PROBE_WORKERS)
     try:
         while not stop.is_set():
             try:
-                for note in _tick(args):
+                for note in _tick(args, runner):
                     print(f"[{_iso(_now())}] {note}", flush=True)
                 _write_heartbeat(args.registry)
+                _maybe_rotate_daemon_log()
             except Exception:
                 print(f"[{_iso(_now())}] tick 失败：\n{traceback.format_exc()}", flush=True)
             stop.wait(args.interval)
         print(f"[{_iso(_now())}] queue daemon 停止", flush=True)
     finally:
+        runner.shutdown()
         try:
             if pid_path.exists() and pid_path.read_text(encoding="utf-8").strip() == str(os.getpid()):
                 pid_path.unlink()
@@ -1573,8 +1808,8 @@ def build_parser():
                      help="any=自动分配任意空闲机；或指定主机档案名")
     pqs.add_argument("--tag", action="append", default=[],
                      help="要求主机具备的标签，可重复传入（需全部匹配）")
-    pqs.add_argument("--eta-hours", type=float, required=True,
-                     help="预估完成时间（小时，从现在计）；TTL 默认 = ETA + 1h")
+    pqs.add_argument("--eta-hours", type=float, default=None,
+                     help="预估完成时间（小时，从现在计）；省略时按候选主机最近租约中位时长给建议默认；TTL 默认 = ETA + 1h")
     pqs.add_argument("--ttl-hours", type=float, default=None,
                      help="租约有效期；默认 ETA + 1h，且不得短于 ETA")
     pqs.add_argument("--parallel", action="store_true",

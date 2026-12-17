@@ -843,7 +843,8 @@ class ImageEncoder(nn.Module):
                  core_norm_position="pre", frontend_z_bypass=False,
                  core_backbone="", core_norm_kind="layernorm", core_ema_blocks=0,
                  gauge_position="post_core", pooled_protect_rank=0,
-                 pooled_protect_basis="", pooled_protect_mode="head"):
+                 pooled_protect_basis="", pooled_protect_mode="head",
+                 adaptive_frame=None):
         super().__init__()
         hidden_dim = hidden_dim or dim
         self.frontend_name = image_frontend
@@ -905,6 +906,7 @@ class ImageEncoder(nn.Module):
             self.pooled_protect = _pooled_protect_matrix(
                 pooled_protect_basis, "image", int(pooled_protect_rank), dim,
                 mode=pooled_protect_mode)
+        self.adaptive_frame = adaptive_frame
         nn.init.trunc_normal_(self.pos_embed, std=0.02)
         nn.init.trunc_normal_(self.mask_token, std=0.02)
 
@@ -923,13 +925,21 @@ class ImageEncoder(nn.Module):
         z_in = self.head(h)
         if gauge_R is not None and _pos == "pre_core":
             z_in = z_in @ gauge_R.to(device=z_in.device, dtype=z_in.dtype)
-        z = self.core(z_in)
-        if self.pooled_protect is not None:
+        z_core = self.core(z_in)
+        frame_valid = torch.ones(z_in.shape[:2], dtype=torch.bool, device=z_in.device)
+        if self.adaptive_frame is not None:
             if gauge_R is not None:
-                raise RuntimeError(
-                    "pooled_protect 与 image_gauge_fix 不能同时开启：保护维是固定坐标，"
-                    "post_core 换基会把它混掉（DEV §2.2.163）")
-            z = _pooled_protect_split(z_in, z, self.pooled_protect)
+                raise RuntimeError("adaptive_frame 与 image_gauge_fix 不能同时开启")
+            z = self.adaptive_frame(
+                z_in, z_core, h, frame_valid, self.head, update_stats=self.training)
+        else:
+            z = z_core
+            if self.pooled_protect is not None:
+                if gauge_R is not None:
+                    raise RuntimeError(
+                        "pooled_protect 与 image_gauge_fix 不能同时开启：保护维是固定坐标，"
+                        "post_core 换基会把它混掉（DEV §2.2.163）")
+                z = _pooled_protect_split(z_in, z, self.pooled_protect)
         if self.z_bypass is not None:
             z = z + self.z_bypass(h)
         valid = torch.ones(z.shape[:2], dtype=torch.bool, device=z.device)
@@ -1046,7 +1056,7 @@ class TextEncoder(nn.Module):
                  frontend_z_bypass=False, text_connector_adapter_rank=0,
                  text_connector_adapter_scale=1.0, frontend_z_bypass_source="frontend",
                  pooled_protect_rank=0, pooled_protect_basis="",
-                 pooled_protect_mode="head"):
+                 pooled_protect_mode="head", adaptive_frame=None):
         super().__init__()
         hidden_dim = hidden_dim or dim
         self.frontend_name = text_frontend
@@ -1137,6 +1147,7 @@ class TextEncoder(nn.Module):
             self.pooled_protect = _pooled_protect_matrix(
                 pooled_protect_basis, "text", int(pooled_protect_rank), dim,
                 mode=pooled_protect_mode)
+        self.adaptive_frame = adaptive_frame
 
     def forward(self, ids, pad_id=None, valid=None, position_ids=None,
                 return_frontend_pool=False):
@@ -1172,8 +1183,12 @@ class TextEncoder(nn.Module):
             if self.head_norm is not None:
                 h = self.head_norm(h, valid=valid)
             z_in = self.head(h)
-            z = self.core(z_in, valid=valid)
-            z = _pooled_protect_split(z_in, z, self.pooled_protect)
+            z_core = self.core(z_in, valid=valid)
+            if self.adaptive_frame is not None:
+                z = self.adaptive_frame(
+                    z_in, z_core, h, valid, self.head, update_stats=self.training)
+            else:
+                z = _pooled_protect_split(z_in, z_core, self.pooled_protect)
             if self.z_bypass is not None:
                 z = z + self.z_bypass(
                     _tower_feat if self.z_bypass_source == "tower" else h)
@@ -1196,8 +1211,12 @@ class TextEncoder(nn.Module):
         if self.head_norm is not None:
             h = self.head_norm(h, valid=valid)
         z_in = self.head(h)
-        z = self.core(z_in, valid=valid)
-        z = _pooled_protect_split(z_in, z, self.pooled_protect)
+        z_core = self.core(z_in, valid=valid)
+        if self.adaptive_frame is not None:
+            z = self.adaptive_frame(
+                z_in, z_core, h, valid, self.head, update_stats=self.training)
+        else:
+            z = _pooled_protect_split(z_in, z_core, self.pooled_protect)
         if self.z_bypass is not None:
             z = z + self.z_bypass(h)
         if return_frontend_pool:

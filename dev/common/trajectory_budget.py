@@ -2,12 +2,15 @@
 
 The probe is deliberately read-only and parameterized by checkpoint/eval data.
 It measures numerical flow convergence, constant pullback-metric path costs,
-paired CE and same-candidate selection decomposition.  It does not estimate
-Riemannian curvature or provide a deployable semantic verifier.
+paired CE, same-candidate selection decomposition, and (V7) conditional
+velocity residuals with a source-sensitivity / re-init provenance control.
+It does not estimate Riemannian curvature or provide a deployable semantic
+verifier.
 """
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 from pathlib import Path
 
@@ -90,7 +93,8 @@ def metric_components(readout_weight, *, eps=1e-6):
 
 
 def sample_trajectory(model, z0, *, steps, c, source_valid, vr=None,
-                      singular=None, projection=None, solver="euler"):
+                      singular=None, projection=None, solver="euler",
+                      record_path=False):
     """Euler/midpoint/Heun rollout with read-only path accounting.
 
     Returns the endpoint and normalized Euclidean/head-pullback path costs.
@@ -116,6 +120,7 @@ def sample_trajectory(model, z0, *, steps, c, source_valid, vr=None,
     lg = 0.0
     n_eval = 0
     per_step = []
+    path_states = []
     for i in range(int(steps)):
         t = torch.full((b,), i * dt, device=z.device)
         if solver == "euler":
@@ -147,9 +152,29 @@ def sample_trajectory(model, z0, *, steps, c, source_valid, vr=None,
         l2 += step_l2
         lg += step_g
         per_step.append({"l2": step_l2, "lg": step_g})
+        if record_path:
+            path_states.append((z.detach(), dz.detach()))
         z = z + dz
-    return {"z": z, "l2": l2, "lg": lg, "n_velocity_eval": n_eval,
-            "steps": int(steps), "per_step": per_step}
+    result = {"z": z, "l2": l2, "lg": lg, "n_velocity_eval": n_eval,
+              "steps": int(steps), "per_step": per_step}
+    if record_path:
+        result["path_states"] = path_states
+    return result
+
+
+def hidden_directional_speed(model, z, dz, *, eps=1e-3):
+    """Central finite-diff norm of J_h(z) dz for the text decoder hidden h.
+
+    This is a directional output-geometry sketch, not a full Jacobian or a
+    curvature estimate.  Two decoder forwards per evaluation; no autograd.
+    """
+    decoder = model.text_decoder
+    with torch.no_grad():
+        hp = decoder(z.float() + eps * dz.float(), return_logits=False)
+        hm = decoder(z.float() - eps * dz.float(), return_logits=False)
+        jdz = (hp - hm) / (2.0 * eps)
+        return float(torch.sqrt(
+            jdz.float().square().sum(dim=-1).mean().clamp_min(0)).cpu())
 
 
 def noise_for(model, target_len, source_z, *, seed):
@@ -158,31 +183,150 @@ def noise_for(model, target_len, source_z, *, seed):
         device=source_z.device, dtype=source_z.dtype)
 
 
-def fm_residual(model, ids, image, pad_id, *, seed=9173):
-    """Held-out conditional FM residual using the training EMA target/c.
+def _masked_rms(value, keep) -> float:
+    """RMS over active target rows and channels; keep is [B, L] in 0/1."""
+    weight = keep.unsqueeze(-1).to(value.dtype)
+    denom = weight.sum().clamp_min(1.0) * value.size(-1)
+    return float(torch.sqrt(
+        (value.float().square() * weight).sum() / denom).cpu())
 
-    Training uses ``z1=txt_tgt`` and ``c=img_tgt`` (see losses.py around
-    flow_cond_t), not online text Z.  We evaluate at fixed t=0.5 and one
-    deterministic noise draw; this is a residual diagnostic, not an estimate
-    of the full random-t training loss.
+
+def fm_condition_residuals(model, ids, image, donor_image, pad_id, *,
+                           t_values=(0.1, 0.5, 0.9), seed=9173) -> dict:
+    """V7 conditional FM residual and source sensitivity (read-only).
+
+    The independent flow stage in ``model._forward_flow`` regresses
+    ``u = z1 - z0`` with ``z1 = EMA text target`` and ``c = online image
+    encoding`` (see ``model/jepa.py`` ``_forward_flow``).  This probe therefore
+    evaluates ``c_on`` as the primary arm and keeps ``c_tgt`` (EMA image
+    encoder), ``c_shuf`` (donor online), ``c_zero`` (zero condition with the
+    own validity mask) and ``c_none`` (no condition argument) as controls.
+
+    Residuals are reported at fixed time points on one deterministic noise
+    draw, so they are a conditional-speed diagnostic rather than the random-t
+    training loss.  ``S_v`` is the source sensitivity of the velocity itself.
     """
+    velocity = model.velocity
+    vel_dtype = next(velocity.parameters()).dtype
     with torch.no_grad():
-        target_dtype = next(model.image_target.parameters()).dtype
         z1, target_valid = model.text_target(ids, pad_id=pad_id)
-        c, source_valid = model.image_target(image.to(dtype=target_dtype))
+        c_on, valid_on = model.image_online(image.to(dtype=vel_dtype))
+        c_tgt, valid_tgt = model.image_target(image.to(dtype=vel_dtype))
+        c_shuf, valid_shuf = model.image_online(donor_image.to(dtype=vel_dtype))
+        c_zero = torch.zeros_like(c_on)
         gen = torch.Generator(device="cpu").manual_seed(int(seed))
         z0 = torch.randn(z1.shape, generator=gen).to(z1.device, z1.dtype)
-        t = torch.full((ids.size(0),), 0.5, device=ids.device)
-        zt = 0.5 * (z0 + z1)
-        pred = model.velocity(zt, t, c=c, source_valid=source_valid)
+        z0 = z0.to(vel_dtype)
+        z1 = z1.to(vel_dtype)
+        keep = target_valid.to(torch.bool)
         target = z1 - z0
-        keep = target_valid.unsqueeze(-1).to(pred.dtype)
-        denom = keep.sum().clamp_min(1.0) * pred.size(-1)
-        mse = ((pred - target).float().square() * keep).sum() / denom
-        target_mse = (target.float().square() * keep).sum() / denom
-        return {"velocity_rmse": float(torch.sqrt(mse).cpu()),
-                "target_rms": float(torch.sqrt(target_mse).cpu()),
-                "protocol": "EMA text_target z1 + image_target c; t=0.5; all non-pad target positions"}
+        out = {}
+        for t_scalar in t_values:
+            t = float(t_scalar)
+            zt = (1.0 - t) * z0 + t * z1
+            tt = torch.full((ids.size(0),), t, device=ids.device)
+            v_on = velocity(zt, tt, c=c_on, source_valid=valid_on)
+            v_tgt = velocity(zt, tt, c=c_tgt, source_valid=valid_tgt)
+            v_shuf = velocity(zt, tt, c=c_shuf, source_valid=valid_shuf)
+            v_zero = velocity(zt, tt, c=c_zero, source_valid=valid_on)
+            v_none = velocity(zt, tt, c=None)
+            sv_num = _masked_rms(v_on - v_shuf, keep) ** 2
+            sv_den = _masked_rms(v_on, keep) ** 2 + 1e-12
+            out[str(t)] = {
+                "residual": {
+                    "on": _masked_rms(v_on - target, keep),
+                    "tgt": _masked_rms(v_tgt - target, keep),
+                    "shuf": _masked_rms(v_shuf - target, keep),
+                    "zero": _masked_rms(v_zero - target, keep),
+                    "none": _masked_rms(v_none - target, keep),
+                },
+                "velocity_rms": {"on": _masked_rms(v_on, keep),
+                                 "none": _masked_rms(v_none, keep)},
+                "source_sensitivity": float(sv_num / sv_den),
+                "target_rms": _masked_rms(target, keep),
+            }
+    return {"t": out,
+            "protocol": ("z1=EMA text_target; zt=(1-t)z0+t z1; u=z1-z0; "
+                         "c_on/c_shuf=online image encoder (own/donor), "
+                         "c_tgt=EMA image encoder, c_zero=0 with own mask, "
+                         "c_none=c omitted; single deterministic z0 draw; "
+                         "RMS over non-pad target rows; S_v=|v_on-v_shuf|^2/"
+                         "(|v_on|^2+1e-12)")}
+
+
+def velocity_reinit_control(model, zt, t, c, source_valid, *, seed=4242) -> dict:
+    """V7-2 control: does the loaded velocity weight actually drive outputs?
+
+    Replaces every velocity parameter by a deterministic random draw with the
+    same per-tensor scale, re-runs one forward, then restores the original
+    state dict exactly.  A near-zero ``relative_shift`` means the weights are
+    not participating (unloaded or bypassed); a nonzero shift only proves
+    participation, never sufficiency of training.
+    """
+    velocity = model.velocity
+    original = {k: v.detach().clone() for k, v in velocity.state_dict().items()}
+    gen = torch.Generator(device="cpu").manual_seed(int(seed))
+    with torch.no_grad():
+        base = velocity(zt, t, c=c, source_valid=source_valid).detach().float()
+        for _name, param in velocity.named_parameters():
+            if param.dim() == 0:
+                continue
+            scale = float(param.detach().float().std().cpu())
+            noise = torch.randn(param.shape, generator=gen, dtype=torch.float32)
+            param.copy_((noise * (scale if scale > 0 else 1.0)).to(
+                device=param.device, dtype=param.dtype))
+        pert = velocity(zt, t, c=c, source_valid=source_valid).detach().float()
+        velocity.load_state_dict(original)
+    restored = all(torch.equal(original[k], v)
+                   for k, v in velocity.state_dict().items())
+    base_rms = float(torch.sqrt(base.square().mean().clamp_min(1e-12)).cpu())
+    diff_rms = float(torch.sqrt(
+        (pert - base).square().mean().clamp_min(1e-12)).cpu())
+    return {"velocity_rms": base_rms, "reinit_rms_diff": diff_rms,
+            "relative_shift": diff_rms / max(base_rms, 1e-12),
+            "restored_exactly": bool(restored),
+            "boundary": ("nonzero shift只证明权重参与计算，不证明训练充分；"
+                         "该对照不写盘、不改 checkpoint")}
+
+
+def checkpoint_source_audit(blob, model) -> dict:
+    """V7-1 provenance fields available inside the checkpoint (read-only).
+
+    ``init_from`` is not persisted by ``save_checkpoint``; the init chain and
+    training log must be traced outside the checkpoint.
+    """
+    cfg = blob.get("cfg") or {}
+
+    def _cfg(name):
+        if hasattr(cfg, name):
+            return getattr(cfg, name)
+        if isinstance(cfg, dict):
+            return cfg.get(name)
+        return None
+
+    flow_optimizer = blob.get("flow_optimizer")
+    param_groups = None
+    if isinstance(flow_optimizer, dict):
+        groups = flow_optimizer.get("param_groups") or []
+        param_groups = [{"lr": g.get("lr"), "n_params": len(g.get("params") or []),
+                         "weight_decay": g.get("weight_decay")}
+                        for g in groups]
+    flow_step = int(blob.get("flow_step", -1))
+    return {
+        "train_step": int(blob.get("step", -1)),
+        "flow_step": flow_step,
+        "flow_target_steps": int(blob.get("flow_target_steps", -1)),
+        "has_flow_optimizer_state": isinstance(flow_optimizer, dict),
+        "flow_optimizer_param_groups": param_groups,
+        "cfg_flow_enabled": _cfg("flow_enabled"),
+        "cfg_flow_cond_enabled": _cfg("flow_cond_enabled"),
+        "cfg_flow_weight": _cfg("flow_weight"),
+        "cfg_flow_cond_weight": _cfg("flow_cond_weight"),
+        "has_velocity_module": getattr(model, "velocity", None) is not None,
+        "provenance_status": "U" if flow_step <= 0 else "T-flow-stage",
+        "boundary": ("init-from 链与训练日志不在 checkpoint 内；flow_step>0 只说明"
+                     "独立 Flow 阶段执行过，仍需与 run 日志/产物对应"),
+    }
 
 
 def selection_summary(ces, l2, lg):
@@ -265,6 +409,7 @@ def run_audit(args) -> dict:
         raise RuntimeError("checkpoint has no tokenizer")
     if model.velocity is None:
         raise RuntimeError("checkpoint has no velocity field")
+    source_audit = checkpoint_source_audit(blob, model)
     del blob
     if device.type == "cpu":
         model.float()
@@ -276,10 +421,35 @@ def run_audit(args) -> dict:
     reference = []
     steps_values = [int(x) for x in args.steps_list.split(",") if x.strip()]
     primary_steps = max(steps_values)
+    done_queries = set()
+    if getattr(args, "resume", False) and getattr(args, "output", None):
+        resume_path = Path(args.output)
+        if resume_path.exists():
+            old = json.loads(resume_path.read_text(encoding="utf-8"))
+            if old.get("schema") != "trajectory-budget/rows-checkpoint/v1":
+                raise ValueError("resume 文件不是逐行 checkpoint")
+            old_proto = old.get("protocol") or {}
+            for key in ("ckpt", "eval_pt", "samples", "skip", "k", "steps_list",
+                        "solver", "seed", "include_shuffled", "use_projection",
+                        "all_valid_targets", "reference_steps", "fm_t",
+                        "reinit_control"):
+                if old_proto.get(key) != vars(args).get(key):
+                    raise ValueError(f"resume 协议不一致字段: {key}")
+            rows = list(old.get("rows") or [])
+            done_queries = {int(r["query"]) for r in rows}
+            for row in rows:
+                if "reference_endpoint_rms" in row:
+                    reference.append({"query": row["query"],
+                                     **row["reference_endpoint_rms"]})
+            print(f"[trajectory-budget] resume {len(rows)} completed rows",
+                  flush=True)
 
     vr, singular = metric_components(model.text_decoder.head.weight)
     vr = vr.to(device)
     singular = singular.to(device)
+    fm_t_values = [float(x) for x in str(args.fm_t).split(",") if x.strip()]
+    if not fm_t_values:
+        raise ValueError("--fm-t 必须给出至少一个时间点")
     cache = getattr(model, "_flow_projection_cache", None)
     if cache is None:
         cache = {}
@@ -293,6 +463,8 @@ def run_audit(args) -> dict:
     for i in range(args.samples):
         own_row = args.skip + i
         donor_row = own_row + 1
+        if own_row in done_queries:
+            continue
         if donor_row >= int(images.size(0)):
             break
         image = images[own_row].float().div(255.0).unsqueeze(0).to(device)
@@ -317,12 +489,28 @@ def run_audit(args) -> dict:
             base_z = model.txt_from_img(query_z, image_z, q_valid=valid,
                                         source_valid=image_valid)
             base_ce = ce_of(model.text_decoder, base_z, ids, pad_id, target)
-            fm = fm_residual(model, ids, image, pad_id,
-                             seed=args.seed + 100003 * i + 7919)
+            fm = fm_condition_residuals(
+                model, ids, image, donor_image, pad_id,
+                t_values=fm_t_values, seed=args.seed + 100003 * i + 7919)
 
         row = {"query": own_row, "donor": donor_row,
                "n_target_tokens": int(target.sum()), "base_own_ce": base_ce,
                "fm": fm, "depths": {}}
+        if getattr(args, "reinit_control", True) and i == 0:
+            t0 = fm_t_values[0]
+            with torch.no_grad():
+                z1c, tgt_valid = model.text_target(ids, pad_id=pad_id)
+                vel_dtype = next(model.velocity.parameters()).dtype
+                z1c = z1c.to(vel_dtype)
+                c_on, valid_on = model.image_online(image.to(dtype=vel_dtype))
+                gen = torch.Generator(device="cpu").manual_seed(
+                    int(args.seed) + 7919)
+                z0c = torch.randn(z1c.shape, generator=gen).to(
+                    z1c.device, z1c.dtype)
+                ztc = (1.0 - t0) * z0c + t0 * z1c
+                ttc = torch.full((ids.size(0),), t0, device=ids.device)
+                row["velocity_reinit_control"] = velocity_reinit_control(
+                    model, ztc, ttc, c_on, valid_on, seed=int(args.seed) + 4242)
         for nf in steps_values:
             own_candidates = []
             shuf_candidates = []
@@ -333,9 +521,23 @@ def run_audit(args) -> dict:
                     traj = sample_trajectory(
                         model, z0, steps=nf, c=image_z,
                         source_valid=image_valid, vr=vr, singular=singular,
-                        projection=projection, solver=args.solver)
+                        projection=projection, solver=args.solver,
+                        record_path=bool(getattr(args, "nonlinear_metric", False)
+                        and i < getattr(args, "nonlinear_samples", 4)))
+                    if traj.get("path_states"):
+                        lh0 = 0.0
+                        lhz = 0.0
+                        for z_before, dz_step in traj["path_states"]:
+                            lh0 += hidden_directional_speed(model, z0, dz_step)
+                            lhz += hidden_directional_speed(model, z_before, dz_step)
+                        traj["lh0"] = lh0
+                        traj["lhz"] = lhz
                     ce = ce_of(model.text_decoder, traj["z"], ids, pad_id, target)
-                    own_candidates.append({k: traj[k] for k in ("l2", "lg", "n_velocity_eval")})
+                    own_candidates.append({k: traj[k] for k in (
+                        "l2", "lg", "n_velocity_eval") if k in traj})
+                    for extra in ("lh0", "lhz"):
+                        if extra in traj:
+                            own_candidates[-1][extra] = traj[extra]
                     own_candidates[-1]["ce"] = ce
                     if int(donor_target.sum()) > 0:
                         own_candidates[-1]["donor_target_ce"] = ce_of(
@@ -402,8 +604,18 @@ def run_audit(args) -> dict:
             row["reference_endpoint_rms"] = ref_row
             reference.append({"query": own_row, **ref_row})
         rows.append(row)
+        if getattr(args, "output", None):
+            checkpoint = {"schema": "trajectory-budget/rows-checkpoint/v1",
+                          "completed": False, "protocol": vars(args), "rows": rows}
+            out = Path(args.output)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            tmp = out.with_suffix(out.suffix + ".tmp")
+            tmp.write_text(json.dumps(checkpoint, ensure_ascii=False,
+                                      allow_nan=False), encoding="utf-8")
+            tmp.replace(out)
         print(f"[trajectory-budget] {i+1}/{args.samples} query={own_row} "
-              f"base={base_ce:.4f} fm_rmse={fm['velocity_rmse']:.4f}", flush=True)
+              f"base={base_ce:.4f} fm_on="
+              f"{fm['t'][str(fm_t_values[0])]['residual']['on']:.4f}", flush=True)
 
     if not rows:
         raise RuntimeError("no eligible query rows")
@@ -461,6 +673,37 @@ def run_audit(args) -> dict:
                     for r in rows if "oracle_best_gap_shuf_minus_own" in r["depths"][key]]
             entry["oracle_best_gap_shuf_minus_own"] = bootstrap_mean(
                 gaps, draws=args.bootstrap, seed=args.seed)
+        nonlinear = []
+        for r in rows:
+            candidates = r["depths"][key].get("own_candidates") or []
+            if not candidates or not all("lh0" in c and "lhz" in c for c in candidates):
+                continue
+            i0 = int(np.argmin([c["lh0"] for c in candidates]))
+            iz = int(np.argmin([c["lhz"] for c in candidates]))
+            ib = int(np.argmin([c["ce"] for c in candidates]))
+            nonlinear.append({
+                "lh0_selected_ce": candidates[i0]["ce"],
+                "lhz_selected_ce": candidates[iz]["ce"],
+                "same_index": i0 == iz,
+                "lhz_oracle_index": iz == ib,
+                "lh0_regret": candidates[i0]["ce"] - candidates[ib]["ce"],
+                "lhz_regret": candidates[iz]["ce"] - candidates[ib]["ce"],
+            })
+        if nonlinear:
+            entry["nonlinear_hidden"] = {
+                "n_rows": len(nonlinear),
+                "frozen_vs_state_dependent_benefit": paired_benefit(
+                    [x["lh0_selected_ce"] for x in nonlinear],
+                    [x["lhz_selected_ce"] for x in nonlinear],
+                    draws=args.bootstrap, seed=args.seed),
+                "same_index_rate": float(np.mean([x["same_index"] for x in nonlinear])),
+                "lhz_oracle_index_rate": float(np.mean([x["lhz_oracle_index"] for x in nonlinear])),
+                "lh0_regret": bootstrap_mean([x["lh0_regret"] for x in nonlinear],
+                                             draws=args.bootstrap, seed=args.seed),
+                "lhz_regret": bootstrap_mean([x["lhz_regret"] for x in nonlinear],
+                                             draws=args.bootstrap, seed=args.seed),
+                "boundary": "finite-difference decoder hidden speed only; no curvature, logits metric or geodesic",
+            }
         summary["depths"][key] = entry
     baseline_nf = str(steps_values[0])
     summary["paired_nf_benefit_vs_" + baseline_nf] = {}
@@ -472,18 +715,46 @@ def run_audit(args) -> dict:
             draws=args.bootstrap, seed=args.seed)
     if reference:
         summary["reference_endpoint_rms"] = {
-            nf: bootstrap_mean([r[nf] for r in reference], draws=args.bootstrap,
+            nf: bootstrap_mean([r[str(nf)] for r in reference], draws=args.bootstrap,
                                seed=args.seed)
             for nf in steps_values}
-    summary["fm_residual"] = {
-        "velocity_rmse": bootstrap_mean([r["fm"]["velocity_rmse"] for r in rows],
-                                        draws=args.bootstrap, seed=args.seed),
-        "target_rms": bootstrap_mean([r["fm"]["target_rms"] for r in rows],
-                                     draws=args.bootstrap, seed=args.seed),
-    }
+    fm_t_seen = sorted({k for r in rows for k in r["fm"]["t"]}, key=float)
+    summary["fm_conditions"] = {}
+    for t_key in fm_t_seen:
+        present = [r["fm"]["t"][t_key] for r in rows if t_key in r["fm"]["t"]]
+        if not present:
+            continue
+        entry = {
+            "n_rows": len(present),
+            "residual": {
+                cond: bootstrap_mean([x["residual"][cond] for x in present],
+                                     draws=args.bootstrap, seed=args.seed)
+                for cond in ("on", "tgt", "shuf", "zero", "none")},
+            "source_sensitivity": bootstrap_mean(
+                [x["source_sensitivity"] for x in present],
+                draws=args.bootstrap, seed=args.seed),
+            "target_rms": bootstrap_mean([x["target_rms"] for x in present],
+                                         draws=args.bootstrap, seed=args.seed),
+            # positive means the EMA-target condition has the smaller residual
+            "paired_on_minus_tgt": paired_benefit(
+                [x["residual"]["on"] for x in present],
+                [x["residual"]["tgt"] for x in present],
+                draws=args.bootstrap, seed=args.seed),
+            "paired_on_minus_none": paired_benefit(
+                [x["residual"]["on"] for x in present],
+                [x["residual"]["none"] for x in present],
+                draws=args.bootstrap, seed=args.seed),
+        }
+        summary["fm_conditions"][t_key] = entry
+    controls = [r["velocity_reinit_control"] for r in rows
+                if "velocity_reinit_control" in r]
+    if controls:
+        summary["velocity_reinit_control"] = controls[0]
     return {
-        "schema": "trajectory-budget/v1",
-        "math": "DEV §4.1.13 V0–V6; finite read-only diagnostics, no curvature proof",
+        "schema": "trajectory-budget/v2",
+        "completed": True,
+        "math": "DEV §4.1.13 V7–V10; finite read-only diagnostics, no curvature proof",
+        "source_audit": source_audit,
         "ckpt": str(args.ckpt), "ckpt_sha256": sha256_file(args.ckpt),
         "eval_pt": str(args.eval_pt), "eval_pt_sha256": sha256_file(args.eval_pt),
         "eval_meta": eval_meta,
@@ -498,6 +769,9 @@ def run_audit(args) -> dict:
             "No gradients/optimizer/EMA/checkpoint writes. CE uses gold targets "
             "for offline evaluation and oracle only. Path selectors minimize "
             "L2 or constant head pullback length; they are not learned verifiers. "
-            "G(z) curvature, deployable S2 verification, semantic correctness, "
-            "training stability and GPU speedup are not established."),
+            "Condition residuals use one deterministic z0 draw at fixed t and are "
+            "not the random-t training loss; flow_step<=0 (provenance U) forbids "
+            "any 'after training' claim. G(z) curvature, deployable S2 "
+            "verification, semantic correctness, training stability and GPU "
+            "speedup are not established."),
     }

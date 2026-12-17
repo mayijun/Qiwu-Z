@@ -31,10 +31,10 @@ uv sync --extra cu130 --extra data --extra hf --extra train --extra train-gpu
 
 ```bash
 # CPU 冒烟：合成图文对 + 字符级 tokenizer
-uv run python -m training.train --preset tiny --steps 150 --tokenizer char --backbone transformer
+uv run python -m training.train --preset tiny --steps 150 --tokenizer char --encoder transformer --decoder transformer
 
 # 真实图文对 + LLaDA 词表 + 混合主干（示例用 0.3b；默认 preset=1b，需要 GPU 与 hf extra）
-uv run python -m training.train --preset 0.3b --data real --tokenizer llada --backbone hybrid
+uv run python -m training.train --preset 0.3b --data real --tokenizer llada --encoder hybrid --trunk-backbone hybrid --decoder hybrid
 
 # 主训练后接独立 Flow 阶段（冻结 E，只训 v_ψ）
 uv run python -m training.train --preset 0.3b --steps 2000 --flow-stage-steps 500 --save runs/mjepa.pt
@@ -108,6 +108,7 @@ source .env.autodl
 - 表中的 token 数对应所列 patch 前端；使用 SigLIP-2、固定分辨率插值或其他图像尺寸时，token 数可能不同。
 - `text_max_len` 已独立于图像 patch 数；上表初始值沿用各 preset 原来的文本截断预算。图文 token 长度可以不同。
 - 规模化 preset 采用前端宽度 \(d_h/d=4\)；共享关系核心在 d 维运行。精确层数与 attention/SSM 分配以 [`model/config.py`](../model/config.py) 为准。
+- `0.3b_real` 是 C585/C620/C622 固化下来的 0.3B 真实数据配方（冻结双 SigLIP 塔、文本 no-mask、原生池化蒸馏、hybrid+layernorm、`pooled_protect_rank=96`）。它要求按 init 标定的 W_raw 帧与 16k 保护基：`--head-frame-init <frame.pt> --pooled-protect-basis <protect.npz>`；缺任一在 `build_config` 阶段直接报错。默认全局 M4 配置为 `decoder_source_cross_attn=True`、`decoder_cross_attn_lr_scale=25`、固定 unit gate、`decoder_source_skip=0`；encoder 共训 PR 守卫默认 `encoder_co_train_guard=auto`（仅 `jepa_weight<=0 且 recon_weight<=0` 的 CE/源共训启用）。
 - 图像前端可用 `--image-frontend patch | siglip2`。W4 去池化后不再有 `--readout-pool` 或 pooled 读出；旧 checkpoint cfg 中的该字段会在恢复时过滤。
 - 参数统计包含在线前端、共享核心、解码器、预测器、reader、Flow/score 和 PSCO 等可训练参数，不含 EMA target/冻结视觉塔；GPU 显存与吞吐仍需实测。
 - 规模手段包括 `--grad-checkpoint`、bf16/AMP、`--optim adamw8bit` 和多卡 DDP。
@@ -127,7 +128,7 @@ source .env.autodl
 
 - `state_dict_for_save()` 落盘去重：`share_trunk` 下只存一份 d 维共享 `core` 和各模态前端 / Z 投影；冻结视觉塔不写入实验 checkpoint，由同一模型配置重新加载。
 - 当前 checkpoint 保留 target / anchor 的唯一副本，使 resume 不随意重置 EMA 目标和冻结锚；只有旧 checkpoint 缺少这些键时才从在线权重重建。
-- `--save-dtype fp32|bf16`：`training.train` 默认 `fp32`；AutoDL 脚本等大规模入口可显式使用 `bf16`。bf16 时 optimizer 的整数 `step` 保持 fp32；\(\bar M\) 的矩始终以 fp32 单独保存。
+- `--save-dtype fp32|bf16`：`training.train` 默认 `bf16`（2026-12-17 起与 AutoDL 统一）；需要 fp32 时显式覆盖。bf16 时 optimizer 的整数 `step` 保持 fp32；\(\bar M\) 的矩始终以 fp32 单独保存。
 - `--save-every N` 每 N 步原子落盘，最终步由调用方保存；`--resume` 恢复模型、优化器、RNG、\(\bar M\) 和 tokenizer 元数据。
 - `--init-from <ckpt>` 只加载模型权重作为新运行初始化，不恢复 optimizer、step、RNG 或 M̄；适合从既有权重出发做短程对照。
 - `memory_bank` 当前为 v3 格式。v2 总矩可迁移，但缺失的 W/G 序列分解会标为未知；v1 及更早格式、非空槽缺少高阶矩完整度、含已移除的 `align/pooled` 空间，或 resume checkpoint 完全缺少 `memory_bank` 时，不能作为完整训练状态直接恢复。只加载模型权重的评估 / 诊断入口不受此限制。

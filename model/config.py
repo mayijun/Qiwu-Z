@@ -40,11 +40,25 @@ class MJEPAConfig:
     modality_update_mode: str = "all"
     modality_update_pattern: str = "text,image,joint,joint"
     modality_update_schedule: str = "text:100,image:100,joint:300"
-    backbone: str = "hybrid"   # 前端 / 核心 / 解码器主干：transformer / mamba / hybrid。
-    # DEV §2.2.119 (10r)：共享主干（core）可单独选主干与归一化；空/默认=旧路径。
+    # 三个主干字段显式分开：encoder=图像/文本编码器前端，trunk_backbone=共享 core/关系主干
+    # （""=沿用 encoder），decoder=图像/文本解码器。
+    encoder: str = "transformer"   # 编码器前端主干：transformer / mamba / hybrid
+    # DEV §2.2.119 (10r)：共享主干（core）独立选主干与归一化。
+    # 默认纯 Transformer core + scalar_rms（frame-trunk-100 B 臂）；""=沿用 encoder。
     # scalar_rms 去掉逐维 gain/bias，使归一化与正交帧交换（Lean ScalarFrameTrunk）。
-    core_backbone: str = ""            # ""=沿用 backbone
-    core_norm_kind: str = "layernorm"  # layernorm | scalar_rms
+    trunk_backbone: str = "transformer"  # transformer | mamba | hybrid | ""（沿用 encoder）
+    core_norm_kind: str = "scalar_rms"  # layernorm | scalar_rms
+    decoder: str = "transformer"   # 解码器主干：transformer / mamba / hybrid
+    # DEV §2.2.194：text_decoder 隐状态残差注入 reader Z（h_out = h + α z；0=关闭旧路径）
+    decoder_source_skip: float = 0.0
+    # DEV §2.2.198 / M4：text_decoder 目标 query → 源 Z token 的 cross-attention 残差。
+    # 2026-12-17 起作为默认配置（C614/C616–C621：自然 caption 源消费正结果）。
+    decoder_source_cross_attn: bool = True
+    # C613：cross-attn 新分支专属学习率倍数（相对基础 lr；默认 25.0 = C614–C621 配方）。
+    decoder_cross_attn_lr_scale: float = 25.0
+    # C616：cross-attn 残差 gate 是否可学习（默认 False = 固定 unit gate=1.0；
+    # 可学习 gate 在 C615/C616 200 步会塌缩到 ~.056 并关闭源消费）。
+    decoder_cross_attn_gate_learnable: bool = False
     core_ema_blocks: int = 0           # 追加的标量门控 EMA 块数（0=不追加）
     attn_layers: int = 2       # 前端 hybrid 下前 attn_layers 层为注意力，其余为 SSM。
     share_trunk: bool = False   # 图文共享同一个 d 维 Z 关系核心；前端仍按模态独立。
@@ -99,6 +113,26 @@ class MJEPAConfig:
     # core = 保护 Uy=D_y U（2026-12-16 旧实现/已跑训练臂）。
     # 新建配置默认 head；config_from_checkpoint 对缺字段旧 ckpt 迁移为 core。
     pooled_protect_mode: str = "head"
+    # DEV §2.2.200 / C623：每 step 后恢复 online 保护 head 前 k 行/bias 到初始化快照
+    # （保护坐标真正不随 optimizer 漂移；需 pooled_protect_rank>0 与 nn.Linear head）。
+    freeze_protected_head: bool = False
+    # DEV §2.2.202 / C632：训练期自适应坐标帧。off=旧路径；center=仅绑定均值；
+    # ridge/cca=在线配对选向；learnable=队列 InfoNCE 学习 U；dual=软漂移罚。
+    adaptive_frame: str = "off"
+    adaptive_frame_k: int = 0          # 0=沿用 pooled_protect_rank，再回退 96
+    adaptive_frame_center: bool = True
+    adaptive_frame_momentum: float = 0.02
+    adaptive_frame_lam: float = 1e-2
+    adaptive_frame_decay: float = 1.0  # 1=精确累积；<1=EMA（有偏）
+    adaptive_frame_refresh: int = 25   # optimizer steps
+    adaptive_frame_min_rows: int = 64
+    adaptive_frame_tau: float = 0.07
+    adaptive_frame_var_weight: float = 0.01
+    adaptive_frame_queue_size: int = 256
+    adaptive_frame_dual_eps: float = 0.01
+    adaptive_frame_dual_eta: float = 0.01
+    adaptive_frame_dual_lambda0: float = 1.0
+    adaptive_frame_dual_lambda_max: float = 100.0
     freeze_text_head: bool = False
     # C196：每个 optimizer step 后把在线文本 head 回拉到行正交 polar 因子；
     # 默认关闭。只约束 W 的 Gram，不保持能量/PR/语义，也不重置 Adam 状态。
@@ -370,6 +404,16 @@ class MJEPAConfig:
     canonical_distill_weight: float = 0.0
     canonical_frame_path: str = ""
     canonical_k: int = 96
+    # C571（DEV §2.2.185）：帧的**输入空间**。frontend = trunk 池化行（masked-mean，
+    # 1024 维，旧路径）；teacher = 冻结 SigLIP2 pooler（768 维，逐样本、已由
+    # native_pool hook 捕获）。两者都只是"固定线性目标"的来源，不改蒸馏口径。
+    canonical_source: str = "frontend"
+    canonical_teacher_dim: int = 768  # 本仓库教师为 SigLIP2-base pooler
+    # C571：监督哪一对。self = 复现自身（W z_own → u_own，C567 旧口径）；
+    # cross = 预测**配对侧**（W z_i → u_t、W z_t → u_i），与读出 `ro(z_i W, u_t)` 同一目标。
+    # 离线一阶判据：cos(∇L_ccd, ∇L_readout) = self **+.08/+.16**、cross **+.38**（两个目标空间同结论）；
+    # 100 步 full-batch 模拟里 self 把读数改坏（−.02），cross 不坏（≈0）。
+    canonical_objective: str = "self"
     # C568：把共享头固定在离线拟合的闭式解上（并冻结），使 100 步臂只检验主干
     # 能否把 u 拉成线性可读；空路径 = 从随机初始化开始训练（C567 旧路径）。
     canonical_head_init: str = ""
@@ -378,19 +422,9 @@ class MJEPAConfig:
     # precore 前 k 维即为 u 的固定线性函数。空路径 = 不启用。
     head_frame_init: str = ""
     head_frame_init_seed: int = 20261216
-    # DEV §2.2.179 规范坐标蒸馏（C567）：用 16k 行在冻结前端上标定的 CCA 帧把 z 拉到
-    # 共享坐标 u=f·A；目标逐样本、96 维、与 ckpt 无关。默认 0 ⇒ 旧路径逐位不变。
-    canonical_distill_weight: float = 0.0
-    canonical_frame_path: str = ""
-    canonical_k: int = 96
-    # C568：把共享头固定在离线拟合的闭式解上（并冻结），使 100 步臂只检验主干
-    # 能否把 u 拉成线性可读；空路径 = 从随机初始化开始训练（C567 旧路径）。
-    canonical_head_init: str = ""
-    canonical_head_frozen: bool = False
-    # DEV §2.2.182（C569）帧保持的 head 初始化：把 k 个规范方向放进 head 的行空间，
-    # precore 前 k 维即为 u 的固定线性函数。空路径 = 不启用。
-    head_frame_init: str = ""
-    head_frame_init_seed: int = 20261216
+    # DEV §2.2.199 / C620：坐标保持 W_raw 帧是 0.3b_real 配方的必需标定产物；
+    # 默认 False 保持旧路径/冒烟兼容，0.3b_real 预设置 True 并在缺产物时 fail-closed。
+    require_head_frame_init: bool = False
     # C56/DEV §2.2.16-c56：直接 pooler 项的文本教师改用固定长度、无 attention
     # mask 的末位原生读出；不改变 JEPA target、C43 残差教师或 C46 token 教师。
     native_pool_text_last_nomask: bool = False
@@ -925,6 +959,25 @@ class MJEPAConfig:
     # 把有限样本 PR 偏差从 ~PR/n 压到 ~PR/n_eff（n_eff≈2/β）；β=1 且 cap=G 时
     # 与窗口版逐位相同（退化等价冒烟 S1）。0 = 旧路径逐位不变。
     pooled_mean_pr_ema_beta: float = 0.0
+    # C609/C611：encoder 共训反塌缩守卫（带条件默认）。
+    # auto = 仅在 CE/源训练共训 encoder 时启用（jepa_weight<=0 且 recon_weight<=0）；
+    # on = 强制启用；off = 关闭。启用时同时施加
+    #   (a) 最近 K=32 行图像 token 的 FIFO 窗口总协方差 PR 铰链（r=32, w=100）；
+    #   (b) 最近 K=32 个图像序列均值的 FIFO PR 铰链（r_cap=16, w=100）。
+    # C609/C611 100/200 步 G0–G5 全过；边界：合成 cloze + 闭式 head + 单 seed。
+    encoder_co_train_guard: str = "auto"
+    co_train_window_pr_weight: float = 100.0
+    co_train_window_pr_r: int = 32
+    co_train_window_pr_samples: int = 32
+    co_train_mean_pr_weight: float = 100.0
+    co_train_mean_pr_r: int = 16
+    co_train_mean_pr_samples: int = 32
+    # C630 §2.2.201：fifo=旧 raw-token/mean deque（默认，逐位旧行为）；
+    # sufficient=每图 (n,mean,S) 的图像等权充分统计量 FIFO（等长等价，变长推广）；
+    # ema=token/mean 两路独立行数的指数加权协方差，r 随 n_eff 冷启动收缩。
+    co_train_pr_backend: str = "fifo"
+    # <=0 时由 mean_pr_samples 推导 beta=2/(K+1)；仅 ema 使用。
+    co_train_pr_ema_beta: float = 0.0
     # 按内容位置 q 跨 microbatch 中心化的 pooled 谱（dev §2.2.14.18 P8–P11）。
     # 使用 W/ν、ν=N-Q 与 r=min(d,ν)；rank-local、不入 M̄ checkpoint，默认 0。
     token_pos_spectral_weight: float = 0.0
@@ -1178,7 +1231,7 @@ class MJEPAConfig:
     # 输入依赖 Δ=clip(softplus(·),Δ_min,Δ_max)，Ā=exp(Δ⊙A)∈(0,1)（命题0 自动满足谱夹层上界）。
     # ssm_selective=False 时逐字等价旧行为（手写 SSMBlock + psco associative_scan），零破坏。
     # True 时 CUDA+mamba 可用走融合核，否则回退同一递推的 torch 实现（CPU 冒烟可跑，数值与 GPU 等价）。
-    ssm_selective: bool = False      # 启用选择性扫描后端（auto：CUDA 且 backbone∈{mamba,hybrid} 时开）
+    ssm_selective: bool = False      # 启用选择性扫描后端（auto：CUDA 且任一主干∈{mamba,hybrid} 时开）
     ssm_delta_min: float = 0.001     # Δ clip 下界 >0：保证 Ā=exp(ΔA)<1 且不瞬间塌缩（§3.7.4 诚实边界）
     ssm_delta_max: float = 1.0       # Δ clip 上界：与 A∈[A_lo,A_hi] 一起把 Ā 夹进谱夹层（命题1）
     ssm_spec_gamma: float = 0.05     # L_spec 上界余量 γ：软惩罚 Ā>1-γ（§3.7.4，默认 0 权重=关闭）
@@ -1302,6 +1355,69 @@ PRESETS = {
                embed_factor=128, flow_depth=12, flow_adaln=True, flow_steps=20, grad_checkpoint=True),
 }
 
+# 0.3B 真实数据对齐实验的"事实默认配方"（C585/C620/C622 全一致使用；2026-12-17 固化）。
+# 结构/训练选项在此显式给定，避免每次用长 CLI 重写；M4 cross-attn 与 bf16 落盘等
+# 通用默认来自 MJEPAConfig/TrainDefaults。W_raw 帧（head_frame_init）与 16k 保护基
+# （pooled_protect_basis）是每个 init 专属的标定产物，不写死路径：使用本 preset 时
+# 必须显式传 --head-frame-init 与 --pooled-protect-basis，缺任一在 build_config
+# 阶段 fail-closed（require_head_frame_init=True / rank>0 校验）。
+PRESETS["0.3b_real"] = {
+    **PRESETS["0.3b"],
+    "image_size": 256,
+    "text_max_len": 64,
+    "encoder": "hybrid",
+    "trunk_backbone": "hybrid",
+    "decoder": "hybrid",
+    "core_norm_kind": "layernorm",
+    "image_frontend": "siglip2",
+    "siglip2_model": "google/siglip2-base-patch16-224",
+    "freeze_vision": True,
+    "text_frontend": "siglip2_text",
+    "siglip2_text_model": "google/siglip2-base-patch16-224",
+    "freeze_text_tower": True,
+    "freeze_frontend_txt": True,
+    "freeze_frontend_img": True,
+    "native_text_no_mask": True,
+    "native_text_no_mask_target": False,
+    "text_mask_ratio": -1.0,
+    "native_pool_text_last_nomask": False,
+    "native_pool_distill_weight": 0.5,
+    "native_pool_residual_weight": 0.05,
+    "native_pool_shared_adapter": True,
+    "sample_pool_kind": "mean",
+    "pooled_unmasked_tap": False,
+    "pooled_stream_frame": True,
+    "pooled_stream_frame_lam": 1e-2,
+    "pooled_stream_frame_decay": 1.0,
+    "pooled_stream_frame_refresh": 10,
+    "pooled_stream_frame_min_rows": 64,
+    "anchor_frozen": True,
+    "gram_anchor_weight": 0.1,
+    "cross_text_all_mask_query": True,
+    "cross_weight": 0.5,
+    "cross_txt_weight": 0.5,
+    "cross_txt_q_adapter": "lif",
+    "cross_txt_q_adapter_steps": 4,
+    "token_frontend_center_anchor_weight": 0.1,
+    # C620/C622 实际均启用 token_center_anchor=0.1/min_energy=0.01（日志分项非零）。
+    "token_center_anchor_weight": 0.1,
+    "token_center_anchor_min_energy": 0.01,
+    "text_head_lowrank_rank": 0,
+    "compile": False,
+    "grad_checkpoint": False,
+    # 第 2 节：W_raw 坐标保持帧 + 96 维 head 坐标保护（artifact 路径按 init 提供）
+    "require_head_frame_init": True,
+    "pooled_protect_rank": 96,
+    "pooled_protect_mode": "head",
+    "head_frame_init": "",
+    "pooled_protect_basis": "",
+    # 第 2 节：M4 decoder 源 cross-attn（显式写出，不依赖后续全局默认变更）
+    "decoder_source_skip": 0.0,
+    "decoder_source_cross_attn": True,
+    "decoder_cross_attn_lr_scale": 25.0,
+    "decoder_cross_attn_gate_learnable": False,
+}
+
 
 def validate_sequence_mean_memory_config(cfg, *, distributed=False):
     """Validate the opt-in C127 exact-row FIFO without changing C103 defaults."""
@@ -1397,14 +1513,89 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
         raise ValueError(
             "frontend_z_bypass_init 只在 frontend_z_bypass=1 且 source=tower 时允许")
     # DEV §2.2.163：池化侧坐标分配（0=关闭）。
+    _dss = float(getattr(cfg, "decoder_source_skip", 0.0) or 0.0)
+    if not math.isfinite(_dss) or _dss < 0.0:
+        raise ValueError("decoder_source_skip 必须为非负有限数")
+    if bool(getattr(cfg, "decoder_source_cross_attn", False)) and str(
+            getattr(cfg, "cross_text_source_access", "off")) != "off":
+        raise ValueError(
+            "decoder_source_cross_attn 与 cross_text_source_access=append 不能同时开启")
+    _ca_lr = float(getattr(cfg, "decoder_cross_attn_lr_scale", 1.0) or 1.0)
+    if not math.isfinite(_ca_lr) or _ca_lr <= 0.0:
+        raise ValueError("decoder_cross_attn_lr_scale 必须为正有限数")
     _ppr = int(getattr(cfg, "pooled_protect_rank", 0) or 0)
     if _ppr < 0 or _ppr > int(cfg.dim):
         raise ValueError("pooled_protect_rank 必须在 [0, dim] 内")
     if _ppr > 0 and not str(getattr(cfg, "pooled_protect_basis", "") or ""):
-        raise ValueError("pooled_protect_rank>0 需要 pooled_protect_basis（npz 路径）")
+        raise ValueError("pooled_protect_rank>0 需要 pooled_protect_basis（npz 路径；"
+                         "0.3b_real 需按 init 标定的 protect_frame_teacher16k_k96.npz）")
+    if bool(getattr(cfg, "require_head_frame_init", False)) and not str(
+            getattr(cfg, "head_frame_init", "") or ""):
+        raise ValueError(
+            "require_head_frame_init=True 需要 head_frame_init（0.3b_real 需按 init "
+            "标定的 W_raw 坐标保持帧 .pt）")
+    _guard_mode = str(getattr(cfg, "encoder_co_train_guard", "auto") or "auto").lower()
+    if _guard_mode not in ("auto", "on", "off"):
+        raise ValueError("encoder_co_train_guard 只支持 auto|on|off")
+    for _w_name in ("co_train_window_pr_weight", "co_train_mean_pr_weight"):
+        _w = float(getattr(cfg, _w_name, 0.0) or 0.0)
+        if not math.isfinite(_w) or _w < 0.0:
+            raise ValueError(f"{_w_name} 必须为非负有限数")
+    for _r_name in ("co_train_window_pr_r", "co_train_mean_pr_r"):
+        if int(getattr(cfg, _r_name, 0) or 0) < 2:
+            raise ValueError(f"{_r_name} 必须 >=2")
+    for _k_name in ("co_train_window_pr_samples", "co_train_mean_pr_samples"):
+        if int(getattr(cfg, _k_name, 0) or 0) < 2:
+            raise ValueError(f"{_k_name} 必须 >=2")
+    _ct_backend = str(getattr(cfg, "co_train_pr_backend", "fifo") or "fifo").strip().lower()
+    if _ct_backend not in ("fifo", "sufficient", "ema"):
+        raise ValueError("co_train_pr_backend 只支持 fifo|sufficient|ema")
+    _ct_beta = float(getattr(cfg, "co_train_pr_ema_beta", 0.0) or 0.0)
+    if not math.isfinite(_ct_beta) or _ct_beta < 0.0 or _ct_beta > 1.0:
+        raise ValueError("co_train_pr_ema_beta 必须位于 [0,1]，0 表示按 K 推导")
     _ppm = str(getattr(cfg, "pooled_protect_mode", "head") or "head")
     if _ppm not in ("head", "core"):
         raise ValueError("pooled_protect_mode 只支持 head|core")
+    if bool(getattr(cfg, "freeze_protected_head", False)) and _ppr <= 0:
+        raise ValueError("freeze_protected_head 需要 pooled_protect_rank>0")
+    _af = str(getattr(cfg, "adaptive_frame", "off") or "off").lower()
+    if _af not in ("off", "center", "ridge", "cca", "learnable", "dual"):
+        raise ValueError("adaptive_frame 只支持 off|center|ridge|cca|learnable|dual")
+    _af_k = int(getattr(cfg, "adaptive_frame_k", 0) or 0)
+    if _af != "off":
+        if _af_k == 0:
+            _af_k = _ppr if _ppr > 0 else min(96, int(cfg.dim))
+        if not 0 < _af_k <= int(cfg.dim):
+            raise ValueError("adaptive_frame_k 必须在 (0,dim] 内")
+        if bool(getattr(cfg, "freeze_protected_head", False)):
+            raise ValueError("adaptive_frame 与 freeze_protected_head 互斥")
+        # adaptive_frame_k>0 本身就指定了 U 的秩；pooled_protect_rank 只用于
+        # 旧 npz 路径或省略 k 时的默认值，不再强制要求离线 basis。
+        if _af_k <= 0:
+            raise ValueError("adaptive_frame 需要有效的 adaptive_frame_k")
+        if bool(getattr(cfg, "image_gauge_fix", False)):
+            raise ValueError("adaptive_frame 与 image_gauge_fix 不能同时开启")
+        if bool(getattr(cfg, "frontend_z_bypass", False)):
+            raise ValueError("adaptive_frame 与 frontend_z_bypass 不能同时开启")
+    for _af_name in ("adaptive_frame_momentum", "adaptive_frame_lam",
+                     "adaptive_frame_decay", "adaptive_frame_tau",
+                     "adaptive_frame_var_weight", "adaptive_frame_dual_eps",
+                     "adaptive_frame_dual_eta", "adaptive_frame_dual_lambda0",
+                     "adaptive_frame_dual_lambda_max"):
+        _v = float(getattr(cfg, _af_name, 0.0) or 0.0)
+        if not math.isfinite(_v) or _v < 0.0:
+            raise ValueError(f"{_af_name} 必须为有限非负数")
+    if float(getattr(cfg, "adaptive_frame_decay", 1.0)) > 1.0:
+        raise ValueError("adaptive_frame_decay 必须 <=1")
+    if float(getattr(cfg, "adaptive_frame_momentum", 0.0)) > 1.0:
+        raise ValueError("adaptive_frame_momentum 必须 <=1")
+    if int(getattr(cfg, "adaptive_frame_min_rows", 64)) < 2:
+        raise ValueError("adaptive_frame_min_rows 必须 >=2")
+    if int(getattr(cfg, "adaptive_frame_refresh", 25)) < 1:
+        raise ValueError("adaptive_frame_refresh 必须 >=1")
+    if float(getattr(cfg, "adaptive_frame_dual_lambda0", 0.0)) > float(
+            getattr(cfg, "adaptive_frame_dual_lambda_max", 0.0)):
+        raise ValueError("adaptive_frame_dual_lambda0 不能大于 lambda_max")
     if _ppr > 0 and bool(getattr(cfg, "image_gauge_fix", False)):
         raise ValueError(
             "pooled_protect_rank 与 image_gauge_fix 不能同时开启（保护维会被换基混掉）")
@@ -1550,8 +1741,8 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
             if not _ok:
                 raise ValueError(_message)
     update_mode = str(getattr(cfg, "modality_update_mode", "all"))
-    if update_mode not in ("all", "text", "image", "cycle", "phases"):
-        raise ValueError("modality_update_mode 只支持 all|text|image|cycle|phases")
+    if update_mode not in ("all", "text", "image", "text_decoder", "cycle", "phases"):
+        raise ValueError("modality_update_mode 只支持 all|text|image|text_decoder|cycle|phases")
     pattern = str(getattr(cfg, "modality_update_pattern", ""))
     parsed_pattern = [x.strip() for x in pattern.split(",") if x.strip()]
     if not parsed_pattern or any(x not in ("text", "image", "joint")
@@ -1675,9 +1866,13 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
     if _np_center and _np_kind != "closed_form":
         raise ValueError(
             "native_pool_adapter_center=1 需要 native_pool_adapter_kind=closed_form")
-    _cb = str(getattr(cfg, "core_backbone", "") or "")
-    if _cb not in ("", "transformer", "mamba", "hybrid"):
-        raise ValueError("core_backbone 只支持 空|transformer|mamba|hybrid")
+    for _field in ("encoder", "decoder"):
+        if str(getattr(cfg, _field, "transformer")) not in (
+                "transformer", "mamba", "hybrid"):
+            raise ValueError(f"{_field} 只支持 transformer|mamba|hybrid")
+    _tb = str(getattr(cfg, "trunk_backbone", "") or "")
+    if _tb not in ("", "transformer", "mamba", "hybrid"):
+        raise ValueError("trunk_backbone 只支持 空|transformer|mamba|hybrid")
     if str(getattr(cfg, "core_norm_kind", "layernorm")) not in (
             "layernorm", "scalar_rms"):
         raise ValueError("core_norm_kind 只支持 layernorm|scalar_rms")
@@ -2475,6 +2670,17 @@ def text_mask_ratio_of(cfg) -> float:
 
 def build_config(preset="1b", **overrides):
     cfg = MJEPAConfig(**PRESETS.get(preset, {}))
+    overrides = dict(overrides)
+    # 兼容旧字段名：backbone 作为三处默认主干的总开关，core_backbone 只覆盖 trunk。
+    legacy_backbone = overrides.pop("backbone", None)
+    legacy_core = overrides.pop("core_backbone", None)
+    if legacy_backbone is not None:
+        overrides.setdefault("encoder", legacy_backbone)
+        overrides.setdefault("decoder", legacy_backbone)
+    if legacy_core is not None:
+        overrides.setdefault("trunk_backbone", legacy_core)
+    elif legacy_backbone is not None:
+        overrides.setdefault("trunk_backbone", legacy_backbone)
     for key, value in overrides.items():
         if value is not None and hasattr(cfg, key):
             setattr(cfg, key, value)
@@ -2490,12 +2696,46 @@ def config_from_checkpoint(raw_cfg):
     """
     known = set(MJEPAConfig.__dataclass_fields__)
     values = dict(raw_cfg or {})
+    if "adaptive_frame" not in values:
+        # C632 前的 checkpoint 不含在线帧；缺省必须逐位恢复旧路径。
+        values["adaptive_frame"] = "off"
     if "pooled_protect_mode" not in values:
         # 2026-12-16 前的实现把列公式直接用于 `z @ A`，实际保护 Uy=D_core U。
         # 已启用保护的旧 ckpt（split/comb 臂）必须恢复 core；rank=0 的旧 ckpt
         # 没有实际投影，迁移为 head，之后新启用保护时采用数学设计口径。
         _old_ppr = int(values.get("pooled_protect_rank", 0) or 0)
         values["pooled_protect_mode"] = "core" if _old_ppr > 0 else "head"
+    # 兼容旧字段 backbone/core_backbone：旧 ckpt 的 backbone 同时作用于前端、
+    # 解码器和 core 回退；core_backbone=""（或缺省）表示 core 沿用 backbone。
+    _legacy_bb = str(values.get("backbone", "hybrid") or "hybrid")
+    if "encoder" not in values:
+        values["encoder"] = _legacy_bb
+    if "decoder" not in values:
+        values["decoder"] = _legacy_bb
+    if "trunk_backbone" not in values:
+        values["trunk_backbone"] = str(values.get("core_backbone", "") or "")
+    if "core_norm_kind" not in values:
+        # 新配置默认 scalar_rms；旧 ckpt 缺该字段时实际归一化为 LayerNorm。
+        values["core_norm_kind"] = "layernorm"
+    # 2026-12-17 起新配置默认启用 M4 source cross-attn / 固定 gate / lr×25 与
+    # encoder 共训 PR 守卫；旧 ckpt 缺字段时必须恢复历史行为（关闭/原默认）。
+    if "decoder_source_skip" not in values:
+        values["decoder_source_skip"] = 0.0
+    if "decoder_source_cross_attn" not in values:
+        values["decoder_source_cross_attn"] = False
+    if "decoder_cross_attn_lr_scale" not in values:
+        values["decoder_cross_attn_lr_scale"] = 1.0
+    if "decoder_cross_attn_gate_learnable" not in values:
+        values["decoder_cross_attn_gate_learnable"] = True
+    if "encoder_co_train_guard" not in values:
+        values["encoder_co_train_guard"] = "off"
+    if "co_train_pr_backend" not in values:
+        # 旧 checkpoint 的实际状态是 raw-token/mean FIFO；不得因新默认改变其轨迹。
+        values["co_train_pr_backend"] = "fifo"
+    if "co_train_pr_ema_beta" not in values:
+        values["co_train_pr_ema_beta"] = 0.0
+    if "require_head_frame_init" not in values:
+        values["require_head_frame_init"] = False
     if "sample_pool_kind" not in values:
         # 2026-12-12 起新建配置默认 crossattn；旧 ckpt 没有该字段时其实际
         # 历史路径是 masked mean，必须保留，不能加载时随机启用新模块。
@@ -2561,7 +2801,7 @@ class TrainDefaults:
     eval_samples: int = 16
     seed: int = 42
     save: str = ""  # 空=训练结束不落盘
-    save_dtype: str = "fp32"  # docs/getting-started.md：training.train 默认 fp32；大规模用 bf16
+    save_dtype: str = "bf16"  # 2026-12-17 统一默认 bf16（step 整数保持 fp32）；CPU 冒烟同样可读
     save_every: int = 0  # 每 N 步原子落盘（0=仅结束时）
     resume: str = ""  # 从 checkpoint 续训
     ledger: str = ""  # 数据台账 SQLite（空=关）

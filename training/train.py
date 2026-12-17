@@ -1,9 +1,9 @@
 """训练入口：数据源装配 + 训练循环 + 可选 checkpoint 落盘。
 
 用法（CPU 冒烟）：
-    .venv/bin/python -m training.train --preset tiny --steps 150 --tokenizer char --backbone transformer
+    .venv/bin/python -m training.train --preset tiny --steps 150 --tokenizer char --encoder transformer --decoder transformer
 用法（中型，默认）：
-    .venv/bin/python -m training.train --preset 0.3b --tokenizer llada --backbone hybrid
+    .venv/bin/python -m training.train --preset 0.3b --tokenizer llada --encoder transformer --trunk-backbone transformer --decoder transformer
 用法（缩放）：
     .venv/bin/python -m training.train --preset base --dim 512 --depth 12 --steps 2000
 """
@@ -50,6 +50,7 @@ from training.update_scope import (
     validate_distributed_scope, validate_param_partition)
 from training.losses import (
     block_mask_patches,
+    co_train_guard_enabled,
     cosine_loss,
     covariance_rank_evidence,
     curriculum_stage,
@@ -296,9 +297,33 @@ def build_optimizer(params, lr, optim, weight_decay=0.01):
 
 
 def make_optimizer(model, lr, optim, weight_decay=0.01):
-    """重建优化器（含 PAC 参数分组），供 resume 恢复 optimizer 状态与 train() 复用。"""
+    """重建优化器（含 PAC 参数分组与 cross-attn 专属 lr），供 resume/train 复用。"""
     raw = _unwrap(model)
     params = build_param_groups(raw, lr) if raw.cfg.pac_enabled else raw.parameters()
+    ca_mod = getattr(getattr(raw, "text_decoder", None), "source_cross_attn", None)
+    ca_scale = float(getattr(raw.cfg, "decoder_cross_attn_lr_scale", 1.0) or 1.0)
+    if ca_mod is not None and ca_scale != 1.0:
+        ca_params = [p for p in ca_mod.parameters() if p.requires_grad]
+        ca_ids = {id(p) for p in ca_params}
+        if raw.cfg.pac_enabled:
+            new_groups = []
+            for g in params:
+                kept = [p for p in g["params"] if id(p) not in ca_ids]
+                if kept:
+                    ng = dict(g)
+                    ng["params"] = kept
+                    new_groups.append(ng)
+            new_groups.append({
+                "name": "decoder_cross_attn", "params": ca_params,
+                "lr": lr * ca_scale, "base_lr": lr * ca_scale})
+            params = new_groups
+        else:
+            kept = [p for p in params if id(p) not in ca_ids]
+            params = [
+                {"name": "base", "params": kept, "lr": lr, "base_lr": lr},
+                {"name": "decoder_cross_attn", "params": ca_params,
+                 "lr": lr * ca_scale, "base_lr": lr * ca_scale},
+            ]
     return build_optimizer(params, lr, optim, weight_decay=weight_decay)
 
 
@@ -1057,6 +1082,36 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
             if max_grad_norm > 0 or writer is not None else None
         )
         optimizer.step()
+        # DEV §2.2.200 / C623：恢复 online 保护 head 前 k 行/bias（保护坐标不漂移）。
+        if hasattr(raw, "enforce_protected_head_freeze"):
+            raw.enforce_protected_head_freeze()
+        _af_mode = str(getattr(cfg, "adaptive_frame", "off") or "off")
+        if _af_mode != "off":
+            _af_i = raw.image_online.adaptive_frame
+            _af_t = raw.text_online.adaptive_frame
+            if _af_mode == "learnable":
+                # 共享同一 U：先把 text 参数同步为 image，再做一次 QR 回拉。
+                with torch.no_grad():
+                    _af_t.U.copy_(_af_i.U)
+                    _af_i.retract_QR()
+                    _af_t.U.copy_(_af_i.U)
+            elif _af_mode == "dual":
+                from model.adaptive_frame import dual_project
+                for _af in (_af_i, _af_t):
+                    if _af.last_dual_drift is None:
+                        continue
+                    _new_lam = dual_project(
+                        float(_af.dual_lambda), float(_af.last_dual_drift),
+                        eps=float(getattr(cfg, "adaptive_frame_dual_eps", 0.01)),
+                        eta=float(getattr(cfg, "adaptive_frame_dual_eta", 0.01)),
+                        cap=float(getattr(cfg, "adaptive_frame_dual_lambda_max", 100.0)))
+                    _af.dual_lambda.fill_(_new_lam)
+            elif _af_mode in ("ridge", "cca") and step % int(
+                    getattr(cfg, "adaptive_frame_refresh", 25)) == 0:
+                _info = raw.adaptive_frame_estimator.refresh(_af_i, _af_t)
+                if rank == 0 and _info.get("updated"):
+                    print(f"[adaptive-frame] step={step} {_af_mode} "
+                          f"fits={_info['fits']} rows={_info['rows']}", flush=True)
         # DEV (10p) gauge fix：step 末用 FIFO 配对 pooled 行闭式重估图像侧帧。
         if getattr(raw, "_gauge_rows", None) is not None:
             if raw.maybe_update_gauge(step):
@@ -1357,6 +1412,8 @@ def train_flow_stage(model, batch_fn, device, steps, lr, optim="adamw", rank=0, 
             if max_grad_norm > 0 or writer is not None else None
         )
         optimizer.step()
+        if hasattr(raw, "enforce_protected_head_freeze"):
+            raw.enforce_protected_head_freeze()
         step_time = time.time() - t0
         t_log = time.time()
         should_print = rank == 0 and (step == 1 or step % 25 == 0 or step == steps)
@@ -1429,9 +1486,17 @@ def apply_init_config_overrides(base_cfg, init_blob, explicit_dests):
     """
     if init_blob is None:
         raise ValueError("--init-config-from=init 需要 --init-from")
+    explicit = set(explicit_dests)
+    # 兼容旧 CLI 字段：--core-backbone 只覆盖 trunk；--backbone 作为三处总开关。
+    if "core_backbone" in explicit:
+        explicit.add("trunk_backbone")
+    if "backbone" in explicit:
+        explicit.update(("encoder", "decoder"))
+        if "core_backbone" not in explicit_dests and "trunk_backbone" not in explicit_dests:
+            explicit.add("trunk_backbone")
     inherited = config_from_checkpoint(init_blob["cfg"])
     for field in dataclasses.fields(base_cfg):
-        if field.name in explicit_dests:
+        if field.name in explicit:
             setattr(inherited, field.name, getattr(base_cfg, field.name))
     return inherited
 
@@ -1563,7 +1628,12 @@ def apply_c111_resume_overrides(cfg, args):
     for name in ("pooled_mean_pr_weight", "pooled_mean_pr_eps",
                  "pooled_mean_pr_memory_capacity",
                  "pooled_mean_pr_memory_max_age",
-                 "pooled_mean_pr_target_r", "pooled_mean_pr_side"):
+                 "pooled_mean_pr_target_r", "pooled_mean_pr_side",
+                 "encoder_co_train_guard", "co_train_window_pr_weight",
+                 "co_train_window_pr_r", "co_train_window_pr_samples",
+                 "co_train_mean_pr_weight", "co_train_mean_pr_r",
+                 "co_train_mean_pr_samples", "co_train_pr_backend",
+                 "co_train_pr_ema_beta"):
         value = getattr(args, name, None)
         if value is not None:
             setattr(cfg, name, value)
@@ -1855,16 +1925,31 @@ def main():
     parser.add_argument("--relation-norm-position", choices=["pre", "post"], default=None,
                         help="C169：关系核心 attention 与跨模态 reader 的 Norm 位置；默认 pre，resume 不可切换")
     parser.add_argument("--modality-update-mode",
-                        choices=["all", "text", "image", "cycle", "phases"], default=None,
-                        help="C193：按 optimizer step 限制参数/EMA；all=旧行为，phases=顺序阶段")
+                        choices=["all", "text", "image", "text_decoder", "cycle", "phases"], default=None,
+                        help="C193：按 optimizer step 限制参数/EMA；all=旧行为，text_decoder=仅文本解码器，phases=顺序阶段")
     parser.add_argument("--modality-update-pattern", default=None,
                         help="cycle 模式，如 text,image,joint,joint")
     parser.add_argument("--modality-update-schedule", default=None,
                         help="phases 模式，如 text:100,image:100,joint:300；按全局 step，resume 禁改")
     parser.add_argument("--text-max-len", type=int, default=None)
     parser.add_argument("--heads", type=int, default=None)
-    # 主干选型（§2.2.5）
-    parser.add_argument("--backbone", choices=["transformer", "mamba", "hybrid"], default=None)
+    # 主干选型（§2.2.5）：encoder / trunk / decoder 三处显式分开。
+    parser.add_argument("--encoder", choices=["transformer", "mamba", "hybrid"], default=None,
+                        help="编码器前端主干（transformer|mamba|hybrid）")
+    parser.add_argument("--decoder-source-skip", type=float, default=None,
+                        help="C603（DEV §2.2.194）：text_decoder 隐状态残差注入 reader Z 的系数 α（默认 0 关闭）")
+    parser.add_argument("--decoder-source-cross-attn",
+                        type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
+                        help="C612（DEV §2.2.198）：text_decoder 目标 hidden → 源 Z cross-attention 残差（默认关）")
+    parser.add_argument("--decoder-cross-attn-lr-scale", type=float, default=None,
+                        help="C613：cross-attn 分支专属学习率倍数（相对基础 lr；默认 1.0）")
+    parser.add_argument("--decoder-cross-attn-gate-learnable",
+                        type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
+                        help="C616：cross-attn gate 是否可学习（0=固定 1.0 标准残差）")
+    parser.add_argument("--decoder", choices=["transformer", "mamba", "hybrid"], default=None,
+                        help="解码器主干（transformer|mamba|hybrid）")
+    parser.add_argument("--backbone", choices=["transformer", "mamba", "hybrid"], default=None,
+                        help="已弃用别名：同时设置 encoder/decoder/trunk_backbone")
     parser.add_argument("--attn-layers", type=int, default=None)
     # h/psi 反塌缩统计的跨 microbatch M̄ 窗口开关。
     parser.add_argument("--psi-h-ac-buffer", type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
@@ -1926,6 +2011,27 @@ def main():
     parser.add_argument("--pooled-protect-mode", choices=("head", "core"), default=None,
                         help="head=保护 Ux=D_head^-1 U（数学设计/新实验默认）；"
                              "core=保护 Uy=D_core U（旧实现，仅复现历史臂）")
+    parser.add_argument("--freeze-protected-head",
+                        type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
+                        help="DEV §2.2.200 / C623：每 step 后恢复 online 保护 head 前 k 行/bias "
+                             "到初始化快照（需 pooled_protect_rank>0）")
+    parser.add_argument("--adaptive-frame",
+                        choices=("off", "center", "ridge", "cca", "learnable", "dual"),
+                        default=None, help="DEV §2.2.202 / C632：自适应保护坐标帧")
+    parser.add_argument("--adaptive-frame-k", type=int, default=None)
+    parser.add_argument("--adaptive-frame-center", type=int, default=None)
+    parser.add_argument("--adaptive-frame-momentum", type=float, default=None)
+    parser.add_argument("--adaptive-frame-lam", type=float, default=None)
+    parser.add_argument("--adaptive-frame-decay", type=float, default=None)
+    parser.add_argument("--adaptive-frame-refresh", type=int, default=None)
+    parser.add_argument("--adaptive-frame-min-rows", type=int, default=None)
+    parser.add_argument("--adaptive-frame-tau", type=float, default=None)
+    parser.add_argument("--adaptive-frame-var-weight", type=float, default=None)
+    parser.add_argument("--adaptive-frame-queue-size", type=int, default=None)
+    parser.add_argument("--adaptive-frame-dual-eps", type=float, default=None)
+    parser.add_argument("--adaptive-frame-dual-eta", type=float, default=None)
+    parser.add_argument("--adaptive-frame-dual-lambda0", type=float, default=None)
+    parser.add_argument("--adaptive-frame-dual-lambda-max", type=float, default=None)
     parser.add_argument("--freeze-text-head", type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
                         help="C195：冻结文本 head（配合固定 JL 头 ckpt）；默认 0")
     parser.add_argument("--text-head-polar-retract", type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
@@ -2091,6 +2197,11 @@ def main():
     parser.add_argument("--canonical-frame-path", type=str, default=None,
                         help="16k 行标定的 CCA 帧 npz（canonical_frame_probe.py 产出）")
     parser.add_argument("--canonical-k", type=int, default=None)
+    parser.add_argument("--canonical-source", choices=["frontend", "teacher"], default=None,
+                        help="C571：帧的输入空间（frontend=trunk 池化行；"
+                             "teacher=冻结 SigLIP2 pooler）")
+    parser.add_argument("--canonical-objective", choices=["self", "cross"], default=None,
+                        help="C571：监督自身（self）还是配对侧（cross，与读出同目标）")
     parser.add_argument("--canonical-head-init", type=str, default=None,
                         help="C568：共享头初值（离线闭式解 W，[dim,k] 或 {'W': ...}）")
     parser.add_argument("--canonical-head-frozen", type=int, default=None,
@@ -2168,8 +2279,10 @@ def main():
                         help="闭式适配器 FIFO 容量（行）")
     parser.add_argument("--native-pool-adapter-center", type=int, default=None,
                         help="DEV §2.2.119(9l)：closed_form 下中心化拟合与余弦（0|1）")
+    parser.add_argument("--trunk-backbone", type=str, default=None,
+                        help="DEV §2.2.119(10r)：共享 core/trunk 主干（空=沿用 encoder）")
     parser.add_argument("--core-backbone", type=str, default=None,
-                        help="DEV §2.2.119(10r)：共享主干 core 独立主干（空=沿用 backbone）")
+                        help="已弃用别名：等价于 --trunk-backbone")
     parser.add_argument("--core-norm-kind", type=str, default=None,
                         help="DEV §2.2.119(10r)：core 归一化 layernorm|scalar_rms")
     parser.add_argument("--core-ema-blocks", type=int, default=None,
@@ -2359,6 +2472,28 @@ def main():
     parser.add_argument("--pooled-mean-pr-ema-beta", type=float, default=None,
                         help="DEV (10s)：>0 时用跨 step EMA 二阶矩替代窗口谱；"
                              "β=1 且 cap=G 与窗口版逐位相同；默认 0=旧路径")
+    parser.add_argument("--encoder-co-train-guard", choices=["auto", "on", "off"],
+                        default=None,
+                        help="C609/C611：encoder 共训反塌缩守卫（默认 auto：仅 "
+                             "jepa_weight<=0 且 recon_weight<=0 的 CE/源训练启用）")
+    parser.add_argument("--co-train-window-pr-weight", type=float, default=None,
+                        help="C609：窗口总协方差 PR 铰链权重（默认 100）")
+    parser.add_argument("--co-train-window-pr-r", type=int, default=None,
+                        help="C609：窗口总协方差 PR 目标下限 r（默认 32）")
+    parser.add_argument("--co-train-window-pr-samples", type=int, default=None,
+                        help="C609：窗口总协方差 FIFO 样本数 K（默认 32）")
+    parser.add_argument("--co-train-mean-pr-weight", type=float, default=None,
+                        help="C609：图像序列均值 FIFO PR 铰链权重（默认 100）")
+    parser.add_argument("--co-train-mean-pr-r", type=int, default=None,
+                        help="C609：序列均值 PR 目标上限 r_cap（默认 16）")
+    parser.add_argument("--co-train-mean-pr-samples", type=int, default=None,
+                        help="C609：序列均值 FIFO 样本数 K（默认 32）")
+    parser.add_argument("--co-train-pr-backend", choices=["fifo", "sufficient", "ema"],
+                        default=None,
+                        help="C630：fifo=旧 raw-token FIFO；sufficient=图像等权充分统计量"
+                             "（等长等价/变长推广）；ema=双行数 EMA 有效样本秩")
+    parser.add_argument("--co-train-pr-ema-beta", type=float, default=None,
+                        help="C630 EMA β；0=由 mean K 推导 2/(K+1)（默认 0）")
     parser.add_argument("--token-pos-spectral-weight", type=float, default=None,
                         help="按内容位置跨 microbatch 中心化的 pooled 谱；ν=N-Q，默认 0")
     parser.add_argument("--token-within-pr-weight", type=float, default=None,
@@ -2873,7 +3008,7 @@ def main():
     # 主干 SSM 选择性扫描后端（math.md §3.7.4）：mamba/hybrid 的 SSM 层用真选择性扫描核
     parser.add_argument("--ssm-selective", type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
                         help="主干 SSM 用 SelectiveSSMBlock（真选择性扫描，§3.7.4）："
-                             "不传=auto（CUDA 且 backbone∈{mamba,hybrid} 时开），1=强制开，0=关。"
+                             "不传=auto（CUDA 且 encoder/trunk_backbone/decoder 任一∈{mamba,hybrid} 时开），1=强制开，0=关。"
                              "CUDA+mamba 可用走融合核，否则回退同递推 torch 实现；False 逐字等价旧行为。")
     parser.add_argument("--ssm-spec-weight", type=float, default=None,
                         help="L_spec 谱正则权重（软推 Ā 上界远离 1，默认 0.0 关闭）")
@@ -2957,7 +3092,7 @@ def main():
                         help="实验配对用：模型/优化器/数据管线就绪后、首步前重设 seed，"
                              "使结构不同的对照臂共享同一掩码/随机流；默认关闭，resume 禁用")
     parser.add_argument("--save", type=str, default=None)  # 例如 runs/mjepa.pt；空=不落盘
-    parser.add_argument("--save-dtype", choices=["fp32", "bf16"], default=None)  # 落盘精度（默认 fp32；大规模用 bf16）
+    parser.add_argument("--save-dtype", choices=["fp32", "bf16"], default=None)  # 落盘精度（DEFAULTS 默认 bf16；可用 fp32 覆盖）
     parser.add_argument("--save-every", type=int, default=None)  # 每 N 步原子落盘（默认 0=仅结束时）
     parser.add_argument("--resume", type=str, default=None)  # 从 checkpoint 续训：恢复 cfg/权重/优化器/步数/rng
     parser.add_argument("--init-from", type=str, default=None,
@@ -3107,6 +3242,17 @@ def main():
         raise ValueError(
             "--shared-concept-weight/--shared-concept-token-weight>0 "
             "需要 --shared-concept-lexicon 提供 >=2 个 ids")
+    # 新旧 CLI 字段归一：--encoder/--trunk-backbone/--decoder 优先；旧 --backbone
+    # 作为三处总开关，旧 --core-backbone 只覆盖 trunk。
+    _legacy_bb = args.backbone
+    _encoder_arg = args.encoder if args.encoder is not None else _legacy_bb
+    _decoder_arg = args.decoder if args.decoder is not None else _legacy_bb
+    _trunk_arg = args.trunk_backbone
+    if _trunk_arg is None:
+        if args.core_backbone is not None:
+            _trunk_arg = args.core_backbone
+        elif _legacy_bb is not None:
+            _trunk_arg = _legacy_bb
     cfg = build_config(
         args.preset,
         image_size=image_size,
@@ -3129,7 +3275,12 @@ def main():
         modality_update_schedule=args.modality_update_schedule or "text:100,image:100,joint:300",
         text_max_len=args.text_max_len,
         heads=args.heads,
-        backbone=args.backbone,
+        encoder=_encoder_arg,
+        decoder=_decoder_arg,
+        decoder_source_skip=args.decoder_source_skip,
+        decoder_source_cross_attn=args.decoder_source_cross_attn,
+        decoder_cross_attn_lr_scale=args.decoder_cross_attn_lr_scale,
+        decoder_cross_attn_gate_learnable=args.decoder_cross_attn_gate_learnable,
         attn_layers=args.attn_layers,
         text_frontend=args.text_frontend,
         siglip2_text_model=args.siglip2_text_model,
@@ -3177,6 +3328,35 @@ def main():
         pooled_protect_rank=args.pooled_protect_rank,
         pooled_protect_basis=args.pooled_protect_basis,
         pooled_protect_mode=args.pooled_protect_mode,
+        freeze_protected_head=args.freeze_protected_head,
+        adaptive_frame=args.adaptive_frame or "off",
+        adaptive_frame_k=args.adaptive_frame_k or 0,
+        adaptive_frame_center=bool(args.adaptive_frame_center
+                                   if args.adaptive_frame_center is not None else True),
+        adaptive_frame_momentum=(args.adaptive_frame_momentum
+                                 if args.adaptive_frame_momentum is not None else 0.02),
+        adaptive_frame_lam=(args.adaptive_frame_lam
+                            if args.adaptive_frame_lam is not None else 1e-2),
+        adaptive_frame_decay=(args.adaptive_frame_decay
+                              if args.adaptive_frame_decay is not None else 1.0),
+        adaptive_frame_refresh=(args.adaptive_frame_refresh
+                                if args.adaptive_frame_refresh is not None else 25),
+        adaptive_frame_min_rows=(args.adaptive_frame_min_rows
+                                 if args.adaptive_frame_min_rows is not None else 64),
+        adaptive_frame_tau=(args.adaptive_frame_tau
+                            if args.adaptive_frame_tau is not None else 0.07),
+        adaptive_frame_var_weight=(args.adaptive_frame_var_weight
+                                   if args.adaptive_frame_var_weight is not None else 0.01),
+        adaptive_frame_queue_size=(args.adaptive_frame_queue_size
+                                   if args.adaptive_frame_queue_size is not None else 256),
+        adaptive_frame_dual_eps=(args.adaptive_frame_dual_eps
+                                 if args.adaptive_frame_dual_eps is not None else 0.01),
+        adaptive_frame_dual_eta=(args.adaptive_frame_dual_eta
+                                 if args.adaptive_frame_dual_eta is not None else 0.01),
+        adaptive_frame_dual_lambda0=(args.adaptive_frame_dual_lambda0
+                                     if args.adaptive_frame_dual_lambda0 is not None else 1.0),
+        adaptive_frame_dual_lambda_max=(args.adaptive_frame_dual_lambda_max
+                                        if args.adaptive_frame_dual_lambda_max is not None else 100.0),
         freeze_text_head=args.freeze_text_head,
         text_head_polar_retract=args.text_head_polar_retract,
         anchor_frozen=args.anchor_frozen,
@@ -3205,6 +3385,15 @@ def main():
         pooled_mean_pr_target_r=args.pooled_mean_pr_target_r,
         pooled_mean_pr_ema_beta=args.pooled_mean_pr_ema_beta,
         pooled_mean_pr_side=args.pooled_mean_pr_side,
+        encoder_co_train_guard=args.encoder_co_train_guard,
+        co_train_window_pr_weight=args.co_train_window_pr_weight,
+        co_train_window_pr_r=args.co_train_window_pr_r,
+        co_train_window_pr_samples=args.co_train_window_pr_samples,
+        co_train_mean_pr_weight=args.co_train_mean_pr_weight,
+        co_train_mean_pr_r=args.co_train_mean_pr_r,
+        co_train_mean_pr_samples=args.co_train_mean_pr_samples,
+        co_train_pr_backend=args.co_train_pr_backend,
+        co_train_pr_ema_beta=args.co_train_pr_ema_beta,
         token_pos_spectral_weight=args.token_pos_spectral_weight,
         token_within_pr_weight=args.token_within_pr_weight,
         token_pos_pr_weight=args.token_pos_pr_weight,
@@ -3623,6 +3812,8 @@ def main():
         canonical_distill_weight=args.canonical_distill_weight,
         canonical_frame_path=args.canonical_frame_path,
         canonical_k=args.canonical_k,
+        canonical_source=args.canonical_source or "frontend",
+        canonical_objective=args.canonical_objective or "self",
         canonical_head_init=args.canonical_head_init or "",
         canonical_head_frozen=bool(args.canonical_head_frozen or 0),
         head_frame_init=args.head_frame_init or "",
@@ -3651,7 +3842,7 @@ def main():
         native_pool_adapter_refit=args.native_pool_adapter_refit,
         native_pool_adapter_capacity=args.native_pool_adapter_capacity,
         native_pool_adapter_center=args.native_pool_adapter_center,
-        core_backbone=args.core_backbone,
+        trunk_backbone=_trunk_arg,
         core_norm_kind=args.core_norm_kind,
         core_ema_blocks=args.core_ema_blocks,
         image_gauge_fix_position=args.image_gauge_fix_position,
@@ -3931,7 +4122,9 @@ def main():
     if args.ssm_selective is not None:
         cfg.ssm_selective = bool(args.ssm_selective)
     elif resume_blob is None and args.init_config_from == "preset":
-        cfg.ssm_selective = bool(device.type == "cuda" and cfg.backbone in ("mamba", "hybrid"))
+        _ssm_backbones = (cfg.encoder, cfg.decoder, cfg.trunk_backbone or cfg.encoder)
+        cfg.ssm_selective = bool(device.type == "cuda" and any(
+            str(_b) in ("mamba", "hybrid") for _b in _ssm_backbones))
     if args.ssm_spec_weight is not None:
         cfg.ssm_spec_weight = float(args.ssm_spec_weight)
     if args.ssm_token_center is not None:
@@ -3965,11 +4158,28 @@ def main():
     if rank == 0:
         print(f"device: {device} | world_size: {world_size} | preset: {args.preset} "
               f"| d={cfg.dim} d_hidden={cfg.width} "
-          f"depth={cfg.depth} heads={cfg.heads} backbone={cfg.backbone} "
+          f"depth={cfg.depth} heads={cfg.heads} encoder={cfg.encoder} "
+          f"trunk={cfg.trunk_backbone or cfg.encoder} decoder={cfg.decoder} "
           f"frontend={cfg.image_frontend} image={cfg.image_size} patch={cfg.patch_size} "
           f"latent_len={cfg.text_len} "
           f"cross_mask={cfg.cross_mask} pac={cfg.pac_enabled} "
           f"psi={cfg.psi_enabled}")
+        print(f"config defaults: decoder_source_cross_attn="
+              f"{cfg.decoder_source_cross_attn} cross_attn_lr_scale="
+              f"{cfg.decoder_cross_attn_lr_scale} cross_attn_gate_learnable="
+              f"{cfg.decoder_cross_attn_gate_learnable} decoder_source_skip="
+              f"{cfg.decoder_source_skip}")
+        print(f"config defaults: head_frame_init="
+              f"{cfg.head_frame_init or 'none'} pooled_protect_rank="
+              f"{cfg.pooled_protect_rank} pooled_protect_mode="
+              f"{cfg.pooled_protect_mode} pooled_protect_basis="
+              f"{'set' if cfg.pooled_protect_basis else 'none'} "
+              f"encoder_co_train_guard={cfg.encoder_co_train_guard}"
+              f"(active={co_train_guard_enabled(cfg)}) "
+              f"co_train_pr_backend={cfg.co_train_pr_backend}"
+              f"(ema_beta={cfg.co_train_pr_ema_beta}) "
+              f"batch={args.batch_size} grad_accum={args.grad_accum} "
+              f"save_dtype={args.save_dtype}")
 
     # —— 词表（tokenizer）选择 ——
     tokenizer_meta = None
@@ -4243,6 +4453,13 @@ def main():
             raw.restore_missing_targets_from_online(_init_sd)
         if rank == 0:
             print(f"init-from: 仅加载模型权重 {args.init_from}；optimizer/step/memory 重新开始")
+    if init_blob is not None and str(getattr(cfg, "head_frame_init", "") or ""):
+        # C569 接线修复（math/dev.md §2.2.182）：head 帧初始化在 __init__ 已写入，
+        # 但 init-from 的 p0h 同形 image head.weight 会把它覆盖（文本头因 JL 键不同而
+        # 幸存）。在 init-from 之后重施，使两模态 online/target/anchor 都按声明落地。
+        raw.apply_head_frame_init()
+        if rank == 0:
+            print("init-from: 重施 head_frame_init（帧保持 head 初始化，§2.2.182）")
     _zb_init_path = str(getattr(args, "frontend_z_bypass_init", "") or "")
     if _zb_init_path:
         if resume_blob is not None:
@@ -4428,7 +4645,7 @@ def main():
         _ssm_note = "ON" if cfg.ssm_selective else "OFF"
         if cfg.ssm_selective:
             _ssm_note += f"（spec_weight={cfg.ssm_spec_weight}）"
-        print(f"ssm_selective: {_ssm_note}（backbone={cfg.backbone}, math.md §3.7.4）")
+        print(f"ssm_selective: {_ssm_note}（encoder={cfg.encoder}, trunk={cfg.trunk_backbone or cfg.encoder}, decoder={cfg.decoder}, math.md §3.7.4）")
     if world_size > 1:
         # find_unused_parameters=True：默认 BYOL 下 proj 等分支本步不参与 loss，
         # 需遍历图跳过未用参数，否则 DDP 报「未参与反向」错。代价是一次图遍历。
@@ -4476,6 +4693,11 @@ def main():
         random.seed(int(args.seed) + rank)
         if rank == 0:
             print(f"reseed-after-init: global RNG reset to {int(args.seed) + rank} before step 1")
+    if bool(getattr(cfg, "freeze_protected_head", False)):
+        raw.install_protected_head_freeze()
+        if rank == 0:
+            print(f"freeze_protected_head: ON k={int(getattr(cfg, 'pooled_protect_rank', 0) or 0)}"
+                  "（每 step 恢复 online 保护 head 行/bias；DEV §2.2.200）")
     train(model, batch_fn, pad_id, mask_id, device, args.steps, args.lr, optim=args.optim,
           rank=rank, writer=writer, optimizer=optimizer, start_step=start_step,
           save_path=args.save or None, save_every=args.save_every, save_dtype=args.save_dtype,

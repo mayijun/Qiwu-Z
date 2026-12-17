@@ -157,9 +157,9 @@ class HeadGeometryTests(unittest.TestCase):
 
     def test_ssm_scan_scale_changes_forward_and_validates_range(self):
         torch.manual_seed(0)
-        on = MultimodalJEPA(_cfg(core_depth=2, core_attn_layers=0, ssm_scan_residual_scale=1.0), 32)
+        on = MultimodalJEPA(_cfg(core_depth=2, trunk_backbone='hybrid', core_attn_layers=0, ssm_scan_residual_scale=1.0), 32)
         torch.manual_seed(0)
-        off = MultimodalJEPA(_cfg(core_depth=2, core_attn_layers=0, ssm_scan_residual_scale=0.0), 32)
+        off = MultimodalJEPA(_cfg(core_depth=2, trunk_backbone='hybrid', core_attn_layers=0, ssm_scan_residual_scale=0.0), 32)
         img = torch.randn(1, 3, 16, 16)
         txt = torch.tensor([[1, 2, 3, 4, 5, 6, 0, 0]])
         with torch.no_grad():
@@ -167,7 +167,7 @@ class HeadGeometryTests(unittest.TestCase):
             z_off, _ = off.text_online(txt, pad_id=0)
         self.assertFalse(torch.allclose(z_on, z_off))
         with self.assertRaises(ValueError):
-            MultimodalJEPA(_cfg(core_depth=2, core_attn_layers=0,
+            MultimodalJEPA(_cfg(core_depth=2, trunk_backbone='hybrid', core_attn_layers=0,
                                 ssm_scan_residual_scale=1.5), 32)
 
 

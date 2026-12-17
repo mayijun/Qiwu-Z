@@ -200,6 +200,7 @@ class RobotDefaultTests(unittest.TestCase):
     def test_single_sample_forward_and_accumulated_update_defaults(self):
         from model.config import DEFAULTS; self.assertEqual(DEFAULTS.batch_size, 1); self.assertEqual(DEFAULTS.grad_accum, 4)
         self.assertEqual(DEFAULTS.max_grad_norm, 1.0)
+        self.assertEqual(DEFAULTS.save_dtype, "bf16")
 class AutoDLArgumentTests(unittest.TestCase):
     def _args(self, grad_accum=None, grad_checkpoint=None):
         return type('Args', (), {'preset': 'tiny', 'image_size': None, 'data': 'real', 'data_config': '', 'optim': 'adamw', 'batch_size': 2, 'steps': 1, 'flow_steps': 0, 'save': '', 'save_dtype': 'bf16', 'eval_samples': 0, 'logdir': '', 'lr': None, 'seed': None, 'psi_h_ac_buffer': None, 'score': None, 'score_dsm_weight': None, 'score_anchor_weight': None, 'score_sigma_min': None, 'score_sigma_max': None, 'score_anchor_sigma': None, 'score_anchor_start': None, 'escape_loss_weight': None, 'escape_loss_tau': None, 'attn_layers': None, 'depth': None, 'patch_size': 16, 'text_max_len': 64, 'tokenizer': None, 'text_frontend': None, 'siglip2_text_model': None, 'freeze_text_tower': None, 'image_frontend': 'siglip2', 'siglip2_model': None, 'freeze_vision': None, 'freeze_frontend_txt': None, 'freeze_frontend_img': None, 'train_native_connector_txt': True, 'train_native_connector_img': False, 'native_pool_text_last_nomask': True, 'native_text_no_mask': True, 'cross_txt_q_adapter': 'lif', 'cross_txt_q_adapter_ratio': 0.25, 'cross_txt_q_adapter_beta': 0.9, 'cross_txt_q_adapter_threshold': 0.5, 'cross_txt_q_adapter_steps': 4, 'cross_txt_q_adapter_gamma': 1.0, 'spectral_reg': None, 'higher_order_weight': None, 'token_mpr_weight': None, 'token_mpr_r_cap': None, 'token_mpr_eps': None, 'token_anchor_weight': None, 'token_center_anchor_weight': None, 'token_center_anchor_min_energy': None, 'token_center_pr_weight': None, 'token_center_pr_r_cap': None, 'token_center_pr_energy_low': None, 'token_center_pr_energy_high': None, 'token_center_pr_eps': None, 'token_c9_weight': None, 'token_c9_r_cap': None, 'token_c9_eta': None, 'token_c9_r99_fraction': None, 'token_c9_min_anchor_energy': None, 'token_c9_energy_low': None, 'token_c9_energy_high': None, 'token_c9_eps': None, 'token_c10_weight': None, 'token_c10_alpha': None, 'token_c10_r_cap': None, 'token_c10_eps': None, 'token_mid_cos_weight': None, 'token_mid_cos_block': None, 'token_direct_ctx_weight': None, 'token_ctx_recon_weight': None, 'token_center_cos_weight': None, 'token_center_cos_img_weight': None, 'token_frontend_center_cos_weight': None, 'token_frontend_center_cos_img_weight': None, 'token_c17_weight': None, 'token_c17_img_weight': None, 'token_c17_rho': None, 'token_c17_r_cap': None, 'token_c17_eps': None, 'ssm_token_center': None, 'cross_mask_weight': None, 'cross_pred_loss': 'l1', 'token_frontend_center_anchor_weight': 0.1, 'token_frontend_center_anchor_img_weight': 0.0, 'stat_pred_weight': 100.0, 'stat_pred_img_weight': 0.0, 'stat_pred_rank': 8, 'stat_pred_hidden_ratio': 0.5, 'stat_pred_seed': 7901, 'stat_pred_hidden_dim': 0, 'pac_new_lr_scale': None, 'spectral_smallbatch_mode': None, 'higher_order_target_mode': None, 'higher_order_joint_gate': None, 'resume': '', 'save_every': 0, 'grad_accum': grad_accum, 'grad_checkpoint': grad_checkpoint, 'freeze_text_decoder': None, 'cross_text_gen_point': 'predictor'})()
@@ -279,6 +280,21 @@ class AutoDLArgumentTests(unittest.TestCase):
                 run_train(args, Path('m.json'), Path('c.pt'), Path('logs'))
         for flag, value in (('--cross-text-gen-point', 'predictor'), ('--patch-size', '16'), ('--text-max-len', '64'), ('--image-frontend', 'siglip2'), ('--train-native-connector-txt', 'True'), ('--train-native-connector-img', 'False'), ('--native-pool-text-last-nomask', 'True'), ('--native-text-no-mask', 'True'), ('--cross-txt-q-adapter', 'lif'), ('--cross-txt-q-adapter-ratio', '0.25'), ('--cross-txt-q-adapter-beta', '0.9'), ('--cross-txt-q-adapter-threshold', '0.5'), ('--cross-txt-q-adapter-steps', '4'), ('--cross-txt-q-adapter-gamma', '1.0'), ('--cross-pred-loss', 'l1'), ('--token-frontend-center-anchor-weight', '0.1'), ('--token-frontend-center-anchor-img-weight', '0.0'), ('--stat-pred-weight', '100.0'), ('--stat-pred-img-weight', '0.0'), ('--stat-pred-rank', '8'), ('--stat-pred-hidden-ratio', '0.5')):
             self.assertEqual(argv[argv.index(flag) + 1], value)
+    def test_default_batch_and_save_dtype_follow_central_config(self):
+        argv = []
+        with patch('scripts.train_on_AutoDL._bnb_ok', return_value=False), patch('sys.argv', ['old']):
+            args = self._args()
+            args.batch_size = None
+            def capture():
+                import sys; argv.extend(sys.argv)
+            with patch('training.train.main', side_effect=capture):
+                run_train(args, Path('m.json'), Path('c.pt'), Path('logs'))
+        self.assertEqual(argv[argv.index('--batch-size') + 1], '1')
+        self.assertNotIn('--save-dtype', argv)
+        # 新默认（M4、保护/守卫）必须由 train.py 回填 config，而不是在入口硬编码覆盖。
+        for flag in ('--decoder-source-cross-attn', '--decoder-cross-attn-lr-scale',
+                     '--decoder-cross-attn-gate-learnable', '--encoder-co-train-guard'):
+            self.assertNotIn(flag, argv)
 class TrainingCLIArgumentTests(unittest.TestCase):
     def test_c8_c9_loss_options_are_registered(self):
         import sys; from training.train import main; argv = ['training.train', '--help']; output = io.StringIO()
@@ -318,5 +334,422 @@ class DownloadCLITests(unittest.TestCase):
                 with self.assertRaises(SystemExit) as ctx:
                     download.main(['--help'])
             self.assertEqual(ctx.exception.code, 0); urls.assert_not_called()
+
+
+class AutoDLQueueTests(unittest.TestCase):
+    """AutoDL 租约探测判据、队列公平性、并行探测与 registry 运维的不变量测试。"""
+    _HOSTS = ('fake1', 'fake2')
+
+    def _make_env(self, root, hosts=None):
+        hosts = hosts or self._HOSTS
+        lines = []
+        for idx, host in enumerate(hosts):
+            up = host.upper()
+            lines += [f'export AUTODL_{up}_HOST=10.0.0.{idx + 1}',
+                      f'export AUTODL_{up}_PORT=22',
+                      f'export AUTODL_{up}_USER=root',
+                      f'export AUTODL_{up}_KEY=/nonexistent/key']
+        path = Path(root) / 'test.env'
+        path.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+        return path
+
+    def _queue_args(self, root, env_path, *argv):
+        from dev import autodl_queue as aq
+        return aq.build_parser().parse_args(
+            ['--registry', str(Path(root) / 'registry.json'), '--env', str(env_path), *argv])
+
+    def _run_queue(self, fn, *args, **kwargs):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            result = fn(*args, **kwargs)
+        return result, out.getvalue(), err.getvalue()
+
+    def test_probe_classification_distinguishes_stale_python_and_active_cpu(self):
+        import datetime as dt
+        from dev import autodl_lease as al
+        stale_out = '\n'.join([
+            'now_epoch=1000', 'compute_apps=0', 'py_procs=1', 'py_cpu_seconds=0.00',
+            'py_proc=123\t10000\t0.00\t.venv/bin/python -', 'disk=x',
+        ])
+        info = al._parse_probe_output(stale_out)
+        info['at'] = al._iso(al._now())
+        self.assertEqual(al._classify_probe(info)['verdict'], 'stale_python')
+
+        prev = {'at': al._iso(al._now() - dt.timedelta(minutes=1)),
+                'py_processes': [{'pid': 42, 'etimes': 100.0, 'cpu_s': 10.0, 'args': 'x'}]}
+        active_out = 'now_epoch=1\ncompute_apps=0\npy_procs=1\npy_cpu_seconds=70.0\npy_proc=42\t160\t70.0\t.venv/bin/python train.py\n'
+        active = al._parse_probe_output(active_out)
+        active['at'] = al._iso(al._now())
+        probe = al._classify_probe(active, prev)
+        self.assertEqual(probe['verdict'], 'busy_cpu')
+        self.assertEqual(probe['busy_reason'], 'python_cpu')
+
+        gpu = al._parse_probe_output('compute_apps=1\npy_procs=3\n')
+        gpu['at'] = al._iso(al._now())
+        self.assertEqual(al._classify_probe(gpu)['verdict'], 'busy_gpu')
+
+        now = al._now()
+        recent = al._parse_probe_output(
+            f'now_epoch={int(now.timestamp()) - 60}\ncompute_apps=0\npy_procs=0\n'
+            f'latest_file={now.timestamp()} /root/tf-logs/x.log\n')
+        recent['at'] = al._iso(now)
+        self.assertEqual(al._classify_probe(recent)['verdict'], 'busy_cpu')
+        self.assertTrue(recent['recent_write'])
+
+        idle = al._parse_probe_output('compute_apps=0\npy_procs=0\n')
+        idle['at'] = al._iso(now)
+        self.assertEqual(al._classify_probe(idle)['verdict'], 'idle')
+
+    def test_stale_python_lease_is_reaped_after_grace_but_busy_gpu_is_not(self):
+        import datetime as dt
+        from dev import autodl_lease as al
+        with tempfile.TemporaryDirectory() as d:
+            reg_path = Path(d) / 'registry.json'
+            with al.Registry(reg_path) as reg:
+                lease = al.make_lease(reg, 'fake1', 'exp-a', eta_hours=1.0)
+                lease['started_at'] = al._iso(al._now() - dt.timedelta(hours=3))
+                lease['expected_done_at'] = al._iso(al._now() - dt.timedelta(hours=1))
+                lease['expires_at'] = al._iso(al._now() - dt.timedelta(minutes=10))
+                reg.save()
+            stale = {'at': al._iso(al._now()), 'verdict': 'stale_python',
+                     'compute_apps': 0, 'py_procs': 1, 'busy_reason': 'stale_python'}
+            busy_gpu = {'at': al._iso(al._now()), 'verdict': 'busy_gpu',
+                        'compute_apps': 1, 'py_procs': 0, 'busy_reason': 'gpu_compute'}
+            with al.Registry(reg_path) as reg:
+                lease = reg.data['leases'][0]
+                outcome, _ = al._settle_probe(reg, lease, stale, 5.0, allow_reap=True)
+                self.assertEqual(outcome, 'idle_pending')
+                self.assertIsNotNone(lease['stale_since'])
+                lease['idle_since'] = al._iso(al._now() - dt.timedelta(minutes=6))
+                outcome, _ = al._settle_probe(reg, lease, busy_gpu, 5.0, allow_reap=True)
+                self.assertEqual(outcome, 'busy')
+                self.assertIsNone(lease['idle_since'])
+                lease['idle_since'] = al._iso(al._now() - dt.timedelta(minutes=6))
+                outcome, _ = al._settle_probe(reg, lease, stale, 5.0, allow_reap=True)
+                self.assertEqual(outcome, 'reaped')
+                self.assertEqual(lease['released_reason'], 'reaped_idle')
+
+    def test_queue_fifo_tags_reserved_and_duplicate_dispatch(self):
+        from dev import autodl_lease as al
+        from dev import autodl_queue as aq
+        with tempfile.TemporaryDirectory() as d:
+            env_path = self._make_env(d)
+            reg_path = Path(d) / 'registry.json'
+            with patch.object(al, '_git_rev', return_value='test'):
+                for exp, argv_extra in (('exp-a', []), ('exp-b', []), ('exp-c', ['--tag', 'fast'])):
+                    args = self._queue_args(d, env_path, 'queue', 'submit',
+                                            '--experiment', exp, '--run', 'r', '--eta-hours', '1',
+                                            '--no-autostart', *argv_extra)
+                    self._run_queue(aq.cmd_queue_submit, None, args)
+                with al.Registry(reg_path) as reg:
+                    reg.data.setdefault('hosts', {})['fake2'] = {
+                        'enabled': True, 'tags': ['fast'], 'note': ''}
+                    # 手动加入一个与 Q0001 同名 experiment 的排队任务，验证调度不双开。
+                    aq._ensure_queue(reg)['jobs'].append({
+                        'id': 'Q0004', 'state': 'queued', 'experiment': 'exp-a',
+                        'run': 'r2', 'log': '', 'note': '', 'host': 'any', 'tags': [],
+                        'parallel': False, 'eta_hours': 1.0, 'ttl_hours': 2.0,
+                        'code_rev': 'test', 'submitted_by': 'test',
+                        'submitted_at': al._iso(al._now()),
+                        'expires_at': al._iso(al._now() + __import__('datetime').timedelta(hours=1)),
+                        'assigned_at': None, 'assigned_host': None, 'lease_id': None,
+                        'finished_at': None, 'finish_reason': None,
+                    })
+                    reg.save()
+            tick_args = type('Args', (), {
+                'registry': str(reg_path), 'env': str(env_path),
+                'probe_interval': 60.0, 'probe_timeout': 1, 'grace_minutes': 5.0,
+            })()
+            with patch.object(al, '_git_rev', return_value='test'):
+                notes, _, _ = self._run_queue(aq._tick, tick_args)
+            self.assertTrue(any('分配 Q0001' in n for n in notes))
+            with al.Registry(reg_path) as reg:
+                jobs = {j['id']: j for j in reg.data['queue']['jobs']}
+                self.assertEqual(jobs['Q0001']['state'], 'assigned')
+                self.assertEqual(jobs['Q0001']['assigned_host'], 'fake1')
+                self.assertEqual(jobs['Q0002']['assigned_host'], 'fake2')
+                # Q0003 需要 fast 标签，只能去 fake2；但 fake2 已被更早的 Q0002 占用。
+                self.assertEqual(jobs['Q0003']['state'], 'queued')
+                # Q0004 与 Q0001 同 experiment 且非 parallel，不得并行分配。
+                self.assertEqual(jobs['Q0004']['state'], 'queued')
+
+            # fake2 空闲后，带 fast 标签的 Q0003 优先于无标签 Q0004（按提交顺序/可匹配）。
+            with al.Registry(reg_path) as reg:
+                for x in reg.data['leases']:
+                    if x['host'] == 'fake2':
+                        x['released_at'] = al._iso(al._now())
+                reg.data['reservations'] = {'fake1': {'state': 'reserved_release',
+                                                      'reason': 'test'}}
+                reg.save()
+            with patch.object(al, '_git_rev', return_value='test'):
+                notes2, _, _ = self._run_queue(aq._tick, tick_args)
+            with al.Registry(reg_path) as reg:
+                jobs = {j['id']: j for j in reg.data['queue']['jobs']}
+                self.assertEqual(jobs['Q0003']['state'], 'assigned')
+                self.assertEqual(jobs['Q0003']['assigned_host'], 'fake2')
+                # fake1 被预约释放，Q0004 继续等待。
+                self.assertEqual(jobs['Q0004']['state'], 'queued')
+
+    def test_queue_submit_eta_default_and_overstatement_warning(self):
+        import datetime as dt
+        from dev import autodl_lease as al
+        from dev import autodl_queue as aq
+        with tempfile.TemporaryDirectory() as d:
+            env_path = self._make_env(d)
+            reg_path = Path(d) / 'registry.json'
+            now = al._now()
+            with al.Registry(reg_path) as reg:
+                lease = al.make_lease(reg, 'fake1', 'prev', eta_hours=1.0,
+                                      t=now - dt.timedelta(minutes=30))
+                lease['started_at'] = al._iso(now - dt.timedelta(minutes=30))
+                lease['released_at'] = al._iso(now)
+                lease['released_reason'] = 'manual'
+                reg.save()
+            with patch.object(al, '_git_rev', return_value='test'):
+                args = self._queue_args(d, env_path, 'queue', 'submit',
+                                        '--experiment', 'exp-default', '--run', 'r',
+                                        '--no-autostart')
+                _, _, err = self._run_queue(aq.cmd_queue_submit, None, args)
+                self.assertIn('未指定 --eta-hours', err)
+                args2 = self._queue_args(d, env_path, 'queue', 'submit',
+                                         '--experiment', 'exp-over', '--run', 'r',
+                                         '--eta-hours', '4', '--no-autostart')
+                _, _, err2 = self._run_queue(aq.cmd_queue_submit, None, args2)
+                self.assertIn('明显高于', err2)
+            with al.Registry(reg_path) as reg:
+                jobs = {j['experiment']: j for j in reg.data['queue']['jobs']}
+                self.assertEqual(jobs['exp-default']['eta_hours'], 0.75)
+                self.assertEqual(jobs['exp-over']['eta_hours'], 4.0)
+
+    def test_acquire_any_blocked_when_queue_has_waiting_job(self):
+        from dev import autodl_lease as al
+        from dev import autodl_queue as aq
+        with tempfile.TemporaryDirectory() as d:
+            env_path = self._make_env(d)
+            reg_path = Path(d) / 'registry.json'
+            with patch.object(al, '_git_rev', return_value='test'):
+                args = self._queue_args(d, env_path, 'queue', 'submit',
+                                        '--experiment', 'queued-exp', '--run', 'r',
+                                        '--eta-hours', '1', '--no-autostart')
+                self._run_queue(aq.cmd_queue_submit, None, args)
+            parser = al.build_parser()
+            base = ['--registry', str(reg_path), '--env', str(env_path),
+                    'acquire', '--host', 'any', '--experiment', 'new-exp']
+            with self.assertRaises(SystemExit) as ctx, contextlib.redirect_stderr(io.StringIO()):
+                al._acquire_impl(None, parser.parse_args(base))
+            self.assertEqual(ctx.exception.code, al.EXIT_QUEUE_BACKLOG)
+            with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+                lease = al._acquire_impl(
+                    None, parser.parse_args(base + ['--eta-hours', '0.5',
+                                                    '--allow-queue-bypass']))
+            self.assertEqual(lease['host'], 'fake1')
+
+    def test_pick_host_skips_disabled(self):
+        from dev import autodl_lease as al
+        from dev import autodl_queue as aq
+        with tempfile.TemporaryDirectory() as d:
+            reg_path = Path(d) / 'registry.json'
+            now = al._now()
+            with al.Registry(reg_path) as reg:
+                aq._ensure_queue(reg)
+                reg.data['hosts'] = {
+                    'fake1': {'enabled': False, 'tags': [], 'note': ''},
+                    'fake2': {'enabled': True, 'tags': [], 'note': ''},
+                }
+                reg.save()
+                host = al._pick_host(reg, ['fake1', 'fake2'], now)
+                self.assertEqual(host, 'fake2')
+
+    def test_host_retire_does_not_hold_registry_lock_during_remote_ops(self):
+        import fcntl
+        from dev import autodl_lease as al
+        from dev import autodl_queue as aq
+        with tempfile.TemporaryDirectory() as d:
+            env_path = self._make_env(d, hosts=('fake1',))
+            reg_path = Path(d) / 'registry.json'
+            args = aq.build_parser().parse_args([
+                '--registry', str(reg_path), '--env', str(env_path),
+                'host', 'retire', '--host', 'fake1', '--reason', 'test',
+                '--dest', str(Path(d) / 'archive'), '--timeout', '1'])
+            checks = []
+
+            def assert_lock_free():
+                lock_path = reg_path.with_suffix('.lock')
+                with open(lock_path, 'a+', encoding='utf-8') as fh:
+                    fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    fcntl.flock(fh, fcntl.LOCK_UN)
+                checks.append(True)
+
+            def fake_check(_reg, ns):
+                self.assertEqual(ns.registry, args.registry)
+                assert_lock_free()
+
+            def fake_archive(_reg, ns):
+                self.assertEqual(ns.registry, args.registry)
+                assert_lock_free()
+
+            with patch.object(al, 'cmd_drain_check', side_effect=fake_check), \
+                    patch.object(al, 'cmd_drain_archive', side_effect=fake_archive):
+                _, out, _ = self._run_queue(aq.cmd_host_retire, None, args)
+            self.assertEqual(len(checks), 2)
+            self.assertIn('退租前准备完成', out)
+            with al.Registry(reg_path) as reg:
+                res = reg.data['reservations']['fake1']
+                self.assertEqual(res['retire']['archive_dest'], str(Path(d) / 'archive'))
+
+    def test_board_reserved_host_shows_active_lease_and_assigned_job(self):
+        from dev import autodl_lease as al
+        from dev import autodl_queue as aq
+        with tempfile.TemporaryDirectory() as d:
+            env_path = self._make_env(d)
+            reg_path = Path(d) / 'registry.json'
+            with al.Registry(reg_path) as reg:
+                aq._ensure_queue(reg)
+                lease = al.make_lease(reg, 'fake1', 'exp-board', run='run-x',
+                                      eta_hours=1.0, queue_job='Q0001')
+                reg.data['queue']['jobs'].append({
+                    'id': 'Q0001', 'state': 'assigned', 'experiment': 'exp-board',
+                    'run': 'run-x', 'log': '', 'note': '', 'host': 'any', 'tags': [],
+                    'parallel': False, 'eta_hours': 1.0, 'ttl_hours': 2.0,
+                    'submitted_at': al._iso(al._now()), 'assigned_at': al._iso(al._now()),
+                    'assigned_host': 'fake1', 'lease_id': lease['id'],
+                    'finished_at': None, 'finish_reason': None,
+                })
+                reg.data['reservations'] = {'fake1': {
+                    'state': 'reserved_release', 'reason': 'test-retire',
+                    'deadline': '', 'created_at': al._iso(al._now())}}
+                reg.save()
+            args = self._queue_args(d, env_path, 'board')
+            with al.Registry(reg_path) as reg:
+                _, out, _ = self._run_queue(aq.cmd_board, reg, args)
+            lines = [ln for ln in out.splitlines() if ln.startswith('fake1')]
+            self.assertTrue(lines)
+            self.assertIn('reserved_release', lines[0])
+            self.assertIn(lease['id'], lines[0])
+            self.assertIn('exp-board', lines[0])
+            self.assertIn('job=Q0001', lines[0])
+            self.assertIn('lease_health=active', lines[0])
+
+    def test_probe_backoff_prune_and_daemon_env(self):
+        import datetime as dt
+        from dev import autodl_lease as al
+        from dev import autodl_queue as aq
+        args = type('Args', (), {'probe_interval': 60.0})()
+        now = al._now()
+        fresh_fail = {'probe_at': al._iso(now - dt.timedelta(seconds=130)),
+                      'probe_fail_streak': 2}
+        self.assertTrue(aq._probe_due(fresh_fail, now, args))
+        self.assertFalse(aq._probe_due({'probe_at': al._iso(now - dt.timedelta(seconds=70)),
+                                        'probe_fail_streak': 3}, now, args))
+        self.assertTrue(aq._probe_due({'probe_at': al._iso(now - dt.timedelta(seconds=250)),
+                                       'probe_fail_streak': 3}, now, args))
+
+        with tempfile.TemporaryDirectory() as d:
+            reg_path = Path(d) / 'registry.json'
+            old = now - dt.timedelta(days=20)
+            with al.Registry(reg_path) as reg:
+                aq._ensure_queue(reg)
+                old_lease = al.make_lease(reg, 'fake1', 'old', eta_hours=1.0, t=old)
+                old_lease['released_at'] = al._iso(old)
+                recent_lease = al.make_lease(reg, 'fake1', 'recent', eta_hours=1.0)
+                recent_lease['released_at'] = al._iso(now)
+                open_lease = al.make_lease(reg, 'fake1', 'open', eta_hours=1.0)
+                reg.data['queue']['jobs'] = [
+                    {'id': 'Q0001', 'state': 'done', 'experiment': 'a',
+                     'submitted_at': al._iso(old), 'finished_at': al._iso(old)},
+                    {'id': 'Q0002', 'state': 'done', 'experiment': 'b',
+                     'submitted_at': al._iso(now), 'finished_at': al._iso(now)},
+                ]
+                dropped_l, dropped_j = aq._prune_registry(reg, now)
+                self.assertEqual((dropped_l, dropped_j), (1, 1))
+                self.assertEqual({x['experiment'] for x in reg.data['leases']},
+                                 {'recent', 'open'})
+                self.assertEqual([j['id'] for j in reg.data['queue']['jobs']], ['Q0002'])
+
+            with patch.dict(os.environ, {'LD_PRELOAD': '/x/sbox.so', 'VSCODE_PID': '1',
+                                         'TRAE_CHAT_SESSION_ID': 'sess', 'KEEP_ME': 'yes'},
+                            clear=True):
+                env = aq._daemon_env('/tmp/queue.log')
+            self.assertNotIn('LD_PRELOAD', env)
+            self.assertNotIn('VSCODE_PID', env)
+            self.assertEqual(env['TRAE_CHAT_SESSION_ID'], 'sess')
+            self.assertEqual(env['KEEP_ME'], 'yes')
+            self.assertEqual(env['AUTODL_QUEUE_LOG_PATH'], '/tmp/queue.log')
+
+            log_path = Path(d) / 'q.log'
+            log_path.write_text('x' * 20, encoding='utf-8')
+            backup = aq._rotate_log_file(log_path, max_bytes=10)
+            self.assertEqual(backup, log_path.with_name('q.log.1'))
+            self.assertFalse(log_path.exists())
+            self.assertEqual(backup.read_text(encoding='utf-8'), 'x' * 20)
+
+    def test_tick_with_probe_runner_settles_stale_python_lease(self):
+        import datetime as dt
+        import time as _time
+        from dev import autodl_lease as al
+        from dev import autodl_queue as aq
+        with tempfile.TemporaryDirectory() as d:
+            env_path = self._make_env(d, hosts=('fake1',))
+            reg_path = Path(d) / 'registry.json'
+            now = al._now()
+            with al.Registry(reg_path) as reg:
+                lease = al.make_lease(reg, 'fake1', 'exp-stale', eta_hours=1.0,
+                                      t=now - dt.timedelta(hours=3))
+                lease['started_at'] = al._iso(now - dt.timedelta(hours=3))
+                lease['expected_done_at'] = al._iso(now - dt.timedelta(hours=1))
+                lease['expires_at'] = al._iso(now - dt.timedelta(minutes=10))
+                reg.save()
+            args = type('Args', (), {'registry': str(reg_path), 'env': str(env_path),
+                                     'probe_interval': 0.0, 'probe_timeout': 1,
+                                     'grace_minutes': 0.0})()
+            fake = lambda *a, **k: {'at': al._iso(al._now()), 'verdict': 'stale_python',
+                                    'compute_apps': 0, 'py_procs': 1, 'busy_reason': 'stale_python'}
+            runner = aq._ProbeRunner(max_workers=1)
+            try:
+                with patch.object(al, '_probe_remote', side_effect=fake):
+                    deadline = _time.monotonic() + 2
+                    notes = []
+                    while _time.monotonic() < deadline:
+                        notes.extend(aq._tick(args, runner))
+                        with al.Registry(reg_path) as reg:
+                            if reg.data['leases'][0].get('released_at'):
+                                break
+                        _time.sleep(0.01)
+            finally:
+                runner.shutdown()
+            with al.Registry(reg_path) as reg:
+                self.assertEqual(reg.data['leases'][0]['released_reason'], 'reaped_idle')
+                self.assertTrue(any('回收孤儿租约' in n for n in notes))
+
+    def test_parallel_probe_runner_does_not_block_caller(self):
+        import time as _time
+        from dev import autodl_lease as al
+        from dev import autodl_queue as aq
+
+        def fake_probe(_profile, _log, _timeout, _prev=None):
+            _time.sleep(0.15)
+            return {'at': al._iso(al._now()), 'verdict': 'idle'}
+
+        runner = aq._ProbeRunner(max_workers=2)
+        try:
+            with patch.object(al, '_probe_remote', side_effect=fake_probe):
+                started = _time.monotonic()
+                runner.submit({'lease_id': 'L0001', 'profile': {}, 'log': '',
+                               'timeout': 1, 'prev_probe': None})
+                first = runner.poll()
+                elapsed = _time.monotonic() - started
+                self.assertEqual(first, [])
+                self.assertLess(elapsed, 0.12)
+                deadline = _time.monotonic() + 2
+                done = []
+                while not done and _time.monotonic() < deadline:
+                    done = runner.poll()
+                    _time.sleep(0.02)
+                self.assertEqual([lid for lid, _ in done], ['L0001'])
+                self.assertEqual(done[0][1]['verdict'], 'idle')
+        finally:
+            runner.shutdown()
+
+
 if __name__ == '__main__':
     unittest.main()

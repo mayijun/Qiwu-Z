@@ -13,6 +13,7 @@ class ScheduleTests(unittest.TestCase):
         c = cfg('cycle', pattern='text,image,joint,joint')
         self.assertEqual([resolve_update_scope(c, s) for s in range(1, 6)], ['text', 'image', 'joint', 'joint', 'text'])
         self.assertEqual(resolve_update_scope(cfg('text'), 50), 'text'); self.assertEqual(resolve_update_scope(cfg('image'), 50), 'image')
+        self.assertEqual(resolve_update_scope(cfg('text_decoder'), 50), 'text_decoder')
         self.assertEqual(resolve_update_scope(cfg('all'), 50), 'joint')
     def test_ddp_rejects_unverified_selective_scope(self):
         validate_distributed_scope(cfg('all'), 2)
@@ -92,6 +93,30 @@ class ParameterMaskTests(unittest.TestCase):
         text.grad = torch.tensor(1.0); image.grad = torch.tensor(1.0); activate_update_scope(self.raw, 'text', [text, image])
         image_before = image.detach().clone(); text_before = text.detach().clone(); opt.step(); self.assertTrue(torch.equal(image.detach(), image_before))
         self.assertFalse(torch.equal(text.detach(), text_before))
+    def test_text_decoder_scope_keeps_only_decoder_grad(self):
+        dec = self.raw.text_decoder.p
+        self.assertEqual(modality_param_ids(self.raw, 'text_decoder'), {id(dec)})
+        for p in self.params:
+            p.grad = torch.ones_like(p)
+        active = activate_update_scope(self.raw, 'text_decoder', self.params)
+        self.assertEqual(active, [dec])
+        self.assertIsNotNone(dec.grad)
+        for p in self.params:
+            if p is not dec:
+                self.assertIsNone(p.grad)
+    def test_adamw_text_decoder_scope_preserves_other_params(self):
+        dec = self.raw.text_decoder.p
+        before = {id(p): p.detach().clone() for p in self.params if p is not dec}
+        opt = torch.optim.AdamW(self.params, lr=0.1, weight_decay=0.01)
+        for p in self.params:
+            p.grad = torch.ones_like(p)
+        dec_before = dec.detach().clone()
+        activate_update_scope(self.raw, 'text_decoder', self.params)
+        opt.step()
+        self.assertFalse(torch.equal(dec.detach(), dec_before))
+        for p in self.params:
+            if p is not dec:
+                self.assertTrue(torch.equal(p.detach(), before[id(p)]))
 class EMAScopeTests(unittest.TestCase):
     def test_text_image_joint_and_shared_ema(self):
         for scope in ('text', 'image', 'joint'):
@@ -103,6 +128,13 @@ class EMAScopeTests(unittest.TestCase):
             self.assertEqual(image_changed, scope in ('image', 'joint'))
             if scope == 'text':
                 expected = 0.9 * before['text'] + 0.1 * raw.text_online.proj; self.assertTrue(torch.allclose(raw.text_target.proj, expected))
+    def test_text_decoder_scope_updates_no_target(self):
+        raw = _Raw()
+        before = {'shared': raw.shared_target.p.detach().clone(), 'text': raw.text_target.proj.detach().clone(), 'image': raw.image_target.proj.detach().clone()}
+        update_target(raw, decay=0.9, scope='text_decoder')
+        self.assertTrue(torch.equal(raw.shared_target.p, before['shared']))
+        self.assertTrue(torch.equal(raw.text_target.proj, before['text']))
+        self.assertTrue(torch.equal(raw.image_target.proj, before['image']))
 class TrainLoopScopeIntegrationTests(unittest.TestCase):
     def test_B1_g4_text_then_image_updates_only_active_side_and_ema(self):
         from model import MultimodalJEPA, build_config; from training.train import make_optimizer, train
@@ -147,5 +179,19 @@ class TrainLoopScopeIntegrationTests(unittest.TestCase):
         c = build_config('tiny', modality_update_mode='phases', modality_update_schedule='text:100,image:100,joint:300')
         restored = config_from_checkpoint(asdict(c)); self.assertEqual(restored.modality_update_mode, 'phases')
         self.assertEqual(restored.modality_update_schedule, 'text:100,image:100,joint:300')
+        c2 = build_config('tiny', modality_update_mode='text_decoder')
+        self.assertEqual(config_from_checkpoint(asdict(c2)).modality_update_mode, 'text_decoder')
+    def test_B1_g4_text_decoder_updates_only_decoder_and_no_ema(self):
+        from model import MultimodalJEPA, build_config; from training.train import train
+        cfg = build_config('tiny', dim=16, hidden_dim=16, depth=1, heads=4, image_size=8, patch_size=8, text_max_len=4, flow_heads=2, flow_depth=1, psi_enabled=False, anchor_frozen=False, cross_mask=False, flow_enabled=False, score_enabled=False, token_spectral_weight=0.0, escape_loss_weight=0.0, higher_order_weight=0.0, gram_anchor_weight=0.0, curriculum_enabled=False, pac_enabled=False, share_trunk=True, modality_update_mode='text_decoder')
+        model = MultimodalJEPA(cfg, 32)
+        before = {n: p.detach().clone() for n, p in model.named_parameters() if p.requires_grad and not n.startswith('text_decoder.')}
+        decoder_before = [p.detach().clone() for p in model.text_decoder.parameters()]
+        batch = (torch.randn(1, 3, 8, 8), torch.tensor([[1, 2, 3, 4]]))
+        train(model, lambda: batch, pad_id=0, mask_id=10, device=torch.device('cpu'), steps=1, lr=0.0001, optim='adamw', max_grad_norm=1.0, grad_accum=4, diag_every=1, schedule_steps=1)
+        self.assertTrue(any(not torch.equal(p, b) for p, b in zip(model.text_decoder.parameters(), decoder_before)))
+        named = dict(model.named_parameters())
+        for n, v in before.items():
+            self.assertTrue(torch.equal(named[n].detach(), v), n)
 if __name__ == '__main__':
     unittest.main()

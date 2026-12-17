@@ -18,6 +18,8 @@ from training.losses import text_reconstruction_loss
 
 def _cfg(**kwargs):
     cfg = build_config(preset="tiny")
+    # 2026-12-17 起 M4 cross-attn 默认开启，与旧 append 路径互斥；本文件隔离测试旧 append 路径。
+    cfg.decoder_source_cross_attn = False
     for key, value in kwargs.items():
         setattr(cfg, key, value)
     return cfg
@@ -111,7 +113,7 @@ class ModelWiringTests(unittest.TestCase):
 
     def test_append_changes_cross_ce_under_identical_seed(self):
         from model.jepa import MultimodalJEPA  # noqa: F401  (保持导入路径一致)
-        cfg, model = self._model()
+        cfg, model = self._model(decoder_source_cross_attn=False)
         img = torch.randn(1, 3, 16, 16)
         ids = torch.tensor([[2, 5, 6, 7, 3, 0, 0, 0]])
         torch.manual_seed(7)
@@ -130,7 +132,11 @@ class ConfigTests(unittest.TestCase):
         cfg = build_config(preset="tiny")
         self.assertEqual(cfg.cross_text_source_access, "off")
         validate_cross_modal_config(cfg)
+        # M4 cross-attn 默认开启：append 必须显式关闭 cross-attn，否则 fail-closed。
         cfg.cross_text_source_access = "append"
+        with self.assertRaises(ValueError):
+            validate_cross_modal_config(cfg)
+        cfg.decoder_source_cross_attn = False
         validate_cross_modal_config(cfg)
         cfg.cross_text_source_access = "bogus"
         with self.assertRaises(ValueError):

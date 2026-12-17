@@ -1,5 +1,6 @@
 """训练目标与损失：编码 → 对齐/推理 → 解码的前向与分项损失（math.md §2.2、§3.2–3.4）。"""
 
+from collections import deque
 from contextlib import nullcontext
 import math
 import os
@@ -3678,6 +3679,297 @@ def asv_masked_view_verifier_loss(image_z, text_z, corrupted_text_z,
     return loss, info
 
 
+def co_train_guard_enabled(cfg):
+    """C609/C611 encoder 共训反塌缩守卫的生效条件（带条件默认）。
+
+    ``encoder_co_train_guard``:
+      * ``off``  -> 永关闭；
+      * ``on``   -> 强制启用；
+      * ``auto`` -> 仅 CE/源训练共训 encoder（jepa_weight<=0 且 recon_weight<=0）时启用。
+    默认 ``auto`` 不会改变当前 JEPA+recon 主训练的损失与日志。
+    """
+    mode = str(getattr(cfg, "encoder_co_train_guard", "auto") or "auto").strip().lower()
+    if mode not in ("auto", "on", "off"):
+        raise ValueError("encoder_co_train_guard 只支持 auto|on|off")
+    if mode == "off":
+        return False
+    if mode == "on":
+        return True
+    jepa_w = float(getattr(cfg, "jepa_weight", 0.0) or 0.0)
+    recon_w = float(getattr(cfg, "recon_weight", 0.0) or 0.0)
+    return jepa_w <= 0.0 and recon_w <= 0.0
+
+
+def _co_train_image_stats(img_tokens, valid_i):
+    """返回逐图 ``n, mean, scatter``；空图被剔除，scatter 保留当前块梯度。
+
+    ``scatter = Σ_t (z_t-μ)(z_t-μ)ᵀ`` 使用 fp32 且关闭 autocast；均值与中心化
+    都由同一有效 mask 计算。非有限 token 不在此静默置零，由调用方按后端决定
+    精确旁路，避免把 NaN 当成健康协方差。
+    """
+    xf = img_tokens.float()
+    valid = valid_i.to(device=xf.device, dtype=torch.bool)
+    counts = valid.sum(dim=1)
+    keep = counts > 0
+    if not bool(keep.all()):
+        xf = xf[keep]
+        valid = valid[keep]
+        counts = counts[keep]
+    if xf.size(0) == 0:
+        d = int(xf.size(-1))
+        empty = xf.new_zeros((0, d, d))
+        return (xf.new_zeros((0,)), xf.new_zeros((0, d)), empty)
+    mask = valid.unsqueeze(-1).to(xf.dtype)
+    counts_f = counts.to(xf.dtype)
+    means = (xf * mask).sum(dim=1) / counts_f.clamp_min(1.0).unsqueeze(-1)
+    centered = (xf - means.unsqueeze(1)) * mask
+    with moment_autocast_disabled(xf.device):
+        scatter = torch.einsum("bld,ble->bde", centered, centered)
+    return counts, means, scatter
+
+
+def _co_train_pr_from_cov(cov, n_value, r_cap, eps):
+    """统一 PR 铰链入口；``cov`` 是已归一化协方差，内部传 ``n*cov``。
+
+    ``minimum_pr_spectral_from_moments`` 会再除以 n，因此这里必须先乘回 n，
+    既保持与旧 raw-Gram 路径相同的 trace/eps 口径，也避免多除一次 n。
+    """
+    d = int(cov.size(-1))
+    n_float = float(n_value)
+    n = cov.new_tensor(n_float)
+    gram = cov * n.clamp_min(1.0)
+    loss, info = minimum_pr_spectral_from_moments(n, gram, r_cap=int(r_cap), eps=float(eps))
+    info = dict(info)
+    info["n"] = int(n_value)
+    info["d"] = d
+    return loss, info
+
+
+def _co_train_sufficient_terms(model, img_tokens, valid_i, cfg, k_win, r_win,
+                               k_mean, r_mean, zero):
+    """C630 A：每图 detach 充分统计量的图像等权 FIFO。
+
+    窗口协方差为 ``(1/G)Σ S_g/n_g + (1/G)Σ(μ_g-μ̄)(μ_g-μ̄)ᵀ``；均值协方差为
+    ``Σ(μ_g-μ̄)(μ_g-μ̄)ᵀ``。等长时前者与旧 token Gram 只差正标量，PR/梯度同零集；
+    变长时不再让长序列主导 between。窗口 n 仍按 token 总数，以保持旧 r 口径。
+    """
+    counts, means, scatter = _co_train_image_stats(img_tokens, valid_i)
+    zero = torch.nan_to_num(means, nan=0.0, posinf=0.0, neginf=0.0).sum() * 0.0
+    if means.size(0) and not bool(torch.isfinite(means).all() and torch.isfinite(scatter).all()):
+        win_info = {"valid": False, "pr": None, "r": 0, "n": 0,
+                    "g": int(means.size(0)), "reason": "INVALID_NONFINITE"}
+        return zero, win_info, zero, dict(win_info)
+    hist = getattr(model, "_co_train_sufficient_history", None)
+    if hist is None:
+        hist = deque(maxlen=k_win - 1)
+        model._co_train_sufficient_history = hist
+    mean_hist = getattr(model, "_co_train_sufficient_mean_history", None)
+    if mean_hist is None:
+        mean_hist = deque(maxlen=k_mean - 1)
+        model._co_train_sufficient_mean_history = mean_hist
+    rows = list(hist)
+    mean_blocks = list(mean_hist)
+    n_total = sum(int(c.sum()) for c, _m, _s in rows) + int(counts.sum().detach())
+    g_win = sum(int(m.size(0)) for _c, m, _s in rows) + int(means.size(0))
+    g_mean = sum(int(m.size(0)) for m in mean_blocks) + int(means.size(0))
+    win_info = {"valid": False, "pr": None, "r": 0, "n": n_total, "g": g_win}
+    mean_info = {"valid": False, "pr": None, "r": 0, "g": g_mean}
+    # 历史在入 deque 前已 detach；当前块保留 mean/scatter 的梯度。deque 的容量
+    # 单位与旧实现一致，都是 microbatch 块（B>1 时每块含多张图），不是图像数。
+    all_rows = rows + [(counts, means, scatter)]
+    all_mean_rows = mean_blocks + [means]
+    if g_win > 0:
+        with moment_autocast_disabled(means.device):
+            within = means.new_zeros((means.size(-1), means.size(-1)))
+            for c, _m, s in all_rows:
+                c_f = c.to(device=s.device, dtype=torch.float32).clamp_min(1.0)
+                within = within + (s / c_f.view(-1, 1, 1)).sum(dim=0)
+            within = within / float(g_win)
+            cat_means = torch.cat(all_mean_rows, dim=0)
+            centered_mean = cat_means - cat_means.mean(dim=0, keepdim=True)
+            mean_gram = _fp32_gram(centered_mean.t(), centered_mean)
+            mean_cov = mean_gram / float(g_mean)
+            # 若两个 K 不同，窗口 between 使用 window 自己的块集合。
+            win_means = torch.cat([m for _c, m, _s in all_rows], dim=0)
+            win_centered = win_means - win_means.mean(dim=0, keepdim=True)
+            win_mean_cov = _fp32_gram(win_centered.t(), win_centered) / float(g_win)
+            win_cov = within + win_mean_cov
+        win_loss, win_info = _co_train_pr_from_cov(
+            win_cov, n_total, r_win, getattr(cfg, "pooled_mean_pr_eps", 1e-12))
+        win_info["g"] = g_win
+        win_info["n_images"] = g_win
+        mean_loss, mean_info = _co_train_pr_from_cov(
+            mean_cov, g_mean, r_mean, getattr(cfg, "pooled_mean_pr_eps", 1e-12))
+        mean_info["g"] = g_mean
+    else:
+        win_loss = mean_loss = zero
+    hist.append((counts.detach(), means.detach(), scatter.detach()))
+    mean_hist.append(means.detach())
+    return win_loss, win_info, mean_loss, mean_info
+
+
+def _co_train_ema_update(state, key, current_mean, current_second, rows, beta, d, device):
+    """未归一化 fp64 EMA；返回归一化协方差、n_eff 与新 state。"""
+    rho = 1.0 - beta
+    old = state.get(key)
+    if old is None:
+        m = torch.zeros(d, device=device, dtype=torch.float64)
+        second = torch.zeros(d, d, device=device, dtype=torch.float64)
+        q_rows = 0.0
+        updates = 0
+    else:
+        m = old["m"]
+        second = old["second"]
+        q_rows = float(old.get("q_rows", 0.0))
+        updates = int(old["updates"])
+    t = updates + 1
+    rows_f = max(float(rows), 1.0)
+    m_new = rho * m + beta * current_mean.double()
+    second_new = rho * second + beta * current_second.double()
+    w_sum = 1.0 - rho ** t
+    # 每个 block 有 rows 个等权行，每行权重 beta/rows；平方权重和逐块递归，
+    # 因此 B 或有效 token 数跨 step 改变时仍给出准确的 Kish n_eff=W²/Q。
+    q_rows = rho * rho * q_rows + beta * beta / rows_f
+    n_eff = (w_sum * w_sum) / max(q_rows, 1e-300)
+    m_hat = m_new / w_sum
+    second_hat = second_new / w_sum
+    cov = second_hat - torch.outer(m_hat, m_hat)
+    cov = 0.5 * (cov + cov.t())
+    new_state = {"m": m_new.detach(), "second": second_new.detach(),
+                 "q_rows": q_rows, "updates": t}
+    return cov.float(), n_eff, new_state, {"w_sum": w_sum, "q_sum": q_rows, "updates": t}
+
+
+def _co_train_ema_terms(model, img_tokens, valid_i, cfg, k_win, r_win,
+                        k_mean, r_mean, zero):
+    """C630 B：token 总协方差与图像均值协方差的双 EMA，n_eff 分别定秩。"""
+    beta = float(getattr(cfg, "co_train_pr_ema_beta", 0.0) or 0.0)
+    if beta <= 0.0:
+        beta = 2.0 / (float(k_mean) + 1.0)
+    if not (0.0 < beta <= 1.0):
+        raise ValueError("co_train_pr_ema_beta 必须位于 (0,1] 或为 0 自动推导")
+    counts, means, scatter = _co_train_image_stats(img_tokens, valid_i)
+    state = getattr(model, "_co_train_ema_state", None)
+    if state is None:
+        state = {}
+        model._co_train_ema_state = state
+    d = int(img_tokens.size(-1))
+    eps = float(getattr(cfg, "pooled_mean_pr_eps", 1e-12))
+    n_tokens = int(counts.sum().detach())
+    g_images = int(means.size(0))
+    zero = torch.nan_to_num(means, nan=0.0, posinf=0.0, neginf=0.0).sum() * 0.0
+    win_info = {"valid": False, "pr": None, "r": 0, "n": n_tokens, "g": g_images}
+    mean_info = {"valid": False, "pr": None, "r": 0, "g": g_images}
+    if g_images == 0 or not bool(torch.isfinite(means).all() and torch.isfinite(scatter).all()):
+        win_info["reason"] = "INVALID_NONFINITE" if g_images else "INVALID_EMPTY_CURRENT"
+        mean_info["reason"] = win_info["reason"]
+        return zero, win_info, zero, mean_info
+    with moment_autocast_disabled(img_tokens.device):
+        counts_f = counts.to(dtype=torch.float32)
+        token_mean = ((means * counts_f.unsqueeze(-1)).sum(dim=0)
+                      / counts_f.sum().clamp_min(1.0))
+        second = (scatter.sum(dim=0)
+                  + torch.einsum("b,bd,be->de", counts_f, means, means)) / max(n_tokens, 1)
+        token_second = second
+        mean_second = torch.einsum("bd,be->de", means, means) / float(g_images)
+        mean_mean = means.mean(dim=0)
+    win_cov, n_win_eff, win_state, win_extra = _co_train_ema_update(
+        state, "window", token_mean, token_second, n_tokens, beta, d, img_tokens.device)
+    mean_cov, n_mean_eff, mean_state, mean_extra = _co_train_ema_update(
+        state, "mean", mean_mean, mean_second, g_images, beta, d, img_tokens.device)
+    if not (bool(torch.isfinite(win_cov).all()) and bool(torch.isfinite(mean_cov).all())):
+        win_info.update({"n_eff": n_win_eff, "reason": "INVALID_NONFINITE"})
+        mean_info.update({"n_eff": n_mean_eff, "reason": "INVALID_NONFINITE"})
+        return zero, win_info, zero, mean_info
+    # 只有本块协方差有效才提交 EMA，避免一次 NaN 永久污染后续历史。
+    state["window"] = win_state
+    state["mean"] = mean_state
+    win_loss, win_info = _co_train_pr_from_cov(win_cov, n_win_eff, r_win, eps)
+    win_info.update({"g": g_images, "n_tokens_current": n_tokens,
+                     "n_eff": n_win_eff, "ema_beta": beta,
+                     "ema_updates": win_extra["updates"],
+                     "w_sum": win_extra["w_sum"], "q_sum": win_extra["q_sum"]})
+    mean_loss, mean_info = _co_train_pr_from_cov(mean_cov, n_mean_eff, r_mean, eps)
+    mean_info.update({"g": g_images, "n_eff": n_mean_eff,
+                      "ema_beta": beta, "ema_updates": mean_extra["updates"],
+                      "w_sum": mean_extra["w_sum"], "q_sum": mean_extra["q_sum"]})
+    return win_loss, win_info, mean_loss, mean_info
+
+
+def co_train_guard_terms(model, img_tokens, valid_i, cfg, device):
+    """C609/C611：图像 token 窗口总协方差 PR 铰链 + 图像序列均值 PR 铰链。
+
+    历史行/统计始终 detach，仅当前 microbatch 带梯度；状态挂在 model 的普通属性
+    （不进入 state_dict），只在 ``model.training`` 时推进。后端由
+    ``co_train_pr_backend`` 选择：fifo（默认旧路径）/sufficient/ema。
+    返回 ``(window_loss, window_info, mean_loss, mean_info, active)``。
+    """
+    zero = img_tokens.sum() * 0.0
+    win_info = {"valid": False, "pr": None, "r": 0, "n": 0, "g": 0}
+    mean_info = {"valid": False, "pr": None, "r": 0, "g": 0}
+    if not bool(getattr(model, "training", False)) or not co_train_guard_enabled(cfg):
+        return zero, win_info, zero, mean_info, False
+    k_win = max(2, int(getattr(cfg, "co_train_window_pr_samples", 32) or 32))
+    r_win = int(getattr(cfg, "co_train_window_pr_r", 32) or 32)
+    k_mean = max(2, int(getattr(cfg, "co_train_mean_pr_samples", 32) or 32))
+    r_mean = int(getattr(cfg, "co_train_mean_pr_r", 16) or 16)
+    backend = str(getattr(cfg, "co_train_pr_backend", "fifo") or "fifo").lower()
+    if backend == "sufficient":
+        wl, wi, ml, mi = _co_train_sufficient_terms(
+            model, img_tokens, valid_i, cfg, k_win, r_win, k_mean, r_mean, zero)
+        return wl, wi, ml, mi, True
+    if backend == "ema":
+        wl, wi, ml, mi = _co_train_ema_terms(
+            model, img_tokens, valid_i, cfg, k_win, r_win, k_mean, r_mean, zero)
+        return wl, wi, ml, mi, True
+    if backend != "fifo":
+        raise ValueError(f"未知 co_train_pr_backend={backend}")
+    # (a) 最近 K=32 个图像的 token 行 FIFO 窗口总协方差 PR 铰链：
+    #     C_total = C_within + C_between（token_within_between 的未缩放 Gram）。
+    hist = getattr(model, "_co_train_window_history", None)
+    if hist is None:
+        hist = deque(maxlen=k_win - 1)
+        model._co_train_window_history = hist
+    cur = img_tokens.float()
+    cur_val = valid_i.to(dtype=torch.bool)
+    seq_parts = [h[0] for h in hist] + [cur]
+    val_parts = [h[1] for h in hist] + [cur_val]
+    max_l = max(int(x.size(1)) for x in seq_parts)
+    if any(int(x.size(1)) != max_l for x in seq_parts):
+        xs, vs = [], []
+        for x, v in zip(seq_parts, val_parts):
+            pad = max_l - int(x.size(1))
+            if pad > 0:
+                x = F.pad(x, (0, 0, 0, pad))
+                v = F.pad(v, (0, pad), value=False)
+            xs.append(x)
+            vs.append(v)
+        seq_parts, val_parts = xs, vs
+    seq = torch.cat(seq_parts, dim=0)
+    val = torch.cat(val_parts, dim=0)
+    decomp = token_within_between(seq, val)
+    n_win = torch.tensor(float(decomp["n"]), device=seq.device, dtype=seq.dtype)
+    win_loss, win_info = minimum_pr_spectral_from_moments(
+        n_win, decomp["Cw"] + decomp["Cb"], r_cap=r_win)
+    win_info = dict(win_info)
+    win_info["n"] = int(decomp["n"])
+    win_info["g"] = int(decomp["g"])
+    hist.append((cur.detach(), cur_val.detach()))
+    # (b) 最近 K=32 个图像序列均值的 FIFO PR 铰链（等长下 between Gram=N×均值 Gram，
+    #     r_cap=16 直接约束 between 分量塌缩）。
+    mhist = getattr(model, "_co_train_mean_history", None)
+    if mhist is None:
+        mhist = deque(maxlen=k_mean - 1)
+        model._co_train_mean_history = mhist
+    w = valid_i.unsqueeze(-1).to(dtype=torch.float32)
+    cur_mean = (img_tokens.float() * w).sum(dim=1) / w.sum(dim=1).clamp_min(1.0)
+    mean_loss, mean_info = pooled_mean_pr_term(
+        list(mhist), cur_mean,
+        eps=float(getattr(cfg, "pooled_mean_pr_eps", 1e-12)), r_cap=r_mean)
+    mhist.append(cur_mean.detach())
+    return win_loss, win_info, mean_loss, mean_info, True
+
+
 def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None, drift=None,
                    mbar_delta=None, diagnostics=True, return_contrib=False,
                    return_weighted=False, global_micro_step=None, region_meta=None,
@@ -3706,6 +3998,8 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     # 训练只需在日志/健康检查步计算昂贵的纯观测项；损失、M̄ 状态和课程门控
     # 不受该开关影响。外部评估与健康检查默认 diagnostics=True。
     full_diagnostics = bool(diagnostics)
+    _af_mode = str(getattr(cfg, "adaptive_frame", "off") or "off")
+    af_info = {"mode": _af_mode}
     _mid_cos_w = float(getattr(cfg, "token_mid_cos_weight", 0.0) or 0.0)
     _mid_cos_block = int(getattr(cfg, "token_mid_cos_block", 5))
     _front_center_w = float(getattr(cfg, "token_frontend_center_cos_weight", 0.0) or 0.0)
@@ -3751,6 +4045,17 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     text_gate = gates["new"] if anchor_is_img else gates["anchor"]
 
     # —— 编码（在线，干净 + 掩码）：编码器统一返回 (逐位置 Z, valid) ——
+    if _af_mode != "off":
+        # target/anchor 在第一步 no_grad 前向之前就共享 online 的帧统计。
+        for _mod in ("image", "text"):
+            _on = getattr(model, f"{_mod}_online", None)
+            for _suffix in ("target", "anchor"):
+                _other = getattr(model, f"{_mod}_{_suffix}", None)
+                if _on is not None and _other is not None:
+                    _oa = getattr(_on, "adaptive_frame", None)
+                    _ta = getattr(_other, "adaptive_frame", None)
+                    if _oa is not None and _ta is not None:
+                        _ta.copy_runtime_from(_oa)
     mid_online_i = mid_online_t = front_online_i = front_online_t = None
     if _mid_cos_w > 0.0 or _need_front_capture:
         _canon = bool(getattr(model, "_canon_ready", False))
@@ -3819,7 +4124,8 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     global_i = global_t = None
     if (_np_w > 0.0 or _np_rw > 0.0 or _nt_w > 0.0
             or _tcg_w > 0.0 or _cpd_w > 0.0 or _tmd_w > 0.0 or _tgt_w > 0.0
-            or _tk_w > 0.0 or _fb_w > 0.0 or _ssd_w > 0.0 or _ta_on):
+            or _tk_w > 0.0 or _fb_w > 0.0 or _ssd_w > 0.0 or _ta_on
+            or _cd_w > 0.0):
         native_teachers = {}
         global_i = global_t = None
 
@@ -3838,7 +4144,8 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         if (_np_w > 0.0 or _np_rw > 0.0 or _nt_w > 0.0
                 or _tta_w > 0.0 or _tgt_w > 0.0
                 or _tcg_w > 0.0 or _cpd_w > 0.0 or _tmd_w > 0.0
-                or _ssd_w > 0.0 or _ta_on or _rm_w > 0.0):
+                or _ssd_w > 0.0 or _ta_on or _rm_w > 0.0
+                or _cd_w > 0.0):
             h_i.remove()
             h_t.remove()
             required_teachers = (
@@ -4226,7 +4533,9 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     # DEV §2.2.90 / C331：源 token 直连 decoder（默认 off，与旧路径逐位相同）。
     _src_access = str(getattr(cfg, "cross_text_source_access", "off"))
     _ce_src, _ce_src_mask = (None, None)
-    if _src_access == "append":
+    if _src_access == "append" or bool(getattr(cfg, "decoder_source_cross_attn", False)):
+        # DEV §2.2.198：cross-attn 模式需要把源 token/mask 传给 TextDecoder；
+        # append 模式仍走旧拼接路径（配置校验已保证两者不同时开启）。
         _ce_src, _ce_src_mask = _txt_cross_source_i, _txt_cross_source_valid
     # DEV §2.2.95 / C344：加性源词读出（默认 0）。读出只加在 CE 目标位置。
     _swr_readout, _swr_weight = source_word_readout_term(
@@ -4702,6 +5011,38 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                 if info["trace"] is not None:
                     stats[f"pooled_mean_pr_trace_{mod}"] = info["trace"]
 
+    # C609/C611：encoder 共训反塌缩守卫（带条件默认）。默认 auto 只在 CE/源训练
+    # 共训 encoder（jepa/recon 主项关闭）时生效，不改变 JEPA 主训练损失与日志。
+    _ct_guard = co_train_guard_enabled(cfg)
+    _ct_window_w = float(getattr(cfg, "co_train_window_pr_weight", 100.0) or 0.0)
+    _ct_mean_w = float(getattr(cfg, "co_train_mean_pr_weight", 100.0) or 0.0)
+    co_train_window_pr = torch.zeros((), device=device)
+    co_train_mean_pr = torch.zeros((), device=device)
+    co_train_info = {"active": False,
+                     "window": {"valid": False, "pr": None, "r": 0, "n": 0, "g": 0},
+                     "mean": {"valid": False, "pr": None, "r": 0, "g": 0}}
+    if _ct_guard:
+        (co_train_window_pr, _ctw_info, co_train_mean_pr, _ctm_info,
+         _ct_active) = co_train_guard_terms(model, img_tokens, valid_i, cfg, device)
+        co_train_info = {"active": bool(_ct_active), "window": _ctw_info, "mean": _ctm_info}
+        if bool(_ct_active) and full_diagnostics:
+            stats["co_train_guard_active"] = 1.0
+            stats["co_train_window_pr_r"] = int(_ctw_info.get("r") or 0)
+            stats["co_train_window_pr_n"] = int(_ctw_info.get("n") or 0)
+            stats["co_train_window_pr_g"] = int(_ctw_info.get("g") or 0)
+            if _ctw_info.get("n_eff") is not None:
+                stats["co_train_window_n_eff"] = float(_ctw_info["n_eff"])
+            if _ctw_info.get("pr") is not None:
+                stats["co_train_window_pr_over_d"] = (
+                    float(_ctw_info["pr"]) / max(int(cfg.dim), 1))
+            stats["co_train_mean_pr_r"] = int(_ctm_info.get("r") or 0)
+            stats["co_train_mean_pr_g"] = int(_ctm_info.get("g") or 0)
+            if _ctm_info.get("n_eff") is not None:
+                stats["co_train_mean_n_eff"] = float(_ctm_info["n_eff"])
+            if _ctm_info.get("pr") is not None:
+                stats["co_train_mean_pr_over_d"] = (
+                    float(_ctm_info["pr"]) / max(int(cfg.dim), 1))
+
     if full_diagnostics:
         with torch.no_grad():
             var_i = var_from_moments(n_tok_i, C_tok_i) * (n_tok_i > 0).to(C_tok_i.dtype)
@@ -4811,22 +5152,60 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         # DEV §2.2.179：规范坐标蒸馏（逐样本、96 维目标，帧与标准化参数固定）。
         if (float(getattr(cfg, "canonical_distill_weight", 0.0) or 0.0) > 0.0
                 and bool(getattr(model, "_canon_ready", False))):
-            _fi = getattr(model, "_frontend_pool_image", None)
-            _ft = getattr(model, "_frontend_pool_text", None)
-            if _fi is None or _ft is None:
-                raise RuntimeError(
-                    "canonical_distill 缺少前端池化行；干净前向未走 return_frontend_pool "
-                    "分支（检查 _canon_ready 与编码调用路径）")
+            # C571（DEV §2.2.185）：帧的输入空间可选 teacher（冻结 SigLIP2 pooler，
+            # 实测 96 维 InfoNCE 帧 u_self .77/.79，前端 masked-mean 只有 .53/.56）。
+            _csrc = str(getattr(cfg, "canonical_source", "frontend") or "frontend").lower()
+            if _csrc == "teacher":
+                _fi = (teachers or {}).get("image")
+                _ft = (teachers or {}).get("text")
+                if _fi is None or _ft is None:
+                    raise RuntimeError(
+                        "canonical_source=teacher 需要 native pool teacher；"
+                        "请同时打开 native_pool_distill_weight>0（或任何触发 hook 的项）")
+                # C571 协议修复（DEV §2.2.185 补记）：规范帧与读出教师都在 SigLIP2
+                # pooler 的**固定长度无 mask 协议**（attention_mask=None）上标定：
+                # 配对 cos .168、帧内 u_self .77。而 `teachers["text"]` 捕获自 target
+                # 前端，默认 `native_text_no_mask_target=0` ⇒ 传 valid mask；mask 化后
+                # 末位 pad 查询的 pooler 行几乎不与图像对齐（配对 cos .025、同帧
+                # u_self .23），把它当 u_t 会让文本目标变成另一坐标系的噪声
+                # （C5 首步 self_text/cross_image 离线匹配失败的根因）。这里直接对
+                # 冻结文本塔按无 mask 协议重算 pooler 行；图像侧不受协议影响。
+                _ttower = getattr(
+                    getattr(getattr(model, "text_target", None), "patch_embed", None),
+                    "text", None)
+                if _ttower is None:
+                    raise RuntimeError(
+                        "canonical_source=teacher 需要 SigLIP 文本塔（text_target.patch_embed.text）"
+                        "以取得 no-mask pooler 目标")
+                with torch.no_grad():
+                    _ft = _ttower(input_ids=txt, attention_mask=None).pooler_output.detach()
+                _fi, _ft = _fi.float(), _ft.float()
+            else:
+                _fi = getattr(model, "_frontend_pool_image", None)
+                _ft = getattr(model, "_frontend_pool_text", None)
+                if _fi is None or _ft is None:
+                    raise RuntimeError(
+                        "canonical_distill 缺少前端池化行；干净前向未走 return_frontend_pool "
+                        "分支（检查 _canon_ready 与编码调用路径）")
             _ui = ((_fi.float() - model.canon_image_mean) / model.canon_image_std) @ \
                 model.canon_image_map
             _ut = ((_ft.float() - model.canon_text_mean) / model.canon_text_std) @ \
                 model.canon_text_map
             _pi = model.canonical_head(pool_i.float())
             _pt = model.canonical_head(pool_t.float())
+            # C571：cross 目标 = 预测**配对侧**的规范坐标（与读出 ro(z_i W, u_t) 同一量）。
+            # 配对关系就是 batch 内的同一行 ⇒ B=1 有定义，不需要队列或负例。
+            _cobj = str(getattr(cfg, "canonical_objective", "self") or "self").lower()
+            if _cobj == "cross":
+                _ti, _tt = _ut, _ui
+            elif _cobj == "self":
+                _ti, _tt = _ui, _ut
+            else:
+                raise ValueError(f"canonical_objective={_cobj} 不支持（self / cross）")
             _cos_i = torch.nn.functional.cosine_similarity(
-                _pi, _ui, dim=-1, eps=float(getattr(cfg, "native_pool_distill_eps", 1e-12)))
+                _pi, _ti, dim=-1, eps=float(getattr(cfg, "native_pool_distill_eps", 1e-12)))
             _cos_t = torch.nn.functional.cosine_similarity(
-                _pt, _ut, dim=-1, eps=float(getattr(cfg, "native_pool_distill_eps", 1e-12)))
+                _pt, _tt, dim=-1, eps=float(getattr(cfg, "native_pool_distill_eps", 1e-12)))
             _va = valid_i.any(dim=1) & valid_t.any(dim=1)
             if bool(_va.any()):
                 canonical_distill = 0.5 * ((1.0 - _cos_i[_va]).mean()
@@ -4834,6 +5213,15 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                 canonical_info = {"valid": True,
                                   "image_cos": float(_cos_i[_va].mean().detach()),
                                   "text_cos": float(_cos_t[_va].mean().detach())}
+                # cross 目标下额外记录"自身"余弦，用于分辨"cos 涨了但读数没涨"是目标错位
+                # 还是主干没动（§2.2.185）。
+                if _cobj == "cross":
+                    _eps = float(getattr(cfg, "native_pool_distill_eps", 1e-12))
+                    canonical_info["self_cos"] = (
+                        float(torch.nn.functional.cosine_similarity(
+                            _pi, _ui, dim=-1, eps=_eps)[_va].mean().detach()),
+                        float(torch.nn.functional.cosine_similarity(
+                            _pt, _ut, dim=-1, eps=_eps)[_va].mean().detach()))
             else:
                 canonical_distill = (pool_i.sum() + pool_t.sum()) * 0.0
                 canonical_info = {"valid": False, "image_cos": None, "text_cos": None}
@@ -5216,6 +5604,40 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     # §2.2.154：文本 pooled y 经线性帧 W 投到图像坐标，逐样本平方损失；image 侧 stop-grad。
     # §2.2.155：不训练 W，而是把配对二阶矩当记忆累加（`observe`），闭式 refresh 读出帧；
     #   帧是 buffer，故这条路径不产生任何梯度，只增加 O(d²) 记忆与每 N 步一次 O(d³) 解。
+    # —— DEV §2.2.202 / C632：自适应坐标帧（默认 off，零张量不改变 total）——
+    adaptive_frame_loss = torch.zeros((), device=device)
+    if _af_mode != "off" and model.training:
+        from model.adaptive_frame import adaptive_learnable_loss
+        _af_i = model.image_online.adaptive_frame
+        _af_t = model.text_online.adaptive_frame
+        _zpi = masked_token_mean(img_tokens, valid_i)
+        _zpt = masked_token_mean(txt_tokens, valid_t)
+        _paired = valid_i.any(dim=1) & valid_t.any(dim=1)
+        if bool(_paired.any()):
+            _zpi = _zpi[_paired]
+            _zpt = _zpt[_paired]
+            if _af_mode in ("ridge", "cca"):
+                _est = model.adaptive_frame_estimator
+                _n = _est.observe(_zpi, _zpt)
+                af_info.update(observed=int(_n), rows=int(_est.rows.item()))
+            elif _af_mode == "learnable":
+                # 两个模态共享同一可学习 U；z detach，主干不接收该辅助项梯度。
+                _qi = _zpi.detach() @ _af_i.U
+                _qt = _zpt.detach() @ _af_i.U
+                adaptive_frame_loss, _al_info = adaptive_learnable_loss(
+                    _qi, _qt, model.adaptive_queue_image, model.adaptive_queue_text,
+                    tau=float(getattr(cfg, "adaptive_frame_tau", 0.07)),
+                    var_weight=float(getattr(cfg, "adaptive_frame_var_weight", 0.01)))
+                af_info.update(_al_info)
+            elif _af_mode == "dual":
+                _di = _af_i.aux_dual_loss
+                _dt = _af_t.aux_dual_loss
+                if _di is not None and _dt is not None:
+                    adaptive_frame_loss = 0.5 * (_di + _dt)
+                    af_info["drift_i"] = float(_af_i.last_dual_drift)
+                    af_info["drift_t"] = float(_af_t.last_dual_drift)
+                    af_info["lambda_i"] = float(_af_i.dual_lambda)
+                    af_info["lambda_t"] = float(_af_t.dual_lambda)
     pooled_frame = torch.zeros((), device=device)
     pf_info = {"valid": False}
     _pf_w = float(getattr(cfg, "pooled_frame_weight", 0.0) or 0.0)
@@ -7024,6 +7446,9 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         "token_corr": _corr_w * token_corr,
         "token_within": _within_w * token_within_spectral,
         "pooled_mean_pr": _pmpr_w * pooled_mean_pr,
+        **({"co_train_window_pr": _ct_window_w * co_train_window_pr,
+            "co_train_mean_pr": _ct_mean_w * co_train_mean_pr}
+           if _ct_guard else {}),
         "token_pos_spectral": _pos_w * token_pos_spectral,
         # 辅助函数已分别乘 PR/能量权重；此处只做总损失组装。
         "token_within_pr": token_within_pr,
@@ -7042,6 +7467,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         "residual_vicreg": _rv_w * residual_vicreg,
         "cross_spectrum": _cs_w * cross_spectrum,
         "pooled_frame": _pf_w * pooled_frame,  # DEV §2.2.154：pooled 帧，rank-local
+        **({"adaptive_frame": adaptive_frame_loss} if _af_mode != "off" else {}),
         "sample_contrast": _sc_w * sample_contrast,
         "sample_slot": sample_slot,
         "source_margin": _sm_w * source_margin,
@@ -7162,6 +7588,8 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
             + base["align_higher"]
         )
         + base["pooled_mean_pr"]      # C103：rank-local 前缀均值，不跨 rank 归并
+        + base.get("co_train_window_pr", 0.0)  # C609：encoder 共训窗口总协方差 PR
+        + base.get("co_train_mean_pr", 0.0)    # C609：encoder 共训均值 FIFO PR
         + base["token_pos_spectral"]  # rank-local 位置统计，不乘 DDP world size
         + base["token_within_pr"]      # 当前 microbatch W，rank-local，不乘 world
         + base["token_pos_pr"]
@@ -7233,6 +7661,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         + base["residual_vicreg"]  # DEV §2.2.85：残差 VICReg，rank-local
         + base["cross_spectrum"]  # DEV §2.2.93：白化跨模态谱，rank-local
         + base["pooled_frame"]    # DEV §2.2.154：pooled 帧对齐，rank-local
+        + base.get("adaptive_frame", 0.0)  # C632：U 学习或对偶软保护
         + base["sample_contrast"]  # 样本级对比；DDP 只平均 local query 梯度
         + base["sample_slot"]      # §2.2.52 共享槽级 InfoNCE；rank-local
         + base["source_margin"]    # 反事实源 margin；错误源 detach，rank-local
@@ -7254,6 +7683,12 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         + base["score_dsm"]
         + base["score_anchor"] * gates["score_anchor"]
     )
+    if _af_mode != "off" and full_diagnostics:
+        for _af_key, _af_value in af_info.items():
+            if isinstance(_af_value, bool):
+                stats[f"adaptive_frame_{_af_key}"] = int(_af_value)
+            elif isinstance(_af_value, (int, float)):
+                stats[f"adaptive_frame_{_af_key}"] = float(_af_value)
     parts = {
         "jepa": (_ladder["image"] * jepa_i + _ladder["text"] * jepa_t),
         "jepa_img": jepa_i.detach(),
@@ -7281,6 +7716,9 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         **({"canonical_distill_cos_image": float(canonical_info.get("image_cos") or 0.0),
             "canonical_distill_cos_text": float(canonical_info.get("text_cos") or 0.0)}
            if _cd_w > 0.0 else {}),
+        **({"canonical_distill_cos_self_image": float(canonical_info["self_cos"][0]),
+            "canonical_distill_cos_self_text": float(canonical_info["self_cos"][1])}
+           if (_cd_w > 0.0 and canonical_info.get("self_cos")) else {}),
         # §2.2.159/§2.2.164 加权项、FIFO 行数与**分块未加权值**都进纯文本 loss 行：
         # stats 只进 TB，而 G3 的「末步 ≤ 0.8× 首次非零步」与「cross 块在不在动」
         # 需要在 train.log 里直接可读（联合模式下 cross 块才是机制本体）。
@@ -7389,6 +7827,9 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         "token_corr": token_corr,
         "token_within": token_within_spectral,
         "pooled_mean_pr": pooled_mean_pr,
+        **({"co_train_window_pr": co_train_window_pr,
+            "co_train_mean_pr": co_train_mean_pr}
+           if _ct_guard else {}),
         "token_pos_spectral": token_pos_spectral,
         "token_within_pr": token_within_pr_raw,
         "token_pos_pr": token_pos_pr_raw,
@@ -7411,6 +7852,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         "residual_vicreg": residual_vicreg.detach(),
         "cross_spectrum": cross_spectrum.detach(),
         "pooled_frame": pooled_frame.detach(),
+        **({"adaptive_frame": adaptive_frame_loss.detach()} if _af_mode != "off" else {}),
         "sample_contrast": sample_contrast,
         "sample_slot": sample_slot,
         "source_margin": source_margin,
@@ -7994,6 +8436,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
             "token_spectral": world, "token_trace": world,
             "token_trace_norm": world, "token_mpr": world, "token_corr": world,
             "token_within": world, "pooled_mean_pr": 1.0,
+            "co_train_window_pr": 1.0, "co_train_mean_pr": 1.0,
             "token_pos_spectral": 1.0,
             "token_within_pr": 1.0, "token_pos_pr": 1.0,
             "token_within_energy": 1.0, "token_pos_energy": 1.0,
@@ -8008,6 +8451,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
             "residual_vicreg": 1.0,
             "cross_spectrum": 1.0,
             "pooled_frame": 1.0,  # DEV §2.2.154：rank-local，已含权重
+            "adaptive_frame": 1.0,  # C632：rank-local，已含 λ
             "sample_contrast": 1.0, "sample_slot": 1.0, "source_margin": 1.0,
             "sample_contrast_anti": 1.0, "sample_anti": 1.0,
             "sample_window_anti": 1.0,

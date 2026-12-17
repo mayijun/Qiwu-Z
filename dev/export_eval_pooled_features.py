@@ -141,6 +141,12 @@ def parse_args(argv=None):
     p.add_argument("--teacher-pool-nomask", action="store_true",
                    help="教师文本 pooler 用 attention_mask=None 的末位读出"
                         "（适用于 no-mask pooled 检索更强的教师模型）")
+    p.add_argument("--teacher-pool-from-target", action="store_true",
+                   help="教师 pooler 改从 **target** 前端取（与训练里 "
+                        "`model._native_pool_teachers` 的捕获路径同一模块）。"
+                        "online 前端在 native_text_no_mask=1 时强制无 mask，而 target "
+                        "前端由 native_text_no_mask_target 决定 ⇒ 两者约定可能不同，"
+                        "凡是要与训练期教师目标对齐的离线标定都必须用本开关。")
     p.add_argument("--save-text-tokens", action="store_true",
                    help="额外保存 text_online 输出的逐 token Z 与 valid（G2 全量 "
                         "valid-only 谱；只应在 eval 行使用，体积约 N*L*d*2 字节）")
@@ -391,8 +397,13 @@ def main(argv=None):
                 text_ids_rows.append(txt.detach().cpu())
                 text_id_valids.append((txt != int(tok.pad_id)).detach().cpu())
             if args.with_teacher_pool:
-                front_i = model.image_online.patch_embed
-                front_t = model.text_online.patch_embed
+                if args.teacher_pool_from_target:
+                    # 与训练期 `_native_pool_teachers` 完全同源：target 前端的 pooler。
+                    front_i = model.image_target.patch_embed
+                    front_t = model.text_target.patch_embed
+                else:
+                    front_i = model.image_online.patch_embed
+                    front_t = model.text_online.patch_embed
                 out_i = front_i.vision(**front_i._prepare_inputs(img.float()))
                 am = None if (getattr(front_t, "native_no_mask", False)
                               or args.teacher_pool_nomask) else (

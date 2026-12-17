@@ -18,7 +18,9 @@ args=(
   --preset "${PRESET:-tiny}"
   --data synthetic
   --tokenizer char
-  --backbone transformer
+  --encoder transformer
+  --trunk-backbone transformer
+  --decoder transformer
   --compile 0          # CPU 冒烟显式关 compile（config 默认已翻 True；train.py CPU 守卫也会关）
 )
 # 仅在用户显式设置时覆盖集中默认（不设 = model/config.py 默认，避免两源漂移）

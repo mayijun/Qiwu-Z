@@ -849,4 +849,432 @@ theorem escaping_spike_pointwise_zero :
 
 end Limit
 
+/-! ## 4. 风险预算下最大可删除维数的极限 -/
+
+section BudgetRank
+
+open Filter
+
+/-- `q` 是 `[0,d]` 中满足 `F(q/d)≤ε` 的最大网格点。
+`Nat.findGreatest` 在空谓词时返回 0；因此另需 `h feasible 0` 才有意义。 -/
+noncomputable def maxFeasibleRank (d : ℕ) (F : ℝ → ℝ) (ε : ℝ) : ℕ :=
+  Nat.findGreatest (fun q => F ((q : ℝ) / d) ≤ ε) d
+
+theorem maxFeasibleRank_le (d : ℕ) (F : ℝ → ℝ) (ε : ℝ) :
+    maxFeasibleRank d F ε ≤ d :=
+  Nat.findGreatest_le d
+
+theorem maxFeasibleRank_feasible (d : ℕ) (F : ℝ → ℝ) (ε : ℝ)
+    (h0 : F 0 ≤ ε) : F ((maxFeasibleRank d F ε : ℝ) / d) ≤ ε := by
+  apply Nat.findGreatest_spec (m := 0) (P := fun q => F ((q : ℝ) / d) ≤ ε) (Nat.zero_le d)
+  simpa using h0
+
+theorem maxFeasibleRank_next_infeasible (d q : ℕ) (F : ℝ → ℝ) (ε : ℝ)
+    (hq : q = maxFeasibleRank d F ε) (hqd : q < d) :
+    ε < F (((q + 1 : ℕ) : ℝ) / d) := by
+  subst q
+  unfold maxFeasibleRank at hqd ⊢
+  by_contra h
+  have hle : F (((Nat.findGreatest (fun q => F ((q : ℝ) / d) ≤ ε) d + 1 : ℕ) : ℝ) / d) ≤ ε :=
+    le_of_not_gt h
+  have hleD : Nat.findGreatest (fun q => F ((q : ℝ) / d) ≤ ε) d + 1 ≤ d := by omega
+  have hmax := Nat.le_findGreatest (P := fun q => F ((q : ℝ) / d) ≤ ε) hleD hle
+  omega
+
+/-- **最大可行秩的右侧拒绝**：若 `F β>ε` 且 `β≤q/d`，则 `q` 不可行。 -/
+theorem infeasible_of_budget_below_at_right (d q : ℕ) (F : ℝ → ℝ) (ε β : ℝ)
+    (hmono : Monotone F) (hqβ : β ≤ (q : ℝ) / d) (hβ : ε < F β) :
+    ¬ F ((q : ℝ) / d) ≤ ε := by
+  intro hq
+  exact (not_le_of_gt hβ) ((hmono hqβ).trans hq)
+
+/-- 维度趋于无穷时，`1/d→0`。 -/
+theorem one_div_d_tendsto_zero (d : ℕ → ℕ) (hd : Tendsto d atTop atTop) :
+    Tendsto (fun n => 1 / (d n : ℝ)) atTop (𝓝 0) := by
+  have hcast : Tendsto (fun n => (d n : ℝ)) atTop atTop :=
+    tendsto_natCast_atTop_atTop.comp hd
+  have h := tendsto_inv_atTop_zero.comp hcast
+  convert h using 1
+  funext n
+  simp [one_div]
+
+/-- **左侧可行点给出最大秩下界**：`q_max/d > β-1/d`。 -/
+theorem maxRank_ratio_gt_of_feasible_left
+    (d q : ℕ) (F : ℝ → ℝ) (ε β : ℝ)
+    (hmono : Monotone F) (hβ : F β ≤ ε) (hβ0 : 0 ≤ β)
+    (hqmax : q = maxFeasibleRank d F ε) (hdpos : 0 < d) (hβ1 : β ≤ 1) :
+    β - 1 / (d : ℝ) < (q : ℝ) / d := by
+  classical
+  let r := Nat.floor ((d : ℝ) * β)
+  have hdR0 : 0 ≤ (d : ℝ) := by positivity
+  have hdβ0 : 0 ≤ (d : ℝ) * β := mul_nonneg hdR0 hβ0
+  have hrβ : (r : ℝ) ≤ (d : ℝ) * β := Nat.floor_le hdβ0
+  have hβlt : (d : ℝ) * β < (r : ℝ) + 1 := by
+    have := Nat.lt_floor_add_one ((d : ℝ) * β)
+    exact_mod_cast this
+  have hrd : β - 1 / (d : ℝ) < (r : ℝ) / d := by
+    have hdR : (0 : ℝ) < d := by exact_mod_cast hdpos
+    have hmul : (d : ℝ) * β < (r : ℝ) + 1 := hβlt
+    have hdiv : β < ((r : ℝ) + 1) / (d : ℝ) := by
+      rw [lt_div_iff₀ hdR]
+      simpa [mul_comm] using hmul
+    have hsplit : ((r : ℝ) + 1) / (d : ℝ) = (r : ℝ) / d + 1 / (d : ℝ) := by
+      rw [add_div]
+    linarith
+  have hrdβ : (r : ℝ) / d ≤ β := by
+    have hdR : (0 : ℝ) < d := by exact_mod_cast hdpos
+    rw [div_le_iff₀ hdR]
+    simpa [mul_comm] using hrβ
+  have hrle : r ≤ d := by
+    have hdR : (0 : ℝ) < d := by exact_mod_cast hdpos
+    have hdr : (r : ℝ) ≤ (d : ℝ) := by
+      calc
+        (r : ℝ) ≤ (d : ℝ) * β := hrβ
+        _ ≤ (d : ℝ) * 1 := mul_le_mul_of_nonneg_left hβ1 hdR.le
+        _ = (d : ℝ) := mul_one _
+    exact_mod_cast hdr
+  have hfeas : F ((r : ℝ) / d) ≤ ε := (hmono hrdβ).trans hβ
+  have hqr : r ≤ q := by
+    rw [hqmax]
+    exact Nat.le_findGreatest hrle hfeas
+  have hdR : (0 : ℝ) < d := by exact_mod_cast hdpos
+  have hqR : (r : ℝ) ≤ (q : ℝ) := by exact_mod_cast hqr
+  calc
+    β - 1 / (d : ℝ) < (r : ℝ) / d := hrd
+    _ ≤ (q : ℝ) / d := div_le_div_of_nonneg_right hqR hdR.le
+
+/-- 升序谱前 `d` 项之和就是总谱质量。 -/
+theorem topSum_all (θ : Fin d → ℝ) : topSum θ d = spectrumMass θ := by
+  unfold topSum spectrumMass
+  apply Finset.sum_congr rfl
+  intro i _
+  simp [i.isLt]
+
+/-- **有限谱的网格风险比例恒等式**：`0<q≤d` 时，归一化累计分位积分
+正好是式 (11) 的前 `q` 个升序特征值质量除以总质量。 -/
+theorem spectralRiskRatio_at_grid (θ : Fin d → ℝ) (q : ℕ)
+    (hq0 : 0 < q) (hq : q ≤ d) (hS : spectrumMass θ ≠ 0) :
+    (∫ x in Set.Ioc (0 : ℝ) ((q : ℝ) / d), spectralQuantile θ x) /
+        (∫ x in Set.Ioc (0 : ℝ) 1, spectralQuantile θ x) =
+      topSum θ q / spectrumMass θ := by
+  have hd0 : 0 < d := lt_of_lt_of_le hq0 hq
+  have hdR : (d : ℝ) ≠ 0 := by exact_mod_cast (ne_of_gt hd0)
+  have hqint := setIntegral_spectralQuantile_Ioc_zero_q θ q hq0 hq
+  have hfull := setIntegral_spectralQuantile_Ioc_zero_q θ d hd0 le_rfl
+  have hfirst : (∑ j ∈ firstBins d q, θ j) = topSum θ q := by
+    rw [topSum_eq_filter]
+    rfl
+  have hall : (∑ j ∈ firstBins d d, θ j) = spectrumMass θ := by
+    calc
+      (∑ j ∈ firstBins d d, θ j) = topSum θ d := by
+        rw [topSum_eq_filter]
+        rfl
+      _ = spectrumMass θ := topSum_all θ
+  have hd1 : (d : ℝ) / d = 1 := div_self hdR
+  rw [hqint]
+  conv_lhs => rw [← hd1]
+  rw [hfull, hfirst, hall]
+  field_simp [hdR, hS]
+
+/-- **右侧超预算点给出最大秩上界**：若 `F γ>ε` 且 `γ≤q/d`，矛盾。 -/
+theorem maxRank_ratio_lt_of_infeasible_right
+    (d q : ℕ) (F : ℝ → ℝ) (ε γ : ℝ)
+    (hmono : Monotone F) (hγ : ε < F γ)
+    (hqmax : q = maxFeasibleRank d F ε) (h0 : F 0 ≤ ε) :
+    (q : ℝ) / d < γ := by
+  by_contra h
+  have hγq : γ ≤ (q : ℝ) / d := le_of_not_gt h
+  have hfeas : F ((q : ℝ) / d) ≤ ε := by
+    rw [hqmax]
+    exact maxFeasibleRank_feasible d F ε h0
+  exact infeasible_of_budget_below_at_right d q F ε γ hmono hγq hγ hfeas
+
+/-- 固定可行左端点与超预算右端点时的双侧网格夹逼。 -/
+theorem maxRank_ratio_bracket
+    (d q : ℕ) (F : ℝ → ℝ) (ε β γ : ℝ)
+    (hmono : Monotone F) (hβ : F β ≤ ε) (hβ0 : 0 ≤ β) (hβ1 : β ≤ 1)
+    (hγ : ε < F γ) (hqmax : q = maxFeasibleRank d F ε)
+    (h0 : F 0 ≤ ε) (hdpos : 0 < d) :
+    β - 1 / (d : ℝ) < (q : ℝ) / d ∧ (q : ℝ) / d < γ := by
+  exact ⟨maxRank_ratio_gt_of_feasible_left d q F ε β hmono hβ hβ0 hqmax hdpos hβ1,
+    maxRank_ratio_lt_of_infeasible_right d q F ε γ hmono hγ hqmax h0⟩
+
+/-- 固定最终可行左、右端点时，对所有充分大的 `n` 成立双侧网格夹逼。 -/
+theorem maxRank_ratio_eventually_bracket
+    (d q : ℕ → ℕ) (F : ℕ → ℝ → ℝ) (ε β γ : ℝ)
+    (hmono : ∀ n, Monotone (F n))
+    (hβ : ∀ᶠ n in atTop, F n β ≤ ε) (hγ : ∀ᶠ n in atTop, ε < F n γ)
+    (hqmax : ∀ n, q n = maxFeasibleRank (d n) (F n) ε)
+    (h0 : ∀ n, F n 0 ≤ ε) (hdpos : ∀ n, 0 < d n)
+    (hβ0 : 0 ≤ β) (hβ1 : β ≤ 1) :
+    ∀ᶠ n in atTop,
+      β - 1 / (d n : ℝ) < (q n : ℝ) / d n ∧ (q n : ℝ) / d n < γ := by
+  filter_upwards [hβ, hγ] with n hnβ hnγ
+  exact maxRank_ratio_bracket (d n) (q n) (F n) ε β γ
+    (hmono n) hnβ hβ0 hβ1 hnγ (hqmax n) (h0 n) (hdpos n)
+
+/-- **式 (12) 的聚点夹逼**：若 `r` 是删除比例沿任意子列的极限，
+则它不小于任一最终严格可行左端点 `β`，也不大于任一最终超预算右端点 `γ`。
+对 `β↑a_ε`、`γ↓b_ε` 即得 `a_ε≤r≤b_ε`。 -/
+theorem maxRank_ratio_cluster_bounds
+    (d q : ℕ → ℕ) (F : ℕ → ℝ → ℝ) (ε β γ r : ℝ)
+    (hd : Tendsto d atTop atTop)
+    (φ : ℕ → ℕ) (hφ : Tendsto φ atTop atTop)
+    (hr : Tendsto (fun n => (q (φ n) : ℝ) / d (φ n)) atTop (𝓝 r))
+    (hmono : ∀ n, Monotone (F n))
+    (hβ : ∀ᶠ n in atTop, F n β ≤ ε) (hγ : ∀ᶠ n in atTop, ε < F n γ)
+    (hqmax : ∀ n, q n = maxFeasibleRank (d n) (F n) ε)
+    (h0 : ∀ n, F n 0 ≤ ε) (hdpos : ∀ n, 0 < d n)
+    (hβ0 : 0 ≤ β) (hβ1 : β ≤ 1) :
+    β ≤ r ∧ r ≤ γ := by
+  have hB := maxRank_ratio_eventually_bracket d q F ε β γ hmono hβ hγ
+    hqmax h0 hdpos hβ0 hβ1
+  have hBφ : ∀ᶠ n in atTop,
+      β - 1 / (d (φ n) : ℝ) ≤ (q (φ n) : ℝ) / d (φ n) ∧
+        (q (φ n) : ℝ) / d (φ n) ≤ γ := by
+    filter_upwards [hφ.eventually hB] with n hn
+    exact ⟨hn.1.le, hn.2.le⟩
+  have hdφ : Tendsto (fun n => d (φ n)) atTop atTop := hd.comp hφ
+  have hinv0 : Tendsto (fun n => 1 / (d (φ n) : ℝ)) atTop (𝓝 0) :=
+    one_div_d_tendsto_zero (fun n => d (φ n)) hdφ
+  have hlower : Tendsto (fun n => β - 1 / (d (φ n) : ℝ)) atTop (𝓝 β) := by
+    convert tendsto_const_nhds.sub hinv0 using 1
+    simp
+  have hLowLE : (fun n => β - 1 / (d (φ n) : ℝ)) ≤ᶠ[atTop]
+      (fun n => (q (φ n) : ℝ) / d (φ n)) :=
+    hBφ.mono fun _ hn => hn.1
+  have hUp : ∀ᶠ n in atTop, (q (φ n) : ℝ) / d (φ n) ≤ γ :=
+    hBφ.mono fun _ hn => hn.2
+  exact ⟨tendsto_le_of_eventuallyLE hlower hr hLowLE, le_of_tendsto hr hUp⟩
+
+/-- **式 (12) 的唯一穿越点极限**：若 `α` 的任意小邻域内都能找到左端点 `β`，
+使 `F_n β≤ε` 最终成立，以及右端点 `γ`，使 `ε<F_n γ` 最终成立，
+且 `d_n→∞`，则 `q_{ε,n}/d_n→α`。
+
+这里不要求 `F_n` 一致收敛，也不要求极限函数连续；只使用每个 `F_n` 的
+单调性、固定测试点处的预算最终符号和最大可行网格点定义。 -/
+theorem maxRank_ratio_tendsto_of_eventual_two_sided_crossing
+    (d q : ℕ → ℕ) (F : ℕ → ℝ → ℝ) (ε α : ℝ)
+    (hmono : ∀ n, Monotone (F n)) (hd : Tendsto d atTop atTop)
+    (hqmax : ∀ n, q n = maxFeasibleRank (d n) (F n) ε)
+    (h0 : ∀ n, F n 0 ≤ ε) (hdpos : ∀ n, 0 < d n)
+    (hleft : ∀ δ : ℝ, 0 < δ → ∃ β : ℝ,
+      0 ≤ β ∧ β ≤ 1 ∧ α - δ < β ∧ β ≤ α ∧ ∀ᶠ n in atTop, F n β ≤ ε)
+    (hright : ∀ δ : ℝ, 0 < δ → ∃ γ : ℝ,
+      0 ≤ γ ∧ γ ≤ 1 ∧ α ≤ γ ∧ γ < α + δ ∧ ∀ᶠ n in atTop, ε < F n γ) :
+    Tendsto (fun n => (q n : ℝ) / d n) atTop (𝓝 α) := by
+  rw [Metric.tendsto_atTop]
+  intro η hη
+  obtain ⟨β, hβ0, hβ1, hβclos, hβα, hβfeas⟩ := hleft (η / 3) (by positivity)
+  obtain ⟨γ, hγ0, hγ1, hαγ, hγclos, hγbad⟩ := hright (η / 3) (by positivity)
+  have hinv : Tendsto (fun n => 1 / (d n : ℝ)) atTop (𝓝 0) :=
+    one_div_d_tendsto_zero d hd
+  have hev : ∀ᶠ n in atTop, 1 / (d n : ℝ) < η / 3 := by
+    have := hinv.eventually (Iio_mem_nhds (by positivity : (0 : ℝ) < η / 3))
+    filter_upwards [this] with n hn
+    simpa using hn
+  have hevAll : ∀ᶠ n in atTop,
+      1 / (d n : ℝ) < η / 3 ∧ F n β ≤ ε ∧ ε < F n γ := by
+    filter_upwards [hev, hβfeas, hγbad] with n hinv hβ hγ
+    exact ⟨hinv, hβ, hγ⟩
+  obtain ⟨N, hN⟩ := Filter.eventually_atTop.mp hevAll
+  refine ⟨N, fun n hn => ?_⟩
+  obtain ⟨hninv, hnβ, hnγ⟩ := hN n hn
+  have hbracket := maxRank_ratio_bracket (d n) (q n) (F n) ε β γ
+    (hmono n) hnβ hβ0 hβ1 hnγ (hqmax n) (h0 n) (hdpos n)
+  rw [Real.dist_eq, abs_lt]
+  constructor <;> linarith
+
+/-- 固定测试点处的极限严格预算符号给出最终符号。 -/
+theorem eventually_budget_of_tendsto_lt
+    {f : ℕ → ℝ} {a ε : ℝ} (hf : Tendsto f atTop (𝓝 a)) (ha : a < ε) :
+    ∀ᶠ n in atTop, f n ≤ ε := by
+  have hev := hf.eventually (Iio_mem_nhds ha)
+  filter_upwards [hev] with n hn
+  exact hn.le
+
+theorem eventually_budget_of_tendsto_gt
+    {f : ℕ → ℝ} {a ε : ℝ} (hf : Tendsto f atTop (𝓝 a)) (ha : ε < a) :
+    ∀ᶠ n in atTop, ε < f n := by
+  exact hf.eventually (Ioi_mem_nhds ha)
+
+/-- **式 (12) 的极限函数版本**：每个 `F_n` 单调；在任意接近 `α` 的左、右
+测试点上，`F_n β→F β<ε`、`F_n γ→F γ>ε`。则最大可行删除比例收敛到 `α`。 -/
+theorem maxRank_ratio_tendsto_of_limit_two_sided_crossing
+    (d q : ℕ → ℕ) (F : ℕ → ℝ → ℝ) (Flim : ℝ → ℝ) (ε α : ℝ)
+    (hmono : ∀ n, Monotone (F n)) (hd : Tendsto d atTop atTop)
+    (hqmax : ∀ n, q n = maxFeasibleRank (d n) (F n) ε)
+    (h0 : ∀ n, F n 0 ≤ ε) (hdpos : ∀ n, 0 < d n)
+    (hF : ∀ x, Tendsto (fun n => F n x) atTop (𝓝 (Flim x)))
+    (hleft : ∀ δ : ℝ, 0 < δ → ∃ β : ℝ,
+      0 ≤ β ∧ β ≤ 1 ∧ α - δ < β ∧ β ≤ α ∧ Flim β < ε)
+    (hright : ∀ δ : ℝ, 0 < δ → ∃ γ : ℝ,
+      0 ≤ γ ∧ γ ≤ 1 ∧ α ≤ γ ∧ γ < α + δ ∧ ε < Flim γ) :
+    Tendsto (fun n => (q n : ℝ) / d n) atTop (𝓝 α) := by
+  apply maxRank_ratio_tendsto_of_eventual_two_sided_crossing
+    d q F ε α hmono hd hqmax h0 hdpos
+  · intro δ hδ
+    obtain ⟨β, hβ0, hβ1, hβclose, hβα, hβ⟩ := hleft δ hδ
+    exact ⟨β, hβ0, hβ1, hβclose, hβα,
+      eventually_budget_of_tendsto_lt (hF β) hβ⟩
+  · intro δ hδ
+    obtain ⟨γ, hγ0, hγ1, hαγ, hγclose, hγ⟩ := hright δ hδ
+    exact ⟨γ, hγ0, hγ1, hαγ, hγclose,
+      eventually_budget_of_tendsto_gt (hF γ) hγ⟩
+
+end BudgetRank
+
+/-! ## 5. 式 (13)：最小保留秩与 rank99 -/
+
+section RetainedRank
+
+open Filter
+
+variable {d : ℕ}
+
+/-- 删除 `q=d-k` 个最小方向后，保留的 `k` 个最大方向的谱质量。
+在升序谱中它就是尾部和 `bottomSum θ q`。 -/
+def retainedEnergy (θ : Fin d → ℝ) (k : ℕ) : ℝ :=
+  bottomSum θ (d - k)
+
+/-- 式 (13) 的直接离散定义：在 `[0,d]` 中寻找最大的可行删除秩。
+最小保留秩随后定义为 `d-q`，并在下面证明其最小性。 -/
+noncomputable def maxRiskDeleteRank (θ : Fin d → ℝ) (ε : ℝ) : ℕ :=
+  Nat.findGreatest (fun q => topSum θ q ≤ ε * spectrumMass θ) d
+
+/-- 式 (13) 的最小保留秩候选；`minRetainedRank_is_minimal` 证明最小性。 -/
+noncomputable def minRetainedRank (θ : Fin d → ℝ) (ε : ℝ) : ℕ :=
+  d - maxRiskDeleteRank θ ε
+
+theorem maxRiskDeleteRank_le (θ : Fin d → ℝ) (ε : ℝ) :
+    maxRiskDeleteRank θ ε ≤ d :=
+  Nat.findGreatest_le d
+
+theorem maxRiskDeleteRank_feasible (θ : Fin d → ℝ) (ε : ℝ)
+    (hε : 0 ≤ ε) (hS : 0 ≤ spectrumMass θ) :
+    topSum θ (maxRiskDeleteRank θ ε) ≤ ε * spectrumMass θ := by
+  apply Nat.findGreatest_spec (m := 0)
+    (P := fun q => topSum θ q ≤ ε * spectrumMass θ) (Nat.zero_le d)
+  have hzero : topSum θ 0 = 0 := by
+    unfold topSum
+    apply Finset.sum_eq_zero
+    intro i hi
+    simp
+  rw [hzero]
+  exact mul_nonneg hε hS
+
+theorem maxRiskDeleteRank_maximal (θ : Fin d → ℝ) (ε : ℝ) {q : ℕ}
+    (hqd : q ≤ d)
+    (hq : topSum θ q ≤ ε * spectrumMass θ) :
+    q ≤ maxRiskDeleteRank θ ε := by
+  exact Nat.le_findGreatest
+    (P := fun q => topSum θ q ≤ ε * spectrumMass θ) hqd hq
+
+/-- **删除风险预算与保留能量预算完全等价**：若 `q+k=d`，则
+`C_q≤εS ↔ (1-ε)S≤E_k`。此恒等式不需要排序，但 `topSum/bottomSum`
+分别表示前 `q` 项与后 `k` 项。 -/
+theorem retention_budget_iff (θ : Fin d → ℝ) (ε : ℝ) {q k : ℕ}
+    (hqk : q + k = d) :
+    topSum θ q ≤ ε * spectrumMass θ ↔
+      (1 - ε) * spectrumMass θ ≤ retainedEnergy θ k := by
+  have hqle : q ≤ d := by omega
+  have hsplit := topSum_add_bottomSum θ q hqle
+  have hsplit' : topSum θ q + bottomSum θ q = spectrumMass θ := by
+    simpa only [spectrumMass] using hsplit
+  have hdq : d - k = q := by omega
+  unfold retainedEnergy
+  rw [hdq]
+  constructor <;> intro h <;> nlinarith
+
+/-- **式 (13) 的可行性**：`k_ε=d-q_ε` 满足保留能量至少为 `(1-ε)S`。 -/
+theorem minRetainedRank_feasible (θ : Fin d → ℝ) (ε : ℝ)
+    (hε : 0 ≤ ε) (hS : 0 ≤ spectrumMass θ) :
+    (1 - ε) * spectrumMass θ ≤ retainedEnergy θ (minRetainedRank θ ε) := by
+  have hqle := maxRiskDeleteRank_le θ ε
+  have hqk : maxRiskDeleteRank θ ε + minRetainedRank θ ε = d := by
+    unfold minRetainedRank
+    omega
+  exact (retention_budget_iff θ ε hqk).mp
+    (maxRiskDeleteRank_feasible θ ε hε hS)
+
+/-- **式 (13) 的最小性**：任何 `m<k_ε` 都不能达到保留能量预算。 -/
+theorem minRetainedRank_is_minimal (θ : Fin d → ℝ) (ε : ℝ) {m : ℕ}
+    (hm : m < minRetainedRank θ ε) :
+    retainedEnergy θ m < (1 - ε) * spectrumMass θ := by
+  have hqle := maxRiskDeleteRank_le θ ε
+  have hkdef : minRetainedRank θ ε = d - maxRiskDeleteRank θ ε := rfl
+  have hkle : minRetainedRank θ ε ≤ d := Nat.sub_le _ _
+  have hmd : m ≤ d := by omega
+  have hq' : d - m ≤ d := Nat.sub_le _ _
+  have hq'm : d - m + m = d := by omega
+  by_contra h
+  have hbudget : (1 - ε) * spectrumMass θ ≤ retainedEnergy θ m := le_of_not_gt h
+  have hdel : topSum θ (d - m) ≤ ε * spectrumMass θ :=
+    (retention_budget_iff θ ε hq'm).mpr hbudget
+  have hmax := maxRiskDeleteRank_maximal θ ε hq' hdel
+  omega
+
+/-- 若 `q+k=d`，则归一化保留比例满足 `k/d=1-q/d`。 -/
+theorem retainedRatio_eq_one_minus_deleted (d q k : ℕ)
+    (hqk : q + k = d) (hd : 0 < d) :
+    (k : ℝ) / d = 1 - (q : ℝ) / d := by
+  have hdR : (d : ℝ) ≠ 0 := by exact_mod_cast (ne_of_gt hd)
+  have hcast : (k : ℝ) = (d : ℝ) - (q : ℝ) := by
+    have hsum : (q : ℝ) + (k : ℝ) = (d : ℝ) := by exact_mod_cast hqk
+    linarith
+  rw [hcast, sub_div]
+  field_simp [hdR]
+
+/-- **补秩比例的极限**：删除比例 `q_n/d_n→α` 且 `k_n=d_n-q_n`，
+则最小保留比例 `k_n/d_n→1-α`。 -/
+theorem retainedRatio_tendsto_of_deletedRatio
+    (d q : ℕ → ℕ) {α : ℝ}
+    (hqd : ∀ n, q n ≤ d n) (hdpos : ∀ n, 0 < d n)
+    (hq : Tendsto (fun n => (q n : ℝ) / d n) atTop (𝓝 α)) :
+    Tendsto (fun n => ((d n - q n : ℕ) : ℝ) / d n) atTop (𝓝 (1 - α)) := by
+  have heq : (fun n => ((d n - q n : ℕ) : ℝ) / d n) =
+      fun n => 1 - (q n : ℝ) / d n := by
+    funext n
+    exact retainedRatio_eq_one_minus_deleted (d n) (q n) (d n - q n)
+      (by have := hqd n; omega) (hdpos n)
+  rw [heq]
+  exact tendsto_const_nhds.sub hq
+
+/-- **式 (13) 的最终极限定理**：在式 (12) 的左右穿越条件下，
+最小保留秩比例收敛到 `1-α`。 -/
+theorem minRetainedRankRatio_tendsto_of_limit_two_sided_crossing
+    (d q : ℕ → ℕ) (F : ℕ → ℝ → ℝ) (Flim : ℝ → ℝ) (ε α : ℝ)
+    (hmono : ∀ n, Monotone (F n)) (hd : Tendsto d atTop atTop)
+    (hqmax : ∀ n, q n = maxFeasibleRank (d n) (F n) ε)
+    (h0 : ∀ n, F n 0 ≤ ε) (hdpos : ∀ n, 0 < d n)
+    (hF : ∀ x, Tendsto (fun n => F n x) atTop (𝓝 (Flim x)))
+    (hleft : ∀ δ : ℝ, 0 < δ → ∃ β : ℝ,
+      0 ≤ β ∧ β ≤ 1 ∧ α - δ < β ∧ β ≤ α ∧ Flim β < ε)
+    (hright : ∀ δ : ℝ, 0 < δ → ∃ γ : ℝ,
+      0 ≤ γ ∧ γ ≤ 1 ∧ α ≤ γ ∧ γ < α + δ ∧ ε < Flim γ) :
+    Tendsto (fun n => ((d n - q n : ℕ) : ℝ) / d n) atTop (𝓝 (1 - α)) := by
+  have hqlim := maxRank_ratio_tendsto_of_limit_two_sided_crossing
+    d q F Flim ε α hmono hd hqmax h0 hdpos hF hleft hright
+  exact retainedRatio_tendsto_of_deletedRatio d q
+    (fun n => by
+      have hle := maxFeasibleRank_le (d n) (F n) ε
+      rw [hqmax n]
+      exact hle)
+    hdpos hqlim
+
+/-- **式 (13) 的直接序列形式**：若式 (12) 的最大风险删除秩比例趋于 `α`，
+则由 `k_ε=d-q_ε` 定义的最小保留秩比例趋于 `1-α`。 -/
+theorem minRetainedRankRatio_tendsto_of_deletedRatio
+    (d : ℕ → ℕ) (θ : ∀ n, Fin (d n) → ℝ) (ε : ℝ) {α : ℝ}
+    (hdpos : ∀ n, 0 < d n)
+    (hq : Tendsto (fun n => (maxRiskDeleteRank (θ n) ε : ℝ) / d n)
+      atTop (𝓝 α)) :
+    Tendsto (fun n => (minRetainedRank (θ n) ε : ℝ) / d n)
+      atTop (𝓝 (1 - α)) := by
+  exact retainedRatio_tendsto_of_deletedRatio d
+    (fun n => maxRiskDeleteRank (θ n) ε)
+    (fun n => maxRiskDeleteRank_le (θ n) ε) hdpos hq
+
+end RetainedRank
+
 end ConsumerRiskSpectrum

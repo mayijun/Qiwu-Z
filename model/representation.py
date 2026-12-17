@@ -581,6 +581,14 @@ def _ema_thin_params(online, target, decay):
 
 
 @torch.no_grad()
+def _sync_adaptive_frame(online, target):
+    """C632：target/anchor 直接共享 online 的确定性帧统计，不做 EMA。"""
+    oa = getattr(online, "adaptive_frame", None)
+    ta = getattr(target, "adaptive_frame", None)
+    if oa is not None and ta is not None:
+        ta.copy_runtime_from(oa)
+
+
 def update_target(model, decay, scope="joint"):
     """ξ ← μξ + (1−μ)θ，让 JEPA 目标缓慢移动（stop-gradient 防表征塌缩）。
 
@@ -591,8 +599,20 @@ def update_target(model, decay, scope="joint"):
     share_trunk=True 时：共享主干只 EMA 一次（shared_online→shared_target），
     避免因图文都引用同一 trunk 而被 EMA 两次（decay 会变成 μ²）；薄接口各自 EMA。
     """
-    if scope not in ("joint", "text", "image"):
+    if scope not in ("joint", "text", "image", "text_decoder"):
         raise ValueError(f"unknown EMA update scope: {scope}")
+    if scope == "text_decoder":
+        # Decoder-only updates do not move any online encoder, so no target
+        # encoder should drift toward a frozen online copy.
+        return
+    for _mod in ("image", "text"):
+        _online = getattr(model, f"{_mod}_online", None)
+        _target = getattr(model, f"{_mod}_target", None)
+        if _online is not None and _target is not None:
+            _sync_adaptive_frame(_online, _target)
+        _anchor = getattr(model, f"anchor_{_mod}", None)
+        if _online is not None and _anchor is not None:
+            _sync_adaptive_frame(_online, _anchor)
     if model.shared_online is not None:
         if scope == "joint":
             _ema_params(model.shared_online, model.shared_target, decay)

@@ -19,7 +19,7 @@ CPU 冒烟：
 
 ```bash
 uv sync --extra cpu --extra data --extra hf --extra train
-uv run python -m training.train --preset tiny --steps 150 --tokenizer char --backbone transformer
+uv run python -m training.train --preset tiny --steps 150 --tokenizer char --encoder transformer --decoder transformer
 ```
 
 GPU 真实数据训练、推理、数据准备、AutoDL、预设规模与 checkpoint 说明见 [使用指南](docs/getting-started.md)。

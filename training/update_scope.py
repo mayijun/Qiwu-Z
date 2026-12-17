@@ -41,7 +41,7 @@ def resolve_update_scope(cfg, step: int) -> str:
     mode = str(getattr(cfg, "modality_update_mode", "all"))
     if mode == "all":
         return "joint"
-    if mode in ("text", "image"):
+    if mode in ("text", "image", "text_decoder"):
         return mode
     if mode == "cycle":
         pattern = parse_pattern(getattr(cfg, "modality_update_pattern", ""))
@@ -77,6 +77,8 @@ def modality_param_ids(raw, scope: str) -> set[int] | None:
     """
     if scope == "joint":
         return None
+    if scope == "text_decoder":
+        return _module_param_ids(getattr(raw, "text_decoder", None))
     if scope not in ("text", "image"):
         raise ValueError(f"unknown update scope: {scope}")
 
@@ -176,7 +178,7 @@ def validate_distributed_scope(cfg, world_size: int) -> None:
     """
     if int(world_size) > 1 and str(getattr(cfg, "modality_update_mode", "all")) != "all":
         raise ValueError(
-            "C193 text/image/cycle/phases 当前仅支持单 rank；DDP 需先实现并验证"
+            "C193 text/image/text_decoder/cycle/phases 当前仅支持单 rank；DDP 需先实现并验证"
             "梯度归约前的 update mask。请使用 all 或 world_size=1")
 
 
@@ -186,6 +188,7 @@ def scope_stats(scope: str, active_params, all_params) -> dict[str, float]:
         "update_scope_text": float(scope == "text"),
         "update_scope_image": float(scope == "image"),
         "update_scope_joint": float(scope == "joint"),
+        "update_scope_text_decoder": float(scope == "text_decoder"),
         "update_active_tensors": float(sum(id(p) in active_ids for p in all_params)),
         "update_active_elements": float(sum(p.numel() for p in active_params)),
     }

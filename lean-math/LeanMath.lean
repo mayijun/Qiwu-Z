@@ -43,6 +43,14 @@ import LeanMath.InfoTheory.SharedAdapterGauge
 import LeanMath.InfoTheory.QueueContrastiveGradient
 import LeanMath.InfoTheory.PooledTapMismatch
 import LeanMath.InfoTheory.CanonicalHeadRank
+import LeanMath.InfoTheory.DecoderSourceUse
+import LeanMath.InfoTheory.SourceLogitResidual
+import LeanMath.InfoTheory.HeadReadoutAlignment
+import LeanMath.InfoTheory.DecoderSourceSkip
+import LeanMath.InfoTheory.DecoderSourceCrossAttn
+import LeanMath.InfoTheory.CoordinateFrameAlignment
+import LeanMath.InfoTheory.ProtectedHeadFreeze
+import LeanMath.InfoTheory.AdaptiveCoordinateFrame
 import LeanMath.InfoTheory.PooledWeightLipschitz
 import LeanMath.InfoTheory.CCAGaugeInvariance
 import LeanMath.InfoTheory.RidgeFrameGauge
@@ -96,6 +104,9 @@ import LeanMath.AntiCollapse.SecondOrder.ConditionalMemory
 import LeanMath.AntiCollapse.SecondOrder.TokenVarianceFloor
 import LeanMath.AntiCollapse.SecondOrder.TokenFIFOCovariance
 import LeanMath.AntiCollapse.SecondOrder.SADLTextSupply
+import LeanMath.AntiCollapse.SecondOrder.WindowTotalCovariance
+import LeanMath.AntiCollapse.SecondOrder.BetweenMeanGuard
+import LeanMath.AntiCollapse.SecondOrder.CoTrainAdaptiveFIFO
 
 -- 反塌缩：谱势族推广
 import LeanMath.AntiCollapse.Spectral.SpectralAntiCollapse
@@ -162,6 +173,7 @@ import LeanMath.Encoder.MaskedAttentionPool
 import LeanMath.Encoder.ConditionalCrossAttentionPool
 import LeanMath.Encoder.TeacherTokenAnchor
 import LeanMath.Encoder.TeacherKeyContrast
+import LeanMath.Encoder.TeacherHardPairwiseMargin
 import LeanMath.Encoder.PairedKeyAlignment
 import LeanMath.Encoder.FrozenReadout
 import LeanMath.Encoder.CrossPredResidual
@@ -169,6 +181,7 @@ import LeanMath.Encoder.ResidualSurprise
 import LeanMath.Encoder.TeacherMarginPrecision
 import LeanMath.Encoder.SharedSlotAlignment
 import LeanMath.Encoder.RegionPhraseMargin
+import LeanMath.Encoder.ReferredRegionContrast
 import LeanMath.Encoder.CommonModeRegionMargin
 import LeanMath.Encoder.DiscriminativeCloze
 import LeanMath.Encoder.TokenClozeReadout

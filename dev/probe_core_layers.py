@@ -195,7 +195,9 @@ def main(argv=None) -> int:
         "cfg": {"dim": int(cfg.dim), "hidden_dim": int(cfg.hidden_dim or cfg.dim),
                 "core_depth": int(getattr(cfg, "core_depth", 0)),
                 "core_attn_layers": int(getattr(cfg, "core_attn_layers", 0)),
-                "backbone": str(cfg.backbone)},
+                "encoder": str(cfg.encoder),
+                "trunk_backbone": str(cfg.trunk_backbone),
+                "decoder": str(cfg.decoder)},
         "layers": layers,
     }
     path = Path(args.output)
