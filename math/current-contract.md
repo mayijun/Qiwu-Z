@@ -14,7 +14,7 @@
 >
 > **2026-12-17 C637 2×2 修正上一条的默认选择（单 seed42，暂定）：** 同批、同 p0h 重建 core、同 C622 配方完成 `{hybrid,transformer}×{layernorm,scalar_rms}`：H_LN/T_LN/H_RMS/T_RMS 的 natural96 top1 为 **.1512/.1547/.1657/.1353**，own CE 为 **6.194/5.969/5.824/6.023**。H_RMS 最好；RMS−LN 在 H 上 CE −.370（配对 CI [−.508,−.240]）、在 T 上 top1 −1.94pp（CI [−3.71,−.21]），交互为 top1 −3.39pp、CE +.423 nat；T_LN 的 CE 相对 H_LN −.225（CI [−.361,−.092]）。因此**不是 RMS 或 transformer 的普遍主效应**。当前 `MJEPAConfig` 与生产 preset 暂定 **hybrid+scalar_rms**，transformer+layernorm 保留候选，T_RMS 不作默认；待第二 seed 复核。只读位置诊断（64 fit/64 eval 图像）显示 patch 坐标在 `z_in` 已可线性解码（row/col R²≈.635/.43），core 后仍保留；T 对置换近似等变（core_norm token 相对变化≈.0015、pooled≈.0001），H 的 SSM 有顺序响应（token≈.08–.11、pooled≈.005–.009）。这说明 T 不缺位置特征，只缺按序列索引的顺序混合；位置可解码不等于被使用，也不证明需要加位置编码。证据：`experiments/2026-12-17_c637-core-norm-2x2-position/`。
 >
-> **2026-12-09 实验路线：** C94–C106 后不再优先新增同类跨模态 CE/other-source/logit/pooled 目标；先只读核验实际更新是否在多个 checkpoint/step 上持续偏离当前梯度，再用固定小集合拟合与未见流表现区分优化和泛化。C96/C100/C103 的默认关闭状态、C105 默认 `first` 及既有 B=1/g=4 底线不变；任何新干预仍需独立证据、数学/Lean 与小 batch 门禁。完整优先级和停止清单见 [Experiments §2.1](../Experiments.md#plan-2026-12-09)。
+> **2026-12-09 实验路线：** C94–C106 后不再优先新增同类跨模态 CE/other-source/logit/pooled 目标；先只读核验实际更新是否在多个 checkpoint/step 上持续偏离当前梯度，再用固定小集合拟合与未见流表现区分优化和泛化。C96/C100/C103 的默认关闭状态、C105 默认 `first` 及既有 B=1/g=4 底线不变；任何新干预仍需独立证据、数学/Lean 与小 batch 门禁。完整优先级和停止清单见 [停止清单 §2.1](../docs/experiments/closed-directions.md#plan-2026-12-09)。
 
 ## 1. 不可破坏的框架前提
 

@@ -7736,7 +7736,7 @@ w_g(t)\uparrow \iff \mathrm{gate}_t=\text{true}\ \lor\ t\ge t_{\max},\tag{URGC-2
 
 **6. 边界与未形式化。** 未证明：课程顺序优于等预算并发混合；源依赖门阈值能识别真实源使用；生成端点位于可解码流形；\(Q\) 的可训练参数化是否可识别。U2 的反例依赖退化目标，不能推广为“所有生成目标都可由先验满足”；U5 不否定重建对坐标稳定性的作用。自生成闭环仍受 [§2.2.44](#sec-2.2.44) 约束：正例零集含常数解，自生成只能作提议分布，不能作评价器。
 
-**7. 预注册实验阶梯与停止条件。** 统一协议：\(B=1\) microbatch、`grad_accum=4`、单变量、两个固定 eval 窗口。A 臂 T0 单独，确认重建显著优于 train-only 均值/常量基线；B 臂 T0+T1，检验跨模态 latent 的 source 可读性高于置换零模型；C 臂加 T2，检验源依赖门；仅当 C 通过才开 D 臂 T3。若在预注册预算内门不通过，停在 C，不延长、不扫 \(w\)、不以生成 loss 下降作为进展。该阶梯与 [Experiments §2.1](../Experiments.md#plan-2026-12-09) 的暂停清单一致。
+**7. 预注册实验阶梯与停止条件。** 统一协议：\(B=1\) microbatch、`grad_accum=4`、单变量、两个固定 eval 窗口。A 臂 T0 单独，确认重建显著优于 train-only 均值/常量基线；B 臂 T0+T1，检验跨模态 latent 的 source 可读性高于置换零模型；C 臂加 T2，检验源依赖门；仅当 C 通过才开 D 臂 T3。若在预注册预算内门不通过，停在 C，不延长、不扫 \(w\)、不以生成 loss 下降作为进展。该阶梯与 [停止清单 §2.1](../docs/experiments/closed-directions.md#plan-2026-12-09) 的暂停清单一致。
 
 **7.1 C303 执行结果（B 臂，负结果）。** `p0h_s400` 续训 100 次 optimizer step（`B=1`、`grad_accum=4`、schedule 500），仅加课程开关：训练健康成立（`loss_contrib_psi_gen`/`flow`/`image_flow` 在 401–500 全 100 步精确为 0，无非有限 loss/grad，单点 grad 尖峰 step 493 被全局裁剪控制），但只读源依赖门在 step 400 与 step 500 的两窗口都不通过：own 与 zero/shuffled 的 CE 差最大仅 \(+0.0093\) nats（阈 0.05），step 500 上甚至反号（zero 略优，CI 不含 0），own 严格 top1 0.09–0.19 低于 \(1/K\) 与置换零 97.5% 分位。结论：T1 区间内提高 \(w_{\rm cross}\) 并关闭生成项没有让图像 source 在文本跨模态 CE 上可分辨；按预注册停在 T2，T3 保持关闭，下一步只做只读诊断（reader 忽略 vs decoder 不敏感），不追加训练、不调阈值。机制证据：同一行上 own 与 zero 的 CE 相关 0.999、斜率≈1，源身份只贡献 \(10^{-3}\) nats 量级、去掉源反而略优；跨 checkpoint 的 reader→decoder 分解显示源位移与 CE 一阶梯度近似正交（\(10\times\) 的 \(\Delta z\) 只对应 \(10^{-3}\) 的 \(\Delta\)CE，残留为二阶 nuisance），且读者输出本身仍可读出目标身份（C302）。证据见 [C303](../experiments/2026-12-13_c303-urgc-source-gate-b-arm/README.md)（单 seed、单 ckpt、100 步，非收敛或语义对齐结论）。
 
@@ -8556,7 +8556,7 @@ Lean 形式化文件：[`Encoder/BackboneArchitecture.lean`](file:///home/simon-
 <a id="sec-2.14.1"></a>
 ### 2.14.1 问题、非目标与最小对象
 
-近期实验显示：高秩表示可以与随机配对同时存在，解码器也可主要利用序列内结构而几乎不依赖样本身份（[Architecture](../Architecture.md)、[Experiments §4](../Experiments.md#arch-implementation-hypotheses)、[current-contract §2.1](current-contract.md)）。因此本算子要增加的是**样本特异的 query–source 关系交互能力**，不是单纯抬高协方差谱。
+近期实验显示：高秩表示可以与随机配对同时存在，解码器也可主要利用序列内结构而几乎不依赖样本身份（[Architecture](../Architecture.md)、[实现假设 §4](../docs/experiments/hypotheses.md#arch-implementation-hypotheses)、[current-contract §2.1](current-contract.md)）。因此本算子要增加的是**样本特异的 query–source 关系交互能力**，不是单纯抬高协方差谱。
 
 固定一个样本，令：
 
@@ -28043,7 +28043,7 @@ G7 PASS）、attention 熵 **.01589**、有效 key **1.143/256**（C646 .0130/
 饱和函数，须针对注意力集中（熵/覆盖约束）或让 reader 通路分担源敏感。
 
 <a id="sec-2.2.212"></a>
-#### 2.2.212 Decoder source cross-attention 余弦归一化 Q/K：有界 logit 与注意力覆盖下界（DEV；Lean `CosineSourceAttention` 已过；C652 预注册）
+#### 2.2.212 Decoder source cross-attention 余弦归一化 Q/K：有界 logit 与注意力覆盖下界（DEV；Lean `CosineSourceAttention` 已过；C652 `attention_cover_only`）
 
 **动机（C647 失败模式）。** C647 软饱和把 message 的 RMS 上界
 \(\mathrm{RMS}(\tilde m_t)\le \rho\mathrm{RMS}(h_t)\) 与自然 CE 健康同时保住，
@@ -28127,3 +28127,153 @@ G1/G2 仍失败 ⇒ `attention_cover_only`（需后续让 message 携带源差�
 G3 或 G7 失败 ⇒ `negative`（否定余弦注意力，回退）；不改 ρ/其它结构/损失/
 数据、不扫参；边界单 seed42/300 步、不同主机轨迹非确定性、不证优化收益/
 自由生成/4k、不转默认。
+
+**C652 实测（2026-12-17，300 步 seed42，westb4090/L0775，ckpt SHA `d248deb9…` 已删）。**
+G0/G3/G4/G5/G6/G7 PASS、G1/G2 FAIL，按预注册判 **`attention_cover_only`**。
+注意力机制目标完全达到：`decoder_path_split` 的 exp(H) 有效 key 250.01/256、
+归一化熵 .99565（C647 1.143/.01589），`ca_msg_over_h` .20412（≤.2242），输出
+健康保持（natural96 own CE 5.5822、top1 .1777），保护坐标 raw .71875/.75391 /
+centered .71875/.7500、几何与 head 冻结全部维持；cross-attn 对 own CE 仍几乎
+无伤害（`delta_no_cross_attn` +.00604 CI [+.00043,+.01196]，略正即去掉后反降）。
+但覆盖恢复**没有转化为源敏感**：512 ΔCE −.00017 CI [−.00198,+.00151]、256/128/32
+CI 均跨 0；natural96 hidden 差 .00721（C647 .00774，仍远低 .02）；配对 vs C647
+512 差 −.00170 CI [−.00363,+.00002]、own CE 差 +.0293 CI [+.0029,+.0556]；
+one-shot 生成 Jaccard 1.000。
+**边界教训**：本节 Lean 下界只约束注意力分布的覆盖/均匀性，不约束 message 的
+源依赖。均匀覆盖把 256 个源 token 的 V 投影近似等权平均，per-token 源偏差被
+平均与 out_proj 抵消，再经软饱和把范数固定到 ρ·RMS(h)，于是 h 几乎不变；因此
+「覆盖下界」是必要条件而非源消费/CE 收益的充分条件，不能据 G7 通过推断源敏感
+成立。后续不调 Q/K 归一化或 ρ，须针对 message 构造（保留 per-token 源差、方向
+约束而非只保幅度）或 reader 通路，先数学+Lean+预注册；默认保持 `qk_norm=none`。
+
+<a id="sec-2.2.213"></a>
+#### 2.2.213 固定线性 cross-attn 残差增益 `g=ρ`：保留源差分幅度序（DEV；Lean `LinearSourceGain` 已过；C653 `negative`：G0–G6 PASS / G7 FAIL）
+
+**动机（C647/C652 的饱和区幅度擦除）。** C646/C647 的逐 token 径向饱和
+把 message 范数钉在 \(R=\rho\|h\|\) 附近（C647/C652 `ca_msg_over_h` 均
+≈.2041 贴上限），C652 又把注意力覆盖恢复到 250/256 但源敏感仍≈0
+（512 ΔCE −.00017、hidden .00721）。结构原因是：软饱和输出幅度
+\[
+f(r)=\frac{rR}{\sqrt{r^2+R^2}},\qquad \frac{\partial f}{\partial r}
+  =\frac{1}{(1+(r/R)^2)^{3/2}} .
+\]
+C640 终点 message/h≈.6607（h≈15.39、msg≈9.57、R≈3.14 ⇒ \(r/R\approx3.05\)），
+导数因子约 **.030**，即源 message 的相对幅度差被压到 1/33；输入幅度翻倍时
+软饱和输出仅放大约 **1.04×**（线性增益为精确 2×）。因此饱和函数虽严格
+单调，却在训练进入的饱和区把源相关的幅度信息基本擦除，只留下几乎源无关的
+方向；C652 余弦注意力把方向也等权平均后仍无源敏感。C640 未饱和时（同样
+gate=1、无 cap）有 `delta_cross_only +.1438`、hidden .546 的强源敏感，但
+message 长大到 .66h 使 own CE 6.332（G3 FAIL）。
+
+**候选结构（线性增益，无饱和）。** 保留 C640 全配方（冻结保护 head/帧、
+post M4 cross-attn、lr×25、固定 gate 非常量可学习、无 cap、无 Q/K 归一化），
+只把固定残差增益从 `1.0` 改为
+\[
+h_{\rm out}=h+g\,m,\qquad g=\rho=\frac{1}{\sqrt{\text{depth}}}
+  =0.2041241452319315\quad(\text{depth}=24),
+\]
+其中 \(m=O\,\mathrm{Attn}(Q,K,V)\) 不做任何输入依赖的径向缩放。线性增益保留
+方向与相对幅度序：源 1↔源 2 的 message 差精确缩放 \(g\)，不存在饱和区导数
+衰减；\(g\) 取与 C647/C652 相同数值的 \(1/\sqrt{\text{depth}}\) 标准残差尺度，
+不扫参、不按结果调 \(g\)。
+
+**数学性质（Lean `LinearSourceGain`，单文件已通过）。** 对有限维向量
+\(x\) 定义 \(\mathrm{RMS}(x)=\sqrt{\sum_i x_i^2/n}\)：
+1. `rmsSq_smul` / `rms_smul`：\(\mathrm{RMS}(g x)=g\,\mathrm{RMS}(x)\)（\(g\ge0\)）；
+2. `rms_pair_ratio_smul`：两源 message 的 RMS 比在正增益下不变，
+   \(\mathrm{RMS}(gx)/\mathrm{RMS}(gy)=\mathrm{RMS}(x)/\mathrm{RMS}(y)\)；
+3. `rms_diff_smul`：源差精确缩放，\(\mathrm{RMS}(gx-gy)=g\,\mathrm{RMS}(x-y)\)；
+4. `linear_output_diff` / `linear_zero_message_unchanged`：线性残差输出差
+   \(=g(m_1-m_2)\)，零 message 不改变 hidden；
+5. `softNorm_lt_R`：饱和输出严格小于 \(R\)；`softNorm_two_mul_lt`：软饱和
+   对 2× 输入只给 <2× 输出（严格收缩幅度对比），线性增益则精确 2×。
+
+**结构边界（不证与风险）。** 不证 CE、源敏感恢复、训练收敛/泛化、语义或
+自由生成；与 §2.2.211 不同，线性增益**没有输入依赖的绝对范数上界**
+（\(\mathrm{RMS}(g m)=g\,\mathrm{RMS}(m)\) 取决于学到的 message 幅度）；
+若 out_proj 范数继续增长，残差与 CE 伤害可能重新累积。该风险由 C653
+G0/G3 健康门与 G7 `ca_msg_over_h` 观测门共同裁决（若线性缩放与 C640 的
+message 同量级，预期比值约 \(0.6607\times0.2041\approx0.135<0.2041\)）。
+不证 Adam 尺度不变性下权重轨迹与 C640 相同、不证 bf16 舍入与长训稳定性；
+单 seed42/300 步边界、不扫 \(g\)、不转默认。
+
+**C653 预注册。** 单变量 = C640 完全同配方（300 步、schedule_steps=100、
+seed42，Wraw 帧 + protect96 head + `freeze_protected_head` + post M4
+cross-attn 固定 gate 非常量可学习、`decoder_cross_attn_lr_scale=25`、
+`decoder_source_skip=0`、cap=0、qk_norm=none）+ 仅新增
+`--decoder-cross-attn-gate-value 0.2041241452319315`（固定 gate 填值，
+默认 `1.0` 逐位保持旧路径）。判据沿用 C647/C652 的 G0–G6 与 G7 机制门
+（`ca_msg_over_h`≤.2242、effective keys≥10、entropy_norm≥.30）：
+重点检验 G1 512 源消费 ΔCE≥.01 且 CI 下界>0、G2 natural96 hidden≥.02、
+G3 own CE≤6.20/top1≥.15、G4–G6 保护语义/几何/长步不变性。决策：
+G0–G7 全 PASS 且 G1/G2/G3 全 PASS ⇒ `linear_gain_win`（仍须第二 seed/默认门）；
+G0/G3 健康且 G7 覆盖正常但 G1/G2 仍 FAIL ⇒ `linear_gain_insufficient`；
+G3 或 G7 FAIL/发散 ⇒ `negative`；其余 ⇒ `no_conclusion`。不扫参、不改
+ρ/无关结构/损失/数据/种子。
+
+**C653 实测（2026-12-17，300 步 seed42，westb4090/L0776，ckpt SHA `e16499ec…` 已删）。**
+G0–G6 **全 PASS**、G7 **FAIL**，按预注册判 **`negative`**（机制门失败，行为门全过）。
+结果：loss 6.683→…→7.5611（step≥200 均值 7.8271），cfg `gate_value=0.2041241452319315`、
+gate_learnable=False、cap=0、qk_none（bf16 状态回读 .2041015625，与 cfg 差
+2.2e-5；verdict 初版 1e-6 容差误报 cfg_ok，已按 bf16 容差 1e-3 修正重算）；
+head max|ΔW| 9.76e-4/9.72e-4 冻结同档。
+- **行为门全部通过**：G1 512 ΔCE **+.02812** CI [+.00547,+.05087]（256 +.03419
+  CI 正；128/32 CI 跨 0）；G2 natural96 hidden **.29590**（natural32 .30265）；
+  G3 own CE **5.6483**、top1 **.1848**、source_z .4448；G4 raw .71875/.75391 /
+  centered .71875/.75；G5 geometry content .16604/.17067、protected .50131/.48041、
+  dead 0；G6 与 C623 差≤.0039。相对 C640 own CE 降 **−.6839**（CI [−.8475,−.5390]），
+  路径 `delta_cross_only` +.03278 CI [+.00097,+.06617]、`delta_both` +.03387 CI 正、
+  `delta_no_cross_attn` −.10046 CI [−.1234,−.0779]（cross-attn 仍有 .100 nat
+  own CE 税但健康），one-shot own/other 生成 Jaccard .87891（源相关生成差异恢复）、
+  内容 ΔCE +.03068。
+- **G7 机制门失败**：`ca_msg_over_h` **.34869** > .2242（msg 5.364 / h 15.380）、
+  attention 熵 **.02697**、有效 key **1.224/256**（C640 为 .6607/.354/13.3）。
+  线性增益按预期应给 .6607×.204≈.135h，但模型用 out_proj 幅度自适应增长把
+  残差推到 .349h——直接验证了本节“无输入依赖绝对范数上界”的边界告警；同时
+  attention 在训练中再次单 key 坍缩。即便单 key 坍缩，固定的 top token 的 V
+  仍随源变化，故源敏感与 CE 健康同时保持；但按预注册纪律不能据 G1–G6 PASS
+  改写 `negative`，也不转默认。
+- **探索性余弦预览（非预注册门）**：同一 C653 ckpt 仅在推理时强制
+  `qk_norm=cosine`（64 样本 path split + 32 对 natural，seed123）：
+  `ca_msg_over_h` .17673、熵 .98075、有效 key 230.33/256；`delta_both` +.0249
+  CI [+.00293,+.04688]、`delta_cross_only` +.0249 CI [+.00292,+.04688]、
+  `delta_no_cross_attn` −.00977 CI 跨 0；natural32 hidden .12297、own CE 5.4782、
+  top1 .2254、ΔCE +.03372。该预览支持下一候选 §2.2.214（余弦覆盖 × 线性增益）。
+
+<a id="sec-2.2.214"></a>
+#### 2.2.214 余弦 Q/K 覆盖 × 固定线性残差增益 `g=ρ` 组合（DEV；Lean `CosineLinearSourceGain` 已过；C654 预注册）
+
+**动机。** C652 证明余弦 Q/K 把注意力覆盖恢复到 250/256 且 CE/保护语义几何健康，
+但软饱和把 message 范数钉死并擦除幅度差后源敏感≈0；C653 去掉饱和改为固定线性
+增益 `g=ρ` 后 G0–G6 全 PASS（源敏感、CE、语义、几何、不变性首次 300 步同时
+成立），但 attention 再次单 key 坍缩（keys 1.224、熵 .027）且 out_proj 自适应
+增长使 `ca_msg_over_h` .349 超预算，G7 失败。探索性预览显示在 C653 权重上强制
+余弦注意力可同时得到覆盖率 230/256、msg/h .177、源敏感 ΔCE +.0249 与 CE 5.478。
+因此 C654 = C653 单变量加 `--decoder-cross-attn-qk-norm cosine`（线性增益
+`g=ρ` 仍是固定 gate 0.2041241452319315、cap=0、无饱和）。
+
+**组合性质（Lean `CosineLinearSourceGain`，单文件与模块已通过）。** 对任意
+有限非空 key 集 ι、logits 满足 `∀j, |l j|≤1`（余弦 logits）、任意 message 向量
+`m1,m2` 与 `g≥0`：
+1. `cosine_weight_ratio_and_linear_contrast`：任意两 key 权重比 ≤e²（覆盖下界
+   保持） **且** `RMS(g m1 - g m2) = g RMS(m1 - m2)`（源差精确缩放 g）；
+2. `cosine_effective_keys_and_linear_gain`：有效 key 数（逆参与度）
+   `≥ 1+(n−1)e⁻²` **且** 正增益下源差精确缩放 g。
+两者分别来自 §2.2.212 与 §2.2.213 的已证定理；组合文件只证合取。
+
+**语义与边界（不证与风险）。** 余弦覆盖只保证注意力分布均匀/不坍缩，不证
+message 源差大小或 CE；线性增益只保证方向与相对幅度序严格保持，仍**无输入
+依赖绝对范数上界**（`RMS(g m)=g RMS(m)` 依赖学到的 message 幅度；C653 的
+out_proj 增长已把 .135 推到 .349）。均匀覆盖下 message 为源 token V 的等权
+凸组合，源差能否保留取决于 V 的样本均值差而非 per-token 差；C653 预览给出
+正面信号但属单 seed/子样本探索性证据。不证训练收敛、Adam 轨迹、bf16 数值、
+长训稳定性、自由生成。由 C654 预注册门裁决：G0–G7 全 PASS 且 G1/G2/G3 全
+PASS ⇒ `cosine_linear_win`（仍需第二 seed/默认门）；G0/G3/G7 PASS 但 G1 或
+G2 FAIL ⇒ `cosine_linear_insufficient`；G3/G7 FAIL 或机械失败 ⇒ `negative`；
+其余 `no_conclusion`。单 seed42/300 步、不扫参、不转默认。
+
+**C654 预注册。** 单变量 = C653 完全同配方（300 步、schedule_steps=100、
+seed42，Wraw 帧 + protect96 head + freeze_protected_head + post M4 cross-attn
+固定 gate value 0.2041241452319315、lr×25、skip=0、cap=0）+ 仅新增
+`--decoder-cross-attn-qk-norm cosine`（默认 none 保持旧路径）。门 G0–G7
+同 C653（G7: `ca_msg_over_h`≤.2242、effective keys≥10、entropy_norm≥.30）。

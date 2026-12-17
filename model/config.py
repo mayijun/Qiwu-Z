@@ -63,9 +63,11 @@ class MJEPAConfig:
     decoder_source_cross_attn: bool = True
     # C613：cross-attn 新分支专属学习率倍数（相对基础 lr；默认 25.0 = C614–C621 配方）。
     decoder_cross_attn_lr_scale: float = 25.0
-    # C616：cross-attn 残差 gate 是否可学习（默认 False = 固定 unit gate=1.0；
-    # 可学习 gate 在 C615/C616 200 步会塌缩到 ~.056 并关闭源消费）。
+    # C616：cross-attn 残差 gate 是否可学习（默认 False = 固定 gate；可学习 gate 在 C615/C616 200 步会塌缩到 ~.056 并关闭源消费）。
     decoder_cross_attn_gate_learnable: bool = False
+    # DEV §2.2.213 / C653：固定 gate 的残差增益值（仅 gate_learnable=False 生效；
+    # 默认 1.0 = 旧路径；C653 用 g=1/sqrt(depth)=0.2041241452319315 线性残差）。
+    decoder_cross_attn_gate_value: float = 1.0
     # DEV §2.2.209 / C646：cross-attn message 逐 token 径向限幅 ρ（0=关闭旧路径；
     # 激活时 RMS(m̃) ≤ ρ RMS(h)，Lean `DecoderSourceCrossAttnCap`）。
     decoder_cross_attn_msg_ratio_cap: float = 0.0
@@ -1441,6 +1443,7 @@ PRESETS["0.3b_real"] = {
     "decoder_source_cross_attn": True,
     "decoder_cross_attn_lr_scale": 25.0,
     "decoder_cross_attn_gate_learnable": False,
+    "decoder_cross_attn_gate_value": 1.0,
 }
 
 
@@ -1548,6 +1551,12 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
     _ca_lr = float(getattr(cfg, "decoder_cross_attn_lr_scale", 1.0) or 1.0)
     if not math.isfinite(_ca_lr) or _ca_lr <= 0.0:
         raise ValueError("decoder_cross_attn_lr_scale 必须为正有限数")
+    _ca_gate = float(getattr(cfg, "decoder_cross_attn_gate_value", 1.0))
+    if not math.isfinite(_ca_gate) or _ca_gate < 0.0:
+        raise ValueError("decoder_cross_attn_gate_value 必须为非负有限数")
+    if _ca_gate != 1.0 and not bool(getattr(cfg, "decoder_source_cross_attn", False)):
+        raise ValueError(
+            "decoder_cross_attn_gate_value!=1 需要 decoder_source_cross_attn=True")
     _ca_cap = float(getattr(cfg, "decoder_cross_attn_msg_ratio_cap", 0.0) or 0.0)
     if not math.isfinite(_ca_cap) or _ca_cap < 0.0:
         raise ValueError("decoder_cross_attn_msg_ratio_cap 必须为非负有限数")
@@ -2796,6 +2805,8 @@ def config_from_checkpoint(raw_cfg):
         values["decoder_cross_attn_lr_scale"] = 1.0
     if "decoder_cross_attn_gate_learnable" not in values:
         values["decoder_cross_attn_gate_learnable"] = True
+    if "decoder_cross_attn_gate_value" not in values:
+        values["decoder_cross_attn_gate_value"] = 1.0
     if "encoder_co_train_guard" not in values:
         values["encoder_co_train_guard"] = "off"
     if "co_train_pr_backend" not in values:

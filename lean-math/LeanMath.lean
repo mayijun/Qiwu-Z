@@ -55,6 +55,8 @@ import LeanMath.InfoTheory.DecoderSourceCrossAttnPre
 import LeanMath.InfoTheory.DecoderSourceCrossAttnCap
 import LeanMath.InfoTheory.DecoderSourceCrossAttnSoftCap
 import LeanMath.InfoTheory.CosineSourceAttention
+import LeanMath.InfoTheory.LinearSourceGain
+import LeanMath.InfoTheory.CosineLinearSourceGain
 import LeanMath.InfoTheory.AdaptiveCoordinateFrame
 import LeanMath.InfoTheory.CoordinateSyncRotation
 import LeanMath.InfoTheory.PooledWeightLipschitz

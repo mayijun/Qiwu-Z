@@ -4,7 +4,7 @@
 
 当前第一阶段聚焦图像 + 文本的非对称共享 \(Z\) 改造，探索在线 / EMA 编码、共享关系核心、模态解码器、PSCO 算子、Flow / score、记忆系统与反塌缩；目标是形成“encoder 输入器官 + Z 大脑 + decoder 输出器官 + 记忆系统在线训练指南针”的整体结构。视频、语音、机器人多通道与完整自反馈闭环属于后续方向。
 
-> **命名区分**：早期私有模态记忆 \(M\) 已移除；记忆系统是在线训练的指南针（统计、健康证据、参考与必要历史），不承担自反馈学习，不压缩或丢弃 token，也不向 decoder 提供内容。具体实现与实验现状见 [Experiments.md](Experiments.md) 与数学文档。
+> **命名区分**：早期私有模态记忆 \(M\) 已移除；记忆系统是在线训练的指南针（统计、健康证据、参考与必要历史），不承担自反馈学习，不压缩或丢弃 token，也不向 decoder 提供内容。具体实现与实验现状见 [实验文档索引](Experiments.md) 与数学文档。
 
 ## 项目关注的问题
 
@@ -29,7 +29,7 @@ GPU 真实数据训练、推理、数据准备、AutoDL、预设规模与 checkp
 | 文档 | 内容 |
 |---|---|
 | [Architecture.md](Architecture.md) | **唯一架构入口**：目标形态、整体结构、核心设计原则、职责边界与演进约束；不写实现细节或实验记录 |
-| [Experiments.md](Experiments.md) | **实验与实现假设集中入口**：主线结论速查、关键实验简报、停止清单、`experiments/` 完整目录索引，以及 §4「架构实现假设与待验证细节」（自 Architecture.md 迁出） |
+| [Experiments.md](Experiments.md) | **实验文档导航入口**：默认先读 [当前主线状态](docs/experiments/current-status.md)；现行高价值发现、停止清单、实现假设、按日期实验目录索引与历史归档分册见 `docs/experiments/` |
 | [使用指南](docs/getting-started.md) | 环境安装、训练 / 推理、数据准备、预设、扫描后端与 checkpoint 操作 |
 | [数学文档索引](math.md) | 现行契约、完整推导、DEV 候选、archive 否定理论及 § 路由 |
 | [现行数学契约](math/current-contract.md) | 修改模型前的默认入口：当前公式、损失口径、开关、小 batch / DDP 边界与证明限制 |
@@ -46,4 +46,4 @@ GPU 真实数据训练、推理、数据准备、AutoDL、预设规模与 checkp
 - `scripts/`：AutoDL 环境与数据流程；
 - `lean-math/`：核心数学命题的 Lean 4 形式化。
 
-**文档分工**：目标架构与设计原则看 [Architecture.md](Architecture.md)；实验简报、当前进展、实现假设与待验证细节看 [Experiments.md](Experiments.md)（§4）和 `experiments/`；现行公式、损失口径与默认开关看 [现行数学契约](math/current-contract.md)；实际默认值以 [`model/config.py`](model/config.py)、preset、训练入口和运行配置为准。
+**文档分工**：目标架构与设计原则看 [Architecture.md](Architecture.md)；实验简报、当前进展、实现假设与待验证细节看 [Experiments.md](Experiments.md) 导航的 `docs/experiments/` 分册（默认入口为 [current-status.md](docs/experiments/current-status.md)）和 `experiments/`；现行公式、损失口径与默认开关看 [现行数学契约](math/current-contract.md)；实际默认值以 [`model/config.py`](model/config.py)、preset、训练入口和运行配置为准。

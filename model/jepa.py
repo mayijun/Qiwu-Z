@@ -1008,10 +1008,12 @@ class MultimodalJEPA(nn.Module):
         )
         if (getattr(self.text_decoder, "source_cross_attn", None) is not None
                 and not bool(getattr(cfg, "decoder_cross_attn_gate_learnable", True))):
-            # C616：固定 unit gate=1.0 标准残差（不参与优化，避免 gate 收缩）。
+            # C616：固定 gate 不参与优化（避免 gate 收缩）；C653/DEV §2.2.213
+            # 允许固定线性增益 gate_value，默认 1.0 逐位保持旧路径。
             self.text_decoder.source_cross_attn.gate.requires_grad_(False)
             with torch.no_grad():
-                self.text_decoder.source_cross_attn.gate.fill_(1.0)
+                self.text_decoder.source_cross_attn.gate.fill_(
+                    float(getattr(cfg, "decoder_cross_attn_gate_value", 1.0)))
         self.image_flow = None
         if float(getattr(cfg, "image_flow_weight", 0.0) or 0.0) > 0.0:
             from model.image_flow import ImageFlowDecoder

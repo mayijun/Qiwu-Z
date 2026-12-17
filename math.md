@@ -7,7 +7,7 @@
 | 文件 | 阅读时机 |
 |---|---
 | [Architecture.md](Architecture.md) | 先了解目标架构、整体结构与设计原则；实现假设、实验记录与当前状态见 [Experiments.md](Experiments.md) |
-| [Experiments.md](Experiments.md) | 查历史实验简报、已关闭方向/停止清单与 `experiments/` 目录入口；完整协议与原始读数在对应实验目录 |
+| [Experiments.md](Experiments.md) | **实验文档导航**：当前主线状态、高价值发现、已关闭方向/停止清单、实现假设、目录索引与历史分册入口；默认先读 [current-status.md](docs/experiments/current-status.md)，完整协议与原始读数在对应实验目录 |
 | [现行数学契约](math/current-contract.md) | **默认入口**：当前公式、损失口径、开关、小 batch 边界、证明限制和文档维护流程 |
 | [现行完整推导](math/active.md) | 修改具体机制时按 § 局部检索；包含仍在执行路径上的详细推导和诊断，不必通读 |
 | [DEV 数学分支](math/dev.md) | **仍有使用可能**：候选构造、未启用/暂时移除但未被证伪的方案、开放问题、待证或待实验理论；不是当前实现依据 |
@@ -19,7 +19,7 @@
 
 | 任务 | 入口 |
 |---|---
-| **当前实验方案与停止清单（2026-12-09）** | [Experiments §2.1](Experiments.md#plan-2026-12-09)：先只读复核跨 step 的实际更新，再区分固定集合可优化性与未见流泛化；暂停扫描 C96/C100/C103/C105、直接最大化 \(C_{IT}\) 和重启 pooled 教师蒸馏，不延长、不扩大 B |
+| **当前实验方案与停止清单（2026-12-09）** | [停止清单 §2.1](docs/experiments/closed-directions.md#plan-2026-12-09)：先只读复核跨 step 的实际更新，再区分固定集合可优化性与未见流泛化；暂停扫描 C96/C100/C103/C105、直接最大化 \(C_{IT}\) 和重启 pooled 教师蒸馏，不延长、不扩大 B |
 | 已停止/归档实验方向（2026-12-14 整理） | [archive.md](math/archive.md)：§2.2.25/29/32/33/34/36 与 §2.2.47/48/50/51/52/56/71；均因正文自身明确否定、停止或排除而迁入，原位保留 `<a id>` 指针 |
 | 符号与源码映射 | [§0](math/active.md#sec-0) |
 | JEPA / 掩码 / EMA / 独立长度与有效目标归一化 | [§2.2.1](math/active.md#sec-2.2.1)–[§2.2.4](math/active.md#sec-2.2.4)、[§2.2.17](math/active.md#sec-2.2.17) |
@@ -46,7 +46,9 @@
 | W_raw 保护读出与坐标旋转同步（DEV；opt-in，CPU 已验，GPU 未跑） | [§2.2.210](math/dev.md#sec-2.2.210)：`U'=UR` 时 `q'=qR`、`C'=RᵀC`、`c'=cR`，且 `P(UR)=P(U)`，故 decoder/reader/predictor 的物理 z 输入不变；优化后按左逆投影/回缩 head。跨子空间更新 `δ_span>0` 时 P 一般改变，不保证 decoder 无损；不证语义、收敛或训练收益 |
 | Decoder source cross-attention 残差软饱和上界（DEV；Lean `DecoderSourceCrossAttnSoftCap` 已过；C647 实测） | [§2.2.211](math/dev.md#sec-2.2.211)：`s=ρr_h/√(r_m²+(ρr_h)²+ε²)` 仍保 `RMS(m̃)≤ρRMS(h)` 且严格保幅度序/非零梯度。C647：own CE 5.5529/top1 .1859、保护坐标不变、msg/h .20410、no-cross Δ+.0033，但 G1 +.00153、hidden .0077 FAIL、有效 key 1.143、生成 Jaccard 1.000 ⇒ 瓶颈在注意力塌到单 key；不调 ρ、不证源消费收益 |
 | Decoder source cross-attention 残差软饱和上界（DEV；Lean `DecoderSourceCrossAttnSoftCap` 已过；C647 实测） | [§2.2.211](math/dev.md#sec-2.2.211)：`s=ρr_h/√(r_m²+(ρr_h)²+ε²)` 仍保 `RMS(m̃)≤ρRMS(h)` 且严格保幅度序/非零梯度。C647：own CE 5.5529/top1 .1859、保护坐标不变、msg/h .20410、no-cross Δ+.0033，但 G1 +.00153、hidden .0077 FAIL、有效 key 1.143、生成 Jaccard 1.000 ⇒ 瓶颈在注意力塌到单 key；不调 ρ、不证源消费收益 |
-| Decoder source cross-attention 余弦归一化 Q/K（DEV；Lean `CosineSourceAttention` 已过；C652 预注册） | [§2.2.212](math/dev.md#sec-2.2.212)：Q/K 逐头逐 token ℓ₂ 归一化，logits=cos∈[-1,1]；证权重比≤e²、pᵢ≤e²/(e²+n−1)、有效 key≥1+(n−1)e⁻²（n=256 35.51）、所有 key 权重≥e⁻²/n；C647 有效 key 1.143 注意力坍缩；opt-in，默认 none |
+| Decoder source cross-attention 余弦归一化 Q/K（DEV；Lean `CosineSourceAttention` 已过；C652 `attention_cover_only`） | [§2.2.212](math/dev.md#sec-2.2.212)：Q/K 逐头逐 token ℓ₂ 归一化，logits=cos∈[-1,1]；证权重比≤e²、pᵢ≤e²/(e²+n−1)、有效 key≥1+(n−1)e⁻²（n=256 35.51）、所有 key 权重≥e⁻²/n。C652：有效 key 250/256、熵 .99565、own CE 5.5822/top1 .1777、保护坐标与几何不变，但 512 ΔCE −.00017 CI 跨 0、hidden .00721 FAIL、生成 Jaccard 1.000 ⇒ 覆盖恢复不传递源敏感，瓶颈在 message 构造；opt-in，默认 none |
+| Decoder source cross-attention 固定线性残差增益 `g=ρ`（DEV；Lean `LinearSourceGain` 已过；C653 `negative`：G0–G6 PASS / G7 FAIL） | [§2.2.213](math/dev.md#sec-2.2.213)：`h+g·m`（`g=1/√depth=0.2041241452319315`，无逐 token 饱和）；证 `RMS(gm)=g·RMS(m)`、两源 RMS 比不变、源差精确缩放 g、软饱和对 2× 输入仅 <2× 输出（C640 r/R≈3.05 导数因子 .03 擦除幅度差）；无输入依赖绝对范数上界。C653：G1 +.0281 CI 正、G2 .296、G3 CE 5.648/top1 .1848、语义/几何/不变性全过（首次 300 步 G0–G6 同过），但 attention 单 key（keys 1.224/熵 .027）且 msg/h .349 超预算 → G7 FAIL，按预注册 negative；不转默认 |
+| 余弦 Q/K 覆盖 × 固定线性残差增益 `g=ρ` 组合（DEV；Lean `CosineLinearSourceGain` 已过；C654 预注册） | [§2.2.214](math/dev.md#sec-2.2.214)：组合 §2.2.212 权重比/有效 key 下界与 §2.2.213 源差精确缩放 g（`cosine_weight_ratio_and_linear_contrast` / `cosine_effective_keys_and_linear_gain`）；覆盖恢复不证 message 源差/CE、线性增益无绝对范数上界；C654 = C653 + `qk_norm=cosine` 单变量，门 G0–G7 同 C653；默认 none/gate=1.0 |
 | Ridge GCCA 与时间预处理（DEV；Lean `RidgeGCCA`/`TimePreprocess` 核心代数已过；未实现） | [§2.2.208](math/dev.md#sec-2.2.208)：\(\\|XW-G\|²+λ\\|W\|²\) 的唯一全局解为 \((XᵀX+λI)W=XᵀG\)，消元得 \(Kλ=X(XᵀX+λI)⁻¹Xᵀ\) 与 \(Mk−tr(GᵀΣKₐG)\)；K 非投影，不等价协方差加 λI 的 CCA；加权去时间正交、ridge 去时间残差 \(λB\)、Hτ/QQᵀ 幂等已证；Ky Fan、漂移/滞后估计与语义收益未证 |
 | Decoder source cross-attention 残差硬上界（DEV；Lean `DecoderSourceCrossAttnCap` 已过；C646 实测） | [§2.2.209](math/dev.md#sec-2.2.209)：每 token 径向限幅 `RMS(m̃)≤ρRMS(h)`，ρ=0 默认走旧路径；Lean 证非负/≤1/上界/低于预算恒等/零 message 不变。C646：own CE 5.5389/top1 .18774 最佳、no-cross Δ+.00018（CE 伤害消除），但 512 ΔCE +.00115、hidden .0078、有效 key 1.107、生成 Jaccard 1.000 ⇒ 硬 clamp 平坦区把分支压成源无关常量方向；不证源消费/收敛收益 |
 | Decoder source cross-attention 残差硬上界（DEV；Lean `DecoderSourceCrossAttnCap` 已过；C646 实测） | [§2.2.209](math/dev.md#sec-2.2.209)：每 token 径向限幅 `RMS(m̃)≤ρRMS(h)`，ρ=0 默认走旧路径；Lean 证非负/≤1/上界/低于预算恒等/零 message 不变。C646：own CE 5.5389/top1 .18774 最佳、no-cross Δ+.00018（CE 伤害消除），但 512 ΔCE +.00115、hidden .0078、有效 key 1.107、生成 Jaccard 1.000 ⇒ 硬 clamp 平坦区把分支压成源无关常量方向；不证源消费/收敛收益 |

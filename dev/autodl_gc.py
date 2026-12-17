@@ -85,7 +85,7 @@ def local_size_index() -> dict[int, list[Path]]:
     for paths in index.values(): paths.sort(key=lambda p: (0 if 'autodl-gc/archive' in str(p) else 1, len(str(p))))
     return index
 def local_reference_names() -> set[str]:
-    names: set[str] = set(); scan_roots = ['scripts', 'dev', 'training', 'model', 'inference', 'evaluation', 'math']; files: list[Path] = []
+    names: set[str] = set(); scan_roots = ['scripts', 'dev', 'training', 'model', 'inference', 'evaluation', 'math', 'docs']; files: list[Path] = []
     for name in ('Experiments.md', 'Architecture.md', 'AGENTS.md'):
         p = ROOT / name
         if p.is_file(): files.append(p)

@@ -2,7 +2,7 @@
 
 - 日期：2026-12-04 创建；最近整理：2026-12-16
 - 文档定位：本文只描述**希望模型长成什么样**——目标形态、整体结构、核心接口与设计原则；不记录实现方法、参数开关、当前实现状态和实验结论。
-- 实现与实验分离：如何实现、有哪些实现假设、如何验收以及当前进展，统一记录在 [Experiments.md](Experiments.md)（特别是 §4「架构实现假设与待验证细节」）；实现与默认值以代码和 [现行数学契约](math/current-contract.md) 为准。
+- 实现与实验分离：如何实现、有哪些实现假设、如何验收以及当前进展，统一记录在 [Experiments.md](Experiments.md) 导航的 `docs/experiments/` 分册（特别是 [hypotheses.md](docs/experiments/hypotheses.md) 的实现假设与 [current-status.md](docs/experiments/current-status.md) 的当前进展）；实现与默认值以代码和 [现行数学契约](math/current-contract.md) 为准。
 - 数学推导：[math/active.md](math/active.md) 记录现行机制推导，[math/dev.md](math/dev.md) 记录候选理论，[math/archive.md](math/archive.md) 记录已否定或被替代的结论。
 - 文档原则：架构层只规定稳定的目标与边界，不限定实现路线；未验证的机制都可以作为实验候选，但不得在架构层写成默认承诺。
 
@@ -149,7 +149,7 @@ flowchart TB
 
 | 需要的信息 | 去向 |
 |---|---|
-| 实现假设、待验证细节、实验简报、当前进展与停止方向 | [Experiments.md](Experiments.md)（§4 为自 Architecture.md 迁出的实现细节） |
+| 实现假设、待验证细节、实验简报、当前进展与停止方向 | [Experiments.md](Experiments.md)（导航；实现假设见 [hypotheses.md](docs/experiments/hypotheses.md)，当前进展见 [current-status.md](docs/experiments/current-status.md)） |
 | 当前公式、损失口径、默认开关与实现边界 | [现行数学契约](math/current-contract.md) |
 | 现行机制的完整推导 | [math/active.md](math/active.md) |
 | 候选理论、未启用方向与数学工作分支 | [math/dev.md](math/dev.md) |

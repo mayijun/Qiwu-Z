@@ -103,12 +103,13 @@ Entry 的语义必须来自模型对真实证据的理解。不得仅依据路�
 
 ## 文档分工：目标架构以 Architecture.md 为锚点
 
-[Architecture.md](Architecture.md) 是模型**目标架构与设计原则**的首要锚点，用于让 Agent 在进入任务时理解“希望模型长成什么样、遵循哪些稳定边界”；[Experiments.md](Experiments.md) 是实验简报、当前进展、已停止方向与实现假设/待验证细节的集中入口；现行公式、损失口径与默认开关以 [math/current-contract.md](math/current-contract.md) 和源码为准。
+[Architecture.md](Architecture.md) 是模型**目标架构与设计原则**的首要锚点，用于让 Agent 在进入任务时理解“希望模型长成什么样、遵循哪些稳定边界”；[Experiments.md](Experiments.md) 是实验文档的轻量导航入口（默认先读 [current-status.md](docs/experiments/current-status.md)；高价值发现、停止清单、实现假设、目录索引与历史分册见 `docs/experiments/`）；现行公式、损失口径与默认开关以 [math/current-contract.md](math/current-contract.md) 和源码为准。
 
 - 涉及模型整体架构、模块职责、模态接入、训练 / 推理流程或后续演进的任务，先读 `Architecture.md` 的目标形态与设计原则，再按需读取 [Experiments.md](Experiments.md)、直接相关源码和数学契约；不要只凭历史会话或旧文档判断当前实现。
 - `Architecture.md` 只记录目标架构与稳定的高层设计：目标形态、整体结构、核心设计原则、职责边界、长期演进约束和文档路由。**不要记录实验结论、实验编号、读数、当前实现状态、参数开关、工作包进度、实现假设或一次性决策**，以免把尚未验证的实现路径写死、限制后续实验空间。
-- 实验简报、当前进展、已停止方向、实验目录入口，以及“如何实现 / 如何验收”的实现假设与待验证细节，统一维护在 [Experiments.md](Experiments.md) 或实验目录；代码级实现细节和默认值按归属留在 `model/`、`training/`、`tests/`、`math/current-contract.md`、`math/active.md`、`math/dev.md` 或 `lean-math/`；`Architecture.md` 只提供稳定链接和必要的边界说明。
-- `Architecture.md` 要说明第一阶段范围、后续方向和明确不做什么，但**不按能力/工作包维护当前实现状态和实验进度**；未验证机制不得写成默认承诺。发现文档与实现不一致时，以源码 / 契约核实，并把当前状态记录到 `Experiments.md` 或对应实验目录。
+- 实验简报、当前进展、已停止方向、实验目录入口，以及“如何实现 / 如何验收”的实现假设与待验证细节，统一维护在 [Experiments.md](Experiments.md) 导航的 `docs/experiments/` 分册或实验目录；代码级实现细节和默认值按归属留在 `model/`、`training/`、`tests/`、`math/current-contract.md`、`math/active.md`、`math/dev.md` 或 `lean-math/`；`Architecture.md` 只提供稳定链接和必要的边界说明。
+- 实验文档分层对标数学文档：`Experiments.md` 只做导航与阅读路由；默认入口 `docs/experiments/current-status.md`（当前主线/最大问题/下一步）；`findings.md` 只保留压缩结论 + 证据链接 + 边界；`closed-directions.md` 集中停止清单；`hypotheses.md` 收纳实现假设；历史关键简报与完整发现原表在 `archive/`；按研究问题方向定位实验用 `experiment-index/`（**多标签**：一个实验可同时属于多个方向页，如归一化+反塌缩）。默认阅读路径不得复制原始读数，实验收尾按 `Experiments.md` 维护规则更新。
+- `Architecture.md` 要说明第一阶段范围、后续方向和明确不做什么，但**不按能力/工作包维护当前实现状态和实验进度**；未验证机制不得写成默认承诺。发现文档与实现不一致时，以源码 / 契约核实，并把当前状态记录到 `docs/experiments/current-status.md`（及对应分册）或实验目录。
 - 架构目标或稳定设计边界变化并达到最终稳定状态后，同步更新 `Architecture.md`；若同时改变数学公式、损失口径或模型契约，仍须按下文规则更新 `math/current-contract.md`、对应分册及索引。
 - `Architecture.md` 不替代数学推导、Lean 证明和现行数学契约，也不覆盖源码与配置中的实际默认值。发现文档与实现不一致时，先核实并修正，不允许让文档或代码静默沿用错误描述。
 
@@ -192,7 +193,7 @@ GPU 算力有限是本仓库的硬约束。所有模型架构设计方案（结�
 
 `dev/` 的膨胀主要来自一次性分析脚本——特别是分析参数矩阵的脚本，模型结构 / cfg 一变化就失效，留下大量不可复用的残骸。为遏制这种漂移，`dev/` 只允许存放**通用分析 / 诊断 / 冒烟 / 启动工具**，它们必须能在模型变化后继续使用：通过命令行参数或环境变量接收分析对象（ckpt 路径、run 目录、events 文件、manifest 等），不把特定 run、特定模型版本或特定权重配方焊死在脚本里。每一次针对特定模型的具体分析，都通过**给通用脚本传参**完成，而不是为该次分析新建一个脚本。
 
-**准入判据只有一条：可复用性。** 新增代码必须在模型结构、cfg 字段、preset、层命名或权重配方改变后，仍能对**当前**模型执行且不必改动自身；达不到这条的代码不得进入 `dev/`，也不得以「先放进来、以后再改造」的方式落地。`dev/` 不是实验草稿区，也不是结论归档区——实验简报、实现假设与当前进展归 [Experiments.md](Experiments.md) 与 `experiments/`，稳定的目标架构归 `Architecture.md`，数学结论归数学文档。
+**准入判据只有一条：可复用性。** 新增代码必须在模型结构、cfg 字段、preset、层命名或权重配方改变后，仍能对**当前**模型执行且不必改动自身；达不到这条的代码不得进入 `dev/`，也不得以「先放进来、以后再改造」的方式落地。`dev/` 不是实验草稿区，也不是结论归档区——实验简报、实现假设与当前进展归 [Experiments.md](Experiments.md)（`docs/experiments/` 分册）与 `experiments/`，稳定的目标架构归 `Architecture.md`，数学结论归数学文档。
 
 具体要求：
 
@@ -214,14 +215,14 @@ GPU 算力有限是本仓库的硬约束。所有模型架构设计方案（结�
 `tests/` 只允许存放**已通过门禁并注册的架构功能测试**。测试的对象是架构不变量，不是实验现象：任何只对某次 run、某组超参、某个历史 ckpt 或某个中间版本成立的结果，都不属于 `tests/`，应留在 `experiments/` 报告与 `dev/` 工具里。判定一个候选测试能否进入 `tests/`，必须同时满足下列条件：
 
 1. **能力已通过门禁**：被测机制必须已满足前面「模型改进必须先数学推导并用 Lean 形式化验证」的全部门禁——在 `math/current-contract.md` / `math/active.md` 有对应推导、关键命题有 Lean 证明、并已通过小 batch 冒烟或实验验证。仍在 `math/dev.md` 的候选理论、待验证构造和被否定方向，不得为其新增测试。
-2. **能力已注册**：被测能力必须已通过门禁，并在 [Experiments.md](Experiments.md)（当前状态/实验简报）与 [math/current-contract.md](math/current-contract.md)（现行机制与边界）中有记录；测试模块 docstring 首句须写明所绑定的能力名称与对应公式路由（如 `§2.2.26`）。未登记为已验证或现行实现的能力，不得先写测试再补登记；能力移出当前实现时，其测试必须同步删除。
+2. **能力已注册**：被测能力必须已通过门禁，并在 [Experiments.md](Experiments.md) / [current-status.md](docs/experiments/current-status.md)（当前状态/实验简报）与 [math/current-contract.md](math/current-contract.md)（现行机制与边界）中有记录；测试模块 docstring 首句须写明所绑定的能力名称与对应公式路由（如 `§2.2.26`）。未登记为已验证或现行实现的能力，不得先写测试再补登记；能力移出当前实现时，其测试必须同步删除。
 3. **一个能力一个模块**：同一能力的用例并入其既有测试模块，不为新增断言另建同主题文件，也不复制一份近似用例。新增覆盖面优先扩展既有测试的参数化用例。
 4. **只断言不变量，不断言现象**：允许断言形状与连续性、$Z$ 无量化瓶颈、梯度路径 / stop-grad 边界、归一化与去中心口径、几何关系、可逆与恢复语义、损失分项与数学契约的一致性；**不得**断言具体数值曲线、特定 run 的指标、特定 step 的 loss 值或远程实验的观测结果。
 5. **CPU 可跑且可参数化**：默认路径必须在 `tiny` 档、纯 CPU、秒级完成，不依赖远程 GPU、特定 ckpt 或外部数据集；规模敏感用例通过参数或 fixture 切换，不为第二、第三档复制测试副本。
 6. **一次性验证不入 `tests/`**：只为某次实验、某个 run、某个临时假设或某次归因编写的校验代码，写在 **`/tmp/<task>/`** 或远程实验主机的临时目录，并**不得以 `test_*.py` 命名**混入仓库；需要长期留存的结论写进 `experiments/` 报告。仓库内 `tests/` 只保留通过上述准入的架构功能测试。
 7. **准入硬闸门（自动执行）**：新增 `tests/*.py` 必须满足——文件名不含实验编号、模块 docstring 首句写明能力名与 `§x.y` 公式路由、且不得只 `import dev` 工具（只测 dev 脚本的用例随脚本一起退役）。`pre-commit` 的 `python scripts/check_repo_hygiene.py --staged` 会拦截违规文件；工具级单测用 `python scripts/recycle_dev.py --apply --with-tests` 回收。
 
-> 维护节奏：新增测试必须能单点运行（`pytest tests/<module>.py -q`）并通过。若一次改动的能力最终没有进入 [Experiments.md](Experiments.md) 的已验证状态或 [math/current-contract.md](math/current-contract.md) 的现行机制，对应测试必须同时删除，不得留作「以后可能有用」的存根；删除 `dev/` 脚本时，只服务于该脚本内部实现的测试一并删除。
+> 维护节奏：新增测试必须能单点运行（`pytest tests/<module>.py -q`）并通过。若一次改动的能力最终没有进入 [Experiments.md](Experiments.md) / [current-status.md](docs/experiments/current-status.md) 的已验证状态或 [math/current-contract.md](math/current-contract.md) 的现行机制，对应测试必须同时删除，不得留作「以后可能有用」的存根；删除 `dev/` 脚本时，只服务于该脚本内部实现的测试一并删除。
 
 ## 远程 AutoDL 主机入口与实验租约
 

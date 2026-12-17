@@ -2055,7 +2055,10 @@ def main():
                         help="C613：cross-attn 分支专属学习率倍数（相对基础 lr；默认 1.0）")
     parser.add_argument("--decoder-cross-attn-gate-learnable",
                         type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
-                        help="C616：cross-attn gate 是否可学习（0=固定 1.0 标准残差）")
+                        help="C616：cross-attn gate 是否可学习（0=固定 gate）")
+    parser.add_argument("--decoder-cross-attn-gate-value", type=float, default=None,
+                        help="C653（DEV §2.2.213）：固定 gate 的残差增益（默认 1.0；"
+                             "g=1/sqrt(depth)=0.2041241452319315 为线性残差）")
     parser.add_argument("--decoder-cross-attn-msg-ratio-cap", type=float, default=None,
                         help="C646（DEV §2.2.209）：cross-attn message 逐 token RMS 上界 ρ（0=旧路径）")
     parser.add_argument("--decoder-cross-attn-msg-cap-mode", choices=["hard", "soft"],
@@ -3417,6 +3420,7 @@ def main():
         decoder_source_cross_attn=args.decoder_source_cross_attn,
         decoder_cross_attn_lr_scale=args.decoder_cross_attn_lr_scale,
         decoder_cross_attn_gate_learnable=args.decoder_cross_attn_gate_learnable,
+        decoder_cross_attn_gate_value=args.decoder_cross_attn_gate_value,
         decoder_cross_attn_msg_ratio_cap=args.decoder_cross_attn_msg_ratio_cap,
         decoder_cross_attn_msg_cap_mode=args.decoder_cross_attn_msg_cap_mode,
         decoder_cross_attn_qk_norm=args.decoder_cross_attn_qk_norm,
