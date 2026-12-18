@@ -45,9 +45,9 @@ family = "metrics"
 why = "任意兼容 JEPA ckpt + manifest/固定 eval 的只读跨模态检索、语义 overlap 与 PR/dead-dim 几何审计；保护基可由外部 npz 或 ckpt 内 adaptive_frame.U 提供，样本数/seed/tap/输出均参数化，不绑定某个 run、维度或实验编号"
 
 [[tool]]
-name = "pooled_geometry"
+name = "probe:pooled_geometry"
 family = "geometry"
-why = "任意 export_eval_pooled_features npz 的逐模态 PR/top1/excitation/mean-share；反塌缩门禁共用，不绑定 run/ckpt/配方"
+why = "任意 export_eval_pooled_features npz/pt 的多臂逐模态 PR/top1/excitation/rank99/mean-share；反塌缩门禁共用，不绑定 run/ckpt/配方；与 ce_triple 的几何指标共用 stats.representation_geometry 口径"
 
 [[tool]]
 name = "probe:lipschitz_c0"
@@ -67,7 +67,7 @@ why = "任意 clean/perturbed 配对逐行指标 JSON（value/unit/key）的通�
 [[tool]]
 name = "probe:ce_triple"
 family = "metrics"
-why = "反例三元组 (A, θ_bad, M) CPU 冒烟通用检查：spec 驱动前提台账（grad_path/state_compat/tap_mask_consistency/manual）、通用退化见证（constant/mean/class_prior/common_mode/rank1/source_shuffle/source_constant/single_key）与门禁负见证；特征/ckpt/preset/eval 全部参数化，不绑定 run、维度或实验编号"
+why = "反例三元组 (A, θ_bad, M) CPU 冒烟推荐提前判别工具（advisory，非强制门禁；默认退出码 0，不阻断可能路线）：spec 驱动前提台账（grad_path/state_compat/tap_mask_consistency/manual）、通用退化见证（constant/mean/class_prior/common_mode/rank1/source_shuffle/source_constant/single_key）与门禁负见证；特征/ckpt/preset/eval 全部参数化，不绑定 run、维度或实验编号；逻辑在 dev/common/ce_triple.py 可被其他脚本直接 import"
 
 [[tool]]
 name = "probe:shared_rank"

@@ -27,6 +27,7 @@
 | [§2.2.213](../dev.md#sec-2.2.213) | Decoder source cross-attention 固定线性残差增益 `g=ρ`：保留源差分幅度序 | DEV | [LinearSourceGain.lean](../../lean-math/LeanMath/InfoTheory/LinearSourceGain.lean) |
 | [§2.2.214](../dev.md#sec-2.2.214) | 余弦 Q/K 覆盖 × 固定线性残差增益 `g=ρ` 组合 | DEV | [CosineLinearSourceGain.lean](../../lean-math/LeanMath/InfoTheory/CosineLinearSourceGain.lean) |
 | [§2.2.216](../dev.md#sec-2.2.216) | 有界线性 cross-attn 残差：RMSNorm(V)+Frobenius 归一化 out_proj 的输出预算 | DEV | [BoundedLinearSource.lean](../../lean-math/LeanMath/InfoTheory/BoundedLinearSource.lean) |
+| [§2.2.221](../dev.md#sec-2.2.221) | Decoder message 源内容线：源 token max-pool 内容线与凸组合预算（C） | DEV | [InstanceContentBinding.lean](../../lean-math/LeanMath/Encoder/InstanceContentBinding.lean) |
 | [§3.21](../dev.md#sec-3.21) | 源条件残差生成：冻结基座 + 正对照标定的残差（基座/残差精确加性分解、线性验证器下基座抵消、Cauchy–Schwarz 预算、正交残差无效、常数残差退化）；未实现 | DEV | [ConditionPathEncoding.lean](../../lean-math/LeanMath/Decoder/ConditionPathEncoding.lean) · [SourceConditionedResidual.lean](../../lean-math/LeanMath/Decoder/SourceConditionedResidual.lean) |
 | [§3.22](../dev.md#sec-3.22) | 验证器搜索的条件生成：低秩残差的 best-of-K 蒸馏（soft 权重凸组合、best-of-K 非 one-shot 证书、逐臂 oracle 上界、源置换选择零模型）；未实现 | DEV | [VerifierSearchedGeneration.lean](../../lean-math/LeanMath/Decoder/VerifierSearchedGeneration.lean) |
 | [§3.23](../dev.md#sec-3.23) | 非局部生成候选的验证器选择：流拒绝采样蒸馏（零展布⇒零增益、选择增益≤极差、soft 权重指数倾斜、源置换选择零模型）；未实现 | DEV | [SelectionAmplification.lean](../../lean-math/LeanMath/Decoder/SelectionAmplification.lean) |

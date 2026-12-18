@@ -1,22 +1,18 @@
 #!/usr/bin/env python3
 '两臂 paired pooled 特征对照：**无标签** instance 检索 + 几何诊断（只读、CPU）。\n\n回答的问题：把 A 臂换成 B 臂后，pooled Z 的**无标签** instance 容量是否受损？\n它不使用任何词表 / 锚 / 类标签，因此与"用同一标签集拟合的线性读出"是独立的\n证据通道（后者对同一监督是循环的）。\n\n输入是两份行对齐的 pooled 特征导出（同一 stream draw、同一行序，通常只差 ckpt），\n键名由 `--image-key` / `--text-key` 指定。两臂共享同一确定性划分，holdout 行上：\n\n- 原始余弦 i2t / t2i 的 top1、MRR、median rank，逐臂报告；\n- 行级置换零假设（打乱配对）的 p95 与单侧 p；\n- **配对 bootstrap**：两臂共用行索引，报 ΔMRR / Δtop1 的均值与 CI95；\n- `dev/common/retrieval_geometry.energy_diagnostics`：centered PR/d、rank99、\n  共同均值能量占比、逐维平方能量；\n- 两臂逐行 MRR 的 Spearman 相关（行级 tie 结构是否被重排）。\n\n边界：有限样本下的 paired-instance 检索（Flickr 抽样、单语料），不做变换拟合、\n不证明语义接地 / 因果 / 非线性信息保留；bootstrap 固定整张 holdout 打分矩阵、\n只对"行"重采样，因此不覆盖 gallery 组成变化带来的方差；train 流行可能已被训练\n见过（由调用方标注）。\n\n例：\n  python dev/compare_paired_pooled_retrieval.py     --baseline feats_p0h.pt --treatment feats_s100.pt     --image-key image_final_mean --text-key text_final_mean     --output pair.json\n'
 from __future__ import annotations
-import argparse; import hashlib; import json; import sys; from pathlib import Path; import numpy as np; import torch; ROOT = Path(__file__).resolve().parents[1]; sys.path.insert(0, str(ROOT)); from dev.common.retrieval_geometry import cosine_scores, deterministic_split, energy_diagnostics, pairing_permutation_null, retrieval_metrics
+import argparse; import hashlib; import json; import sys; from pathlib import Path; import numpy as np; import torch; ROOT = Path(__file__).resolve().parents[1]; sys.path.insert(0, str(ROOT)); from dev.common.ckpt import load_any_blob, feature_tensor; from dev.common.retrieval_geometry import cosine_scores, deterministic_split, energy_diagnostics, pairing_permutation_null, retrieval_metrics
 def _sha256(path: Path) -> str:
     h = hashlib.sha256()
     with open(path, 'rb') as f:
         for chunk in iter(lambda: f.read(1 << 20), b''): h.update(chunk)
     return h.hexdigest()
 def load_pair(path: Path, image_key: str, text_key: str):
-    if path.suffix.lower() == '.npz':
-        with np.load(path) as z:
-            if image_key not in z or text_key not in z: raise SystemExit(f'{path}: 缺少 {image_key}/{text_key}；可用键={list(z.files)}')
-            image = torch.from_numpy(z[image_key]).float(); text = torch.from_numpy(z[text_key]).float()
-        if image.shape != text.shape: raise SystemExit(f'{path}: image/text 形状不一致 {tuple(image.shape)} vs {tuple(text.shape)}')
-        return (image, text, {})
-    blob = torch.load(path, map_location='cpu', weights_only=False)
-    if not isinstance(blob, dict) or image_key not in blob or text_key not in blob: raise SystemExit(f'{path}: 缺少 {image_key}/{text_key}；可用键={sorted(blob)}')
-    image = blob[image_key].float(); text = blob[text_key].float()
+    blob = load_any_blob(path)
+    if not isinstance(blob, dict) or image_key not in blob or text_key not in blob:
+        keys = sorted(map(str, blob.keys())) if isinstance(blob, dict) else type(blob).__name__
+        raise SystemExit(f'{path}: 缺少 {image_key}/{text_key}；可用键={keys}')
+    image = feature_tensor(blob[image_key]).float(); text = feature_tensor(blob[text_key]).float()
     if image.shape != text.shape: raise SystemExit(f'{path}: image/text 形状不一致 {tuple(image.shape)} vs {tuple(text.shape)}')
     meta = blob.get('meta') if isinstance(blob.get('meta'), dict) else {}; return (image, text, meta)
 def per_row_values(metrics: dict) -> tuple[np.ndarray, np.ndarray]: r_i = np.asarray(metrics['i2t']['ranks'], dtype=np.float64); r_t = np.asarray(metrics['t2i']['ranks'], dtype=np.float64); mrr = 0.5 * (1.0 / r_i + 1.0 / r_t); top1 = 0.5 * ((r_i == 1).astype(np.float64) + (r_t == 1).astype(np.float64)); return (mrr, top1)

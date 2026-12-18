@@ -8,6 +8,8 @@
 本模块只做有限样本、已登记 witness 族的机械检查；PASS 的语义是
 「spec 登记的坏解均被拒绝」，不是「不存在其他捷径」。它不替代机器学习
 推导、Lean 证明或预注册 GPU 实验，也不修改模型权重（grad_path 只清梯度）。
+**推荐作为提前判别 / 反思工具，不是强制门禁**：其 PROBE/BLOCK 裁决不阻断
+实验路线，是否采纳由推导、前提台账与预注册决定。
 
 最小 spec（JSON）::
 
@@ -33,6 +35,24 @@
       "witnesses": {"families": ["constant", "mean", "common_mode", "rank1",
                                   "source_shuffle", "single_key"]}
     }
+
+使用说明（推荐提前判别，不要当成唯一门禁）:
+  * 指标范围：内建指标测输入特征行上的直接余弦/配对与几何量（含
+    excitation_score/PR/top1_energy/rank99/mean_share 等 pooled_geometry 口径）；
+    若实验主读出是 ridge/CCA `z→u`、frame AP、decoder CE 等，内建指标不等于实验
+    主门。可先只做前提/几何/退化检查，或用 ``register_metric`` 注入与实验一致的自定义指标。
+  * loss 口径：``loss`` 应映射真实训练目标（或至少与主读出同向的代理）；若没有
+    忠实代理，设 ``loss.kind="none"`` 跳过 L 区分检查，避免 paired_ce 在近 chance
+    特征上制造 ``shortcut_found`` 假象。
+  * 阈值标定：先用干净基线/参考 ckpt 标定 target 与 gate 阈值；baseline 未过只说明
+    spec 与当前特征口径不一致，先核查 tap/mask/frame/readout，再解释机制。
+  * 不可执行前提：feature-only 运行下 grad_path/state_compat 等为 ``unknown``；
+    默认只写 info，不判 PROBE；需要严格强制时显式设 ``strict_unverified=true``。
+  * 不可用 witness：缺 token/label 的 witness 默认只写 info（``witness_skipped``）；
+    需要严格覆盖时设 ``witnesses.strict_coverage=true``。
+  * 常见过强场景：直接把历史实验的 ridge/frame 主读出替换成 raw cosine；用
+    paired CE 代替真实训练损失；未标定阈值高于干净基线；在 pooled-only 特征上
+    请求 single_key/class_prior；用与训练不同的 tap/mask/frame/特征空间。
 """
 
 from __future__ import annotations
@@ -49,6 +69,7 @@ import torch
 import torch.nn.functional as F
 
 from dev.common import geometry, retrieval_geometry
+from dev.common import stats as common_stats
 from dev.common.ckpt import (
     build_model,
     build_preset_model,
@@ -62,6 +83,15 @@ from model.encoder import masked_token_mean
 
 SPEC_SCHEMA = "ce-triple-spec/v1"
 REPORT_SCHEMA = "ce-triple-report/v1"
+__all__ = [
+    "SPEC_SCHEMA", "REPORT_SCHEMA", "DIRECTIONS", "WITNESS_FAMILIES",
+    "ASSUMPTION_CHECK_TYPES", "METRIC_FUNCTIONS", "WITNESS_GENERATORS",
+    "ASSUMPTION_CHECKS", "SpecError", "FeatureBundle", "CheckContext",
+    "validate_spec", "load_spec", "load_feature_bundle", "extract_model_bundle",
+    "evaluate_metric", "evaluate_loss", "generate_witness", "run_assumption_checks",
+    "register_metric", "register_witness", "register_assumption_check",
+    "run_check", "summarize_report", "self_test",
+]
 DIRECTIONS = ("higher_is_better", "lower_is_better")
 DEFAULT_LOSS = {"kind": "metric", "metric": "paired_ce", "params": {"temperature": 0.1}}
 DEFAULT_LOSS_TOLERANCE = 1e-9
@@ -149,6 +179,8 @@ def _validate_metric_entry(entry: Mapping[str, Any], where: str, *, need_name: b
 
 def _validate_loss_spec(spec: Mapping[str, Any]) -> None:
     kind = str(spec.get("kind", "metric"))
+    if kind in ("none", "skip"):
+        return
     if kind == "metric":
         metric = spec.get("metric", "paired_ce")
         if metric not in METRIC_FUNCTIONS:
@@ -172,7 +204,7 @@ def _validate_loss_spec(spec: Mapping[str, Any]) -> None:
                 if key in term and (isinstance(term[key], bool) or not isinstance(term[key], (int, float))):
                     raise SpecError(f"loss.terms[{i}].{key} 必须是数值")
         return
-    raise SpecError(f"loss.kind={kind!r} 不支持（metric|weighted_sum）")
+    raise SpecError(f"loss.kind={kind!r} 不支持（metric|weighted_sum|none）")
 
 
 def validate_spec(spec: Mapping[str, Any]) -> None:
@@ -223,8 +255,8 @@ def validate_spec(spec: Mapping[str, Any]) -> None:
         if not isinstance(check, Mapping):
             raise SpecError(f"assumptions[{i}].check 必须是对象")
         ctype = check.get("type")
-        if ctype not in ASSUMPTION_CHECK_TYPES:
-            raise SpecError(f"assumptions[{i}].check.type={ctype!r} 不在 {ASSUMPTION_CHECK_TYPES}")
+        if ctype not in ASSUMPTION_CHECKS:
+            raise SpecError(f"assumptions[{i}].check.type={ctype!r} 不在 {sorted(ASSUMPTION_CHECKS)}")
         if ctype == "manual" and not str(check.get("evidence", "")).strip():
             raise SpecError(f"assumptions[{i}] manual 检查需要非空 evidence")
         on_fail = entry.get("on_fail", "block")
@@ -240,8 +272,8 @@ def validate_spec(spec: Mapping[str, Any]) -> None:
     if not isinstance(families, list) or not families:
         raise SpecError("witnesses.families 必须是非空列表")
     for i, item in enumerate(families):
-        if not isinstance(item, str) or item not in WITNESS_FAMILIES:
-            raise SpecError(f"witnesses.families[{i}]={item!r} 不在 {WITNESS_FAMILIES}")
+        if not isinstance(item, str) or item not in WITNESS_GENERATORS:
+            raise SpecError(f"witnesses.families[{i}]={item!r} 不在 {sorted(WITNESS_GENERATORS)}")
     if "params" in witnesses and not isinstance(witnesses["params"], Mapping):
         raise SpecError("witnesses.params 必须是对象")
     if "strict_coverage" in witnesses and not isinstance(witnesses["strict_coverage"], bool):
@@ -250,6 +282,8 @@ def validate_spec(spec: Mapping[str, Any]) -> None:
     tol = spec.get("loss_tolerance", DEFAULT_LOSS_TOLERANCE)
     if isinstance(tol, bool) or not isinstance(tol, (int, float)) or not math.isfinite(float(tol)) or float(tol) < 0.0:
         raise SpecError("spec.loss_tolerance 必须是非负有限数值")
+    if "strict_unverified" in spec and not isinstance(spec["strict_unverified"], bool):
+        raise SpecError("spec.strict_unverified 必须是布尔值")
 
 
 def load_spec(path: str | Path) -> dict[str, Any]:
@@ -402,6 +436,38 @@ def _metric_geometry(bundle: FeatureBundle, params: Mapping[str, Any], key: str)
     return {"value": aggregate, "details": {"per_modality": per, "aggregate": "max" if key == "mean_energy_fraction" else "min"}}
 
 
+def _metric_excitation(bundle: FeatureBundle, params: Mapping[str, Any]) -> dict[str, Any]:
+    """SADL 型 excitation score（与 dev/common/stats.representation_geometry 同口径）。"""
+    per: dict[str, float | None] = {}
+    for name in _modality_names(params):
+        x = getattr(bundle, name)
+        if x is None:
+            raise ValueError(f"缺少 {name} 特征")
+        result = common_stats.excitation_score(x)
+        per[name] = _finite_or_none(result.get("score")) if result.get("valid") else None
+    vals = list(per.values())
+    aggregate = None if any(v is None for v in vals) else min(float(v) for v in vals)
+    return {"value": aggregate, "details": {"per_modality": per, "aggregate": "min"}}
+
+
+def _metric_spectrum_scalar(bundle: FeatureBundle, params: Mapping[str, Any], key: str) -> dict[str, Any]:
+    per: dict[str, float | None] = {}
+    for name in _modality_names(params):
+        x = getattr(bundle, name)
+        if x is None:
+            raise ValueError(f"缺少 {name} 特征")
+        report = geometry.spectrum_report(x.detach().double(), center=True, topk=())
+        per[name] = _finite_or_none(report.get(key))
+    vals = list(per.values())
+    if any(v is None for v in vals):
+        aggregate = None
+    elif key == "top1_energy":
+        aggregate = max(float(v) for v in vals)
+    else:
+        aggregate = min(float(v) for v in vals)
+    return {"value": aggregate, "details": {"per_modality": per, "aggregate": "max" if key == "top1_energy" else "min"}}
+
+
 def _simple_metric_value(name: str, bundle: FeatureBundle, params: Mapping[str, Any]) -> float | None:
     if name not in ("paired_margin", "paired_ce", "retrieval_top1"):
         raise ValueError(f"source_pairing_delta.base 不支持 {name!r}")
@@ -465,8 +531,12 @@ METRIC_FUNCTIONS: dict[str, Callable[[FeatureBundle, Mapping[str, Any]], dict[st
     "paired_margin": _metric_paired_margin,
     "paired_ce": _metric_paired_ce,
     "mean_energy_fraction": lambda b, p: _metric_geometry(b, p, "mean_energy_fraction"),
+    "mean_share": lambda b, p: _metric_geometry(b, p, "mean_energy_fraction"),
     "centered_rms_over_mean_norm": lambda b, p: _metric_geometry(b, p, "centered_rms_over_mean_norm"),
     "centered_pr_over_d": lambda b, p: _metric_geometry(b, p, "centered_pr_over_d"),
+    "excitation_score": _metric_excitation,
+    "top1_energy": lambda b, p: _metric_spectrum_scalar(b, p, "top1_energy"),
+    "rank99": lambda b, p: _metric_spectrum_scalar(b, p, "rank99"),
     "source_pairing_delta": _metric_source_pairing_delta,
 }
 
@@ -475,8 +545,12 @@ METRIC_DEFAULT_DIRECTION: dict[str, str] = {
     "paired_margin": "higher_is_better",
     "paired_ce": "lower_is_better",
     "mean_energy_fraction": "lower_is_better",
+    "mean_share": "lower_is_better",
     "centered_rms_over_mean_norm": "higher_is_better",
     "centered_pr_over_d": "higher_is_better",
+    "excitation_score": "higher_is_better",
+    "top1_energy": "lower_is_better",
+    "rank99": "higher_is_better",
     "source_pairing_delta": "higher_is_better",
 }
 
@@ -496,6 +570,8 @@ def evaluate_metric(name: str, bundle: FeatureBundle, params: Mapping[str, Any] 
 
 def evaluate_loss(loss_spec: Mapping[str, Any], bundle: FeatureBundle) -> dict[str, Any]:
     kind = str(loss_spec.get("kind", "metric"))
+    if kind in ("none", "skip"):
+        return {"value": None, "kind": kind, "skipped": True, "terms": {}, "details": {}}
     if kind == "metric":
         name = str(loss_spec.get("metric", "paired_ce"))
         result = evaluate_metric(name, bundle, loss_spec.get("params") or {})
@@ -1140,6 +1216,45 @@ ASSUMPTION_CHECKS: dict[str, Callable[[CheckContext, Mapping[str, Any]], dict[st
 }
 
 
+def register_metric(name: str, fn: Callable[[FeatureBundle, Mapping[str, Any]], dict[str, Any]], default_direction: str) -> Callable:
+    """注册自定义指标（如 ridge/CCA 读出、decoder CE 代理），供 spec.metric 引用。
+
+    fn(bundle, params) 返回 ``{"value": float|None, "details": {...}}``；不得覆盖内建指标。
+    """
+    key = str(name).strip()
+    if not key or key in METRIC_FUNCTIONS:
+        raise ValueError(f"metric 名称非法或已存在：{name!r}")
+    if default_direction not in DIRECTIONS:
+        raise ValueError(f"default_direction 必须是 {DIRECTIONS} 之一")
+    if not callable(fn):
+        raise TypeError("metric fn 必须可调用")
+    METRIC_FUNCTIONS[key] = fn
+    METRIC_DEFAULT_DIRECTION[key] = default_direction
+    return fn
+
+
+def register_witness(name: str, fn: Callable[[FeatureBundle, Mapping[str, Any]], dict[str, Any]]) -> Callable:
+    """注册自定义 witness 生成器；fn(bundle, params) 返回 ``{"status": "ok", "bundle": ...}``。"""
+    key = str(name).strip()
+    if not key or key in WITNESS_GENERATORS:
+        raise ValueError(f"witness 名称非法或已存在：{name!r}")
+    if not callable(fn):
+        raise TypeError("witness fn 必须可调用")
+    WITNESS_GENERATORS[key] = fn
+    return fn
+
+
+def register_assumption_check(name: str, fn: Callable[[CheckContext, Mapping[str, Any]], dict[str, Any]]) -> Callable:
+    """注册自定义前提检查；fn(ctx, params) 返回 ``{"status": pass|fail|unknown|skipped|manual, ...}``。"""
+    key = str(name).strip()
+    if not key or key in ASSUMPTION_CHECKS:
+        raise ValueError(f"assumption check 名称非法或已存在：{name!r}")
+    if not callable(fn):
+        raise TypeError("assumption check fn 必须可调用")
+    ASSUMPTION_CHECKS[key] = fn
+    return fn
+
+
 def run_assumption_checks(ctx: CheckContext) -> list[dict[str, Any]]:
     results: list[dict[str, Any]] = []
     for entry in ctx.spec["assumptions"]:
@@ -1285,6 +1400,7 @@ def run_check(
     )
     bundle = ctx.bundle
     findings: list[dict[str, Any]] = []
+    info_notes: list[dict[str, Any]] = []
 
     # Baseline: T / L / M 正对照
     target_spec = spec["target"]
@@ -1320,12 +1436,13 @@ def run_check(
         findings.append(_finding("probe", "target_baseline_fail", f"干净特征未通过目标阈值：{target_name}={baseline_target_value}（阈值 {target_direction} {target_threshold}）"))
 
     loss_spec = dict(spec.get("loss") or DEFAULT_LOSS)
+    loss_skipped = str(loss_spec.get("kind", "metric")) in ("none", "skip")
     try:
         baseline_loss = evaluate_loss(loss_spec, bundle)
     except Exception as exc:
         baseline_loss = {"value": None, "kind": str(loss_spec.get("kind", "metric")), "terms": {}, "reason": f"{type(exc).__name__}: {exc}"}
     baseline_loss_value = baseline_loss.get("value")
-    if baseline_loss_value is None:
+    if baseline_loss_value is None and not loss_skipped:
         findings.append(_finding("probe", "loss_unavailable", "干净特征上无法计算 spec.loss，无法判断 θ_bad 是否被 L 区分", loss=loss_spec))
 
     gate_specs = list(spec["gate"]["metrics"])
@@ -1363,29 +1480,36 @@ def run_check(
         findings.append(_finding("probe", "gate_positive_control_unmet", f"干净特征未通过门禁正对照：{gate_positive_unmet}", metrics=gate_positive_unmet))
 
     assumptions = run_assumption_checks(ctx)
+    strict_unverified = bool(spec.get("strict_unverified", False))
     manual_assumptions: list[dict[str, Any]] = []
     for item in assumptions:
         if item["status"] == "manual":
             manual_assumptions.append({"id": item["id"], "stmt": item["stmt"], "evidence": (item.get("details") or {}).get("evidence")})
             continue
-        if item["status"] == "pass":
+        if item["status"] in ("pass", "skipped"):
             continue
-        if item["status"] == "skipped":
+        if item["on_fail"] == "ignore":
             continue
-        level = "block" if (item["status"] == "fail" and item["on_fail"] == "block") else "probe"
-        if item["on_fail"] == "ignore" and item["status"] != "fail":
-            continue
-        code = "assumption_failed" if item["status"] == "fail" else "assumption_unverified"
-        findings.append(_finding(
+        if item["status"] == "fail":
+            level = "block" if item["on_fail"] == "block" else "probe"
+            code = "assumption_failed"
+        else:
+            # unknown 不等于失败：默认只作建议信息，避免 feature-only/缺运行环境时误杀路线
+            level = "probe" if strict_unverified else "info"
+            code = "assumption_unverified"
+        note = _finding(
             level, code,
             f"前提 {item['id']} [{item['check_type']}] {item['status']}：{item.get('reason') or item['stmt']}",
             assumption_id=item["id"], check_type=item["check_type"], details=item.get("details") or {},
-        ))
+        )
+        if level == "info":
+            info_notes.append(note)
+        else:
+            findings.append(note)
 
     witnesses: list[dict[str, Any]] = []
     negative_controls: list[dict[str, Any]] = []
     blind_spots: list[dict[str, Any]] = []
-    info_notes: list[dict[str, Any]] = []
     strict_coverage = bool(spec["witnesses"].get("strict_coverage", False))
     loss_tol = float(spec.get("loss_tolerance", DEFAULT_LOSS_TOLERANCE))
     witness_entries = _normalized_witnesses(spec)
@@ -1473,7 +1597,7 @@ def run_check(
                     f"witness {wname} 使目标失败且 L 不更高：ΔL={loss_delta:.6g} ≤ {loss_tol:g}",
                     witness=wname, loss_delta=loss_delta, witness_value=witness_target_value, baseline_value=baseline_target_value,
                 ))
-            elif loss_delta is None:
+            elif loss_delta is None and not loss_skipped:
                 findings.append(_finding("probe", "loss_unavailable_for_witness", f"witness {wname} 无法计算 L 差值，无法判断损失是否区分捷径", witness=wname))
             if not gate_rejected:
                 blind = {
@@ -1502,6 +1626,7 @@ def run_check(
             "loss_value": witness_loss_value,
             "loss_delta": loss_delta,
             "loss_separated": loss_separated,
+            "loss_skipped": loss_skipped,
             "shortcut_found": shortcut_found,
             "loss_error": loss_error,
             "target_error": target_error_w,
@@ -1556,9 +1681,29 @@ def run_check(
         "witnesses_skipped": [{"name": w["name"], "reason": w["reason"]} for w in witnesses if w["status"] == "skipped"],
         "assumption_status": {a["id"]: a["status"] for a in assumptions},
         "gate_metrics": len(gate_metrics),
+        "loss_skipped": loss_skipped,
+        "strict_unverified": strict_unverified,
+        "strict_coverage": strict_coverage,
     }
+    all_codes = {item.get("code") for item in blocking + probe + info_notes}
+    diagnosis_hints: list[str] = []
+    if all_codes & {"target_baseline_fail", "gate_positive_control_unmet", "target_metric_error", "gate_metric_error"}:
+        diagnosis_hints.append("核对 target/gate 指标是否与实验真实主读出同口径：若实验用 ridge/CCA z→u、frame AP 或 decoder CE，内建直读余弦/几何量未过阈值可能只是口径不匹配；用 register_metric 注入一致指标，或只做前提/几何检查。")
+        diagnosis_hints.append("阈值应先用干净基线/参考 ckpt 标定；baseline 未过先核查 tap、mask、frame、特征空间与 eval 行协议。")
+    if "shortcut_found" in all_codes:
+        diagnosis_hints.append("shortcut_found 依赖 spec.loss：确认 L 对应真实训练目标或忠实代理；若只是代理或特征近 chance，改 loss.kind='none' 跳过 L 区分，或补齐 weighted_sum/自定义 metric。")
+    if "target_metric_insensitive" in all_codes:
+        diagnosis_hints.append("目标指标对 witness 不敏感：纯几何量看不到源置换；改用 source_pairing_delta 或与实验主门一致的自定义指标。")
+    if "assumption_unverified" in all_codes:
+        diagnosis_hints.append("前提检查 unknown 不等于失败：补 --ckpt/--eval-pt 模型上下文或标 manual；默认只写 info，strict_unverified=true 才升级为 PROBE。")
+    if "witness_skipped" in all_codes:
+        diagnosis_hints.append("被跳过的 witness 缺 token/label 数据：从 spec 移除不适用族或提供对应特征；需要严格覆盖时设 witnesses.strict_coverage=true。")
+    if loss_skipped:
+        diagnosis_hints.append("loss.kind=none 已跳过 L 区分检查：报告只覆盖 T/M 与前提，不判断损失是否能区分捷径。")
     report = {
         "schema": REPORT_SCHEMA,
+        "advisory": True,
+        "enforcement": "advisory_not_mandatory",
         "spec": {
             "experiment": str(spec["experiment"]),
             "schema": spec.get("schema"),
@@ -1572,6 +1717,7 @@ def run_check(
             "spec": _jsonable(loss_spec),
             "baseline_value": baseline_loss_value,
             "baseline": baseline_loss,
+            "skipped": loss_skipped,
         },
         "assumptions": assumptions,
         "witnesses": witnesses,
@@ -1587,17 +1733,36 @@ def run_check(
             "info": info_notes,
         },
         "coverage": coverage,
+        "diagnosis_hints": diagnosis_hints,
         "next_probes": deduped,
         "reflection_prompts": list(REFLECTION_PROMPTS) if verdict != "PASS" else [],
         "limitations": [
             "PASS 仅表示 spec 登记的有限 witness 族被当前 M 拒绝，不证明不存在其他捷径。",
             "feature-space witness 保持输入特征形状/空间，不改变模型参数；结构前提必须由 A 台账单独核对。",
-            "loss 为 spec 选定的特征层目标；若真实训练损失含其他项，需在 loss.weighted_sum 中显式映射。",
+            "内建指标只测输入特征行上的直接余弦/配对/几何量；不等价于实验的 ridge/CCA 读出、frame AP、decoder CE 或真实训练损失，口径不一致时容易过强。",
+            "loss 为 spec 选定的特征层目标；若真实训练损失含其他项，需在 loss.weighted_sum 中显式映射；无忠实代理时用 loss.kind=none 跳过。",
+            "阈值需按干净基线/参考 ckpt 标定；feature-only 或缺运行环境时前提检查 unknown 默认只是 info，strict_unverified/strict_coverage 才会升级为 PROBE。",
             "CPU 冒烟/有限样本预检不替代预注册 GPU 实验、数学推导或 Lean 证明。",
-            "纯 --features 模式没有模型上下文时，grad_path 等结构检查为 unknown，不会被当成 fail。",
         ],
     }
     return report
+
+
+def summarize_report(report: Mapping[str, Any]) -> dict[str, Any]:
+    """CLI/调用方共用的轻量摘要（不重算证据，任何报告 schema 兼容对象均可复用）。"""
+    findings = report.get("findings") or {}
+    return {
+        "advisory": bool(report.get("advisory", True)),
+        "verdict": report.get("verdict"),
+        "reflection_required": report.get("reflection_required"),
+        "blocking": len(findings.get("blocking") or []),
+        "probe_findings": [item.get("code") for item in (findings.get("probe") or [])],
+        "info_findings": [item.get("code") for item in (findings.get("info") or [])],
+        "n_witnesses": len(report.get("witnesses") or []),
+        "blind_spots": len((report.get("gate") or {}).get("blind_spots") or []),
+        "diagnosis_hints": list(report.get("diagnosis_hints") or []),
+        "next_probes": list(report.get("next_probes") or [])[:8],
+    }
 
 
 def self_test(seed: int = 0) -> dict[str, Any]:

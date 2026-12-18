@@ -12359,7 +12359,7 @@ $\tau\to1$ 退化为 §2.2.119 的 identity 配对（M2）；$\tau<1$ 只要求�
 
 **（10d）300 步：锥给的是加速度，不是新终点（2026-12-15 04:3x）。** `cone_a1_t15_300`（τ=.15、w=2、α=1、300 步、同 init SHA、seed42）训练内 300 步全程 `active_image≥.5`（多数 1.0）、hinge .02–.24、中心化 cos 在 −.09…+.16 徘徊。eval（split-half、52 词）：identity **.0821**、Procrustes .1921、`cone_text` **.0949**、`text_self` .1822、`image_self` .2308、`cone_image` **.1319**。配对 Δ：`300 − 100` identity +.0028 [−.0054,+.0091]（**饱和**）；`300 − 惰性 100` +.0193 [+.0042,+.0420]（仍显著）；`300 − pooled43`（300 步纯配方、seed43）**−.0010 [−.0121,+.0120]**（同水平）。⇒ 锥在 100 步内把 identity 从 .063 推到 .079，但 300 步纯配方自己也到 .083；锥臂在 `cone_image`（.132 vs .192）与 `text_self`（.182 vs .199）上留下容量代价。**结论（待同控确认）**：池化级锥力是「更快」，不是「更远」，且以词方向容量换取；`pooled43` 的 init SHA 未记录，故已排 `cone_a1_ctrl300`（w=0、300 步、seed42、同 init）做严格对照。健康项：300 步锥臂 `grad_norm` 8.8–18.3（基线 2.155，4–8.5×），全局裁剪把其它项更新压小，是容量代价的一个可能来源。
 
-**（10e）α=1 池化级锥的增益伴随图像残差秩收缩，帧仍未旋转（2026-12-15 04:4x，只读归因）。** 对 eval1024（fit4096 复核）导出特征用项目共享原语 `dev/common/stats.py::representation_geometry`（SADL 型 excitation + 去中心 PR/top1/rank99；CLI 入口 `dev/pooled_geometry.py`）计算。`PR/d`/`top1` 取自去中心协方差，`mshare=‖μ‖²/E‖z‖²`，`exc` 越低越接近低秩：
+**（10e）α=1 池化级锥的增益伴随图像残差秩收缩，帧仍未旋转（2026-12-15 04:4x，只读归因）。** 对 eval1024（fit4096 复核）导出特征用项目共享原语 `dev/common/stats.py::representation_geometry`（SADL 型 excitation + 去中心 PR/top1/rank99；CLI 入口 `dev/probe.py pooled_geometry`）计算。`PR/d`/`top1` 取自去中心协方差，`mshare=‖μ‖²/E‖z‖²`，`exc` 越低越接近低秩：
 
 | 臂 | identity | `cone_text` | `cone_image` | img PR/d | img top1 | img exc | img mshare | txt PR/d |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -29009,7 +29009,7 @@ ICB late margin≈0、loss≈log3 未变。下一步若沿 B1 做新预注册，
 报告 `experiments/2026-12-18_c665-z-output-center/README.md`。
 
 <a id="sec-2.2.218"></a>
-#### 2.2.218 全局均值能量势垒损失（DEV；Lean `InstanceContentBinding` §10 已过；B2 待预注册/实现）
+#### 2.2.218 全局均值能量势垒损失（DEV；Lean `InstanceContentBinding` §10 已过；B2 已预注册/实现；C666 100 步 `negative_or_mechanical_fail`：G0 FAIL（icb late loss 超门/尖峰），G1–G4 全 FAIL，ρ 未降）
 
 **问题。** C663 的 ICB 内部因果 running-mean 中心化只修 residual 空间 margin，raw Z 全局
 均值能量占比升至 .9967/.9892、G3b 失败；C664 进一步显示 raw Z 全局均值是几乎样本无关的
@@ -29055,6 +29055,18 @@ icb_weight 0 vs 1；其余逐位复用 C663。G0–G4 与 C663 完全一致（�
 `z_mean_energy_ratio_image/text`、`z_mean_energy_barrier` 存在且有限；barrier active
 （late 均值>0 或 ratio 曾>τ 的机械证据，避免静默恒零）；决策同 C663（G0–G4 全 PASS ⇒
 `barrier_win`；G0 PASS/G1 FAIL ⇒ `semantic_fail`；G3b FAIL ⇒ `common_mode_fail`）。
+
+**执行结果（C666，单 seed42 双臂 100 步，`experiments/2026-12-18_c666-mean-energy-barrier/`）。**
+cfg 检查与 barrier 机械活性 PASS；ctrl 臂健康（late mean 7.551、TB late mean 7.668/max
+9.460；barrier late .106、rho .706/.909），但 **icb 臂 G0 FAIL**：logged late mean **15.255**
+（门≤11）、TB late mean 12.134、TB late max **42.504**（门≤15）、final 12.764；损失尖峰但
+非 NaN。势垒 active（icb late barrier .245、rho_img .9967/rho_txt .9923）却未降低 ρ：
+icb energy fraction .99647/.98748、mean_norm 15.616/15.627，G3b ratios .003713/.006995
+（阈值 .016323/.014314 FAIL）；pooled/token 几何 PASS。G1 raw .003906/.003906、centered
+.027344/.027344 FAIL；G2 t2i own−matched +.00404 CI 跨0、i2t +.01506 CI 正但 own−random
+CI 跨0、paired 双向 CI 跨0 FAIL；G4 source512 ΔCE −.000555 CI 跨0（ctrl +.000454 CI 跨0）、
+natural96 CE 5.852/top1 .14940（差 0.0006 未达 .15）FAIL。裁决 `negative_or_mechanical_fail`
+（G0 FAIL 且其余全 FAIL）；按预注册停止，不扫 λ/τ/步数/种子。
 
 <a id="sec-2.2.219"></a>
 #### 2.2.219 正目标 margin 平方铰链 ICB 目标（DEV；Lean `InstanceContentBinding` §11 已过；D 待预注册/实现）

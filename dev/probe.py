@@ -752,9 +752,34 @@ def _lipschitz_c0(argv=None):
     if args.input_scale < 0 or args.latent_scale < 0: ap.error('扰动尺度不能为负')
     from dev.common.lipschitz_c0 import run_audit; result = run_audit(args); print(json.dumps({'status': result['status'], 'samples': result['samples'], 'summary': {k: {'pair_l2_max': v['pair_l2']['max'], 'pair_l2_median': v['pair_l2']['median']} for k, v in result['summary'].items()}, 'jvp': result['jvp'], 'output': args.output}, ensure_ascii=False, indent=2)); return 0
 _lipschitz_c0.__doc__ = 'C0 经验 Lipschitz 两点/JVP 标定；只给下界与近似，不认证 q<1。'
+@command('pooled_geometry')
+def _pooled_geometry(argv=None):
+    import json; from pathlib import Path; import torch; ap = argparse.ArgumentParser(prog='dev/probe.py pooled_geometry'); ap.add_argument('--features', action='append', required=True, help='name:path.npz|name=path.pt（可重复；每个臂一份特征导出）'); ap.add_argument('--sides', default='image,text'); ap.add_argument('--image-key', default='image_final_mean'); ap.add_argument('--text-key', default='text_final_mean'); ap.add_argument('--out', default=''); args = ap.parse_args(argv); from dev.common.ckpt import load_any_blob; from dev.common.stats import representation_geometry
+    sides = tuple((s.strip() for s in args.sides.split(',') if s.strip())); keys = {'image': args.image_key, 'text': args.text_key}; result = {'protocol': {'sides': sides, 'keys': keys}, 'arms': {}}
+    def geometry_of(path, sides, keys):
+        blob = load_any_blob(path)
+        if not isinstance(blob, dict): raise SystemExit(f'{path} 不是特征字典（得到 {type(blob).__name__}）')
+        out = {}
+        for side in sides:
+            key = keys[side]
+            if key not in blob: raise SystemExit(f'{path} 缺少 {key}（可用键：{sorted(map(str, blob.keys()))}）')
+            x = blob[key].detach().double() if torch.is_tensor(blob[key]) else torch.as_tensor(blob[key]).double()
+            out[side] = representation_geometry(x)
+        return out
+    print(f"{'arm':18s} " + ' '.join(f'{s[:3]} exc/PRd/top1/rank99/mshare' for s in sides))
+    for spec in args.features:
+        sep = ':' if ':' in spec else '=' if '=' in spec else ''
+        if not sep: raise SystemExit(f'--features 需要 name:path，收到 {spec}')
+        name, path = spec.split(sep, 1); g = geometry_of(Path(path), sides, keys); result['arms'][name] = g; cells = []
+        for s in sides:
+            v = g[s]; cells.append(f"{v.get('score', float('nan')):.3f}/{v.get('pr_over_d', float('nan')):.3f}/{v.get('top1_energy', float('nan')):.3f}/{v.get('rank99')}/{v.get('mean_norm_sq_over_energy', float('nan')):.3f}")
+        print(f'{name:18s} ' + ' '.join(cells))
+    if args.out: out = Path(args.out); out.parent.mkdir(parents=True, exist_ok=True); out.write_text(json.dumps(result, ensure_ascii=False, indent=1))
+    return 0
+_pooled_geometry.__doc__ = '任意特征导出（npz/pt）的多臂逐模态 PR/excitation/top1/rank99/mean-share 几何审计；反塌缩门禁共用。'
 @command('ce_triple')
 def _ce_triple(argv=None):
-    import json; from pathlib import Path; ap = argparse.ArgumentParser(prog='dev/probe.py ce_triple'); ap.add_argument('--spec', default='', help='反例三元组 spec JSON（schema=ce-triple-spec/v1）；--self-test 时可省略'); ap.add_argument('--features', default='', help='可选特征 bundle .pt/.npz（含 image/text 行或 tokens）'); ap.add_argument('--ckpt', default='', help='可选 JEPA checkpoint；用于 A 台账检查与特征抽取'); ap.add_argument('--preset', default='', help='可选预设（如 tiny，用于无 ckpt CPU 冒烟）'); ap.add_argument('--eval-pt', default='', help='可选固定 eval .pt（与 --ckpt 联用；缺省且给了 preset 时用合成 batch）'); ap.add_argument('--samples', type=int, default=32); ap.add_argument('--seed', type=int, default=0); ap.add_argument('--device', default='cpu'); ap.add_argument('--output', default='', help='可选 JSON 报告输出（缺省仅打印摘要）'); ap.add_argument('--self-test', action='store_true', help='运行合成 PASS/PROBE/BLOCK 自检，无需外部文件'); args = ap.parse_args(argv); import torch as _torch; _torch.set_num_threads(min(4, _torch.get_num_threads())); from dev.common import ce_triple
+    import json; from pathlib import Path; ap = argparse.ArgumentParser(prog='dev/probe.py ce_triple'); ap.add_argument('--spec', default='', help='反例三元组 spec JSON（schema=ce-triple-spec/v1）；--self-test 时可省略'); ap.add_argument('--features', default='', help='可选特征 bundle .pt/.npz（含 image/text 行或 tokens）'); ap.add_argument('--ckpt', default='', help='可选 JEPA checkpoint；用于 A 台账检查与特征抽取'); ap.add_argument('--preset', default='', help='可选预设（如 tiny，用于无 ckpt CPU 冒烟）'); ap.add_argument('--eval-pt', default='', help='可选固定 eval .pt（与 --ckpt 联用；缺省且给了 preset 时用合成 batch）'); ap.add_argument('--samples', type=int, default=32); ap.add_argument('--seed', type=int, default=0); ap.add_argument('--device', default='cpu'); ap.add_argument('--output', default='', help='可选 JSON 报告输出（缺省仅打印摘要）'); ap.add_argument('--strict-exit', action='store_true', help='按 verdict 返回非零码（2=PROBE, 3=BLOCK）；默认 advisory 模式恒返 0，不阻断路线'); ap.add_argument('--self-test', action='store_true', help='运行合成 PASS/PROBE/BLOCK 自检，无需外部文件'); args = ap.parse_args(argv); import torch as _torch; _torch.set_num_threads(min(4, _torch.get_num_threads())); from dev.common import ce_triple
     if args.self_test:
         result = ce_triple.self_test(int(args.seed)); text = json.dumps(result, ensure_ascii=False, indent=2); print(text)
         if args.output: out = Path(args.output); out.parent.mkdir(parents=True, exist_ok=True); out.write_text(text + '\n', encoding='utf-8')
@@ -762,8 +787,8 @@ def _ce_triple(argv=None):
     if not args.spec: ap.error('需要 --spec（或 --self-test）')
     spec_path = Path(args.spec); spec = ce_triple.load_spec(spec_path); report = ce_triple.run_check(spec, features=args.features or None, ckpt=args.ckpt or None, preset=args.preset or None, eval_pt=args.eval_pt or None, samples=int(args.samples), seed=int(args.seed), device=args.device, spec_path=str(spec_path)); text = json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False)
     if args.output: out = Path(args.output); out.parent.mkdir(parents=True, exist_ok=True); out.write_text(text + '\n', encoding='utf-8')
-    summary = {'verdict': report['verdict'], 'reflection_required': report['reflection_required'], 'blocking': len(report['findings']['blocking']), 'probe_findings': [f['code'] for f in report['findings']['probe']], 'n_witnesses': len(report['witnesses']), 'blind_spots': len(report['gate']['blind_spots']), 'next_probes': report['next_probes'][:8], 'output': args.output or None}; print(json.dumps(summary, ensure_ascii=False, indent=2)); return {'PASS': 0, 'PROBE': 2, 'BLOCK': 3}.get(report['verdict'], 3)
-_ce_triple.__doc__ = '反例三元组 (A, θ_bad, M) CPU 冒烟检查：前提台账、退化见证、门禁负见证；三态 PASS/PROBE/BLOCK。'
+    summary = ce_triple.summarize_report(report); summary['output'] = args.output or None; print(json.dumps(summary, ensure_ascii=False, indent=2)); return {'PASS': 0, 'PROBE': 2, 'BLOCK': 3}.get(report['verdict'], 3) if args.strict_exit else 0
+_ce_triple.__doc__ = '反例三元组 (A, θ_bad, M) 推荐提前判别（advisory，非强制）：前提台账、退化见证、门禁负见证；默认恒返 0，--strict-exit 才按 PASS/PROBE/BLOCK 返 0/2/3。'
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if not argv or argv[0] in ('-h', '--help'): print(__doc__); return 0 if argv else 2
