@@ -29884,3 +29884,63 @@ JL 投影保内积的统计畸变界、不证明 G1/G2/G4 门达标、不证明�
 推理时参与 Z 计算。若实验成功，它证明的是“在给定冻结教师与 100 步小 batch
 训练下，raw Z 均值的自身梯度学习可达到语义对齐并同时通过几何/源消费门”，
 不等于去除预训练教师或证明无限步/自由生成能力。
+
+#### 2.2.227 Semantic attention-pooled mean channel + mean–residual factorization（SAP；DEV；Lean `InstanceContentBinding` §19；C676 候选）
+
+C675 的 centered 诊断给出明确瓶颈：raw-mean RTA 在 ctrl 臂把 raw cos 学到
+`.760/.577`，但去全局均值后 student-teacher centered cos 仅 `.1545/.0300`，centered
+MSE `.4146/.5971` 占总 raw MSE 的 86%/81%，且 G3b mean-dominance 仍 FAIL
+（`.00377/.00712`）。两个结构性原因：
+1. **均值通道来源错误**：旧 mean channel 是 core/head 输出 token 的等权平均
+   $\bar u_{m,s}=\frac1{L_m}\sum_i u_{m,s,i}$，沿用了 p0h 冻结前端的共模主导
+   特征；mean pooling 对 token 特征只做等权平均，难以把 SigLIP 原始 patch / text
+   hidden 中的语义显著位置聚成样本语义 token。
+2. **均值损失梯度被 token 数与 per-token 解码损失摊薄**：对 mean-pooled 目标
+   $\bar z=\frac1L\sum_i z_i$，RTA 对每个 token 的梯度是 $e/L$（Lean §19
+   `mean_pool_grad_split`），而 decoder/recon 的逐 token 损失在共享 head 上按
+   $L$ 项累加；RTA 的 centered 分量容易在共享参数上被稀释/拖慢。
+
+**机制（SAP，不引入外部帧、保护坐标或推理期教师池化旁路）。**
+对每个模态 $m\in\{I,T\}$，从冻结 SigLIP2 塔的原始 hidden token 序列
+$X_m=(x_{m,1},\dots,x_{m,L_m})$（图像为 256 个 patch token；文本为 no-mask
+协议下的 64 个 text hidden token，与 C675 教师 no-mask 目标一致）做**可学习单查询
+注意力池化**：
+$$a_{m,j}=\operatorname{softmax}_j\!\left(\frac{\langle q_m,x_{m,j}\rangle}{\sqrt D}\right),\qquad
+p_{m,s}=\sum_{j=1}^{L_m} a_{m,j}\,x_{m,s,j},\qquad
+m_{m,s}=W_m p_{m,s}+b_m\in\mathbb{R}^d,$$
+其中 $q_m\in\mathbb{R}^D$、$W_m\in\mathbb{R}^{d\times D}$、$b_m\in\mathbb{R}^d$ 是
+编码器内的**可训练**参数（$D=768,d=256$；不做 value projection，保持参数量小、
+可由 400 样本泛化；图像/文本各自独立 $q_m,W_m,b_m$，但共享 RTA 教师目标）。
+记旧 core/head token 为 $u_{m,s,i}$，旧样本均值 $\bar u_{m,s}$，残差
+$r_{m,s,i}=u_{m,s,i}-\bar u_{m,s}$；**替换均值通道**为语义池化 token，保留残差：
+$$z_{m,s,i}=m_{m,s}+r_{m,s,i}.$$
+valid mask 不变（文本按有效 token 求 $\bar u$；输出仍 $[B,L,d]$，不改变下游解码器/
+探针接口）。RTA 损失（§2.2.226）仍作用在 masked token mean 上；由下式
+$\operatorname{mean}_i z_{m,s,i}=m_{m,s}$，梯度直接训练注意力池化与语义 head，
+且由于残差零和，RTA 对旧 core/head 残差路径的耦合梯度精确抵消（数值实现边界
+另见下）。因此这是“在编码器内新增可训练池化层 + 把 pooled mean 作为独立语义
+token 通道”，不是教师 pooler 的确定性接入或只读读出；推理期不需要教师，所有
+SAP 参数随训练更新并保存在 ckpt。
+
+**数学与 Lean 边界（§19；已构建通过）。**
+- `softmaxAttnWeight_pos` / `softmaxAttnWeight_sum_one`：softmax 权重非负、和为 1；
+- `convexPool_const` / `convexPool_shift`：常值 token 池化后仍为常值（池化本身
+  不制造样本特异信息），共同平移只协变平移；
+- `factorized_mean_eq_semantic`：因子化后 token 集均值恰等于 $m_{m,s}$；
+- `factorized_diff_eq_old_diff`：逐 token 差由旧残差通道精确保持；
+- `factorized_energy_decomp`：$\sum_i\|z_i\|^2=L\|m\|^2+\sum_i\|r_i\|^2$；
+- `mean_pool_grad_split`：等权均值损失的逐 token 梯度分摊为 $e/L$。
+
+这些只证明有限代数恒等式，**不证明**：注意力池化在 400 样本/100 步下能泛化到
+eval256、RTA 优化必然收敛、G1–G4 门达标、seed 稳健、softmax/bf16 数值稳定、
+文本 padding / valid mask 的变长加权实现正确性。训练侧只对 SAP 参数设置
+`semantic_pool_lr_scale=10.0`（基准 lr `2e-4` → `2e-3`；来自本地冻结特征
+400/112 split 代理诊断：忠实 256-patch 提取、单查询无 value-proj 的同一结构
+在 100 步/4 microbatch 下 raw 检索 `.241/.402`、centered `.509/.598`；较早
+195-patch 代理在 lr `2e-4` 时 centered `.062/.080`、lr `1e-3` 时 raw
+`.143/.250`/centered `.429/.393`。这些只是本地冻结特征代理，不构成 G1 门禁证据，
+也不在远程实验中扫描 lr）。C676 预注册单臂 `sap`：100 步、B=1/grad_accum=4、
+seed42、p0h 初始化，沿用 C675 ctrl 配方（M4 gate=1.0、RTA weight=1.0、
+teacher_global_token=1、zoc/protect/adaptive_frame 均关、ICB=0），仅新增 SAP
+与其 lr scale=10.0；门禁沿用 C675 G0–G4 阈值，不扫 λ/步数/seed；若失败按
+预注册归档，不把 SAP 设为默认行为。

@@ -370,6 +370,36 @@ def make_optimizer(model, lr, optim, weight_decay=0.01):
                 {"name": "decoder_cross_attn", "params": ca_params,
                  "lr": lr * ca_scale, "base_lr": lr * ca_scale},
             ]
+    sp_mods = []
+    for _enc_name in ("image_online", "text_online"):
+        _enc = getattr(raw, _enc_name, None)
+        _sp = getattr(_enc, "semantic_pool", None) if _enc is not None else None
+        if _sp is not None:
+            sp_mods.append(_sp)
+    sp_params = [p for _m in sp_mods for p in _m.parameters() if p.requires_grad]
+    sp_scale = float(getattr(raw.cfg, "semantic_pool_lr_scale", 1.0) or 1.0)
+    if sp_params and sp_scale != 1.0:
+        sp_ids = {id(p) for p in sp_params}
+        if isinstance(params, list) and all(isinstance(g, dict) for g in params):
+            new_groups = []
+            for g in params:
+                kept = [p for p in g["params"] if id(p) not in sp_ids]
+                if kept:
+                    ng = dict(g)
+                    ng["params"] = kept
+                    new_groups.append(ng)
+            new_groups.append({
+                "name": "semantic_pool", "params": sp_params,
+                "lr": lr * sp_scale, "base_lr": lr * sp_scale})
+            params = new_groups
+        else:
+            ordered = list(raw.parameters())
+            base = [p for p in ordered if p.requires_grad and id(p) not in sp_ids]
+            params = [
+                {"name": "base", "params": base, "lr": lr, "base_lr": lr},
+                {"name": "semantic_pool", "params": sp_params,
+                 "lr": lr * sp_scale, "base_lr": lr * sp_scale},
+            ]
     return build_optimizer(params, lr, optim, weight_decay=weight_decay)
 
 
@@ -2490,6 +2520,10 @@ def main():
     parser.add_argument("--teacher-global-pred-anti-eps", type=float, default=None)
     parser.add_argument("--raw-teacher-mean-weight", type=float, default=None,
                         help="§2.2.226 raw token-mean teacher-anchor 权重（默认 0；需 teacher_global_token=1）")
+    parser.add_argument("--semantic-pool-token", type=int, default=None,
+                        help="§2.2.227 SAP 语义注意力池化均值通道开关（0/1，默认 0）")
+    parser.add_argument("--semantic-pool-lr-scale", type=float, default=None,
+                        help="§2.2.227 SAP 参数 lr 倍率（默认 1.0）")
     parser.add_argument("--pac-new-lr-scale", type=float, default=None,
                         help="覆盖新模态前端/解码器参数组 lr 倍率（默认 None→3.0）")
     parser.add_argument("--pac-z-lr-scale", type=float, default=None,
@@ -4076,6 +4110,9 @@ def main():
         teacher_global_pred_anti_queue=args.teacher_global_pred_anti_queue,
         teacher_global_pred_anti_eps=args.teacher_global_pred_anti_eps,
         raw_teacher_mean_weight=args.raw_teacher_mean_weight,
+        semantic_pool_token=(None if args.semantic_pool_token is None
+                             else bool(args.semantic_pool_token)),
+        semantic_pool_lr_scale=args.semantic_pool_lr_scale,
         pac_new_lr_scale=args.pac_new_lr_scale,
         pac_z_lr_scale=args.pac_z_lr_scale,
         recon_weight=args.recon_weight,

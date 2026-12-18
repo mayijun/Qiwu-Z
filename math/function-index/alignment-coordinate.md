@@ -72,6 +72,7 @@
 | [§2.2.224](../dev.md#sec-2.2.224) | 样本间内容绑定（ICB）：全局中心化均值—残差双通道公式（草案，未实现/未训练） | DEV | [InstanceContentBinding.lean](../../lean-math/LeanMath/Encoder/InstanceContentBinding.lean) |
 | [§2.2.225](../dev.md#sec-2.2.225) | Head/core 输出接口的均值—残差因子化与配对内容门禁（草案，未实现/未训练） | DEV | [InstanceContentBinding.lean](../../lean-math/LeanMath/Encoder/InstanceContentBinding.lean) |
 | [§2.2.226](../dev.md#sec-2.2.226) | Raw token-mean teacher-anchor regression（RTA）：直接约束 raw mean 的教师 g 回归（C675 `negative_or_mechanical_fail`：ctrl RTA loss↓但主要拟合教师共模方向、G1–G4 FAIL） | DEV | [InstanceContentBinding.lean](../../lean-math/LeanMath/Encoder/InstanceContentBinding.lean) |
+| [§2.2.227](../dev.md#sec-2.2.227) | Semantic attention-pooled mean channel + mean–residual factorization（SAP）：冻结塔 hidden 可学习注意力池化语义 token 替换旧样本均值通道（C676 候选） | DEV | [InstanceContentBinding.lean](../../lean-math/LeanMath/Encoder/InstanceContentBinding.lean) |
 | [§3.1](../active.md#sec-3.1) | 从共享性假设到硬对齐 | 现行 | — |
 | [§3.2](../active.md#sec-3.2) | 编译器/解释器与交叉掩码（plan P6） | 现行 | — |
 | [§3.25](../dev.md#sec-3.25) | 源 Z 可分特异信息审计：词 presence AUC 0.60（高于置换零模型）、图像间方差 29.3%，但 caption MRR 接近 null | DEV | — |

@@ -189,6 +189,33 @@ class ScalarRMSNorm(nn.Module):
         return y.to(x.dtype)
 
 
+class SemanticAttentionPool(nn.Module):
+    """§2.2.227 SAP：冻结塔原始 hidden token 上的可学习单查询注意力池化。
+
+    输入 ``feat [B, L, D]``（图像 patch / 文本 no-mask hidden），输出 ``[B, dim]``
+    语义池化 token；无 value projection，训练参数只有 query 与线性 head。
+    softmax 权重在 fp32 计算，加权和在输入 dtype 下进行，避免 bf16 溢出。
+    """
+
+    def __init__(self, tower_dim, dim):
+        super().__init__()
+        self.tower_dim = int(tower_dim)
+        self.query = nn.Parameter(torch.randn(self.tower_dim) / math.sqrt(self.tower_dim))
+        self.head = nn.Linear(self.tower_dim, int(dim))
+        nn.init.normal_(self.head.weight, mean=0.0, std=0.02)
+        nn.init.zeros_(self.head.bias)
+
+    def forward(self, feat):
+        if feat.ndim != 3:
+            raise ValueError(f"semantic_pool 需要 [B,L,D] hidden，实际 {tuple(feat.shape)}")
+        if feat.shape[1] <= 0:
+            raise ValueError("semantic_pool 需要非空 token 序列")
+        scores = torch.matmul(feat.float(), self.query.float()) / math.sqrt(self.tower_dim)
+        attn = torch.softmax(scores, dim=1).to(dtype=feat.dtype)
+        pooled = torch.sum(attn.unsqueeze(-1) * feat, dim=1)
+        return self.head(pooled)
+
+
 def _make_norm(dim, kind="layernorm", eps=1e-6):
     """按 ``norm_kind`` 创建主干归一化；默认 LayerNorm（逐位旧路径）。"""
     kind = str(kind or "layernorm")
@@ -881,7 +908,7 @@ class SigLIP2Frontend(nn.Module):
             ).expand(b, 2),
         }
 
-    def forward(self, x, patch_mask=None):
+    def forward(self, x, patch_mask=None, return_feat=False):
         # x: [B, C, H, W]，值域 [0,1]；resize 到 image_size 并按 SigLIP 归一化。
         inputs = self._prepare_inputs(x, patch_mask=patch_mask)
         if self.freeze:
@@ -889,7 +916,8 @@ class SigLIP2Frontend(nn.Module):
                 feat = self.vision(**inputs).last_hidden_state  # [B, n_patches, vision_dim]
         else:
             feat = self.vision(**inputs).last_hidden_state
-        return self.proj(feat)  # [B, n_patches, hidden_dim]
+        out = self.proj(feat)  # [B, n_patches, hidden_dim]
+        return (out, feat) if return_feat else out
 
 
 class ZOutputCenterMixin:
@@ -989,7 +1017,7 @@ class ImageEncoder(ZOutputCenterMixin, nn.Module):
                  gauge_position="post_core", pooled_protect_rank=0,
                  pooled_protect_basis="", pooled_protect_mode="head",
                  adaptive_frame=None, z_output_center=False,
-                 z_output_center_window=200):
+                 z_output_center_window=200, semantic_pool_token=False):
         super().__init__()
         hidden_dim = hidden_dim or dim
         self.frontend_name = image_frontend
@@ -1054,6 +1082,12 @@ class ImageEncoder(ZOutputCenterMixin, nn.Module):
                 mode=pooled_protect_mode)
         self.adaptive_frame = adaptive_frame
         _init_z_output_center(self, dim, z_output_center, z_output_center_window)
+        self.semantic_pool = None
+        if bool(semantic_pool_token):
+            if image_frontend != "siglip2":
+                raise ValueError("semantic_pool_token 需要 image_frontend=siglip2")
+            _tower_dim = int(self.patch_embed.vision.config.hidden_size)
+            self.semantic_pool = SemanticAttentionPool(_tower_dim, dim)
         nn.init.trunc_normal_(self.pos_embed, std=0.02)
         nn.init.trunc_normal_(self.mask_token, std=0.02)
 
@@ -1061,7 +1095,12 @@ class ImageEncoder(ZOutputCenterMixin, nn.Module):
                 update_frame_stats=False):
         if self.frontend_name == "siglip2":
             # 原始 patch 掩码必须在双向视觉塔注意力之前生效；不能先编码完整图像再覆盖特征。
-            tokens = self.patch_embed(x, patch_mask=mask)  # [B,N,d_hidden]
+            if self.semantic_pool is not None:
+                tokens, tower_feat = self.patch_embed(
+                    x, patch_mask=mask, return_feat=True)  # [B,N,d_hidden], [B,N,D]
+            else:
+                tokens = self.patch_embed(x, patch_mask=mask)  # [B,N,d_hidden]
+                tower_feat = None
         else:
             tokens = self.patch_embed(x).flatten(2).transpose(1, 2)  # [B,N,d_hidden]
             if mask is not None:  # mask: [B,N] bool，True 处替换为 mask_token。
@@ -1091,6 +1130,10 @@ class ImageEncoder(ZOutputCenterMixin, nn.Module):
                 z = _pooled_protect_split(z_in, z, self.pooled_protect)
         if self.z_bypass is not None:
             z = z + self.z_bypass(h)
+        if self.semantic_pool is not None:
+            # §2.2.227：语义池化 token 替换旧样本均值通道，残差保持逐 token 差。
+            _sem = self.semantic_pool(tower_feat)
+            z = _sem.unsqueeze(1) + (z - z.mean(dim=1, keepdim=True))
         valid = torch.ones(z.shape[:2], dtype=torch.bool, device=z.device)
         # §2.2.106 谱带证书：开启后前向输出即满足 PR/d ≥ rel²（含 eval）。
         rel = float(getattr(self, "spectral_floor_rel", 0.0) or 0.0)
@@ -1208,7 +1251,8 @@ class TextEncoder(ZOutputCenterMixin, nn.Module):
                  text_connector_adapter_scale=1.0, frontend_z_bypass_source="frontend",
                  pooled_protect_rank=0, pooled_protect_basis="",
                  pooled_protect_mode="head", adaptive_frame=None,
-                 z_output_center=False, z_output_center_window=200):
+                 z_output_center=False, z_output_center_window=200,
+                 semantic_pool_token=False):
         super().__init__()
         hidden_dim = hidden_dim or dim
         self.frontend_name = text_frontend
@@ -1302,6 +1346,14 @@ class TextEncoder(ZOutputCenterMixin, nn.Module):
                 mode=pooled_protect_mode)
         self.adaptive_frame = adaptive_frame
         _init_z_output_center(self, dim, z_output_center, z_output_center_window)
+        self.semantic_pool = None
+        if bool(semantic_pool_token):
+            if text_frontend != "siglip2_text":
+                raise ValueError("semantic_pool_token 需要 text_frontend=siglip2_text")
+            if not bool(native_text_no_mask):
+                raise ValueError("semantic_pool_token 需要 native_text_no_mask=True")
+            _tower_dim = int(self.patch_embed.text.config.hidden_size)
+            self.semantic_pool = SemanticAttentionPool(_tower_dim, dim)
 
     def forward(self, ids, pad_id=None, valid=None, position_ids=None,
                 return_frontend_pool=False, update_frame_stats=False):
@@ -1330,9 +1382,12 @@ class TextEncoder(ZOutputCenterMixin, nn.Module):
             if self.z_bypass is not None and self.z_bypass_source == "tower":
                 x, _tower_feat = self.patch_embed(
                     ids, valid, position_ids=position_ids, return_feat=True)
-            else:
+            elif self.semantic_pool is not None:
                 x, _tower_feat = self.patch_embed(
-                    ids, valid, position_ids=position_ids), None
+                    ids, valid, position_ids=position_ids, return_feat=True)
+            else:
+                x = self.patch_embed(ids, valid, position_ids=position_ids)
+                _tower_feat = None
             h = self.frontend(x, valid=valid)
             if self.head_norm is not None:
                 h = self.head_norm(h, valid=valid)
@@ -1347,6 +1402,16 @@ class TextEncoder(ZOutputCenterMixin, nn.Module):
             if self.z_bypass is not None:
                 z = z + self.z_bypass(
                     _tower_feat if self.z_bypass_source == "tower" else h)
+            if self.semantic_pool is not None:
+                # §2.2.227：文本按 valid token 取旧均值与残差；语义 token 来自
+                # no-mask 原始塔 hidden 的注意力池化；有效位置残差和为零。
+                _sem = self.semantic_pool(_tower_feat)
+                _vf = valid.to(dtype=z.dtype).unsqueeze(-1)
+                _mean_u = (z * _vf).sum(dim=1, keepdim=True) / _vf.sum(
+                    dim=1, keepdim=True).clamp_min(1.0)
+                _res = torch.where(valid.unsqueeze(-1), z - _mean_u,
+                                   torch.zeros_like(z))
+                z = _sem.unsqueeze(1) + _res
             z = self._apply_z_output_center(z, valid)
             if return_frontend_pool:
                 return z, valid, masked_token_mean(h, valid)

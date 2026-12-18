@@ -7,6 +7,7 @@
 
 | 日期 | 实验 | 标题/简报 | 状态/裁决 | 其他方向 |
 |---|---|---|---|---|
+| 2026-12-18 | [C672](../../../experiments/2026-12-18_c672-patch-policy-pusht-repro/README.md) | C672 Patch Policy 官方 Push-T 配方兼容性 gate：冻结 dense Z token（256×256）经薄适配器接入官方 VQ-BeT + block-causal mask | 裁决：`compatibility_smoke_pass_short_followup`；官方 100-rollout/10-epoch 按预注册 >30min/arm 停止，修订后 2 epoch/10-rollout dense+pool 全流程 rc=0、loss 有限、epoch1 内 loss 下降 5–7%、action_diff 下降 13–15%、final coverage ~0.0054（高方差）；仅接口/短程可训练兼容，非论文数值复现、不转默认。 | [训练/优化](training-optimizer.md)、[数据/评测](data-eval-protocol.md) |
 | 2026-12-17 | [C649](../../../experiments/2026-12-17_c649-transformer-qk-norm-seed-variance/README.md) | C649 transformer × QK 归一化：两 seed 方差裁决（未复现 C645） | 裁决：不支持 QK 归一化提升 transformer（也不支持它会稳定地拖差，CI 都跨 0）。core_qk_norm 保持默认关；默认配方仍为 hybrid+scalar_rms；不再在 norm / QK 方向加臂。 | [反塌缩/几何](anticollapse-geometry.md)、[归一化/尺度](normalization-scaling.md)、[训练/优化](training-optimizer.md) |
 | 2026-12-17 | `2026-12-17_c648-transformer-qk-norm-seed-variance` | c648 transformer qk norm seed variance | — | [归一化/尺度](normalization-scaling.md)、[训练/优化](training-optimizer.md) |
 | 2026-12-17 | [C645](../../../experiments/2026-12-17_c645-transformer-qk-norm-lr-schedule/README.md) | C645 transformer × QK 归一化（三格） | — | [归一化/尺度](normalization-scaling.md)、[训练/优化](training-optimizer.md) |

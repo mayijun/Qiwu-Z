@@ -576,6 +576,11 @@ class MJEPAConfig:
     # §2.2.226 raw token-mean teacher-anchor regression：干净 token 均值直接
     # 回归到固定 JL-LN 教师 g；依赖 teacher_global_token=True；默认 0 不改变旧路径。
     raw_teacher_mean_weight: float = 0.0
+    # §2.2.227 SAP：冻结塔原始 hidden token 上训练单查询注意力池化，得到语义
+    # 池化 token m；用 z_i = m + (u_i - mean u) 替换旧样本均值通道（保留零和
+    # 残差）。依赖冻结 SigLIP2 双塔、native_text_no_mask 与 RTA 监督；默认关。
+    semantic_pool_token: bool = False
+    semantic_pool_lr_scale: float = 1.0
     # 配对集合 HSIC：在当前 optimizer window 的 paired masked-mean 上估计
     # 跨模态统计依赖；总损失为 -w*HSIC（最大化依赖）。G<min_pairs 或任一侧
     # 无变异时为 0；不是单独反塌缩或语义证明。
@@ -2523,6 +2528,33 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
         raise ValueError("raw_teacher_mean_weight 必须为有限非负数")
     if _rtm_w > 0.0 and not bool(getattr(cfg, "teacher_global_token", False)):
         raise ValueError("raw_teacher_mean_weight>0 需要 teacher_global_token=True")
+    _sem_pool = bool(getattr(cfg, "semantic_pool_token", False))
+    _sem_pool_lr = float(getattr(cfg, "semantic_pool_lr_scale", 1.0) or 1.0)
+    if not math.isfinite(_sem_pool_lr) or _sem_pool_lr <= 0.0:
+        raise ValueError("semantic_pool_lr_scale 必须为有限正数")
+    if _sem_pool:
+        if (str(getattr(cfg, "image_frontend", "")) != "siglip2"
+                or str(getattr(cfg, "text_frontend", "")) != "siglip2_text"):
+            raise ValueError("semantic_pool_token 仅支持 siglip2/siglip2_text 双塔前端")
+        if not bool(getattr(cfg, "native_text_no_mask", False)):
+            raise ValueError("semantic_pool_token 需要 native_text_no_mask=True（对齐 no-mask 教师池化）")
+        if (not bool(getattr(cfg, "freeze_vision", True))
+                or not bool(getattr(cfg, "freeze_text_tower", True))):
+            raise ValueError("semantic_pool_token 需要冻结 siglip2 双塔（保证 raw hidden 协议稳定）")
+        if _rtm_w <= 0.0 or not bool(getattr(cfg, "teacher_global_token", False)):
+            raise ValueError("semantic_pool_token 需要 raw_teacher_mean_weight>0 且 teacher_global_token=True")
+        if bool(getattr(cfg, "z_output_center", False)):
+            raise ValueError("semantic_pool_token 与 z_output_center 不可同时开启")
+        if int(getattr(cfg, "pooled_protect_rank", 0) or 0) > 0:
+            raise ValueError("semantic_pool_token 与 pooled_protect_rank 不可同时开启")
+        if str(getattr(cfg, "adaptive_frame", "off") or "off") != "off":
+            raise ValueError("semantic_pool_token 仅支持 adaptive_frame=off")
+        if bool(getattr(cfg, "frontend_z_bypass", False)):
+            raise ValueError("semantic_pool_token 与 frontend_z_bypass 不可同时开启")
+        if bool(getattr(cfg, "image_gauge_fix", False)):
+            raise ValueError("semantic_pool_token 与 image_gauge_fix 不可同时开启")
+        if float(getattr(cfg, "token_spectral_floor_rel", 0.0) or 0.0) > 0.0:
+            raise ValueError("semantic_pool_token 与 token_spectral_floor_rel 不可同时开启")
     _tk_hk = int(getattr(cfg, "teacher_key_contrast_hard_neg_k", 0))
     if _tk_hk < 0:
         raise ValueError("teacher_key_contrast_hard_neg_k 必须 >=0")

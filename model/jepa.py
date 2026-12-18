@@ -162,6 +162,7 @@ class MultimodalJEPA(nn.Module):
             adaptive_frame=_af_arg("image"),
             z_output_center=bool(getattr(cfg, "z_output_center", False)),
             z_output_center_window=int(getattr(cfg, "z_output_center_window", 200)),
+            semantic_pool_token=bool(getattr(cfg, "semantic_pool_token", False)),
             **ssm_kw,
         )
         self.text_online = TextEncoder(
@@ -193,6 +194,7 @@ class MultimodalJEPA(nn.Module):
             adaptive_frame=_af_arg("text"),
             z_output_center=bool(getattr(cfg, "z_output_center", False)),
             z_output_center_window=int(getattr(cfg, "z_output_center_window", 200)),
+            semantic_pool_token=bool(getattr(cfg, "semantic_pool_token", False)),
             grad_checkpoint=cfg.grad_checkpoint, shared_encoder=self.shared_online,
             core_backbone=str(getattr(cfg, "trunk_backbone", "") or ""),
             core_norm_kind=str(getattr(cfg, "core_norm_kind", "layernorm")),
@@ -315,8 +317,16 @@ class MultimodalJEPA(nn.Module):
             self._apply_frontend_proj_kind(self.image_target, _seed)
             self._apply_frontend_proj_kind(
                 self.text_target, _seed if _share else _seed + 1)
-        self.image_target.load_state_dict(normalize_state_dict_keys(self.image_online.state_dict()))
-        self.text_target.load_state_dict(normalize_state_dict_keys(self.text_online.state_dict()))
+        _img_online_sd = self.image_online.state_dict()
+        if getattr(self.image_target, "semantic_pool", None) is None:
+            _img_online_sd = {k: v for k, v in _img_online_sd.items()
+                              if not k.startswith("semantic_pool.")}
+        self.image_target.load_state_dict(normalize_state_dict_keys(_img_online_sd))
+        _txt_online_sd = self.text_online.state_dict()
+        if getattr(self.text_target, "semantic_pool", None) is None:
+            _txt_online_sd = {k: v for k, v in _txt_online_sd.items()
+                              if not k.startswith("semantic_pool.")}
+        self.text_target.load_state_dict(normalize_state_dict_keys(_txt_online_sd))
         # §2.2.106 谱带地板：模型前向（eval 也生效），在线与 EMA target 同步；
         # 不新增参数/buffer，关闭时逐位旧行为。
         _floor_rel = float(getattr(cfg, "token_spectral_floor_rel", 0.0) or 0.0)
@@ -468,6 +478,9 @@ class MultimodalJEPA(nn.Module):
                 # deepcopy 会各自复制一份 trunk；文本锚点复用图像锚点的主干，避免重复两份。
                 self.anchor_text.core = self.anchor_image.core
             for m in (self.anchor_image, self.anchor_text):
+                if getattr(m, "semantic_pool", None) is not None:
+                    # §2.2.227：anchor 是旧残差几何锚，不携带在线 SAP 语义均值通道。
+                    m.semantic_pool = None
                 for p in m.parameters():
                     p.requires_grad_(False)
                 # §2.2.217 B1：冻结 anchor 用自身 raw token 更新自己的 μ（不随 online 训练漂移）。
@@ -2790,6 +2803,10 @@ class MultimodalJEPA(nn.Module):
                            "sample_queue_text.")
         # DEV §2.2.182（C569）：文本头换型后的新键允许缺失（见上方 _drop_prefixes 的说明）。
         allowed_missing += _text_head_linear_missing
+        if (getattr(getattr(self, "image_online", None), "semantic_pool", None) is not None
+                or getattr(getattr(self, "text_online", None), "semantic_pool", None) is not None):
+            # §2.2.227 SAP 是新增池化层；从旧 ckpt init-from 时从当前初始化开始。
+            allowed_missing += ("image_online.semantic_pool.", "text_online.semantic_pool.")
         if getattr(self, "conditional_memory", None) is not None:
             # §2.2.37 条件记忆是新增运行状态；从旧 checkpoint 初始化时从空 bank 开始。
             allowed_missing += ("conditional_memory.",)
@@ -3146,11 +3163,19 @@ class MultimodalJEPA(nn.Module):
                 k.startswith("anchor_image.") for k in normalized):
             self.reset_anchor_from_online()
 
+    def _online_state_for_copy(self, online, dst):
+        sd = online.state_dict()
+        if getattr(dst, "semantic_pool", None) is None:
+            sd = {k: v for k, v in sd.items() if not k.startswith("semantic_pool.")}
+        return normalize_state_dict_keys(sd)
+
     def reset_anchor_from_online(self):
         """仅旧 checkpoint 缺少 anchor 时，从当前 online 重建冻结 f0。"""
         if getattr(self, "anchor_image", None) is not None:
-            self.anchor_image.load_state_dict(normalize_state_dict_keys(self.image_online.state_dict()))
-            self.anchor_text.load_state_dict(normalize_state_dict_keys(self.text_online.state_dict()))
+            self.anchor_image.load_state_dict(
+                self._online_state_for_copy(self.image_online, self.anchor_image))
+            self.anchor_text.load_state_dict(
+                self._online_state_for_copy(self.text_online, self.anchor_text))
 
     def init_target_from_online(self):
         """目标编码器从在线编码器重新初始化（EMA 冷启动），resume 时恢复被省略的目标副本。
@@ -3158,9 +3183,13 @@ class MultimodalJEPA(nn.Module):
         image_target.load_state_dict(image_online.state_dict()) 会把在线共享核心
         一并复制进 shared_target（经 image_target.core 引用），故无需单独处理 shared_target。
         """
-        self.image_target.load_state_dict(normalize_state_dict_keys(self.image_online.state_dict()))
-        self.text_target.load_state_dict(normalize_state_dict_keys(self.text_online.state_dict()))
+        self.image_target.load_state_dict(
+            self._online_state_for_copy(self.image_online, self.image_target))
+        self.text_target.load_state_dict(
+            self._online_state_for_copy(self.text_online, self.text_target))
         # 冻结锚点 f₀ 也从在线编码器重新初始化（resume 时锚点不在 checkpoint 中）。
         if getattr(self, "anchor_image", None) is not None:
-            self.anchor_image.load_state_dict(normalize_state_dict_keys(self.image_online.state_dict()))
-            self.anchor_text.load_state_dict(normalize_state_dict_keys(self.text_online.state_dict()))
+            self.anchor_image.load_state_dict(
+                self._online_state_for_copy(self.image_online, self.anchor_image))
+            self.anchor_text.load_state_dict(
+                self._online_state_for_copy(self.text_online, self.anchor_text))
