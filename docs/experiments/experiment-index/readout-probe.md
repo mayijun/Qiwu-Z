@@ -3,10 +3,11 @@
 > **关注问题**：表示如何读出与测量：线性/岭回归/非线性探针、readout/head-only、检索（i2t/t2i/MRR/top1/候选 CE）、语义/属性/词义/颜色探针、CCA/身份可读性、探针协议与指标审计。
 > **相关方向**：[Decoder 源消费、reader 与源条件通路](decoder-source.md)、[Encoder、主干与池化/序列结构](encoder-trunk-pooling.md)、[语义对齐、坐标帧与跨模态对应](alignment-coordinate.md)、[数据、评测与实验协议审计](data-eval-protocol.md)
 > 返回 [方向索引](README.md) · [实验文档索引](../../../Experiments.md)
-> 共 **230** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
+> 共 **231** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
 
 | 日期 | 实验 | 标题/简报 | 状态/裁决 | 其他方向 |
 |---|---|---|---|---|
+| 2026-12-18 | [C682](../../../experiments/2026-12-18_c682-p5-dino-vs-z-probe/README.md) | C682 P5：官方 DINOv2 ViT-S/14 patch token 与冻结 JEPA dense Z 同协议线性空间/动作探针对照 | 完成；判定 `linear_parity`（均差 <0.05）；详见 README | [Encoder/主干](./encoder-trunk-pooling.md) |
 | 2026-12-18 | [C674](../../../experiments/2026-12-18_c674-p0-dense-spatial-probe/README.md) | C674 P0：逐层 dense 空间信息只读诊断（Push-T × 本架构 Z，5 taps，线性状态探针… | 完成（只读） | [Encoder/主干][]、[反塌缩/几何][] |
 | 2026-12-17 | [C651](../../../experiments/2026-12-17_c651-sync-readout-rotation/README.md) | C651：W_raw 保护读出与坐标同步旋转（ridge/CCA × sync_readout） | 裁决：按预注册 no_effect——“C632 崩坏不是同步缺失单独导致” | [语义对齐][] |
 | 2026-12-17 | `2026-12-17_c650-sync-readout-rotation` | — | — | — |

@@ -3,10 +3,14 @@
 > **关注问题**：编码器与主干结构：frontend/SigLIP 塔、core/trunk（hybrid/transformer/mamba/SSM）、attention、pooling/mean-last-max、token/patch、层/宽度/位置、adapter/bypass、层供给与架构组件消融。
 > **相关方向**：[反塌缩、表示几何与谱健康](anticollapse-geometry.md)、[读出、线性探针与检索/语义测量](readout-probe.md)、[损失目标、蒸馏与训练目标设计](loss-objective.md)、[训练、优化器、调度与恢复](training-optimizer.md)
 > 返回 [方向索引](README.md) · [实验文档索引](../../../Experiments.md)
-> 共 **162** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
+> 共 **165** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
 
 | 日期 | 实验 | 标题/简报 | 状态/裁决 | 其他方向 |
 |---|---|---|---|---|
+| 2026-12-18 | [C682](../../../experiments/2026-12-18_c682-p5-dino-vs-z-probe/README.md) | C682 P5：官方 DINOv2 ViT-S/14 patch token 与冻结 JEPA dense Z 同协议线性空间/动作探针对照 | 完成；判定 `linear_parity`（均差 <0.05）；详见 README | [读出/探针](./readout-probe.md) |
+| 2026-12-18 | [C681](../../../experiments/2026-12-18_c681-p4-official-dino-calibration/README.md) | C681 P4：官方 DINOv2 ViT-S/14 dense patch 2-epoch 短 gate 校准基线 | 完成；判定 `H2_short_gate_indistinguishable`；详见 README | [数据/评测](./data-eval-protocol.md)、[读出/探针](./readout-probe.md) |
+| 2026-12-18 | [C680](../../../experiments/2026-12-18_c680-p3-residual-replication/README.md) | C680 P3：residual_only 短 gate 优势 seed43 配对复现（dense vs residual_only） | 完成；复现失败 1/3，按预注册不进入更长预算；详见 README | [训练/优化](./training-optimizer.md)、[数据/评测](./data-eval-protocol.md) |
+| 2026-12-18 | [C679](../../../experiments/2026-12-18_c679-p2-dual-disassembly/README.md) | C679 P2：均值—残差双通道干预拆臂（2×2 factorial + token 顺序/读出位置）短 gate | 完成；预注册 falsifier 仅 residual_only 3/3 正信号，待 seed43 复现；详见 README | [训练/优化](./training-optimizer.md)、[数据/评测](./data-eval-protocol.md) |
 | 2026-12-18 | [C677](../../../experiments/2026-12-18_c677-p1-mean-residual-dual/README.md) | C677 P1：均值—残差双通道 dense token 接入官方 Push-T VQ-BeT（单臂… | 完成（rc=0，elapsed 1685s） | [训练/优化][]、[数据/评测][] |
 | 2026-12-18 | [C676](../../../experiments/2026-12-18_c676-sap-semantic-pool/README.md) | C676 SAP 语义注意力池化均值通道（冻结 SigLIP2 hidden 单查询无 value-proj… | 状态：COMPLETED | [语义对齐][]、[反塌缩/几何][]、[损失目标][]、[Decoder 源消费][] |
 | 2026-12-18 | [C674](../../../experiments/2026-12-18_c674-p0-dense-spatial-probe/README.md) | C674 P0：逐层 dense 空间信息只读诊断（Push-T × 本架构 Z，5 taps，线性状态探针… | 完成（rc=0，elapsed 689s，只读不改模型） | [读出/探针][]、[反塌缩/几何][] |

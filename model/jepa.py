@@ -163,6 +163,8 @@ class MultimodalJEPA(nn.Module):
             z_output_center=bool(getattr(cfg, "z_output_center", False)),
             z_output_center_window=int(getattr(cfg, "z_output_center_window", 200)),
             semantic_pool_token=bool(getattr(cfg, "semantic_pool_token", False)),
+            semantic_pool_stopgrad_non_rta=bool(getattr(
+                cfg, "semantic_pool_stopgrad_non_rta", False)),
             **ssm_kw,
         )
         self.text_online = TextEncoder(
@@ -195,6 +197,8 @@ class MultimodalJEPA(nn.Module):
             z_output_center=bool(getattr(cfg, "z_output_center", False)),
             z_output_center_window=int(getattr(cfg, "z_output_center_window", 200)),
             semantic_pool_token=bool(getattr(cfg, "semantic_pool_token", False)),
+            semantic_pool_stopgrad_non_rta=bool(getattr(
+                cfg, "semantic_pool_stopgrad_non_rta", False)),
             grad_checkpoint=cfg.grad_checkpoint, shared_encoder=self.shared_online,
             core_backbone=str(getattr(cfg, "trunk_backbone", "") or ""),
             core_norm_kind=str(getattr(cfg, "core_norm_kind", "layernorm")),

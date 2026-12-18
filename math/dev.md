@@ -29983,3 +29983,553 @@ source_z_absdiff .512288、hidden_absdiff .447517、ΔCE +.228934）。
 不扫 lr/λ/权重/步数/seed、不扩 B、不加长，`semantic_pool_token` 保持默认关闭的
 opt-in DEV；未来重开须先只读诊断上述两层分离与 source512 宽 CI 方差，再给新数学
 命题、Lean 证明与新预注册。
+
+<a id="sec-2.2.228"></a>
+#### 2.2.228 当前损失的对称性与不可辨识性：共模平移、逐模态正交/尺度与 RTA 均值—中心化分解（DEV；Lean `InstanceContentBinding` §20；只读理论边界，未实现/未训练）
+
+**定位。** §2.2.119 已证明逐模态线性 head/正交变换的规范自由度，§2.2.223/§2.2.224
+已给 token 能量正交分解与均值—残差双通道，§2.2.226/§2.2.227 给出 RTA/SAP 的经验
+失败。本节把三者收束成三条有限代数命题，回答：为什么“输出端去共模 / SAP 因子化”
+能修 mean-dominance、PR、G2 token binding，却不能自动产生 G1 pooled 语义与 G4
+source 消费。
+
+**记号。** 每个样本有 $n$ 个 token $z_{s,i}\in\mathbb R^d$；样本内均值与零和残差为
+$$m_s=\frac1n\sum_i z_{s,i},\qquad r_{s,i}=z_{s,i}-m_s,\qquad \sum_i r_{s,i}=0.$$
+再对样本分解 $m_s=\mu+\delta_s$（$\frac1S\sum_s\delta_s=0$），教师 pooled 目标
+$g_s=\nu+\varepsilon_s$（$\frac1S\sum_s\varepsilon_s=0$）。这里 $\mu$ 是跨样本共享
+共模，$\delta_s$ 是样本级偏移，$r_{s,i}$ 是样本内 token 残差。
+
+**命题 1（RTA raw MSE 的均值—中心化精确分解）。** 对 pooled 向量 $z_s$ 与教师
+$g_s$，有
+$$\frac1S\sum_s\|z_s-g_s\|^2
+=\|\mu-\nu\|^2+\frac1S\sum_s\|(z_s-\mu)-(g_s-\nu)\|^2. \tag{2.2.228-1}$$
+Lean：`rta_mean_mse_decomp`（向量有限和恒等式；与 §2.2.223 的 token 能量正交分解
+同型，但这里沿样本轴）。它说明 raw MSE 可被“匹配教师共享均值”单独降低；centered
+残差项与均值项正交。若学生恒为 $z_s=c$，centered 项只剩教师自身的 centered 能量，
+学生无需写入任何样本特异内容即可把均值项降到 0。
+
+**命题 2（raw cos 高但 centered 内容为零的显式 witness）。** 两样本学生恒为
+$(M,0)$，教师为 $(M,\pm a)$，$M,a>0$。则两样本 raw cos 都等于
+$$\frac{M}{\sqrt{M^2+a^2}},\qquad M\gg a\text{ 时接近 }1,$$
+但学生 centered 向量恒为 $0$，教师 centered 内容为 $\pm a\neq0$。Lean：
+`raw_cos_constant_student_witness`。故 RTA 训练 cos 高 / raw cos 高不能作为
+样本特异语义证据；它只证明学生的共享均值方向与教师共模方向对齐。
+
+**命题 3（共同平移、全局中心化与 per-set 中心化的不同效果）。**
+1. 对所有 token/sample 共同平移 $z_{s,i}\mapsto z_{s,i}+c$：token 差
+   $z_{s,i}-z_{s,j}$、样本内残差 $r_{s,i}$、全局中心化 $z_{s,i}-\mu$ 均不变；
+   均值通道吸收平移。Lean：§9 `zShift_translation`、§16 `residualChannel_shift`。
+2. 全局中心化（减 $\mu$）得到 $z_{s,i}-\mu=\delta_s+r_{s,i}$，保留样本级偏移
+   $\delta_s$ 与残差 $r_{s,i}$；per-set 中心化（减 $m_s$）得到
+   $z_{s,i}-m_s=r_{s,i}$，精确移除 $\delta_s$。
+3. 因此若语义内容在样本级偏移 $\delta_s$ 中（全局中心化保留、per-set 中心化移除
+   的那一层），per-set 中心化会把内容一起移除；若在 $r_{s,i}$ 中，全局中心化保留
+   它。输出端“去共模”不是无损操作，取决于去的是哪一级均值；running-mean/EMA 还
+   引入滞后与逐样本 gauge（§2.2.217/§2.2.222）。
+
+**命题 4（逐模态正交/尺度规范自由度）。** §2.2.119 / `GaugeFreedom.lean` 已证：
+逐模态可训练线性 head 可吸收任意可逆 $R_m$（$W_m'=W_mR_m^{-1}$），正交不变损失对
+逐模态旋转没有规范力；冻结共享读出只约束行空间，可训练共享 head 只吸收联合变换。
+正尺度 $\alpha_m>0$ 是可逆线性变换的特例：逐模态 head 可吸收 $W_m'=W_m/\alpha_m$；
+raw cosine、能量占比、PR 对正缩放不变（Lean：`rawCos_scale_invariant`、§15
+`energyShare_scale_invariant`）。因此几何/健康指标（cos、PR、energy share、
+mean-dominance ratio）在一个大的对称群下不变，不能辨识语义坐标；修这些指标只是在
+规范轨道内移动。
+
+**为什么 SAP 因子化能修指标却不能自动产生语义。** SAP 把 $z_i=m+r_i$ 中的旧样本
+均值 $m=\frac1n\sum_i z_i$ 换成冻结塔 hidden 的注意力池化 $m_{\text{sap}}$。这改变
+了均值通道的参数化与能量分配，所以能降低 mean-dominance ratio、改变 PR、修复 raw
+token 绑定（C676 的 G2/G3）；但：
+- 由 §2.2.229 的秩/查询/非线性边界，$m_{\text{sap}}$ 的样本特异变化仍受冻结 token
+  张成空间、单查询注意力权重类、线性 head 与教师非线性目标的限制；池化本身不能
+  创造冻结特征中不存在的跨模态语义坐标。
+- 由 §2.2.230，$z_i=m+r_i$ 中 $m$ 被加到每个 token，per-token 损失会对 $m$ 注入
+  共同模梯度 $\bar e$；若 $m$ 被 per-token 损失污染，RTA 的梯度会被稀释/对抗，语义
+  通道不会自动收敛到教师语义坐标。
+- 输出端去共模/因子化是仿射/参数化操作，不改变损失的对称群（命题 3/4）；它能把
+  共模能量挪走，但不能把“样本特异语义坐标”变成可辨识目标。
+
+**边界。** 本节只给有限代数恒等式与显式 witness；不证明优化收敛、泛化、G1–G4 或
+语义正确性；不声称 raw cos / RTA / 几何指标无用，只证明它们不充分。式
+(2.2.228-1) 依赖平方 L2 与样本均值；LayerNorm/MLP 等非线性不在本节覆盖，见
+§2.2.229。
+
+<a id="sec-2.2.229"></a>
+#### 2.2.229 SAP 单查询池化的可辨识性边界：线性 head 等价 value projection、秩/非线性/query 约束（DEV；Lean `InstanceContentBinding` §21；只读理论边界，未实现/未训练）
+
+**模型。** 冻结 token 序列 $x_{s,j}\in\mathbb R^D$（$j=1,\dots,n$），单查询
+$q\in\mathbb R^D$，注意力权重
+$$a_{s,j}=\operatorname{softmax}_j\!\left(\frac{q^\top x_{s,j}}{\sqrt D}\right),\qquad
+p_s=\sum_j a_{s,j}x_{s,j},\qquad m_s=Wp_s+b,$$
+其中 $W\in\mathbb R^{d\times D}$ 是 SAP 的线性 head。教师目标 $g_s\in\mathbb R^d$
+来自冻结 SigLIP2 pooler（多头注意力 + MLP/LayerNorm 头，再经固定 JL 投影与
+LayerNorm；以实际冻结教师实现为准）。
+
+**事实 1（“无 value projection”不是限制）。** 线性 head 与池化可交换：
+$$Wp_s=\sum_j a_{s,j}(Wx_{s,j}).$$
+Lean：`head_convexPool_eq_weighted_head`。所以 SAP 的 head 等价于在池化前施加一个
+共享 value projection；真正的限制是：(i) 单查询/单头 softmax 注意力权重类；
+(ii) 缺少 key projection/多头/MLP/LayerNorm 非线性；(iii) 线性 head 只能做仿射
+读出。不能把失败归因于“没有 value projection”。
+
+**事实 2（秩上界）。** 令 $P\in\mathbb R^{S\times D}$ 为样本池化特征矩阵
+（第 $s$ 行为 $p_s$），$G\in\mathbb R^{S\times d}$ 为教师目标矩阵。对任意线性
+head，$G=PW+\mathbf 1 b^\top$；中心化后 $G_c=P_cW$。因此
+$$\operatorname{rank}(G_c)\le \operatorname{rank}(P_c),\qquad
+\operatorname{rank}(G_c)\le \operatorname{rank}(W).$$
+Lean：`sap_output_rank_le_pool_rank`、`sap_output_rank_le_head_rank`。若教师
+centered 目标的样本秩高于池化特征秩，任何线性 head 都不能精确匹配；2×2 显式
+witness：池化两行相同（秩 1）时 $PW$ 两行必相同，不能等于单位阵（秩 2），Lean：
+`rank_one_pool_cannot_match_rank_two_target`。由于每个 $p_s$ 是冻结 token 的凸组合，
+$P$ 的秩不超过全体冻结 token 特征张成空间的维数；文本冻结前端有效秩低（C658
+text token PR/d≈.0135）时，这个界可能先于注意力类成为瓶颈；图像侧秩较高时，
+更可能是注意力权重类/非线性边界。
+
+**事实 3（query 只能在 token 张成空间上辨识）。** 注意力权重只通过内积
+$q^\top x_{s,j}$ 依赖 $q$：若 $q,q'$ 在所有 token 上内积相同，则 softmax 权重完全
+相同；$q$ 在 token 张成空间正交补中的分量不可辨识。Lean：
+`sap_attention_identifies_query_only_on_token_span`。若 $q$ 与所有 token 正交，注意力
+退化为均匀 $1/n$，SAP 只剩“token 等权均值 + 线性 head”，完全失去选择能力。Lean：
+`sap_attention_uniform_if_query_orthogonal`。因此有效 query 维数至多
+$\operatorname{rank}(X)$；教师多头注意力有 $H$ 个独立 key/query 方向，单查询学生
+只有一个，教师注意力模式若不在单查询 softmax 族内，学生无法精确表示。这里只给
+必要条件，不证明完整的“多头不可由单头表示”分离定理。
+
+**事实 4（非线性教师目标）。** 教师目标含 LayerNorm（以及 pooler 的 MLP），学生
+是池化后的线性 head。仿射函数不能精确匹配一般非线性目标：标量 witness 在
+$p=0,1,2$ 上教师 $g(p)=p^2$（0,1,4），不存在 $w,b$ 使 $wp+b$ 同时等于 0,1,4。
+Lean：`linear_head_cannot_match_quadratic_target`。这说明即使注意力权重能对齐，
+线性 head 仍可能因教师非线性而存在不可消除的表示误差；有限数据上可以近似，但
+不是精确可辨识。
+
+**本地代理 vs 端到端分离的解释。** C676 本地冻结特征代理（400 train/112 split，
+单查询无 value-proj 池化 + 线性 head，100 步/lr 2e-3）得到 centered .509/.598，
+远端 100 步只有 .188/.156。进一步做容量对照（3 seeds 平均，同一 `/tmp/probe_feats256.pt`
+特征、同一 RTA 目标、400/112 split、每步 4 microbatch）：
+- 100 步：mean+linear centered `.503/.539`，attn1+linear `.536/.530`，
+  attn1+MLP `.244/.235`，attn4+linear `.452/.455`；
+- 300 步：mean+linear `.548/.568`，attn1+linear `.631/.628`，
+  attn1+MLP `.491/.548`，attn4+linear `.542/.530`。
+
+即在该代理里单查询注意力 + 线性 head 不劣于 mean pool，MLP/4-head 在同预算下
+反而更差；本地证据不支持“单查询/线性 head 容量不足”作为主因，更支持端到端共享
+参数污染（§2.2.230）、优化/调度或评测差异。边界：代理只训练 RTA、不含 per-token
+损失与在线 core/head；MLP/4-head 未扫更多步/lr，可能欠训练；结果只作机制参照，
+不作门禁或端到端可达上界。按本节边界，候选原因分三类：
+1. **函数类/可辨识性**：教师 pooler 的多头/MLP/LayerNorm 与单查询线性 head 不同类；
+   代理的 .509/.598 可能来自不同的 tap/target/数据划分，不能当作端到端可达上界；
+   需要对齐特征提取、target 与 train/eval 协议后重测。
+2. **梯度污染（§2.2.230）**：真实模型 `model/encoder.py` 中 `_sem` 被加到每个
+   token（`z = _sem.unsqueeze(1) + _res`），per-token 损失（recon/JEPA/CE）会反传到
+   `semantic_pool` 参数；代理只训练 RTA/检索，不混入 per-token 损失。若 per-token
+   损失不是共同平移不变，它们会向 $m$ 注入 $\bar e$，使 $m$ 偏离教师语义目标。
+   这是本地代理与端到端分离的一个可检验解释（见 §2.2.230 下一臂候选）。
+3. **优化/评测差异**：lr/schedule/AdamW/全局裁剪/共享 optimizer、tap/预处理、
+   train/eval 划分不同；需只读诊断分离。
+
+**边界。** 秩、query 与非线性边界是精确可辨识性的必要条件，不是充分条件，也不
+证明 SAP 学不到任何语义；不覆盖具体 C676 数值的统计显著性；不证明多头/单头完整
+分离定理；不涉及优化收敛或泛化。本地代理只作为边界参照，不作为可达上界。
+
+<a id="sec-2.2.230"></a>
+#### 2.2.230 语义通道的梯度稀释与污染：1/L、共同模梯度与无稀释条件（DEV；Lean `InstanceContentBinding` §22；只读理论边界，未实现/未训练）
+
+**模型。** $n$ 个 token；旧表示 $u_i$，均值 $m=\frac1n\sum_i u_i$，零和残差
+$r_i=u_i-m$；SAP 因子化 $z_i=m+r_i$（$m$ 为独立语义 token）。损失由 pooled 语义项
+$L_{\text{pool}}(m)$（梯度 $g=\partial L_{\text{pool}}/\partial m$）与 per-token 项
+$L_{\text{tok}}(z)=\frac1n\sum_i\ell_i(z_i)$（逐 token 梯度 $e_i=\partial\ell_i/\partial z_i$）
+组成。
+
+**命题 1（旧均值通道的向量版 1/n 稀释）。** 若 $m=\frac1n\sum_i u_i$ 且
+$L_{\text{pool}}$ 只依赖 $m$，则
+$$\frac{\partial L_{\text{pool}}}{\partial u_i}=\frac1n g,\qquad
+\sum_i\frac{\partial L_{\text{pool}}}{\partial u_i}=g.$$
+Lean：`mean_pool_grad_vector_split`（§19 `mean_pool_grad_split` 的向量版）。语义
+池化梯度被摊到每个 token 只有 $g/n$；共享参数上 per-token 损失若有 $O(1)$ 梯度，
+就会主导更新。这是 §19 标量稀释在向量参数化下的直接推广。
+
+**命题 2（独立语义通道仍会被 per-token 损失污染）。** 在 $z_i=m+r_i$ 下，
+$L_{\text{tok}}$ 对 $m$ 的梯度是逐 token 梯度的平均
+$$\bar e:=\frac{\partial L_{\text{tok}}}{\partial m}
+=\frac1n\sum_i e_i,$$
+对零和残差通道的梯度是 $\frac1n(e_i-\bar e)$，其和为零。Lean：
+`token_loss_common_and_residual_grads`。因此独立 $m$ 虽然避免了 pooled 项的 $1/n$
+稀释（$\partial L_{\text{pool}}/\partial m=g$ 直接作用），但只要 $z_i=m+r_i$ 且
+per-token 损失通过 $z_i$ 反传，$m$ 仍收到 $\bar e$，与 $g$ 竞争/可能被主导。
+
+**命题 3（共同平移不变 ⇒ $\bar e=0$）。** 若聚合 per-token 损失满足共同平移不变：
+$L_{\text{tok}}(z_1+c,\dots,z_n+c)=L_{\text{tok}}(z_1,\dots,z_n)$ 对所有
+$c\in\mathbb R^d$ 成立，则沿 $c$ 的方向导数为
+$\sum_i\langle e_i,c\rangle=0$ 对所有 $c$ 成立，故 $\sum_i e_i=0$，从而
+$\bar e=0$。Lean：`common_grad_zero_of_shift_invariant`、
+`token_mean_grad_zero_of_shift_invariant`。因此只依赖 token 差/中心化量的
+per-token 损失（如 $\sum_{i,j}\|z_i-z_j\|^2$、中心化 Gram）不会向语义均值通道
+注入共同模梯度；而带固定目标的损失（固定 token embedding 的 recon、固定类别 CE、
+未平移的 raw cosine/JEPA）一般不是共同平移不变，$\bar e$ 可非零。
+
+**命题 4（语义通道获得非稀释且不被污染梯度的条件）。** 由命题 1–3：
+1. **独立参数路径**：$m$ 不能是共享 token 的均值，否则受 $1/n$ 稀释；SAP 的独立
+   query/head 满足这一点（§19/§22）。
+2. **隔离 per-token 共同模梯度**：要么 $L_{\text{tok}}$ 对共同平移不变（$\bar e=0$），
+   要么在 per-token 路径对 $m$ 做 stop-grad（$z_i=\operatorname{sg}(m)+r_i$），
+   使 $\partial L_{\text{tok}}/\partial m=0$；同时 $L_{\text{pool}}$ 仍对 $m$ 反传。
+3. **参数分离**：$m$ 与 $r$ 不应共享会被 per-token 梯度主导的可训练参数；若共享
+   core/head，Jacobian 重叠会重新引入稀释/污染。SAP 的 query/head 与冻结塔分离，
+   但 $m$ 被加到 $z_i$ 上，per-token 损失仍通过 $z_i$ 到达 `semantic_pool`；需要
+   stop-grad 隔离。
+
+**对 C676 / 本地代理分离的应用。** 真实模型中 `_sem = semantic_pool(_tower_feat)`，
+`z = _sem.unsqueeze(1) + _res`（`model/encoder.py` L1408–1414），且未对 `_sem` 做
+detach；因此 recon/JEPA/CE 等 per-token 损失会对 `semantic_pool` 的 query/head 反传，
+其共同模梯度 $\bar e$ 可能与 RTA 的 $g$ 竞争。本地代理只训练 RTA/检索（没有 per-token
+损失混入），所以 $m$ 未被污染；这给出一个可检验解释：若污染是主因，则对 `_sem` 在
+per-token 路径 stop-grad 后，SAP 的梯度应接近 RTA-only 代理，G1 centered 应向
+.509/.598 移动（若函数类/优化不是主因）；若仍低，则瓶颈在 §2.2.229 的函数类/秩/
+非线性边界或优化预算/数据，而非污染。
+
+补充只读证据（2026-12-18）：
+- C676 训练日志 step100：total loss `7.658`，RTA `raw_teacher_mean=.466`（约 6%）；
+  同 step 的 per-token/辅助项 `recon_txt=4.609`、`cross_txt=5.084`、
+  `native_pool_residual=.895`、`token_spectral=1.457`。各项权重/口径不同，不能直接
+  相加，但量级上 RTA 不是总损失主导，per-token 项更大；这与 `_sem` 未 detach 时
+  被共同模梯度污染的方向一致。RTA 轨迹上 C676 SAP `1.274→.466` 优于 C675 ctrl
+  `1.730→.619`，但 recon_txt/cross_txt 仍在 `4.6–5.1` 量级，说明 SAP 改善 pooled
+  RTA 并未改变 per-token 项主导共享参数的格局。
+- §2.2.229 的本地容量对照（3 seeds）：单查询注意力+线性 head 在冻结特征代理中
+  centered `.536/.530`（100 步）和 `.631/.628`（300 步），不劣于 mean pool，且
+  MLP/4-head 在同预算下更差；本地证据不支持函数类容量是主因，更指向端到端共享
+  参数污染/优化差异。
+- 因而 Stage 0 的优先级应为：远端 hook `semantic_pool` 参数的 RTA vs per-token
+  梯度范数/方向（直接验证 $\bar e$ 是否 material）；本地容量探针只作为辅助边界。
+- 本地 tiny 模型（`/tmp/c676_grad_tiny2.py`，SAP 开启，`forward_losses` 单步、
+  synthetic batch、seed0）验证了真实代码路径上的梯度分解：对 `semantic_pool`
+  参数，RTA `raw_teacher_mean` grad norm `.565`；per-token 项 `recon_txt=3.827`、
+  `cross_txt=.803`、`jepa=.429`、`recon_img=.186`、`cross_img=.161`；per-token
+  合计约 `5.4`，约为 RTA 的 9.6×。该结果只作机制/探针可行性证据（tiny、合成数据、
+  单步），不替代 C676 真实 batch 的远端 hook；但说明污染路径在代码上真实存在且可
+  用 `forward_losses` 分项直接测量。
+
+Stage 0 远端只读 hook 结果（C676 `ckpt_sap.pt`，`eval_fixed_512` 前 4 个真实样本，
+`forward_losses` step=100/total_steps=100，无 optimizer step、无权重写入；
+证据 `experiments/2026-12-18_c676-sap-semantic-pool/raw/stage0_grad_probe_4.json`，
+脚本 `.../scripts/stage0_grad_probe.py`）：
+- `semantic_pool` 参数共 6 个张量、`395264` 个标量；RTA `raw_teacher_mean` 梯度
+  范数 `1.106–1.461`（mean `1.268`）；`total − RTA` 的其余梯度范数
+  `3.241–32.195`（mean `12.37`），与 RTA 范数比 `2.52–26.45`（mean `9.88`，
+  median `5.27`）；`cos(RTA, other)` mean `.015`（范围 `-.127` 到 `.142`），
+  近正交。
+- 分项看 `cross_txt` 梯度范数最大（`6.25–38.44`），其次 `token_spectral`
+  （最高 `7.06`）、`score_anchor`（约 `2.7–2.9`）、`psi_stop`（约 `2.6–3.5`）、
+  `native_pool_residual`（约 `1.8–1.9`）；它们与 RTA 的 cos 大多在 ±.2 内。
+  各分项范数可大于总梯度范数（存在相消），因此比值只作“非 RTA 项主导”的证据，
+  不作能量占比解释。
+- 同一 ckpt 16 个 eval 样本的几何：content image/text centered trace
+  `465.3/294.0`，教师 `g_jl_ln` `1621.0/2302.3`（比例 `.287/.128`）；
+  centered PR/d `.0372/.0355` vs `.0453/.0478`；centered RMS `.337/.268` vs
+  `.629/.750`；min-dim std `.168/.150` vs `.361/.452`。方差/尺度收缩在真实 ckpt
+  上复现，PR/d 的收缩幅度小于 trace。
+- 结论：Stage 0 初步显示污染是 material 的（单步 4 样本、非训练平均；仍需多 batch
+  复核才能作为训练动力学定量），且 pooled content 同时存在明显方差收缩；下一臂若
+  进入 Stage 1，应只预注册 `_sem` stop-grad 单臂 + C676 精确配方/门禁，不同时改
+  SAP 结构或扫参。
+
+Stage 1 候选预注册草案（未运行，待用户批准后再落代码/占机）：
+- 假设：若 G1 失败的主因是 per-token 损失通过共同模 $\bar e$ 污染 `semantic_pool`，
+  则只在 per-token 路径对 `_sem` 做 stop-grad（pooled RTA 路径保留 `_sem` 梯度），
+  应同时改善 centered pooled retrieval 与 content 方差/有效秩，而不改变 SAP
+  函数类、参数规模或数据配方。
+- 单臂：C676 exact recipe（SAP、100 步、seed42、B=1/g=4、同 manifest/评测），仅加
+  `semantic_pool` 在 per-token 路径的 stop-grad；不改多头/MLP/LR/λ/步数，不扫参。
+- 主端点：G1 eval256 centered retrieval（i2t/t2i），门沿用 `.35/.35`；辅端点：
+  content centered trace/PR/d 与 Stage 0 同口径，以及 G0/G2/G3/G4 原门。
+- 停止规则：若 centered 仍低于 `.35` 或无相对 C676 `.1875/.1563` 的显著提升，停止
+  该机制，不转默认、不扩 seed/步数；只有主端点通过才进入多 seed/第二档验证。
+- 实现边界：需要把 pooled RTA 使用的 `_sem` 与 per-token 损失使用的 `_sem.detach()`
+  分开（或在 `forward_losses` 分项处阻断 per-token 对 `_sem` 的反传），并保持
+  `native_pool_residual` 等 pooled 项语义不变；具体改动须先过代码审查与门禁。
+
+C683 执行结果（单臂已跑完，预注册严格裁决 `semantic_fail`）：
+- 实现：encoder 在 `semantic_pool_stopgrad_non_rta=True` 时保存 attached
+  `_last_semantic_pool`，返回 z 使用 `_sem.detach()`；`forward_losses` 捕获该
+  attached 向量，仅 RTA `raw_teacher_mean` 使用；其余损失对 `semantic_pool` 梯度
+  为 0（本地 tiny + 远端 C676 ckpt preflight 均验证）。默认 False 逐位不变。
+- 结果（seed42/100 步/C676 exact recipe）：G0/G2/G3/G4 PASS，G1 FAIL——raw i2t/t2i
+  `.1875/.2227`（raw i2t 距 `.20` 门差 `.0125`），centered `.4375/.4805`（过
+  `.35/.35`），G2 own−matched `.994/1.012`，G3 pooled PR/d `.0899/.0680`、
+  token PR/d `.1764/.0869`、mean-dominance `.0406/.0413`，G4 source512 ΔCE
+  `.0452` CI `[.0075,.0822]`、natural96 own CE `6.062`/top1 `.1715`。
+- 解释：梯度隔离把 centered 语义与 G4 source 消费显著改善，支持 §2.2.230 的污染
+  命题；但 raw i2t 仍窄失败，问题转向 raw 共模/均值通道与 raw PR/d `.0082/.0103`，
+  而非 centered 语义。严格门限不移动、不扫参、不转默认。holdout 51 样本上 raw
+  `.510/.412`、centered `.667/.706`（n=51 高方差），但预注册门是全量 eval256，
+  不能用 holdout 子集覆盖 full raw i2t `.1875` 的失败。
+- C683 G4 source512 稳健性：mean `.0452` CI `[.0075,.0822]`、median `.0491`
+  CI `[.0200,.0879]`、正例 `292/512`（`.570`，符号检验约 `.00084`）、
+  trim10 `.0435` / trim20 `.0508`、min/max `-1.913/+2.042`（C676 min `-6.31`）；
+  G4 通过不是单靠左尾离群，mean/median/trimmed/sign 方向一致。
+- C683 raw 共模对照：mean_energy_fraction `.584/.573`（C676 `.614/.749`），
+  global_mean_norm `12.275/10.010`（C676 `9.613/9.059`），centered_rms
+  `.652/.545`（C676 `.480/.331`），raw PR/d `.00817/.01027`、centered PR/d
+  `.0899/.0680`；raw retrieval `.1875/.2227` vs centered `.4375/.4805`；centered
+  trace `68.4/68.5` vs 教师 `108.5/149.4`（相对教师 `.630/.458`，C676 为
+  `.277/.131`）。stop-grad 降低了 mean energy fraction、提升了 centered variance，
+  但 mean norm 反而增大；相对教师的 centered trace 仍只有 63%/46%。
+- raw token 几何仍显示强共模：within-sample cos mean `.850/.950`、random-pair cos
+  mean `.586/.568`、mean energy fraction `.584/.573`；`mean_cos_image_text≈.013`
+  只说明跨模态全局均值方向近正交，不消除每模态均值范数主导。按学生
+  `centered_trace / mean_norm²` 计 image `.454`、text `.684`；即使不引用教师
+  mean norm，学生 centered 变异相对均值范数仍偏小。因此 G1 raw i2t 窄失败更像
+  **centered 信号相对均值范数不足**（欠方差/信共比不足），而非 per-token 污染；
+  下一步应先测 raw mean 与教师 mean 的方向对齐和 raw/centered 分解，再决定是否
+  需要新的方差/均值对齐机制，而不是直接加长或扫参。
+- 与本地 RTA-only 代理的定量吻合：本地冻结 SigLIP2 特征 + 实际 `R_jl`
+  （`teacher_global_token_seed=20261211`）的 attn1+linear 代理，100 步 centered
+  trace 比例为 `.653/.456`，与 C683 `.630/.458` 几乎一致；300 步为 `.765/.689`，
+  1000 步为 `.811/.842`。同一代理 100/300/1000 步 raw retrieval 为
+  `.295/.241`、`.402/.464`、`.393/.562`，centered 为 `.571/.607`、`.643/.679`、
+  `.705/.696`。这支持“C683 剩余 G1 raw 窄失败主要是 100 步欠方差/欠训练，而非
+  stop-grad 后的新结构缺陷”；但本地代理的绝对 raw 数值高于端到端 C683，仍只是
+  机制参照，不是可达上界。
+- Stage 2 候选预注册草案（未运行，待批准）：C684 在 C683 stop-grad 单臂上仅把
+  步数改为 300 步（`schedule_steps` 同步 100→300 以保持课程/掩码归一化比例一致；
+  其余 C676 exact recipe/seed42/B=1/g=4/门限不变），检验欠方差是否是唯一剩余
+  瓶颈；若 300 步仍 raw i2t 失败，则停止该机制并转 raw mean 方向对齐/分解，
+  不继续扫步数或 lr/λ。
+- 3-seed 本地代理复核（seed42/43/44，实际 `R_jl`）：100 步 trace `.658/.454`、
+  raw `.280/.250`、centered `.571/.580`；300 步 trace `.763/.687`、raw
+  `.423/.449`、centered `.685/.717`；三 seed 均显示 300 步把 raw/centered 推过
+  阈值方向。C684 预注册与脚本已写入
+  `experiments/2026-12-18_c684-sap-rta-only-stopgrad-300/`，尚未占机运行。
+- 注：首次运行 step100 ckpt/TB 完整；一次意外重复启动覆盖了训练日志文本，第二次
+  进程在 step1 即终止；G0 用 TB（100 steps，late mean `8.837`、max `10.364`）+
+  ckpt 判定，rtm 文本轨迹不可用。证据见
+  `experiments/2026-12-18_c683-sap-rta-only-stopgrad/raw/verdict_c683.json`。
+
+G4 source512 方差只读重分析（`source_probe_512_sap.json`，n=512）：
+- `delta=CE(other)-CE(own)`：mean `.0605`，std `.9626`，median `.0557`；290/512
+  （56.6%）为正；10%/20% trimmed mean `.0753/.0729`。mean 的 bootstrap 95% CI
+  `[-.021,.145]` 跨 0（与预注册 G4 FAIL 一致），但 median 的 bootstrap 95% CI
+  `[.022,.105]` 不含 0，符号检验约 $p\approx.003$。
+- 方差主要来自左尾离群：最负样本 delta `-6.31/-4.91`，其 own CE 约 `10.8`、other
+  CE 约 `4.5`；`corr(delta, own CE)=-.373`、`corr(delta, other CE)=+.273`，而与
+  `source_z_absdiff`/`reader_z_absdiff` 相关近 0（`-.03/-.015`）。
+- 解释边界：source 消费并非“处处为零”；更像 donor 对高 own-CE 难样本帮助大、对
+  低 CE 样本略有损害（或回归均值/方差效应），使均值门对离群敏感。预注册 G4 的
+  mean-CI 门 FAIL 仍成立，不能宣称稳定 source 消费；但若重开，应预注册 median/
+  trimmed/sign 端点与离群分析，而不是只看均值 CI。
+- `zero_attention` 的 delta std 仅 `.1046`、mean `≈0`；其 reader-z 变化反而更大
+  （`.276` vs other `.106`），说明 reader 表征变化不等于 CE 变化，源消费读数需
+  区分表征敏感性与 decoder 输出敏感性。
+- natural96 PASS 与 source512 FAIL 的差异主要来自子集/顺序：natural96 的 96 个
+  eval pair 正是 source512 的前 96 个连续样本（index 0–95），并非随机子集；其
+  mean `.229`、median `.073`、57/96 为正；同一 source512 的 last96 mean `−.071`、
+  median `.040`、50/96 为正；全 512 mean `.061`、median `.056`。因此 natural96
+  PASS 主要是前段子集 + 左尾离群驱动，不能作为独立于 source512 的 source 消费
+  证据；两个协议不一致更像是样本顺序/子集效应，而非机制差异。
+- G2 token binding 与 G4 source 的逐样本相关近零：`text→image` 的
+  `own−matched` 与 source delta / own CE / `source_z_absdiff` 的 corr 为
+  `.010/.045/−.018`，`image→text` 为 `−.025/.030/.008`。token 绑定强是独立轴，
+  不能预测 pooled semantic 或 source CE，进一步支持 G1/G2/G4 的分层分离。
+- G1/G3 的 pooled content 几何相对教师仍明显偏小：教师 `g_jl_ln` centered PR/d
+  `.1985/.1784`、centered trace `108.5/149.4`；学生 `content` raw PR/d
+  `.0067/.0058`、centered PR/d `.1015/.0946`、centered trace `30.0/19.5`。
+  raw retrieval `.0469/.0273` 经中心化升到 `.1875/.1563`，但仍远低于教师
+  `.668/.637`；学生中心化后的有效秩/方差约为教师一半或更低（trace 小 3.6×/7.6×），
+  raw 则被全局均值主导。G3 阈值通过不等于相对教师不塌缩；Stage 0 需补
+  per-dim variance / effective-rank 对齐诊断。
+- 本地 RTA-only 代理也显示欠方差与训练步数有关：测试目标 trace 约
+  `11612/16656`；attn1+linear 100 步预测 trace `7766/7786`（约 67%/47%）、
+  PR/d `.081/.058`，300 步升到 `8898/11692`（约 77%/70%）、PR/d `.100/.089`，
+  centered retrieval `.616/.616`。C676 实际 content trace 比例约 `.28/.13`，
+  比本地 100 步更极端，说明除 RTA 预算外还存在共享/per-token 抑制或 tap/评测
+  差异；本地代理不能单独证明是污染，但把“欠训练/方差未对齐”列为独立候选。
+- 继续到 1000 步：attn1+linear centered retrieval `.643/.688`、trace
+  `9573/14334`、PR/d `.115/.113`，接近教师 `.668/.637`（image trace 仍略低）；
+  mean pool 仅 `.482/.518`。这说明本地单查询注意力+线性 head 在足够步数下可接近
+  教师检索，进一步排除“SAP 函数类容量上限”；C676 100 步 `.188/.156` 与本地
+  100 步 `.536/.530` 的巨大差距更指向端到端干扰/协议差异，而非 SAP 本身。
+- 改用 C676 实际 `R_jl`（`teacher_global_token_seed=20261211`）目标重跑后：
+  attn1+linear 100/300/1000 步 centered retrieval `.571/.607`、`.643/.679`、
+  `.705/.696`；mean pool 100/300/1000 步 `.589/.580`、`.643/.670`、`.571/.625`。
+  本地结论不变，且与 C676 实际 `.188/.156` 的差距更大；本地代理的绝对数值依赖
+  target 投影/划分，不能当作端到端可达上界。
+
+**边界。** 本节只给梯度向量的有限代数分解；不证明真实 autograd/AdamW/全局裁剪、
+梯度范数大小、优化收敛或实验收益；stop-grad 是候选训练期干预，需新预注册；不改
+推理前向、不引入旁路（Z 仍为 $m+r_i$）、不破坏 $Z$ 连续性；不声称 C676 的失败已
+被解释，只给出可证伪条件。
+
+##### 下一臂候选（未预注册；先只读诊断，再决定是否训练）
+
+**Stage 0（只读，不训练；现有 C676/C675/C623 ckpt）**
+1. **梯度污染诊断**：在少量真实 batch 上 hook `semantic_pool` 参数，分别记录
+   RTA 梯度、per-token 损失（recon/JEPA/CE）的共同模梯度 $\bar e$ 与残差梯度
+   $\frac1n(e_i-\bar e)$ 的范数/方向；同时记录各损失对 `semantic_pool` 参数的总梯度
+   占比。直接检验命题 2/3，判断污染是否 material。
+2. **可辨识性诊断**：对 C676 的 SAP 池化特征 $P$ 与教师 centered 目标 $G_c$ 计算
+   秩上界（`sap_output_rank_le_pool_rank`）；比较单头 SAP 拟合与多头/MLP oracle 在
+   冻结特征上的拟合残差；检查 attention 熵、query 在 token 张成空间上的投影、是否
+   退化为均匀；对齐本地代理与远端的 tap/target/train-eval 协议。
+3. **数据/统计诊断**：train split vs eval256 检索、source512 逐样本 ΔCE 分布/离群点、
+   natural96 与 source512 协议差异；确认是过拟合、欠训练还是测量方差。
+
+**Stage 1（仅当 Stage 0 确认污染 material 且可辨识性/优化不是主因）**
+- **单臂**：保持 C676 精确配方（SAP + RTA + M4 gate=1.0、rank16、100 步、B=1/g=4、
+  seed123、400 样本），只加一处结构干预：per-token 路径对语义均值通道 stop-grad
+  （token 损失用 `z_tok = _sem.detach() + _res`），RTA 仍对 `_sem` 反传；前向/推理
+  仍为 `z = _sem + _res`。这是 §2.2.230 命题 4 的最小直接检验，不是超参扫描。
+- **门禁与读数**：保持 G0/G2/G3/G1/G4 与预注册门限；新增梯度分解日志
+  `||g_pool|| / ||ē_tok|| / ||g_tok_res||`、SAP 参数梯度来源占比；报告 train/eval gap
+  与相对 C623 的 frame gap。不扫 lr/λ/步数/seed，不扩 B，不加长；FAIL 即停。
+- **分支**：若 G1 centered 明显向代理 .509/.598 移动且 G4 转正 → 污染是主因，继续
+  沿“隔离语义通道 + 非平移不变 per-token 损失的替代/解耦”做新命题；若 G1 仍低 →
+  转向 §2.2.229 的函数类/秩/非线性（如多头/MLP 池化）或优化/数据预算诊断；若 train
+  高 eval 低 → 过拟合/数据问题，不靠加步数解决。
+
+<a id="sec-2.2.231"></a>
+#### 2.2.231 C679/C680 后的数学补充：seed×treatment 不可辨识、线性可读性与优化增益的规范分离、残差投影几何（DEV；Lean `InstanceContentBinding` §23；只读理论边界，未实现/未训练）
+
+**定位。** §2.2.228–230 给的是确定性有限代数边界；C679/C680 暴露两个未覆盖维度：
+(i) 单 seed 短 gate 的 seed×treatment 交互无法与机制交互分离；(ii) 线性可读性/几何
+指标在规范变换下不变，但固定预算下游优化（per-token LN、attention、VQ 量化）不是
+规范不变。本节补三条边界，不改变前面命题。
+
+**补充 1（两 seed 效应分解与单 seed 不可辨识）。** 对同协议 baseline $b_s$ 与
+treatment $t_s$（$s=1,2$），定义
+$$\tau_s=t_s-b_s,\qquad \bar\tau=\frac{\tau_1+\tau_2}{2},\qquad
+\delta=\frac{\tau_2-\tau_1}{2}.$$
+则
+$$\tau_1=\bar\tau-\delta,\qquad \tau_2=\bar\tau+\delta. \tag{2.2.231-1}$$
+单 seed 观测 $\tau_1$ 混入 $-\delta$；若不做配对多 seed 或假设 $\delta=0$，平均机制
+效应 $\bar\tau$ 与 seed×treatment 交互 $\delta$ 不可分离。Lean：
+`two_seed_effect_decomp`。
+
+应用到 C679/C680：seed42
+$\tau_1=779.208-858.686=-79.48$；seed43
+$\tau_2=860.356-862.001=-1.65$；故 $\bar\tau=-40.56$、$\delta=+38.92$，seed×treatment
+交互 $2\delta=+77.83$。C679 2×2 factorial 的“均值 token × 残差化”交互为 $+81.11$，
+二者量级几乎相同；在每格仅一个 seed 时，不能把 $+81.11$ 归因为均值 token 抵消
+残差化——它不可与 seed×treatment 噪声区分。另：dense 的 seed 间差仅 $+3.31$
+total_loss，`residual_only` 为 $+81.15$（约 25×）；action_diff $+117.9$ vs
+$+1288.0$（约 11×）。这说明 `residual_only` 不是“小收益”，而是“均值无稳定收益 +
+seed 敏感放大”。C679 factorial 交互与 C680 seed×treatment 交互量级接近是一个
+不可辨识性警示，不证明均值 token 无作用；要分离需配对多 seed factorial。
+
+**补充 2（线性可读性 ≠ 优化增益：规范不变 vs 非规范不变）。**
+1. 线性探针/ridge 的最小 MSE 对特征的可逆线性变换不变：若 $z'=Az$（$A$ 可逆），
+   则对任意 head $W$ 有 $W'=WA^{-1}$ 使 $W'z'=Wz$；故
+   $\min_W\|Wz'-y\|^2=\min_W\|Wz-y\|^2$。现有
+   `GaugeFreedom.separate_heads_absorb`/帧非辨识已覆盖该规范自由度。C674 P0 的
+   dense_raw `.779` / centered `.760` vs pooled `.551` 是线性可读性陈述，不能预测
+   固定预算下游优化增益。
+2. 残差化 $P=I-\frac1n\mathbf 1\mathbf 1^\top$ 是秩 $n-1$ 投影（$P^2=P$，
+   $P\mathbf 1=0$），不是可逆变换；它丢弃帧均值 $\mu_s$。Lean：
+   `residualChannel_idempotent`（`residualChannel` 是投影）与已有
+   `residualChannel_const_token`（常向量被映到 0）。均值 token 臂把 $\mu_s$ 作为
+   额外 token 重新注入，改变 token 数/顺序、per-token LN 输入、attention/readout
+   与 VQ 量化；这些操作不是规范不变，因此 P0 可读性不能预测 C679/C680 的 adapter
+   损失或 seed 方差。
+3. 几何线索（假设，未证）：若 raw token $z_t=\mu+r_t$ 且 $r_t$ 零和、$\mu\perp r_t$，
+   则 $\cos(\mu,\mu+r_t)=M/\sqrt{M^2+\rho^2}$（$M=\|\mu\|$，$\rho=\|r_t\|$）；当
+   $\|\mu\|\gg\|r_t\|$ 时逐 token LN 把 token 方向压向 $\mu$ 方向，共模主导 token 间
+   差异。残差化移除 $\mu$ 后恢复 $r_t$ 的相对差异，但也引入 per-frame RMS 归一化的
+   样本相关尺度 $1/\mathrm{rms}_s$，可能放大低 rms 帧的噪声/量化敏感。这与 C679
+   机制线索（共模能量 `.859`、token-frame mean cos `.927`）一致，但 C680 说明其
+   训练收益不跨 seed 稳定；需只读诊断 rms 分布/量化敏感，不能直接当机制结论。
+
+**补充 3（对 §2.2.228–230 的边界修正）。**
+- §2.2.228 的对称群命题仍是确定性几何边界；seed×treatment 交互属于随机优化/
+  数据顺序层，不在对称群内；不能把 seed 方差归因为共模/坐标对称性。
+- §2.2.230 的梯度分解仍是有限代数；C679/C680 是外部 adapter 的 per-token LN/
+  attention/VQ 体系，不是 `semantic_pool` 的 $z=m+r$ 体系；不要把 §2.2.230 的污染
+  结论直接套到 Patch Policy adapter。
+- 若后续用于实验：seed×treatment 分解要求配对多 seed；线性可读性/优化分离要求把
+  “探针 R²”与“固定预算下游 loss”分开报告；残差投影几何要求报告帧均值 $\mu$ 的
+  能量占比/rms 分布，而不是只看探针 R²。
+
+<a id="sec-2.2.232"></a>
+#### 2.2.232 C679/C680 step-level 只读重分析：延迟相变与 2-epoch 右删失（DEV；Lean `InstanceContentBinding` §24；只读证据，未训练）
+
+**定位。** §2.2.231 把 C679/C680 的 seed 差异写成 seed×treatment 交互；进一步读
+C679/C680 的 epoch1 step-level 序列（`raw/wandb/c679_wandb_metrics.json`、
+`c680_wandb_metrics.json`，`series_summary["1"]`，n=2892/2891）发现：seed42 的
+`residual_only` 不是平滑小收益，而是在 epoch1 step≈2000 发生一次**训练损失相变**；
+seed43 配对的 `residual_only` 在 epoch1 末尾 step≈2690–2775 开始同型相变（最早偏离
+/SSE 变点两种准则）。2-epoch 固定
+预算对 seed43 是**右删失**的，端点均值/early→late 会低估 post-transition 效应并放大
+seed 离散。
+
+**只读证据（训练损失；不涉及 policy 结论）。**
+1. seed42 `residual_only`（C679）：100-step 滚动均值/变点扫描显示 step≈2000 为
+   变点，pre/post total_loss 均值 855.25 → 608.70，action_diff 10056.8 → 6119.1；
+   rolling-200 bins 为 856, 878, 852, 835, 863, 861, 824, 834, 848, 802, 670, 623,
+   567, 576；同 seed 的 `raw_plus_mean`/`dual_mean_first` 全 epoch 平在 ~850。
+   注意：C679 各臂 `n_patches` 不同（256 vs 257），模型 RNG/数据顺序未配对；
+   seed42 跨臂相关系数仅 ~.02，因此 C679 的 factorial 交互不能当配对因果分解。
+   stage0 probe 的几何量：raw token norm 15.19、mean channel norm 14.07（共模能量
+   占比约 $(14.07/15.19)^2\approx.858$）；`residual_only` 的 RMS=1、token norm 15.66，
+   即移除约 86% 能量后把原始残差（norm≈5.7）放大约 2.7×。
+   相变内部结构：seed42 `residual_only` 的 `train/equal_total_code_rate` 从相变前
+   ~.002–.006 升到相变后 ~.010–.023（绝对值仍仅 1–2%）；`action_diff_mean_res1/2`
+   约 100→83、79→59，而 `action_diff_max` 仅 190→179，说明相变主要降低典型残差
+   而非最坏样本；seed43 配对差在最后 25-step bin 也出现 code rate +.004、res1 −17.6、
+   res2 −9.1，与同一相变的早期一致。两 seed 最后 50 step 的 code rate 都约 1.5×
+   对照（seed42 residual .0135 vs raw_mean .006；seed43 residual .007 vs dense .0045），
+   但 coverage 反而更低（seed42 .00185 vs .00539；seed43 .0141 vs .0194），且
+   seed43 residual 的 `action_diff_max` 181.7 略高于 dense 177.7。这更像 VQ/动作
+   拟合 regime 切换，而非 coverage 或泛化跃迁。
+2. seed43 配对 `dense` vs `residual_only`（C680，均 256 token、同 seed，因此同数据
+   顺序）：逐 step total_loss 相关 .995、action_diff 相关 .990；配对差
+   `residual − dense` 在 step≈2690 前 ~0，变点扫描给出 step≈2690（最早偏离）至
+   ≈2775（SSE 最小），post 均值差
+   −24.03 total_loss / −384.85 action_diff；最后 200 step 的 20-step 配对差加速：
+   total_loss −2.1 → −72.5，action_diff −137 → −1257；dense 同期无趋势。最后
+   50 step 配对差的 10-step block bootstrap 95% CI：total_loss −54.78
+   [−73.59, −37.23]、action_diff −951.94 [−1314.05, −589.95]、
+   classification_loss −1.80 [−2.09, −1.46]，说明 seed43 末尾已不是单步噪声。
+3. 预算比较：seed42 变点后约 892 step（2892−2000），seed43 变点后约 120–200 step
+   （2891−2775 至 2891−2690）；seed43 只观察到相变启动，尚未进入 post-transition 平台。故 C680
+   的“2-epoch 无复现收益”作为预注册 gate 结论成立，但把 seed42 简单归为“seed 噪声”
+   不准确；更准确的解释是 **residual_only 提前/触发一次相变，而相变时间受 seed/
+   数据顺序影响，2-epoch 端点右删失**。Lean 另给固定末端窗口的 `windowDrop_full`/
+   `windowDrop_zero`/`windowDrop_partial`：相变早于窗口起点 `B-W` 时窗口看到完整
+   `Δ`，晚于预算 `B` 时为 `0`，落在窗口内只看到 `Δ*(B-T)/W`；因此 early→late 的
+   last-200 窗口对晚相变还有额外衰减，未来 gate 应使用变点/onset 端点或足够长预算。
+
+**右删失的有限代数模型。** 设阶跃相变损失 $L_s(t)=L_{\text{pre}}$（$t<T_s$），
+$L_{\text{post}}$（$t\ge T_s$），post 效应 $\Delta=L_{\text{post}}-L_{\text{pre}}$；
+固定预算 $B$ 观测到的端点效应为
+$$\tau_s=\Delta\cdot\mathbf 1\{T_s\le B\}. \tag{2.2.232-1}$$
+若 $T_1\le B<T_2$，则
+$$\tau_1=\Delta,\quad \tau_2=0,\quad
+\bar\tau=\frac\Delta2,\quad
+\frac{\tau_2-\tau_1}{2}=-\frac\Delta2. \tag{2.2.232-2}$$
+Lean：`two_seed_censored_transition`（`censoredEffect`）。这说明固定短 gate 的端点
+均值只能看到 $\Delta/2$，且 seed×treatment 交互可完全由右删失产生；它不要求存在
+“seed 特异机制”。需要区分：(i) 真实随机 seed 噪声；(ii) 相变时间分布导致的右删失；
+(iii) 相变只降低训练损失而不提升 policy。仅凭两 seed 端点均值无法区分三者。
+
+**边界与决策。**
+- 这是训练损失相变，不是 policy 能力相变：C679 seed42 residual final coverage
+  `.00185` vs dense `.00547`；C680 seed43 residual `.0141` vs dense `.0194`，均未
+  改善，且 10-rollout coverage 在地板附近，不能宣称关环增益。
+- 相变可能是训练集/VQ 拟合/量化 regime 切换（classification、offset、action_diff
+  同时下降），不一定是泛化；需要 VQ codebook usage/entropy、eval/val 分拆、rms 分布
+  等只读诊断，不能把训练 loss 相变直接当 policy 收益。
+- 不推翻 C680 的预注册结论：2-epoch 短 gate 内 residual_only 无相对 raw dense 的
+  可复现收益，暂不进入 400-epoch；但把重开条件从“seed 无关新机制”细化为：若要用
+  延迟相变假说重开，必须预注册 **配对多 seed + 相变时间/变点端点（而非只看固定
+  2-epoch 均值）+ policy/coverage 独立门**，并先做上述只读诊断；不能仅凭本节的
+  step-level 重分析直接长跑。
+- 对 §2.2.231 的修正：两 seed 分解中的 $\delta$ 可来自右删失，而不只是随机
+  seed×treatment 噪声；因此单 seed factorial 交互（C679 +81.1）与 C680 的
+  seed×treatment 差（+77.8）量级接近，也可能同时是“相变时间差/删失”的产物。
+
+**下一步只读诊断（不训练；需 host 空闲或排队）。**
+- 现有 C679/C680 只保存 `model_0.pt`（epoch0）与 `model_final.pt`（epoch2）及
+  `snapshot.pt`，没有 step≈2000/2690 的中间 ckpt，因此不能从现有 ckpt 直接比较
+  相变前/后的 policy；这一点限制了“相变是否 policy-relevant”的现有证据。
+- 可在 host 空闲时只读评估 final ckpt：VQ code usage/entropy、train/val loss gap、
+  per-token rms/feature norm 分布，判断相变更接近训练集/VQ 拟合还是泛化改善。
+- 若仍要检验延迟相变假说，须新预注册：周期 eval/ckpt（覆盖相变前后）+ 配对多 seed
+  + 变点/相变时间端点 + policy/coverage 独立门；不能仅凭训练 loss 相变进入 400-epoch。

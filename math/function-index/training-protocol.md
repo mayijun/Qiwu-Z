@@ -5,7 +5,7 @@
 > **相关实验方向**：[训练、优化器、调度与恢复](../../docs/experiments/experiment-index/training-optimizer.md) · [数据、评测与实验协议审计](../../docs/experiments/experiment-index/data-eval-protocol.md) · [损失目标、蒸馏与训练目标设计](../../docs/experiments/experiment-index/loss-objective.md)
 > **相关功能页**：[损失目标、跨模态 CE、对比与蒸馏](loss-objective.md) · [推理、算子谱系、时间轴与反馈](reasoning-operator.md) · [损失与跨模态诊断（§2.2.16 C 系列及证据）](loss-diagnostics.md) · [语义对齐、坐标帧与源接口](alignment-coordinate.md)
 > 返回 [功能索引](README.md) · [math.md](../../math.md) · [全量章节路由](../section-index.md) · [现行契约](../current-contract.md)
-> 共 **21** 条（现行 5 / DEV 15 / 归档 0 / 混合 1）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
+> 共 **24** 条（现行 5 / DEV 18 / 归档 0 / 混合 1）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
 
 | 章节 | 功能 / 主题（检索关键词） | 状态 | Lean 证明（lean-math） |
 |---|---|---|---|
@@ -30,3 +30,6 @@
 | [§3.20.4](../dev.md#sec-3.20.4) | 命题 D：幂等残差的两个平凡端与三个护栏 | DEV | — |
 | [§3.20.8](../dev.md#sec-3.20.8) | 重建 × 反塌缩为何不构成对齐约束：重建对联合分布零约束（任意 \(P\) 零误差可达）、真实约束来自贝叶斯下界、\(\Sigma_{mm}=I\wedge\Sigma_{it}… | DEV | [ReconInformationGap.lean](../../lean-math/LeanMath/InfoTheory/ReconInformationGap.lean) · [ReconAlignmentScope.lean](../../lean-math/LeanMath/Reasoning/ReconAlignmentScope.lean) |
 | [§6](../dev.md#sec-6) | 落到本模型的可检验推论与实验 | DEV | — |
+| [§2.2.230](../dev.md#sec-2.2.230) | 语义通道的梯度稀释与污染：1/L、共同模梯度、共同平移不变条件与 stop-grad 下一臂候选（只读理论边界） | DEV | [InstanceContentBinding.lean](../../lean-math/LeanMath/Encoder/InstanceContentBinding.lean) |
+| [§2.2.231](../dev.md#sec-2.2.231) | C679/C680 后的数学补充：seed×treatment 不可辨识、线性可读性与优化增益的规范分离、残差投影几何（只读理论边界） | DEV | [InstanceContentBinding.lean](../../lean-math/LeanMath/Encoder/InstanceContentBinding.lean) |
+| [§2.2.232](../dev.md#sec-2.2.232) | C679/C680 step-level 只读重分析：延迟相变、固定 2-epoch 右删失与决策边界（只读证据） | DEV | [InstanceContentBinding.lean](../../lean-math/LeanMath/Encoder/InstanceContentBinding.lean) |

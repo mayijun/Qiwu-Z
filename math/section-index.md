@@ -501,6 +501,11 @@
 | <a id="sec-2.2.225"></a>[§2.2.225](dev.md#sec-2.2.225) | Head/core 输出接口的均值—残差因子化与配对内容门禁 | DEV |
 | <a id="sec-2.2.226"></a>[§2.2.226](dev.md#sec-2.2.226) | Raw token-mean teacher-anchor regression | DEV |
 | <a id="sec-2.2.227"></a>[§2.2.227](dev.md#sec-2.2.227) | Semantic attention-pooled mean channel + mean–residual… | DEV |
+| <a id="sec-2.2.228"></a>[§2.2.228](dev.md#sec-2.2.228) | 当前损失的对称性与不可辨识性：共模平移、逐模态正交/尺度与 RTA 均值—中心化分解 | DEV |
+| <a id="sec-2.2.229"></a>[§2.2.229](dev.md#sec-2.2.229) | SAP 单查询池化的可辨识性边界：线性 head 等价 value projection、秩/非线性/query 约束 | DEV |
+| <a id="sec-2.2.230"></a>[§2.2.230](dev.md#sec-2.2.230) | 语义通道的梯度稀释与污染：1/L、共同模梯度与无稀释条件 | DEV |
+| <a id="sec-2.2.231"></a>[§2.2.231](dev.md#sec-2.2.231) | C679/C680 后的数学补充：seed×treatment 不可辨识、线性可读性与优化增益的规范分离、残差投影几何 | DEV |
+| <a id="sec-2.2.232"></a>[§2.2.232](dev.md#sec-2.2.232) | C679/C680 step-level 只读重分析：延迟相变与 2-epoch 右删失 | DEV |
 | <a id="sec-2.2.224"></a>[§2.2.224](dev.md#sec-2.2.224) | 样本间内容绑定（ICB）的全局中心化均值—残差双通道公式 | DEV |
 | <a id="sec-2.2.220"></a>[§2.2.220](dev.md#sec-2.2.220) | 显式子空间 / 全局 token 拆分 | DEV |
 | <a id="sec-2.2.221"></a>[§2.2.221](dev.md#sec-2.2.221) | Decoder message 源内容线：源 token max-pool 内容线与凸组合预算（DEV；Lean `InstanceContentBinding` §13 已过… | DEV |

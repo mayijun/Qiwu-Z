@@ -1017,7 +1017,8 @@ class ImageEncoder(ZOutputCenterMixin, nn.Module):
                  gauge_position="post_core", pooled_protect_rank=0,
                  pooled_protect_basis="", pooled_protect_mode="head",
                  adaptive_frame=None, z_output_center=False,
-                 z_output_center_window=200, semantic_pool_token=False):
+                 z_output_center_window=200, semantic_pool_token=False,
+                 semantic_pool_stopgrad_non_rta=False):
         super().__init__()
         hidden_dim = hidden_dim or dim
         self.frontend_name = image_frontend
@@ -1083,6 +1084,7 @@ class ImageEncoder(ZOutputCenterMixin, nn.Module):
         self.adaptive_frame = adaptive_frame
         _init_z_output_center(self, dim, z_output_center, z_output_center_window)
         self.semantic_pool = None
+        self.semantic_pool_stopgrad_non_rta = bool(semantic_pool_stopgrad_non_rta)
         if bool(semantic_pool_token):
             if image_frontend != "siglip2":
                 raise ValueError("semantic_pool_token 需要 image_frontend=siglip2")
@@ -1133,7 +1135,13 @@ class ImageEncoder(ZOutputCenterMixin, nn.Module):
         if self.semantic_pool is not None:
             # §2.2.227：语义池化 token 替换旧样本均值通道，残差保持逐 token 差。
             _sem = self.semantic_pool(tower_feat)
-            z = _sem.unsqueeze(1) + (z - z.mean(dim=1, keepdim=True))
+            if self.semantic_pool_stopgrad_non_rta:
+                # Stage 1：非 RTA 损失只看到 detached 语义通道；RTA 从
+                # `_last_semantic_pool` 取 attached 向量。
+                self._last_semantic_pool = _sem
+                z = _sem.detach().unsqueeze(1) + (z - z.mean(dim=1, keepdim=True))
+            else:
+                z = _sem.unsqueeze(1) + (z - z.mean(dim=1, keepdim=True))
         valid = torch.ones(z.shape[:2], dtype=torch.bool, device=z.device)
         # §2.2.106 谱带证书：开启后前向输出即满足 PR/d ≥ rel²（含 eval）。
         rel = float(getattr(self, "spectral_floor_rel", 0.0) or 0.0)
@@ -1252,7 +1260,8 @@ class TextEncoder(ZOutputCenterMixin, nn.Module):
                  pooled_protect_rank=0, pooled_protect_basis="",
                  pooled_protect_mode="head", adaptive_frame=None,
                  z_output_center=False, z_output_center_window=200,
-                 semantic_pool_token=False):
+                 semantic_pool_token=False,
+                 semantic_pool_stopgrad_non_rta=False):
         super().__init__()
         hidden_dim = hidden_dim or dim
         self.frontend_name = text_frontend
@@ -1347,6 +1356,7 @@ class TextEncoder(ZOutputCenterMixin, nn.Module):
         self.adaptive_frame = adaptive_frame
         _init_z_output_center(self, dim, z_output_center, z_output_center_window)
         self.semantic_pool = None
+        self.semantic_pool_stopgrad_non_rta = bool(semantic_pool_stopgrad_non_rta)
         if bool(semantic_pool_token):
             if text_frontend != "siglip2_text":
                 raise ValueError("semantic_pool_token 需要 text_frontend=siglip2_text")
@@ -1411,7 +1421,11 @@ class TextEncoder(ZOutputCenterMixin, nn.Module):
                     dim=1, keepdim=True).clamp_min(1.0)
                 _res = torch.where(valid.unsqueeze(-1), z - _mean_u,
                                    torch.zeros_like(z))
-                z = _sem.unsqueeze(1) + _res
+                if self.semantic_pool_stopgrad_non_rta:
+                    self._last_semantic_pool = _sem
+                    z = _sem.detach().unsqueeze(1) + _res
+                else:
+                    z = _sem.unsqueeze(1) + _res
             z = self._apply_z_output_center(z, valid)
             if return_frontend_pool:
                 return z, valid, masked_token_mean(h, valid)

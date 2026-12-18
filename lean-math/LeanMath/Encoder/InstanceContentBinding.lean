@@ -1704,6 +1704,488 @@ theorem mean_pool_grad_split {n : ℕ} (hn : (0 : ℝ) < n) (e : ℝ) :
   simp [Finset.sum_const, Finset.card_univ, nsmul_eq_mul]
   field_simp [hnR]
 
+/-! ## 20. 当前损失的对称性与不可辨识性（`math/dev.md §2.2.228`）
+
+把 §2.2.119 的帧规范自由度、§2.2.223/§2.2.224 的共模/均值—残差分解，以及
+RTA/SAP 的输出端修补合并成三条有限代数边界：
+
+1. 共同平移下 token 差、per-set 残差、全局中心化后的样本偏移不变；
+   per-set 中心化精确移除样本级偏移，全局中心化保留它；
+2. RTA raw MSE 精确分解为“全局均值差项 + 样本中心化残差项”；
+   常数学生可以在零 centered 内容下拟合教师共享均值并拿到高 raw cos；
+3. 几何指标（cos、能量占比、PR）对全局缩放/共同平移/正交变换不变，
+   因此修 mean-dominance/几何指标不等于产生样本特异语义。
+
+边界：不证明优化收敛、泛化、G1–G4 或语义正确性；只给有限代数恒等式与
+显式 witness。帧正交规范自由度见 `GaugeFreedom.lean`；共同平移不变性见 §9/§16。
+-/
+
+/-- raw cosine（非单位向量）；分母为零时无定义，本文件只用于正范数 witness。 -/
+def rawCos {d : ℕ} (x y : Fin d → ℝ) : ℝ :=
+  dot x y / (Real.sqrt (dot x x) * Real.sqrt (dot y y))
+
+/-- **正缩放不改变 raw cosine**：`rawCos (αx) (αy) = rawCos x y`（α>0）。
+几何读数的尺度不变性说明它不能区分样本特异内容与共模幅度。 -/
+theorem rawCos_scale_invariant {d : ℕ} (α : ℝ) (hα : 0 < α) (x y : Fin d → ℝ) :
+    rawCos (fun k => α * x k) (fun k => α * y k) = rawCos x y := by
+  unfold rawCos
+  have hdot : ∀ u v : Fin d → ℝ,
+      dot (fun k => α * u k) (fun k => α * v k) = α ^ 2 * dot u v := by
+    intro u v
+    unfold dot
+    rw [Finset.mul_sum]
+    apply Finset.sum_congr rfl
+    intro k _
+    ring
+  rw [hdot x y, hdot x x, hdot y y]
+  have hsqrtx : Real.sqrt (α ^ 2 * dot x x) = α * Real.sqrt (dot x x) := by
+    rw [Real.sqrt_mul (sq_nonneg α), Real.sqrt_sq (le_of_lt hα)]
+  have hsqrty : Real.sqrt (α ^ 2 * dot y y) = α * Real.sqrt (dot y y) := by
+    rw [Real.sqrt_mul (sq_nonneg α), Real.sqrt_sq (le_of_lt hα)]
+  rw [hsqrtx, hsqrty]
+  field_simp [ne_of_gt hα]
+
+/-- 样本均值的线性性：`avg (x − y) = avg x − avg y`。 -/
+theorem avg_sub {ι : Type*} [Fintype ι] {d : ℕ}
+    (x y : ι → Fin d → ℝ) :
+    avg (fun t => fun k => x t k - y t k) = fun k => avg x k - avg y k := by
+  funext k
+  unfold avg
+  rw [Finset.sum_sub_distrib, sub_div]
+
+/-- **RTA raw MSE 的均值—中心化精确分解**：
+`(1/S)Σ_s ‖z_s − g_s‖² = ‖avg z − avg g‖²
+  + (1/S)Σ_s ‖(z_s − avg z) − (g_s − avg g)‖²`。
+故 raw MSE 可被“匹配教师共享均值”单独降低；centered 残差项与均值项正交。 -/
+theorem rta_mean_mse_decomp {S d : ℕ} (hS : (0 : ℝ) < (S : ℝ))
+    (z g : Fin S → Fin d → ℝ) :
+    (1 / (S : ℝ)) * ∑ s : Fin S, sqNorm (fun k => z s k - g s k)
+      = sqNorm (fun k => avg z k - avg g k)
+        + (1 / (S : ℝ)) * ∑ s : Fin S,
+            sqNorm (fun k => (z s k - avg z k) - (g s k - avg g k)) := by
+  let w : Fin S → Fin d → ℝ := fun s k => z s k - g s k
+  have hcard : (0 : ℝ) < (Fintype.card (Fin S) : ℝ) := by simpa using hS
+  have h := sumSq_center_decomp (ι := Fin S) hcard w (fun _ : Fin d => (0 : ℝ))
+  have havgw : avg w = fun k => avg z k - avg g k := by
+    unfold w
+    exact avg_sub z g
+  have hleft : (∑ s : Fin S, sqNorm (fun k => w s k - (0 : ℝ)))
+      = ∑ s : Fin S, sqNorm (fun k => z s k - g s k) := by
+    apply Finset.sum_congr rfl
+    intro s _
+    simp [w]
+  have hright1 : sqNorm (fun k => avg w k - (0 : ℝ))
+      = sqNorm (fun k => avg z k - avg g k) := by
+    rw [havgw]
+    simp
+  have hright2 : (∑ s : Fin S, sqNorm (fun k => w s k - avg w k))
+      = ∑ s : Fin S,
+          sqNorm (fun k => (z s k - avg z k) - (g s k - avg g k)) := by
+    apply Finset.sum_congr rfl
+    intro s _
+    congr 1
+    funext k
+    simp only [w, havgw]
+    ring
+  rw [hleft, hright1, hright2] at h
+  have hcardS : ((Fintype.card (Fin S) : ℕ) : ℝ) = (S : ℝ) := by simp
+  rw [hcardS] at h
+  -- h : ∑ sqNorm(z-g) = S * A + B
+  rw [h]
+  field_simp [ne_of_gt hS]
+
+/-- 中心化向量逐坐标和为零（用于 raw 内积的均值—中心化分解）。 -/
+lemma sum_sub_avg_zero {ι : Type*} [Fintype ι] {d : ℕ}
+    (hcard : (Fintype.card ι : ℝ) ≠ 0) (xs : ι → Fin d → ℝ) (k : Fin d) :
+    ∑ t, (xs t k - avg xs k) = 0 := by
+  unfold avg
+  rw [Finset.sum_sub_distrib, Finset.sum_const, nsmul_eq_mul]
+  change (∑ t, xs t k) - (Fintype.card ι : ℝ) *
+      ((∑ t, xs t k) / (Fintype.card ι : ℝ)) = 0
+  have hmul : (Fintype.card ι : ℝ) *
+      ((∑ t, xs t k) / (Fintype.card ι : ℝ)) = ∑ t, xs t k := by
+    field_simp [hcard]
+  rw [hmul, sub_self]
+
+/-- **raw 内积的均值—中心化精确分解**：
+`∑_s dot z_s g_s = S * dot (avg z) (avg g)
+  + ∑_s dot (z_s − avg z) (g_s − avg g)`。
+因此 raw cosine 的分子可分解为共享均值项与 centered 项；当 centered 方差相对
+均值范数偏小时，raw 检索主要由均值对齐驱动，不能仅凭 raw cos 判断样本特异语义。 -/
+theorem sum_dot_center_decomp {ι : Type*} [Fintype ι] {d : ℕ}
+    (hcard : (Fintype.card ι : ℝ) ≠ 0) (z g : ι → Fin d → ℝ) :
+    ∑ s, dot (z s) (g s)
+      = (Fintype.card ι : ℝ) * dot (avg z) (avg g)
+        + ∑ s, dot (fun k => z s k - avg z k)
+                    (fun k => g s k - avg g k) := by
+  have hz : ∀ k, ∑ s, (z s k - avg z k) = 0 := fun k => sum_sub_avg_zero hcard z k
+  have hg : ∀ k, ∑ s, (g s k - avg g k) = 0 := fun k => sum_sub_avg_zero hcard g k
+  have hcross1 : ∑ s, dot (fun k => z s k - avg z k) (avg g) = 0 := by
+    unfold dot
+    rw [Finset.sum_comm]
+    apply Finset.sum_eq_zero
+    intro k _
+    have hmul : ∑ s, (z s k - avg z k) * avg g k
+        = (avg g k) * ∑ s, (z s k - avg z k) := by
+      rw [Finset.mul_sum]
+      apply Finset.sum_congr rfl
+      intro s _
+      ring
+    rw [hmul, hz k, mul_zero]
+  have hcross2 : ∑ s, dot (avg z) (fun k => g s k - avg g k) = 0 := by
+    unfold dot
+    rw [Finset.sum_comm]
+    apply Finset.sum_eq_zero
+    intro k _
+    have hmul : ∑ s, avg z k * (g s k - avg g k)
+        = (avg z k) * ∑ s, (g s k - avg g k) := by
+      rw [Finset.mul_sum]
+    rw [hmul, hg k, mul_zero]
+  have hexp : ∀ s, dot (z s) (g s)
+      = dot (avg z) (avg g)
+        + dot (avg z) (fun k => g s k - avg g k)
+        + dot (fun k => z s k - avg z k) (avg g)
+        + dot (fun k => z s k - avg z k) (fun k => g s k - avg g k) := by
+    intro s
+    unfold dot
+    rw [← Finset.sum_add_distrib, ← Finset.sum_add_distrib, ← Finset.sum_add_distrib]
+    apply Finset.sum_congr rfl
+    intro k _
+    have hz' : z s k = avg z k + (z s k - avg z k) := by ring
+    have hg' : g s k = avg g k + (g s k - avg g k) := by ring
+    rw [hz', hg']
+    ring
+  calc
+    ∑ s, dot (z s) (g s)
+        = ∑ s, (dot (avg z) (avg g)
+          + dot (avg z) (fun k => g s k - avg g k)
+          + dot (fun k => z s k - avg z k) (avg g)
+          + dot (fun k => z s k - avg z k) (fun k => g s k - avg g k)) := by
+            apply Finset.sum_congr rfl
+            intro s _
+            exact hexp s
+    _ = (∑ s, dot (avg z) (avg g))
+          + (∑ s, dot (avg z) (fun k => g s k - avg g k))
+          + (∑ s, dot (fun k => z s k - avg z k) (avg g))
+          + (∑ s, dot (fun k => z s k - avg z k) (fun k => g s k - avg g k)) := by
+            simp only [Finset.sum_add_distrib]
+    _ = (Fintype.card ι : ℝ) * dot (avg z) (avg g)
+          + ∑ s, dot (fun k => z s k - avg z k)
+                      (fun k => g s k - avg g k) := by
+            rw [Finset.sum_const, nsmul_eq_mul, hcross1, hcross2]
+            ring
+
+/-- 两样本均值—中心化 witness 所需的点积恒等式。 -/
+lemma dot_vMean_vMean (x1 x2 y1 y2 : ℝ) :
+    dot (vMean x1 x2) (vMean y1 y2) = x1 * y1 + x2 * y2 := by
+  unfold dot vMean
+  rw [Fin.sum_univ_two]
+  norm_num
+
+/-- **raw cos 高但 centered 内容为零的显式 witness**：
+两样本学生恒为 `(M,0)`（样本间无差异、centered 内容为 0），教师为
+`(M,±a)`（centered 内容 `±a` 非零）。两样本 raw cos 都等于
+`M / √(M²+a²)`，M≫a 时接近 1；但学生的 centered 向量恒为 0。
+故 raw cos / RTA 高 cos 不能作为样本特异语义证据。 -/
+theorem raw_cos_constant_student_witness {M a : ℝ} (hM : 0 < M) (ha : 0 < a) :
+    let z : Fin 2 → Fin 2 → ℝ := fun _ => vMean M 0
+    let g : Fin 2 → Fin 2 → ℝ := fun s => if s = 0 then vMean M a else vMean M (-a)
+    rawCos (z 0) (g 0) = M / Real.sqrt (M ^ 2 + a ^ 2) ∧
+    rawCos (z 1) (g 1) = M / Real.sqrt (M ^ 2 + a ^ 2) ∧
+    (fun k => z 0 k - avg z k) = fun _ => 0 := by
+  intro z g
+  have hdotz : dot (vMean M 0) (vMean M 0) = M ^ 2 := by
+    rw [dot_vMean_vMean]
+    ring
+  have hdotg : dot (vMean M a) (vMean M a) = M ^ 2 + a ^ 2 := by
+    rw [dot_vMean_vMean]
+    ring
+  have hdotgneg : dot (vMean M (-a)) (vMean M (-a)) = M ^ 2 + a ^ 2 := by
+    rw [dot_vMean_vMean]
+    ring
+  have hdotzg : dot (vMean M 0) (vMean M a) = M ^ 2 := by
+    rw [dot_vMean_vMean]
+    ring
+  have hdotzgneg : dot (vMean M 0) (vMean M (-a)) = M ^ 2 := by
+    rw [dot_vMean_vMean]
+    ring
+  have hsqrtM : Real.sqrt (M ^ 2) = M := Real.sqrt_sq (le_of_lt hM)
+  have hcos : ∀ (y : Fin 2 → ℝ), dot (vMean M 0) y = M ^ 2 →
+      dot y y = M ^ 2 + a ^ 2 →
+      rawCos (vMean M 0) y = M / Real.sqrt (M ^ 2 + a ^ 2) := by
+    intro y hdy hdd
+    unfold rawCos
+    rw [hdy, hdotz, hdd, hsqrtM]
+    field_simp [ne_of_gt hM]
+  have h1 : rawCos (z 0) (g 0) = M / Real.sqrt (M ^ 2 + a ^ 2) := by
+    change rawCos (vMean M 0) (vMean M a) = _
+    exact hcos (vMean M a) hdotzg hdotg
+  have h2 : rawCos (z 1) (g 1) = M / Real.sqrt (M ^ 2 + a ^ 2) := by
+    change rawCos (vMean M 0) (vMean M (-a)) = _
+    exact hcos (vMean M (-a)) hdotzgneg hdotgneg
+  have havg : avg z = vMean M 0 := by
+    funext k
+    unfold avg z
+    simp [Finset.sum_const, Finset.card_univ, nsmul_eq_mul]
+  have h3 : (fun k => z 0 k - avg z k) = fun _ => 0 := by
+    funext k
+    rw [havg]
+    simp [z]
+  exact ⟨h1, h2, h3⟩
+
+/-! ## 21. SAP 单查询池化的可辨识性边界（`math/dev.md §2.2.229`） -/
+
+/-- **线性 head 与池化可交换**：`W(Σ_j a_j x_j) = Σ_j a_j (W x_j)`。
+因此 `head` 在池化后施加线性映射，等价于在池化前施加共享 value projection；
+“无 value projection”不是 SAP 的限制，限制在单查询/单头注意力权重与缺少
+非线性（MLP/LayerNorm）。 -/
+theorem head_convexPool_eq_weighted_head {ι : Type*} [Fintype ι] {d D : ℕ}
+    (W : Matrix (Fin d) (Fin D) ℝ) (w : ι → ℝ) (xs : ι → Fin D → ℝ) :
+    Matrix.mulVec W (convexPool w xs) =
+      fun k => ∑ i, w i * Matrix.mulVec W (xs i) k := by
+  funext k
+  simp only [convexPool, Matrix.mulVec, dotProduct, Finset.mul_sum]
+  rw [Finset.sum_comm]
+  apply Finset.sum_congr rfl
+  intro i _
+  apply Finset.sum_congr rfl
+  intro j _
+  ring
+
+/-- **SAP 输出秩上界**：`m = P W`（P 为 S×D 池化特征，W 为 D×d 线性 head）
+的样本矩阵秩不超过池化特征矩阵 P 的秩。教师目标的 centered 样本秩若更高，
+任何线性 head 都不能精确匹配。 -/
+theorem sap_output_rank_le_pool_rank {S D d : ℕ}
+    (P : Matrix (Fin S) (Fin D) ℝ) (W : Matrix (Fin D) (Fin d) ℝ) :
+    (P * W).rank ≤ P.rank := Matrix.rank_mul_le_left P W
+
+/-- **SAP 输出秩也不超过 head 秩**（另一侧上界）。 -/
+theorem sap_output_rank_le_head_rank {S D d : ℕ}
+    (P : Matrix (Fin S) (Fin D) ℝ) (W : Matrix (Fin D) (Fin d) ℝ) :
+    (P * W).rank ≤ W.rank := Matrix.rank_mul_le_right P W
+
+/-- **秩亏池化不能匹配高秩目标（2×2 显式 witness）**：
+池化特征 P 的两行相同（秩 1）时，`P * W` 的两行必相同，不能等于单位阵
+（秩 2）。这是 SAP 输出秩上界的直接见证。 -/
+theorem rank_one_pool_cannot_match_rank_two_target :
+    ¬ ∃ W : Matrix (Fin 2) (Fin 2) ℝ,
+      (Matrix.of ![![1, 0], ![1, 0]] : Matrix (Fin 2) (Fin 2) ℝ) * W =
+        Matrix.of ![![1, 0], ![0, 1]] := by
+  rintro ⟨W, h⟩
+  have h00 := congrFun (congrFun h 0) 0
+  have h10 := congrFun (congrFun h 1) 0
+  simp [Matrix.mul_apply, Fin.sum_univ_two] at h00 h10
+  rw [h00] at h10
+  norm_num at h10
+
+/-- **仿射 head 不能匹配二次教师目标（标量 witness）**：
+在 p=0,1,2 上，教师目标 `g(p)=p²`（0,1,4）不在任何仿射函数 `w p + b` 的
+像中。对应教师 pooler 的 MLP/LayerNorm 非线性边界。 -/
+theorem linear_head_cannot_match_quadratic_target :
+    ¬ ∃ w b : ℝ, ∀ p : Fin 3, w * (p.val : ℝ) + b = (p.val : ℝ) ^ 2 := by
+  rintro ⟨w, b, h⟩
+  have h0 := h 0
+  have h1 := h 1
+  have h2 := h 2
+  norm_num at h0 h1 h2
+  nlinarith
+
+/-- **单查询只能通过 token 张成空间识别**：若两个 query 在所有 token 上的
+内积相同，则 softmax 注意力权重完全相同；query 在 token 张成空间正交补中的
+分量不可辨识。 -/
+theorem sap_attention_identifies_query_only_on_token_span {n D : ℕ}
+    (q q' : Fin D → ℝ) (xs : Fin n → Fin D → ℝ)
+    (h : ∀ j, dot q (xs j) = dot q' (xs j)) :
+    (∀ j, softmaxAttnWeight (fun j => dot q (xs j) / Real.sqrt (D : ℝ)) j =
+          softmaxAttnWeight (fun j => dot q' (xs j) / Real.sqrt (D : ℝ)) j) := by
+  intro j
+  unfold softmaxAttnWeight
+  simp [h]
+
+/-- **query 与 token 张成空间正交时注意力退化为均匀**：此时 SAP 只是 token
+等权均值 + 线性 head，完全失去注意力选择能力。 -/
+theorem sap_attention_uniform_if_query_orthogonal {n D : ℕ} (_hn : 0 < n)
+    (q : Fin D → ℝ) (xs : Fin n → Fin D → ℝ)
+    (h : ∀ j, dot q (xs j) = 0) :
+    ∀ j, softmaxAttnWeight (fun j => dot q (xs j) / Real.sqrt (D : ℝ)) j = 1 / (n : ℝ) := by
+  intro j
+  have hzero : (fun j => dot q (xs j) / Real.sqrt (D : ℝ)) = fun _ => 0 := by
+    funext j
+    rw [h j]
+    simp
+  unfold softmaxAttnWeight
+  rw [hzero]
+  simp [Finset.sum_const, Finset.card_univ, nsmul_eq_mul]
+
+/-! ## 22. 语义通道的梯度稀释与污染（`math/dev.md §2.2.230`）
+
+模型 `z_i = m + r_i`（m 语义均值通道，r_i 零和残差）下：
+- 均值损失 L_pool(m) 的梯度 g 直接作用于 m（独立 token 不被 1/n 稀释）；
+  若旧均值 m=(1/n)Σu_i，则每个 token 只分到 g/n（向量版 `mean_pool_grad_vector_split`）；
+- 每 token 损失 L_tok=(1/n)Σℓ_i(z_i) 对 m 的贡献是逐 token 梯度的平均
+  `ē = (1/n)Σe_i`（`token_loss_common_and_residual_grads`）；
+- 若 L_tok 对共同平移不变，则 `ē=0`（`token_mean_grad_zero_of_shift_invariant`），
+  否则 per-token 损失会向语义通道注入共同模梯度 `ē`，可与 L_pool 的 g 竞争/主导。
+
+因此“语义通道获得非稀释且不被污染梯度”的条件是：
+1. m 有独立参数路径（不是共享 token 的均值），避免 1/n 稀释；
+2. per-token 损失对共同平移不变，或在 per-token 路径对 m 做 stop-grad，
+   使 `ē` 不进入 m。
+
+边界：只给梯度向量的有限代数分解；不证明真实 autograd/Adam/全局裁剪、
+优化收敛、梯度范数大小或实验收益。
+-/
+
+/-- 每 token 梯度的共同模分量 `ē = (1/n)Σ_i e_i`。 -/
+def tokenMeanGrad {n d : ℕ} (e : Fin n → Fin d → ℝ) : Fin d → ℝ :=
+  fun k => (∑ i : Fin n, e i k) / (n : ℝ)
+
+/-- **旧均值通道的向量版 `1/n` 稀释**：均值损失梯度 `g` 分到每个 token 是
+`g/n`，n 个 token 求和才回到 `g`。 -/
+theorem mean_pool_grad_vector_split {n d : ℕ} (hn : (0 : ℝ) < n) (g : Fin d → ℝ) :
+    (fun k => ∑ _i : Fin n, (1 / (n : ℝ)) * g k) = g := by
+  funext k
+  simp [Finset.sum_const, Finset.card_univ, nsmul_eq_mul]
+  field_simp [ne_of_gt hn]
+
+/-- **每 token 损失对均值通道/残差通道的梯度分解**：
+`(1/n)Σ_i e_i = ē`（共同模分量），`Σ_i (1/n)(e_i − ē) = 0`（零和残差分量）。 -/
+theorem token_loss_common_and_residual_grads {n d : ℕ} (hn : (0 : ℝ) < n)
+    (e : Fin n → Fin d → ℝ) :
+    (fun k => ∑ i : Fin n, (1 / (n : ℝ)) * e i k) = tokenMeanGrad e ∧
+    (fun k => ∑ i : Fin n, (1 / (n : ℝ)) * (e i k - tokenMeanGrad e k)) = 0 := by
+  constructor
+  · funext k
+    unfold tokenMeanGrad
+    rw [← Finset.mul_sum]
+    ring_nf
+  · funext k
+    have hnR : (n : ℝ) ≠ 0 := ne_of_gt hn
+    have hsum : (∑ i : Fin n, (e i k - tokenMeanGrad e k))
+        = (∑ i, e i k) - (n : ℝ) * tokenMeanGrad e k := by
+      rw [Finset.sum_sub_distrib]
+      simp [Finset.sum_const, Finset.card_univ, nsmul_eq_mul]
+    have hmean : tokenMeanGrad e k = (∑ i, e i k) / (n : ℝ) := rfl
+    have hcancel : (∑ i, e i k) - (n : ℝ) * ((∑ i, e i k) / (n : ℝ)) = 0 := by
+      field_simp [hnR]
+      ring
+    rw [← Finset.mul_sum, hsum, hmean, hcancel]
+    simp
+
+/-- **共同平移不变的 per-token 损失，其共同模梯度为零**：若聚合损失满足
+`∀ c, Σ_i ⟨e_i, c⟩ = 0`（沿共同平移方向的方向导数为 0），则 `Σ_i e_i = 0`。 -/
+theorem common_grad_zero_of_shift_invariant {n d : ℕ} (e : Fin n → Fin d → ℝ)
+    (h : ∀ c : Fin d → ℝ, (∑ i : Fin n, dot (e i) c) = 0) :
+    (fun k => ∑ i : Fin n, e i k) = 0 := by
+  funext k
+  have hk := h (Pi.single k (1 : ℝ))
+  have hdot : ∀ i : Fin n, dot (e i) (Pi.single k (1 : ℝ)) = e i k := by
+    intro i
+    unfold dot
+    rw [Finset.sum_eq_single k]
+    · simp
+    · intro b _ hb
+      simp [hb]
+    · intro hk'
+      simp at hk'
+  simpa [hdot] using hk
+
+/-- 推论：共同平移不变 ⇒ 语义均值通道的 per-token 共同模梯度 `ē = 0`。 -/
+theorem token_mean_grad_zero_of_shift_invariant {n d : ℕ} (_hn : (0 : ℝ) < n)
+    (e : Fin n → Fin d → ℝ)
+    (h : ∀ c : Fin d → ℝ, (∑ i : Fin n, dot (e i) c) = 0) :
+    tokenMeanGrad e = 0 := by
+  have hsum := common_grad_zero_of_shift_invariant e h
+  funext k
+  unfold tokenMeanGrad
+  rw [congrFun hsum k]
+  simp
+
+/-! ## 23. C679/C680 后的数学补充（`math/dev.md §2.2.231`）
+
+- 两 seed 效应分解：单 seed 观测 `τ1 = τ̄ - δ` 混入 seed×treatment 交互 δ；
+- 残差化 `residualChannel` 是幂等投影（`P²=P`，常向量映到 0），不是可逆变换。
+
+边界：只给有限代数恒等式；不估计方差/显著性，不证明下游 LN/attention/VQ 轨迹。
+-/
+
+/-- **两 seed 效应分解**：`τ1 = τ̄ - δ`，`τ2 = τ̄ + δ`，其中
+`τ̄=(τ1+τ2)/2`、`δ=(τ2-τ1)/2`。单 seed 效应不能与 seed×treatment 交互分离。 -/
+theorem two_seed_effect_decomp (b1 b2 t1 t2 : ℝ) :
+    let τ1 := t1 - b1
+    let τ2 := t2 - b2
+    let τbar := (τ1 + τ2) / 2
+    let δ := (τ2 - τ1) / 2
+    τ1 = τbar - δ ∧ τ2 = τbar + δ := by
+  intro τ1 τ2 τbar δ
+  constructor <;> ring
+
+/-- **残差化是幂等投影**：`residualChannel (residualChannel xs) = residualChannel xs`
+（残差均值为零，再次去均值不再改变）。 -/
+theorem residualChannel_idempotent {n d : ℕ} (hn : (0 : ℝ) < n)
+    (xs : Fin n → Fin d → ℝ) :
+    residualChannel (residualChannel xs) = residualChannel xs := by
+  funext i k
+  unfold residualChannel zShift
+  have hmean : tokenMean (fun i => fun k => xs i k - tokenMean xs k) k = 0 := by
+    have h := congrFun (residualChannel_tokenMean_zero hn xs) k
+    unfold residualChannel zShift at h
+    exact h
+  rw [hmean, sub_zero]
+
+/-! ## 24. C679/C680 step-level 重分析：延迟相变与短 gate 右删失（`math/dev.md §2.2.232`）
+
+边界：只给阶跃相变 + 固定预算端点的有限代数模型；不估计真实相变时间分布、
+不证明 policy 增益或泛化；C679/C680 的 coverage 仍是地板噪声。
+-/
+
+/-- 阶跃相变在固定预算 `B` 的观测效应：`T ≤ B` 时看到 `Δ`，否则看到 `0`。 -/
+noncomputable def censoredEffect (Δ T B : ℝ) : ℝ :=
+  if T ≤ B then Δ else 0
+
+/-- **两 seed 右删失分解**：一个 seed 已过相变（`T1 ≤ B`）、另一个未过
+（`B < T2`）时，观测平均效应只有 `Δ/2`，seed×treatment 交互为 `-Δ/2`；
+固定短 gate 会低估真实 post-transition 效应并放大 seed 离散。 -/
+theorem two_seed_censored_transition (Δ T1 T2 B : ℝ)
+    (h1 : T1 ≤ B) (h2 : B < T2) :
+    censoredEffect Δ T1 B = Δ ∧
+    censoredEffect Δ T2 B = 0 ∧
+    (censoredEffect Δ T1 B + censoredEffect Δ T2 B) / 2 = Δ / 2 ∧
+    (censoredEffect Δ T2 B - censoredEffect Δ T1 B) / 2 = -Δ / 2 := by
+  have h2' : ¬ T2 ≤ B := not_le.mpr h2
+  unfold censoredEffect
+  rw [if_pos h1, if_neg h2']
+  refine ⟨rfl, rfl, ?_, ?_⟩ <;> ring
+
+/-- 阶跃相变在固定预算 `B`、末端窗口 `W` 内的平均观测效应：相变早于窗口
+起点 `B-W` 时看到完整 `Δ`；落在窗口内只看到按 `(B-T)/W` 缩放的部分；
+晚于预算 `B` 时看到 `0`。 -/
+noncomputable def windowDrop (Δ T B W : ℝ) : ℝ :=
+  if T ≤ B - W then Δ else if T ≤ B then Δ * (B - T) / W else 0
+
+/-- 相变早于窗口起点：窗口平均看到完整效应。 -/
+theorem windowDrop_full (Δ T B W : ℝ) (h : T ≤ B - W) :
+    windowDrop Δ T B W = Δ := by
+  unfold windowDrop
+  rw [if_pos h]
+
+/-- 相变晚于预算：窗口平均看不到效应。 -/
+theorem windowDrop_zero (Δ T B W : ℝ) (hW : 0 < W) (h : B < T) :
+    windowDrop Δ T B W = 0 := by
+  have h1 : ¬ T ≤ B - W := by
+    apply not_le.mpr
+    linarith
+  have h2 : ¬ T ≤ B := not_le.mpr h
+  unfold windowDrop
+  rw [if_neg h1, if_neg h2]
+
+/-- 相变落在末端窗口内：窗口平均只看到按剩余时间比例缩放的部分效应。 -/
+theorem windowDrop_partial (Δ T B W : ℝ) (hlo : B - W < T) (hhi : T ≤ B) :
+    windowDrop Δ T B W = Δ * (B - T) / W := by
+  have h1 : ¬ T ≤ B - W := not_le.mpr hlo
+  unfold windowDrop
+  rw [if_neg h1, if_pos hhi]
+
 end
 
 end InstanceContentBinding

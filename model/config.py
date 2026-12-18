@@ -581,6 +581,9 @@ class MJEPAConfig:
     # 残差）。依赖冻结 SigLIP2 双塔、native_text_no_mask 与 RTA 监督；默认关。
     semantic_pool_token: bool = False
     semantic_pool_lr_scale: float = 1.0
+    # Stage 1 候选：非 RTA 损失看到 detached `_sem`，仅 RTA 使用 attached
+    # `_sem` 反传到 semantic_pool；默认关，不改变 C676 旧路径。
+    semantic_pool_stopgrad_non_rta: bool = False
     # 配对集合 HSIC：在当前 optimizer window 的 paired masked-mean 上估计
     # 跨模态统计依赖；总损失为 -w*HSIC（最大化依赖）。G<min_pairs 或任一侧
     # 无变异时为 0；不是单独反塌缩或语义证明。
@@ -2532,6 +2535,8 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
     _sem_pool_lr = float(getattr(cfg, "semantic_pool_lr_scale", 1.0) or 1.0)
     if not math.isfinite(_sem_pool_lr) or _sem_pool_lr <= 0.0:
         raise ValueError("semantic_pool_lr_scale 必须为有限正数")
+    if bool(getattr(cfg, "semantic_pool_stopgrad_non_rta", False)) and not _sem_pool:
+        raise ValueError("semantic_pool_stopgrad_non_rta 需要 semantic_pool_token=True")
     if _sem_pool:
         if (str(getattr(cfg, "image_frontend", "")) != "siglip2"
                 or str(getattr(cfg, "text_frontend", "")) != "siglip2_text"):

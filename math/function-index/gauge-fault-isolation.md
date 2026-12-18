@@ -5,11 +5,12 @@
 > **相关实验方向**：[Gauge、故障隔离与可靠性门控](../../docs/experiments/experiment-index/gauge-fault-isolation.md) · [多模态接入、路由、槽位与对应性](../../docs/experiments/experiment-index/multimodal-access-routing.md) · [语义对齐、坐标帧与跨模态对应](../../docs/experiments/experiment-index/alignment-coordinate.md)
 > **相关功能页**：[语义对齐、坐标帧与源接口](alignment-coordinate.md) · [多模态接入、路由、槽位与共享/私有](multimodal-access-routing.md) · [信息论、率失真与可辨识性](infotheory.md)
 > 返回 [功能索引](README.md) · [math.md](../../math.md) · [全量章节路由](../section-index.md) · [现行契约](../current-contract.md)
-> 共 **37** 条（现行 0 / DEV 37 / 归档 0 / 混合 0）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
+> 共 **38** 条（现行 0 / DEV 38 / 归档 0 / 混合 0）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
 
 | 章节 | 功能 / 主题（检索关键词） | 状态 | Lean 证明（lean-math） |
 |---|---|---|---|
 | [§2.2.119](../dev.md#sec-2.2.119) | 模态帧的规范自由度：现有损失为何不能把两模态拉进同一坐标 | DEV | [GaugeFreedom.lean](../../lean-math/LeanMath/Encoder/GaugeFreedom.lean) |
+| [§2.2.228](../dev.md#sec-2.2.228) | 当前损失的对称性与不可辨识性：共模平移、逐模态正交/尺度、RTA 均值—中心化分解与 raw cos witness（只读理论边界） | DEV | [InstanceContentBinding.lean](../../lean-math/LeanMath/Encoder/InstanceContentBinding.lean) |
 | [§2.2.123](../dev.md#sec-2.2.123) | 动力学定帧：冻结共享动力学作为无配对参考 | DEV·默认关闭 | [DynamicsGauge.lean](../../lean-math/LeanMath/Encoder/DynamicsGauge.lean) |
 | [§2.2.123.1](../dev.md#sec-2.2.123.1) | 一致性损失：零集、rollout、塌缩排除与掩码边界 | DEV·默认关闭 | [DynamicsLoss.lean](../../lean-math/LeanMath/Encoder/DynamicsLoss.lean) |
 | [§2.2.124](../dev.md#sec-2.2.124) | 故障隔离与动态输入输出：隔离可证、补偿有界 | DEV | — |

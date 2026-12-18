@@ -2522,6 +2522,8 @@ def main():
                         help="§2.2.226 raw token-mean teacher-anchor 权重（默认 0；需 teacher_global_token=1）")
     parser.add_argument("--semantic-pool-token", type=int, default=None,
                         help="§2.2.227 SAP 语义注意力池化均值通道开关（0/1，默认 0）")
+    parser.add_argument("--semantic-pool-stopgrad-non-rta", type=int, default=None,
+                        help="Stage 1：非 RTA 损失看到 detached 语义通道，仅 RTA 反传到 semantic_pool（0/1，默认 0）")
     parser.add_argument("--semantic-pool-lr-scale", type=float, default=None,
                         help="§2.2.227 SAP 参数 lr 倍率（默认 1.0）")
     parser.add_argument("--pac-new-lr-scale", type=float, default=None,
@@ -4112,6 +4114,9 @@ def main():
         raw_teacher_mean_weight=args.raw_teacher_mean_weight,
         semantic_pool_token=(None if args.semantic_pool_token is None
                              else bool(args.semantic_pool_token)),
+        semantic_pool_stopgrad_non_rta=(
+            None if args.semantic_pool_stopgrad_non_rta is None
+            else bool(args.semantic_pool_stopgrad_non_rta)),
         semantic_pool_lr_scale=args.semantic_pool_lr_scale,
         pac_new_lr_scale=args.pac_new_lr_scale,
         pac_z_lr_scale=args.pac_z_lr_scale,

@@ -4109,6 +4109,8 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                 img, update_frame_stats=_af_mode != "off")
             txt_tokens, valid_t = model.text_online(
                 txt, pad_id=pad_id, update_frame_stats=_af_mode != "off")
+    _sem_pool_i = getattr(model.image_online, "_last_semantic_pool", None)
+    _sem_pool_t = getattr(model.text_online, "_last_semantic_pool", None)
     if _need_pc_head:
         for handle in pc_head_handles:
             handle.remove()
@@ -4278,8 +4280,15 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
             raise RuntimeError("raw_teacher_mean_weight>0 需要 teacher_global_token=True")
         if raw_anchor_g_i is None or raw_anchor_g_t is None:
             raise RuntimeError("raw_teacher_mean_weight>0 缺少教师 g 目标")
-        _rtm_zi = masked_token_mean(img_tokens.float(), valid_i)
-        _rtm_zt = masked_token_mean(txt_tokens.float(), valid_t)
+        if bool(getattr(cfg, "semantic_pool_stopgrad_non_rta", False)):
+            if _sem_pool_i is None or _sem_pool_t is None:
+                raise RuntimeError(
+                    "semantic_pool_stopgrad_non_rta=True 但未捕获 attached semantic_pool")
+            _rtm_zi = _sem_pool_i.float()
+            _rtm_zt = _sem_pool_t.float()
+        else:
+            _rtm_zi = masked_token_mean(img_tokens.float(), valid_i)
+            _rtm_zt = masked_token_mean(txt_tokens.float(), valid_t)
         _rtm_va = valid_i.any(dim=1) & valid_t.any(dim=1)
         if bool(_rtm_va.any()):
             _rtm_gi = raw_anchor_g_i[_rtm_va].to(
