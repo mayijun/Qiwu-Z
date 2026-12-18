@@ -1005,6 +1005,8 @@ class MultimodalJEPA(nn.Module):
                 cfg, "decoder_cross_attn_msg_cap_mode", "hard") or "hard"),
             source_qk_norm=str(getattr(
                 cfg, "decoder_cross_attn_qk_norm", "none") or "none"),
+            source_bounded_linear=bool(getattr(
+                cfg, "decoder_cross_attn_bounded_linear", False)),
         )
         if (getattr(self.text_decoder, "source_cross_attn", None) is not None
                 and not bool(getattr(cfg, "decoder_cross_attn_gate_learnable", True))):

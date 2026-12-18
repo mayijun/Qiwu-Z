@@ -1,0 +1,55 @@
+# Decoder、源消费、Flow Matching 与生成
+
+> **关注问题**：解码与生成：decoder 源消费必要条件/源残差/skip/源 cross-attention（M4/M4b/预算变体）、文本/图像 decoder 输出、patch 条件 flow、Flow Matching/OT/Euler/黎曼近似、Looped Z-Flow、system 0/1/2、验证器搜索与条件路径（CEC）、生成轨迹。
+> **lean-math 对应**：[`LeanMath/Decoder/`](../../lean-math/LeanMath/Decoder) · [`LeanMath/InfoTheory/`](../../lean-math/LeanMath/InfoTheory)
+> **相关实验方向**：[Decoder 源消费、reader 与源条件通路](../../docs/experiments/experiment-index/decoder-source.md) · [Decoder 文本输出、LM Head 与生成解码](../../docs/experiments/experiment-index/decoder-output-head.md) · [动力学、Flow/Score、动作与轨迹](../../docs/experiments/experiment-index/dynamics-flow-action.md)
+> **相关功能页**：[语义对齐、坐标帧与源接口](alignment-coordinate.md) · [读出、探针、检索与文本输出头](readout-probe.md) · [区域—短语 Grounding 与区域源选择性](region-grounding.md) · [损失目标、跨模态 CE、对比与蒸馏](loss-objective.md)
+> 返回 [功能索引](README.md) · [math.md](../../math.md) · [全量章节路由](../section-index.md) · [现行契约](../current-contract.md)
+> 共 **44** 条（现行 7 / DEV 36 / 归档 0 / 混合 1）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
+
+| 章节 | 功能 / 主题（检索关键词） | 状态 | Lean 证明（lean-math） |
+|---|---|---|---|
+| [§2.2.16 C120](../dev.md#sec-2.2.16-c120) | 图像重建 `pixel_mean` 与 `patch_sum_mean` 的有限输出计数/梯度倍数；固定训练集 RGB 仿射只作用于 decoder 输出和重建目标… | DEV | [ImageReconReduction.lean](../../lean-math/LeanMath/Decoder/ImageReconReduction.lean) |
+| [§2.2.60](../dev.md#sec-2.2.60) | 文本条件生成的边际图像源先验、clean-Z decoder-only SFT 与 final token 原型；与 C259 早期层配对结构合并后的信息保持问题 | DEV | — |
+| [§2.2.76](../dev.md#sec-2.2.76) | 同一 predictor 节点上的 I→T 条件生成 | DEV | [SamePointGeneration.lean](../../lean-math/LeanMath/Decoder/SamePointGeneration.lean) |
+| [§2.2.86](../dev.md#sec-2.2.86) | 源交换重建 margin：让 decoder 必须使用源模态 | DEV·默认关闭 | — |
+| [§2.2.90](../dev.md#sec-2.2.90) | 源 token 直连 decoder：汇聚核、逐 token 梯度秩与 C332/C337 | DEV | — |
+| [§2.2.133](../dev.md#sec-2.2.133) | slot 专用 Q/K/V 与 decoder 独立通路：源选择、汇聚核与梯度连通的分界 | DEV | [SlotKVDecoderPath.lean](../../lean-math/LeanMath/Encoder/SlotKVDecoderPath.lean) |
+| [§2.2.165](../dev.md#sec-2.2.165) | reader 尾部旁路：把 attention 消息直接接到 decoder 输入 | DEV | — |
+| [§2.2.187](../dev.md#sec-2.2.187) | 解码器源消费的必要条件：同 Z 不可分辨、不同 Z 不保证消费 | DEV | [DecoderSourceUse.lean](../../lean-math/LeanMath/InfoTheory/DecoderSourceUse.lean) |
+| [§2.2.188](../dev.md#sec-2.2.188) | 源条件 logit 残差：保护帧闭式读出作为 decoder 的加性源项 | DEV | [SourceLogitResidual.lean](../../lean-math/LeanMath/InfoTheory/SourceLogitResidual.lean) |
+| [§2.2.194](../dev.md#sec-2.2.194) | Decoder hidden 源残差直通 `h_out=h+α z_reader` | DEV | [DecoderSourceSkip.lean](../../lean-math/LeanMath/InfoTheory/DecoderSourceSkip.lean) |
+| [§2.2.198](../dev.md#sec-2.2.198) | Decoder 源 cross-attention 残差：目标 hidden 直接读取源 Z token | DEV | [DecoderSourceCrossAttn.lean](../../lean-math/LeanMath/InfoTheory/DecoderSourceCrossAttn.lean) |
+| [§2.2.203](../dev.md#sec-2.2.203) | Pre-decoder source cross-attention 残差 | DEV | [DecoderSourceCrossAttnPre.lean](../../lean-math/LeanMath/InfoTheory/DecoderSourceCrossAttnPre.lean) |
+| [§2.2.209](../dev.md#sec-2.2.209) | Decoder source cross-attention 残差范数硬上界 | DEV | [DecoderSourceCrossAttnCap.lean](../../lean-math/LeanMath/InfoTheory/DecoderSourceCrossAttnCap.lean) |
+| [§2.2.211](../dev.md#sec-2.2.211) | Decoder source cross-attention 残差软饱和上界 | DEV | [DecoderSourceCrossAttnSoftCap.lean](../../lean-math/LeanMath/InfoTheory/DecoderSourceCrossAttnSoftCap.lean) |
+| [§2.2.212](../dev.md#sec-2.2.212) | Decoder source cross-attention 余弦归一化 Q/K：有界 logit 与注意力覆盖下界 | DEV | [CosineSourceAttention.lean](../../lean-math/LeanMath/InfoTheory/CosineSourceAttention.lean) |
+| [§2.2.213](../dev.md#sec-2.2.213) | Decoder source cross-attention 固定线性残差增益 `g=ρ`：保留源差分幅度序 | DEV | [LinearSourceGain.lean](../../lean-math/LeanMath/InfoTheory/LinearSourceGain.lean) |
+| [§2.2.214](../dev.md#sec-2.2.214) | 余弦 Q/K 覆盖 × 固定线性残差增益 `g=ρ` 组合 | DEV | [CosineLinearSourceGain.lean](../../lean-math/LeanMath/InfoTheory/CosineLinearSourceGain.lean) |
+| [§2.2.216](../dev.md#sec-2.2.216) | 有界线性 cross-attn 残差：RMSNorm(V)+Frobenius 归一化 out_proj 的输出预算 | DEV | [BoundedLinearSource.lean](../../lean-math/LeanMath/InfoTheory/BoundedLinearSource.lean) |
+| [§3.21](../dev.md#sec-3.21) | 源条件残差生成：冻结基座 + 正对照标定的残差（基座/残差精确加性分解、线性验证器下基座抵消、Cauchy–Schwarz 预算、正交残差无效、常数残差退化）；未实现 | DEV | [ConditionPathEncoding.lean](../../lean-math/LeanMath/Decoder/ConditionPathEncoding.lean) · [SourceConditionedResidual.lean](../../lean-math/LeanMath/Decoder/SourceConditionedResidual.lean) |
+| [§3.22](../dev.md#sec-3.22) | 验证器搜索的条件生成：低秩残差的 best-of-K 蒸馏（soft 权重凸组合、best-of-K 非 one-shot 证书、逐臂 oracle 上界、源置换选择零模型）；未实现 | DEV | [VerifierSearchedGeneration.lean](../../lean-math/LeanMath/Decoder/VerifierSearchedGeneration.lean) |
+| [§3.23](../dev.md#sec-3.23) | 非局部生成候选的验证器选择：流拒绝采样蒸馏（零展布⇒零增益、选择增益≤极差、soft 权重指数倾斜、源置换选择零模型）；未实现 | DEV | [SelectionAmplification.lean](../../lean-math/LeanMath/Decoder/SelectionAmplification.lean) |
+| [§3.24](../dev.md#sec-3.24) | 条件路径的居中-投影-门控编码（CEC）：冻结均值/尺度/公共主方向，条件只保留特异分量，旁路不扰动 Z 契约；未实现 | DEV | [ConditionPathEncoding.lean](../../lean-math/LeanMath/Decoder/ConditionPathEncoding.lean) |
+| [§3.24.1](../dev.md#sec-3.24.1) | 诊断：条件被公共模态占满，问题在条件内容而非读出 | DEV | — |
+| [§3.24.2](../dev.md#sec-3.24.2) | 方案：中心化 + 公共子空间投影 + 逐 token 门控 + 旁路编码器；B=1/GPU | DEV | — |
+| [§3.24.3](../dev.md#sec-3.24.3) | 命题 C1–C6：信息不变、无免费午餐、正交保能量、公共占比前提、B=1、契约不变 | DEV | — |
+| [§4.1](../active.md#sec-4.1) | Flow Matching 潜空间生成 | 混合 | — |
+| [§4.1.1](../active.md#sec-4.1.1) | 概率路径与线性（OT）插值 | 现行 | — |
+| [§4.1.2](../active.md#sec-4.1.2) | 速度场与回归目标 | 现行 | — |
+| [§4.1.3](../active.md#sec-4.1.3) | 时间嵌入 | 现行 | — |
+| [§4.1.4](../active.md#sec-4.1.4) | Euler 采样：从噪声积分到潜变量 | 现行 | — |
+| [§4.1.5](../dev.md#sec-4.1.5) | 曲率与直线性：CoT 潜流的最短路径 | DEV | — |
+| [§4.1.6](../dev.md#sec-4.1.6) | 黎曼流匹配（Riemannian Flow Matching）备选：数学意义与 GPU 友好性 | DEV | — |
+| [§4.1.7](../active.md#sec-4.1.7) | 黎曼流匹配的 GPU 友好近似（retraction-based） | 现行 | [Retraction.lean](../../lean-math/LeanMath/Decoder/Retraction.lean) |
+| [§4.1.8](../dev.md#sec-4.1.8) | 反向合成（自举）：用模型自身轨迹 + 硬反馈过滤生成训练数据 | DEV | — |
+| [§4.1.9](../active.md#sec-4.1.9) | C161 图像输出空间 patch 条件 flow：直线路径、有效元素速度 MSE、共享 decoder 主干与独立 adapter、Euler 采样、B=1 边界 | 现行 | [ImageConditionalFlow.lean](../../lean-math/LeanMath/Decoder/ImageConditionalFlow.lean) |
+| [§4.1.10](../dev.md#sec-4.1.10) | 两套几何与步数预算：P1 纤维平坦性（可见商恒零曲率）、P2 容量守恒（NFE×Lipschitz 不可凭空减少）；P1.4′ 收窄适用范围：r=d 时无零长纤维… | DEV | [PullbackGeometry.lean](../../lean-math/LeanMath/Decoder/PullbackGeometry.lean) · [CapacityBudget.lean](../../lean-math/LeanMath/InfoTheory/CapacityBudget.lean) |
+| [§4.1.11](../dev.md#sec-4.1.11) | 对齐给出的是商结构，不是度量（P3）：样本 Gram 下曲率不可辨识、纤维一致性判据、集合值文本的率分配；P3.9 备注给出对齐/反塌缩的几何读法（一条度量真信号 + 环境塑形… | DEV | [FiberTolerance.lean](../../lean-math/LeanMath/Decoder/FiberTolerance.lean) · [CapacityBudget.lean](../../lean-math/LeanMath/InfoTheory/CapacityBudget.lean) |
+| [§4.1.12](../dev.md#sec-4.1.12) | Looped Z-Flow：速度场深度回环、深度坐标 \(s\) 与 flow 时间 \(t\) 分离、逐步速度监督、不动点误差与 flow 积分误差分解 | DEV | [LoopedFlowDepth.lean](../../lean-math/LeanMath/Decoder/LoopedFlowDepth.lean) |
+| [§4.1.13](../dev.md#sec-4.1.13) | system 0/1/2 作为 z 轨迹预算：深度截断、目标偏差、度量排序/约束投影与候选选择不可互相替代；V0–V6 与 C575 首轮… | DEV | [TrajectoryBudget.lean](../../lean-math/LeanMath/Reasoning/TrajectoryBudget.lean) |
+| [§4.2](../active.md#sec-4.2) | 与本模型实现的对齐 | 现行 | — |
+| [§4.3](../dev.md#sec-4.3) | GPU 并行实现：离散瓶颈与条件后验 | DEV | — |
+| [§4.4](../dev.md#sec-4.4) | 噪声作为熵源：为什么后验采样必须从噪声出发 | DEV | — |
+| [§4.5](../dev.md#sec-4.5) | 关系 vs 通路的计算复杂度分离 | DEV | — |
+| [§4.6](../dev.md#sec-4.6) | 一致性约束：后验采样不漂出纤维（plan P1） | DEV | — |

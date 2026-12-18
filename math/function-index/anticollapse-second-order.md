@@ -1,0 +1,21 @@
+# 二阶反塌缩与逃逸损失
+
+> **关注问题**：二阶矩反塌缩与有限样本几何：psi_var/方差下限、协方差/相关、逃逸 hinge、初始化退化、能量—秩解耦、小 batch 有限样本可达性、反塌缩冗余与文献对照。
+> **lean-math 对应**：[`LeanMath/AntiCollapse/SecondOrder/`](../../lean-math/LeanMath/AntiCollapse/SecondOrder)
+> **相关实验方向**：[反塌缩、表示几何与谱健康](../../docs/experiments/experiment-index/anticollapse-geometry.md) · [记忆系统、M̄ 与矩统计](../../docs/experiments/experiment-index/memory-moments.md)
+> **相关功能页**：[记忆系统、M̄ 与矩统计](memory-moments.md) · [谱势反塌缩与谱健康](anticollapse-spectral.md) · [读出塌缩、初始化退化与逃逸](anticollapse-readout.md) · [损失与跨模态诊断（§2.2.16 C 系列及证据）](loss-diagnostics.md)
+> 返回 [功能索引](README.md) · [math.md](../../math.md) · [全量章节路由](../section-index.md) · [现行契约](../current-contract.md)
+> 共 **10** 条（现行 3 / DEV 4 / 归档 2 / 混合 1）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
+
+| 章节 | 功能 / 主题（检索关键词） | 状态 | Lean 证明（lean-math） |
+|---|---|---|---|
+| [§2.2.4](../active.md#sec-2.2.4) | 防塌缩的两道附加约束（源码中的关键设计） | 现行 | [AntiCollapseRedundancy.lean](../../lean-math/LeanMath/AntiCollapse/SecondOrder/AntiCollapseRedundancy.lean) · [JEPAAntiCollapse.lean](../../lean-math/LeanMath/AntiCollapse/SecondOrder/JEPAAntiCollapse.lean) |
+| [§2.2.8](../active.md#sec-2.2.8) | 防塌缩机制整合（三层总表 + 缺口与改进方向） | 混合 | [AcBufferH.lean](../../lean-math/LeanMath/AntiCollapse/ReadoutCollapse/AcBufferH.lean) · [AntiCollapseRedundancy.lean](../../lean-math/LeanMath/AntiCollapse/SecondOrder/AntiCollapseRedundancy.lean) |
+| [§2.2.9](../active.md#sec-2.2.9) | 文献对比：JEPA 家族防塌缩机制与可吸收改进 | 现行 | [CovarianceReg.lean](../../lean-math/LeanMath/AntiCollapse/SecondOrder/CovarianceReg.lean) · [EBReg.lean](../../lean-math/LeanMath/AntiCollapse/SecondOrder/EBReg.lean) · [IConE.lean](../../lean-math/LeanMath/AntiCollapse/SecondOrder/IConE.lean) · 等4个 |
+| [§2.2.26](../active.md#sec-2.2.26) | P1+P2 完成版：target-key 队列投影均值去共模 + 中心化投影上的 VICReg variance/covariance；队列行 detach、scale=1 | 现行 | — |
+| [§2.2.33](../archive.md#sec-2.2.33) | 逐序列 token 居中总能量下限：`v̄=mean_j v_j`，`L=max(0,γ_m−sqrt(v̄+ε))`，只用序列内 token；非尺度不变… | 归档 | — |
+| [§2.2.34](../archive.md#sec-2.2.34) | predictor 输出 q 的 FIFO 队列 VICReg：方差 hinge + 相关协方差，排除“q 常数”平凡解；B=1 每步 2 行，32 行后启用 | 归档 | — |
+| [§2.2.84](../dev.md#sec-2.2.84) | Instance 残差审计与 residual queue InfoNCE：残差不是被共模掩盖的 instance 通道 | DEV | [ResidualQueueContrastive.lean](../../lean-math/LeanMath/Encoder/ResidualQueueContrastive.lean) |
+| [§2.2.85](../dev.md#sec-2.2.85) | 残差 VICReg：去负例的类内方差保底与协方差去相关 | DEV | — |
+| [§2.2.97](../dev.md#sec-2.2.97) | token 方差下界：软反塌缩与"允许漂移"的边界 | DEV | — |
+| [§2.2.196](../dev.md#sec-2.2.196) | 跨样本 FIFO 窗口总协方差 PR 守卫：within 浓度不蕴含总浓度 | DEV | [WindowTotalCovariance.lean](../../lean-math/LeanMath/AntiCollapse/SecondOrder/WindowTotalCovariance.lean) |

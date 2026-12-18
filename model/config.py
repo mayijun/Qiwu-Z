@@ -68,6 +68,9 @@ class MJEPAConfig:
     # DEV §2.2.213 / C653：固定 gate 的残差增益值（仅 gate_learnable=False 生效；
     # 默认 1.0 = 旧路径；C653 用 g=1/sqrt(depth)=0.2041241452319315 线性残差）。
     decoder_cross_attn_gate_value: float = 1.0
+    # DEV §2.2.216 / C655：有界线性残差（V 逐头逐 token 无仿射 RMSNorm +
+    # out_proj 去 bias 且前向有效权重按 Frobenius 范数归一化；默认 False = 旧路径）。
+    decoder_cross_attn_bounded_linear: bool = False
     # DEV §2.2.209 / C646：cross-attn message 逐 token 径向限幅 ρ（0=关闭旧路径；
     # 激活时 RMS(m̃) ≤ ρ RMS(h)，Lean `DecoderSourceCrossAttnCap`）。
     decoder_cross_attn_msg_ratio_cap: float = 0.0
@@ -419,6 +422,16 @@ class MJEPAConfig:
     source_swap_margin_weight: float = 0.0
     source_swap_margin_m: float = 0.2
     source_swap_margin_capacity: int = 64
+    # DEV §2.2.215 ICB（默认关闭）：原生 Z token 集合的无参数双向内容绑定损失。
+    # own 为正、matched/random donor 来自 FIFO 样本池并由当前参数 θ_t 当代重编码
+    #（C661 donor provenance，B=1/grad_accum=4 有定义）；C663 评分前 subtract per-modality
+    # 因果 running mean μ 再 ℓ2 归一化（防 global-mean 主导/CE 塌缩）；固定 τ=0.07
+    #（不作为可学习或扫描参数），fp32 logsumexp，空集合/零范数旁路。
+    icb_weight: float = 0.0
+    icb_tau: float = 0.07
+    icb_bank_capacity: int = 64
+    icb_seed: int = 123
+    icb_eps: float = 1e-6
     # C42/DEV §2.2.16-c42：原生 SigLIP pooler 的逐样本方向保持；默认关闭。
     native_pool_distill_weight: float = 0.0
     native_pool_distill_eps: float = 1e-12
@@ -1444,6 +1457,7 @@ PRESETS["0.3b_real"] = {
     "decoder_cross_attn_lr_scale": 25.0,
     "decoder_cross_attn_gate_learnable": False,
     "decoder_cross_attn_gate_value": 1.0,
+    "decoder_cross_attn_bounded_linear": False,
 }
 
 
@@ -1573,6 +1587,16 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
             getattr(cfg, "decoder_source_cross_attn", False)):
         raise ValueError(
             "decoder_cross_attn_qk_norm=cosine 需要 decoder_source_cross_attn=True")
+    if bool(getattr(cfg, "decoder_cross_attn_bounded_linear", False)):
+        if not bool(getattr(cfg, "decoder_source_cross_attn", False)):
+            raise ValueError(
+                "decoder_cross_attn_bounded_linear 需要 decoder_source_cross_attn=True")
+        if bool(getattr(cfg, "decoder_cross_attn_gate_learnable", False)):
+            raise ValueError(
+                "decoder_cross_attn_bounded_linear 需要固定 gate（gate_learnable=False）")
+        if _ca_cap > 0.0:
+            raise ValueError(
+                "decoder_cross_attn_bounded_linear 与 msg_ratio_cap>0 不能同时开启")
     _ppr = int(getattr(cfg, "pooled_protect_rank", 0) or 0)
     if _ppr < 0 or _ppr > int(cfg.dim):
         raise ValueError("pooled_protect_rank 必须在 [0, dim] 内")
@@ -2075,6 +2099,28 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
     if _ssm_w > 0.0 and getattr(cfg, "cross_pred_query_mode", "legacy") != "legacy":
         raise ValueError(
             "source_swap_margin 首版只支持 cross_pred_query_mode=legacy")
+    _icb_w = float(getattr(cfg, "icb_weight", 0.0) or 0.0)
+    if not math.isfinite(_icb_w) or _icb_w < 0.0:
+        raise ValueError("icb_weight 必须为有限非负数")
+    _icb_tau = float(getattr(cfg, "icb_tau", 0.07))
+    if not math.isfinite(_icb_tau) or _icb_tau <= 0.0:
+        raise ValueError("icb_tau 必须为有限正数")
+    _icb_eps = float(getattr(cfg, "icb_eps", 1e-6))
+    if not math.isfinite(_icb_eps) or _icb_eps <= 0.0:
+        raise ValueError("icb_eps 必须为有限正数")
+    if int(getattr(cfg, "icb_bank_capacity", 64) or 0) < 3:
+        raise ValueError("icb_bank_capacity 必须 >=3")
+    if _icb_w > 0.0 and (
+            str(getattr(cfg, "head_frame_init", "") or "")
+            or int(getattr(cfg, "pooled_protect_rank", 0) or 0) > 0
+            or bool(getattr(cfg, "freeze_protected_head", False))
+            or bool(getattr(cfg, "subspace_protected_head", False))
+            or str(getattr(cfg, "adaptive_frame", "off") or "off").lower() != "off"
+            or bool(getattr(cfg, "require_head_frame_init", False))):
+        raise ValueError(
+            "icb_weight>0 要求关闭坐标保护（head_frame_init='', pooled_protect_rank=0, "
+            "freeze/subspace_protected_head=False, adaptive_frame=off, "
+            "require_head_frame_init=False）")
     if not math.isfinite(float(getattr(cfg, "image_flow_weight", 0.0))):
         raise ValueError("image_flow_weight 必须为有限数")
     if int(getattr(cfg, "image_flow_sample_steps", 8)) <= 0:
@@ -2807,6 +2853,8 @@ def config_from_checkpoint(raw_cfg):
         values["decoder_cross_attn_gate_learnable"] = True
     if "decoder_cross_attn_gate_value" not in values:
         values["decoder_cross_attn_gate_value"] = 1.0
+    if "decoder_cross_attn_bounded_linear" not in values:
+        values["decoder_cross_attn_bounded_linear"] = False
     if "encoder_co_train_guard" not in values:
         values["encoder_co_train_guard"] = "off"
     if "co_train_pr_backend" not in values:

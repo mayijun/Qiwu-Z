@@ -119,15 +119,16 @@ Entry 的语义必须来自模型对真实证据的理解。不得仅依据路�
 
 1. [math.md](math.md)：**轻量导航页**，只维护文件入口和常用任务路由，不复制完整推导。
 2. [math/current-contract.md](math/current-contract.md)：**修改模型前的默认数学入口**，记录当前仍在执行路径上的公式、损失口径、开关、小 batch 边界和证明限制。
-3. [math/active.md](math/active.md)：现行机制的完整推导与诊断；[math/dev.md](math/dev.md)：**数学 DEV 分支**，收纳仍有使用可能、尚未证伪、待实现/待证/待实验的候选理论；[math/archive.md](math/archive.md)：只收纳已否定、违反硬约束、明确排除、被替代或纯历史实现记录；[math/section-index.md](math/section-index.md)：按原 § 编号定位具体章节的全量路由。
+3. [math/active.md](math/active.md)：现行机制的完整推导与诊断；[math/dev.md](math/dev.md)：**数学 DEV 分支**，收纳仍有使用可能、尚未证伪、待实现/待证/待实验的候选理论；[math/archive.md](math/archive.md)：只收纳已否定、违反硬约束、明确排除、被替代或纯历史实现记录；[math/function-index/README.md](math/function-index/README.md)：**按功能 / 机制检索的默认入口**，按功能页索引 § 章节并对应 `lean-math` 功能目录与 `docs/experiments/experiment-index/` 方向；[math/section-index.md](math/section-index.md)：按原 § 编号定位具体章节的全量路由。
 
 阅读与维护规则：
 
-- 局部修改先读 `current-contract.md` 和直接相关源码；只有需要核对某条命题的前提、完整推导或 Lean 边界时，才按 § 编号局部读取 `active.md`，**不得默认通读全册**。
+- 局部修改先读 `current-contract.md` 和直接相关源码；按功能 / 机制检索先用 `math/function-index/` 定位相关 § 与 Lean 文件，只有需要核对某条命题的前提、完整推导或 Lean 边界时，才按 § 编号局部读取 `active.md`，**不得默认通读全册**；按 § 编号精确定位再用 `section-index.md`。
 - `dev.md` 是候选理论与开放问题的工作分支，**不是已验证方案清单，也不得直接作为当前实现、默认配置或收敛保证的依据**。从 DEV 采纳任何机制前，必须核对当前源码与配置，完成前提审查、数学推导、核心 Lean 命题及必要的小 batch/GPU/实验验证；实际启用后迁入 `active.md`，更新 `current-contract.md` 和章节索引。
 - `archive.md` 只保存无继续使用依据、已否定、硬约束禁止、明确排除、被替代或纯历史记录。暂时默认关闭、暂时移除或尚未实现本身不是进入 archive 的理由；只要仍有合理使用可能、开放前提或待验证构造，就应留在 `dev.md`。重新研究 archive 方向需要新的证据或新的数学提案。
 - 原章节号 `§x.y` 保持不变，作为代码注释和历史讨论的稳定定位符。新增链接使用 `active.md`、`dev.md` 或 `archive.md` 的 `#sec-x.y` 锚点；不得再使用易漂移的 `math.md#L行号`。
 - 机制移除、默认关闭或转为备选时，在最终稳定状态按其结论迁入 `dev.md` 或 `archive.md`；后续启用或否定时再次迁移。同一推导只在一个主分册维护，主索引不保留重复正文。父节与子节状态不同可标为“混合”，但不得复制整段正文到多个分册。
+- 新增或迁移 § 章节后，除 `section-index.md` 外还要在 `math/function-index/` 对应功能页更新一行（跨功能章节按多标签挂到相关页）；新增 Lean 目录/文件时同步功能页的 `lean-math` 对照。功能索引只保留定位摘要，完整协议与读数仍在分册正文。
 - 实际默认值以 `model/config.py`、preset、训练入口和运行配置为准。数学摘要与源码冲突时，先核实并修正文档，不允许让代码静默沿用错误公式。
 
 ## 模型修改必须以现行数学契约为准

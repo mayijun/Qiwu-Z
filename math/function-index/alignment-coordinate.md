@@ -1,0 +1,68 @@
+# 语义对齐、坐标帧与源接口
+
+> **关注问题**：跨模态对齐与坐标帧：教师 Gram/蒸馏、W_raw/CCA/Procrustes/规范帧、head 行空间、池化坐标分配、共用 Z 接口、源内容/必要性、源增益/加性路径、跨模态定帧与读出几何。
+> **lean-math 对应**：[`LeanMath/InfoTheory/`](../../lean-math/LeanMath/InfoTheory) · [`LeanMath/Encoder/`](../../lean-math/LeanMath/Encoder)
+> **相关实验方向**：[语义对齐、坐标帧与跨模态对应](../../docs/experiments/experiment-index/alignment-coordinate.md) · [Gauge、故障隔离与可靠性门控](../../docs/experiments/experiment-index/gauge-fault-isolation.md) · [Decoder 源消费、reader 与源条件通路](../../docs/experiments/experiment-index/decoder-source.md)
+> **相关功能页**：[规范帧、故障隔离与可靠性门控](gauge-fault-isolation.md) · [Decoder、源消费、Flow Matching 与生成](decoder-flow.md) · [读出、探针、检索与文本输出头](readout-probe.md) · [损失目标、跨模态 CE、对比与蒸馏](loss-objective.md)
+> 返回 [功能索引](README.md) · [math.md](../../math.md) · [全量章节路由](../section-index.md) · [现行契约](../current-contract.md)
+> 共 **57** 条（现行 9 / DEV 47 / 归档 1 / 混合 0）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
+
+| 章节 | 功能 / 主题（检索关键词） | 状态 | Lean 证明（lean-math） |
+|---|---|---|---|
+| [§2.2.17](../active.md#sec-2.2.17) | W3/W3b/W4 共同 Z 接口：解码器非干涉、共享逐位置预测、target-query valid、逐 token PSCO、有效统计与成本边界（主要路径已实施… | 现行 | [CrossPredictionRouting.lean](../../lean-math/LeanMath/Encoder/CrossPredictionRouting.lean) · [SharedZBoundary.lean](../../lean-math/LeanMath/Encoder/SharedZBoundary.lean) |
+| [§2.2.17 C49](../active.md#sec-2.2.17-c49) | cross-prediction 的 target query→source reader 路由更正：图像走 img_from_txt、文本走 txt_from_img… | 现行 | [CrossPredictionRouting.lean](../../lean-math/LeanMath/Encoder/CrossPredictionRouting.lean) |
+| [§2.2.19](../active.md#sec-2.2.19) | 教师 Gram 锚定跨模态对齐（TGA）：当前 rank-local 窗口的学生 pooled Z 跨模态 Gram 回归冻结 SigLIP2 teacher Gram… | 现行 | — |
+| [§2.2.20](../active.md#sec-2.2.20) | 逐样本跨模态教师蒸馏（CPD/CPD-C）：无 bias 线性适配器把 pooled Z 映射到配对 teacher pooler；B=1 逐样本… | 现行 | — |
+| [§2.2.21](../active.md#sec-2.2.21) | 冻结教师记忆检索蒸馏（TMRD）：FIFO M=64 保存历史配对学生 pooled Z + 冻结 SigLIP2 teacher… | 现行 | — |
+| [§2.2.23](../active.md#sec-2.2.23) | 线性等距前端投影（isoproj）：共享冻结 W（WᵀW=I）把 SigLIP teacher 特征等距映射到 hidden_dim，保教师内积/跨模态 Gram | 现行 | — |
+| [§2.2.30](../active.md#sec-2.2.30) | 教师 pooler 全局 token：g=LN(R·t_pooler)，R 固定 JL 投影；Z_sample=[g; z_content]，g 只服务样本级对比/探针… | 现行 | — |
+| [§2.2.42](../archive.md#sec-2.2.42) | 教师可辨识性分层与 source-CE：固定候选集 margin、own/other/zero 条件码长差；不是 CMI 或语义负例证明 | 归档 | — |
+| [§2.2.92](../dev.md#sec-2.2.92) | 语义对齐的度量纪律与"无标签配对映射"证书：微平均＝先验加权、恒等坐标零迁移 | DEV | — |
+| [§2.2.108](../dev.md#sec-2.2.108) | 语义对齐的两个独立通道：无标签 instance 容量门禁，与正交不变的二阶 RSA | DEV | — |
+| [§2.2.110](../dev.md#sec-2.2.110) | 源通道是实例盲的通用通道：full≈mean、centered 只在被解蔽后有用、换图只值 0.001 nat | DEV | — |
+| [§2.2.116](../dev.md#sec-2.2.116) | 逐 token 跨模态对应的测量口径：教师锚定软对应 + 区域弱真值校准 | DEV | — |
+| [§2.2.117](../dev.md#sec-2.2.117) | 对称双侧锚 CE：共同边际固定点、逐样本平移规范自由与共享子空间的可测目标 | DEV | — |
+| [§2.2.118](../dev.md#sec-2.2.118) | 校准复合概念锚：把配对线性接口折回冻结读出 | DEV | — |
+| [§2.2.127](../dev.md#sec-2.2.127) | C_xy/相对标架目标：谱不变性、秩上界与小 batch 样本复杂度 | DEV | — |
+| [§2.2.132](../dev.md#sec-2.2.132) | 教师共享子空间的非对称蒸馏（SSD）：文本分支是共享内容的瓶颈；机制已实现，首个有效 200 步 G1 未过、本配方停止调参 | DEV | — |
+| [§2.2.136](../dev.md#sec-2.2.136) | RMM/IGM 局部数据几何：模态内保真度可测，跨模态局部对应未通过 null | DEV | — |
+| [§2.2.137](../dev.md#sec-2.2.137) | 余弦目标的私有内容代价与读出的零空间：判别项必须落在评测 Z 上 | DEV | [ReadoutAbsorption.lean](../../lean-math/LeanMath/Encoder/ReadoutAbsorption.lean) |
+| [§2.2.140](../dev.md#sec-2.2.140) | 配对交叉矩 FIFO、逐 ckpt 帧校准与 Z-only 判别头 | DEV | — |
+| [§2.2.140.2](../dev.md#sec-2.2.140.2) | 同 caption 反事实验证（SCCV）：先验不可满足的源使用目标 | DEV | — |
+| [§2.2.143](../dev.md#sec-2.2.143) | 源内容增益的接口门禁：整体增益不改排序，加性内容必须先超过偏置差 | DEV | — |
+| [§2.2.144](../dev.md#sec-2.2.144) | 加性内容路径：值域上界、β 门槛与"绕过而非修复"的边界 | DEV·默认关闭 | — |
+| [§2.2.150](../dev.md#sec-2.2.150) | 联合臂：池化侧塔旁路 + 教师共享目标 | DEV | — |
+| [§2.2.151](../dev.md#sec-2.2.151) | 线性互协方差的秩上限：`effect_rank=1` 能说明什么、不能说明什么 | DEV | — |
+| [§2.2.152](../dev.md#sec-2.2.152) | 文本塔协议不一致会定向衰减跨模态方向 | DEV | — |
+| [§2.2.153](../dev.md#sec-2.2.153) | 跨模态定帧：线性可解码上限、帧不变与 raw cosine 的非不变性 | DEV | — |
+| [§2.2.154](../dev.md#sec-2.2.154) | 学习式 pooled 帧：最小二乘最优、严格改进与塌缩次优 | DEV | — |
+| [§2.2.156](../dev.md#sec-2.2.156) | 教师锚定流式帧：目标替换、帧分分解与在线 buffer | DEV | — |
+| [§2.2.157](../dev.md#sec-2.2.157) | pooled Z 的锥几何：均值把余弦动态范围压掉 σ²/(a²+σ²) | DEV | — |
+| [§2.2.158](../dev.md#sec-2.2.158) | 身份在 head+core 里丢，不在 frontend：教师度量下的逐层归因 | DEV | — |
+| [§2.2.159](../dev.md#sec-2.2.159) | 关系度量蒸馏：用教师的相对几何给 Z 装度量 | DEV | — |
+| [§2.2.161](../dev.md#sec-2.2.161) | 共同帧的缺口：把"定帧"变成一个可证伪的量 | DEV | — |
+| [§2.2.162](../dev.md#sec-2.2.162) | 为什么 Gram 匹配对准的是"读出天花板"：归一化 Gram 的最优解 = 教师 top-d 子空间 | DEV | — |
+| [§2.2.163](../dev.md#sec-2.2.163) | 池化侧坐标分配：加性旁路是 gauge、只有降秩投影是约束 | DEV | [PooledSubspaceSplit.lean](../../lean-math/LeanMath/InfoTheory/PooledSubspaceSplit.lean) |
+| [§2.2.164](../dev.md#sec-2.2.164) | 逐模态 Gram 匹配定不住跨模态块：联合 Gram 的必要性与规范自由度 | DEV | — |
+| [§2.2.166](../dev.md#sec-2.2.166) | 关系队列的陈旧偏差：损失误差被行漂移线性控制 | DEV | — |
+| [§2.2.167](../dev.md#sec-2.2.167) | 联合 Gram 的权重分配：配对项在均匀平均里只占 \(1/n\) | DEV | — |
+| [§2.2.169](../dev.md#sec-2.2.169) | 共享适配器定住 gauge：外部教师目标下"一个 W"迫使两模态同一帧 | DEV | — |
+| [§2.2.171](../dev.md#sec-2.2.171) | 语义锚定块：把 gauge 做成结构 | DEV | — |
+| [§2.2.173](../dev.md#sec-2.2.173) | CCA 共享帧：把“对齐”定义为同一坐标 | DEV | [CCAGaugeInvariance.lean](../../lean-math/LeanMath/InfoTheory/CCAGaugeInvariance.lean) |
+| [§2.2.174](../dev.md#sec-2.2.174) | 池化蒸馏：用逐 token 稠密目标学“定帧” | DEV | — |
+| [§2.2.175](../dev.md#sec-2.2.175) | 岭白化帧的 λ、教师锚定与 Z 的秩：λ 是一阶旋钮，瓶颈是 256 维 | DEV | — |
+| [§2.2.178](../dev.md#sec-2.2.178) | 池化全宽 skip：把前端已有的对齐结构上保住 | DEV | [PooledSkipNoLoss.lean](../../lean-math/LeanMath/InfoTheory/PooledSkipNoLoss.lean) |
+| [§2.2.179](../dev.md#sec-2.2.179) | 规范坐标蒸馏：把 16k 行标定的共享坐标蒸馏进 z | DEV | [CanonicalHeadRank.lean](../../lean-math/LeanMath/InfoTheory/CanonicalHeadRank.lean) |
+| [§2.2.182](../dev.md#sec-2.2.182) | 帧保持的 head 初始化：1024→256 投影把规范子空间保住 | DEV | — |
+| [§2.2.185](../dev.md#sec-2.2.185) | 规范坐标的目标来源：教师语义空间取代前端 masked-mean，以及 core 的各向异性损失 | DEV | — |
+| [§2.2.186](../dev.md#sec-2.2.186) | 规范帧作为 \(Z\) 的固定坐标接口：可读充要条件、core 隔离、池化交换与漂移前提 | DEV | [CanonicalHeadRank.lean](../../lean-math/LeanMath/InfoTheory/CanonicalHeadRank.lean) |
+| [§2.2.199](../dev.md#sec-2.2.199) | 内容坐标帧：QR 只保子空间、W_raw 才保跨模态坐标语义 | DEV | [CoordinateFrameAlignment.lean](../../lean-math/LeanMath/InfoTheory/CoordinateFrameAlignment.lean) |
+| [§2.2.200](../dev.md#sec-2.2.200) | 保护内容坐标的训练期不变性：冻结保护 head 行/bias | DEV | [ProtectedHeadFreeze.lean](../../lean-math/LeanMath/InfoTheory/ProtectedHeadFreeze.lean) |
+| [§2.2.202](../dev.md#sec-2.2.202) | 自适应坐标帧：绑定均值、在线 ridge/CCA、可学习子空间与对偶软保护 | DEV | [AdaptiveCoordinateFrame.lean](../../lean-math/LeanMath/InfoTheory/AdaptiveCoordinateFrame.lean) |
+| [§2.2.207](../dev.md#sec-2.2.207) | 保护读出子空间的更新解耦：梯度投影 + 优化器后仿射回缩 | DEV | [ProtectedSubspaceUpdate.lean](../../lean-math/LeanMath/InfoTheory/ProtectedSubspaceUpdate.lean) |
+| [§2.2.210](../dev.md#sec-2.2.210) | W_raw 保护读出与坐标旋转同步：q→qR、C/c 迁移、P 不变条件 | DEV | [CoordinateSyncRotation.lean](../../lean-math/LeanMath/InfoTheory/CoordinateSyncRotation.lean) |
+| [§2.2.215](../dev.md#sec-2.2.215) | 实例内容对照绑定 ICB：无坐标帧的实例级 token 内容监督 | DEV | [InstanceContentBinding.lean](../../lean-math/LeanMath/Encoder/InstanceContentBinding.lean) |
+| [§3.1](../active.md#sec-3.1) | 从共享性假设到硬对齐 | 现行 | — |
+| [§3.2](../active.md#sec-3.2) | 编译器/解释器与交叉掩码（plan P6） | 现行 | — |
+| [§3.25](../dev.md#sec-3.25) | 源 Z 可分特异信息审计：词 presence AUC 0.60（高于置换零模型）、图像间方差 29.3%，但 caption MRR 接近 null | DEV | — |
+| [§3.25.2](../dev.md#sec-3.25.2) | 对设计路线的影响：先做能读出词级信号的读出器，而非继续换条件编码 | DEV | — |

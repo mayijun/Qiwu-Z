@@ -2059,6 +2059,10 @@ def main():
     parser.add_argument("--decoder-cross-attn-gate-value", type=float, default=None,
                         help="C653（DEV §2.2.213）：固定 gate 的残差增益（默认 1.0；"
                              "g=1/sqrt(depth)=0.2041241452319315 为线性残差）")
+    parser.add_argument("--decoder-cross-attn-bounded-linear",
+                        type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
+                        help="C655（DEV §2.2.216）：V 逐头 RMSNorm + out_proj "
+                             "Frobenius 归一化（默认 False=旧路径）")
     parser.add_argument("--decoder-cross-attn-msg-ratio-cap", type=float, default=None,
                         help="C646（DEV §2.2.209）：cross-attn message 逐 token RMS 上界 ρ（0=旧路径）")
     parser.add_argument("--decoder-cross-attn-msg-cap-mode", choices=["hard", "soft"],
@@ -2778,6 +2782,14 @@ def main():
                         help="§2.2.86：margin 目标间隔；默认 0.2")
     parser.add_argument("--source-swap-margin-capacity", type=int, default=None,
                         help="§2.2.86：donor bank 容量；默认 64")
+    parser.add_argument("--icb-weight", type=float, default=None,
+                        help="DEV §2.2.215：ICB 原生 token 集合内容绑定权重；默认 0")
+    parser.add_argument("--icb-tau", type=float, default=None,
+                        help="ICB 固定温度 τ（默认 0.07；预注册固定，不作扫描参数）")
+    parser.add_argument("--icb-bank-capacity", type=int, default=None,
+                        help="ICB detached FIFO donor bank 容量（默认 64）")
+    parser.add_argument("--icb-seed", type=int, default=None,
+                        help="ICB random donor 抽样种子（默认 123）")
     parser.add_argument("--teacher-cross-gram-weight", type=float, default=None,
                         help="教师 Gram 锚定跨模态对齐；G=1 旁路（默认 0）")
     parser.add_argument("--teacher-cross-gram-min-pairs", type=int, default=None)
@@ -3421,6 +3433,7 @@ def main():
         decoder_cross_attn_lr_scale=args.decoder_cross_attn_lr_scale,
         decoder_cross_attn_gate_learnable=args.decoder_cross_attn_gate_learnable,
         decoder_cross_attn_gate_value=args.decoder_cross_attn_gate_value,
+        decoder_cross_attn_bounded_linear=args.decoder_cross_attn_bounded_linear,
         decoder_cross_attn_msg_ratio_cap=args.decoder_cross_attn_msg_ratio_cap,
         decoder_cross_attn_msg_cap_mode=args.decoder_cross_attn_msg_cap_mode,
         decoder_cross_attn_qk_norm=args.decoder_cross_attn_qk_norm,
@@ -3630,6 +3643,10 @@ def main():
         source_swap_margin_weight=args.source_swap_margin_weight,
         source_swap_margin_m=args.source_swap_margin_m,
         source_swap_margin_capacity=args.source_swap_margin_capacity,
+        icb_weight=args.icb_weight,
+        icb_tau=args.icb_tau,
+        icb_bank_capacity=args.icb_bank_capacity,
+        icb_seed=args.icb_seed,
         teacher_cross_gram_weight=args.teacher_cross_gram_weight,
         teacher_cross_gram_min_pairs=args.teacher_cross_gram_min_pairs,
         teacher_cross_gram_eps=args.teacher_cross_gram_eps,
@@ -4369,6 +4386,7 @@ def main():
     # —— 数据装配 ——
     eval_gen = None
     _ir_identity = ""
+    _icb_require_path = float(getattr(cfg, "icb_weight", 0.0) or 0.0) > 0.0
     if args.data == "real":
         tok_name = (args.llada_model if args.tokenizer == "llada"
                     else args.siglip2_text_model if args.tokenizer == "siglip_text"
@@ -4415,7 +4433,8 @@ def main():
                 train_specs, tokenizer, pad_id, cfg.text_len, cfg.image_size,
                 seed=args.seed + rank, shuffle_buffer=args.shuffle_buffer,
                 ledger=ledger, include_source=True,
-                require_image_path=_ir_identity == "image_path",
+                require_image_path=(_ir_identity == "image_path"
+                                    or _icb_require_path),
                 good_view=bool(getattr(cfg, "good_view_data", False)
                                or getattr(cfg, "good_view_target", False)),
                 good_view_data=bool(getattr(cfg, "good_view_data", False)),
@@ -4434,7 +4453,8 @@ def main():
             gen = real_batch_iterator(
                 args, tokenizer, pad_id, cfg.text_len, cfg.image_size,
                 shuffle_buffer=args.shuffle_buffer, seed=args.seed + rank,
-                require_image_path=_ir_identity == "image_path",
+                require_image_path=(_ir_identity == "image_path"
+                                    or _icb_require_path),
             )
             eval_gen = gen
             source = args.data_dir or args.dataset_name
@@ -4469,7 +4489,8 @@ def main():
         batch_fn = synthetic_batch_fn(images, caption_ids, args.batch_size, device)
 
     if (getattr(cfg, "cross_text_content_only_ce", False)
-            or float(getattr(cfg, "caption_bow_weight", 0.0) or 0.0) > 0.0):
+            or float(getattr(cfg, "caption_bow_weight", 0.0) or 0.0) > 0.0
+            or float(getattr(cfg, "icb_weight", 0.0) or 0.0) > 0.0):
         # 特殊 ID 由实际 tokenizer 提供，避免在通用损失中硬编码 SigLIP 词表。
         # pad/mask 也显式排除；checkpoint cfg 保存同一集合，供恢复和只读探针复核。
         hf_tok = getattr(tokenizer, "tok", None)

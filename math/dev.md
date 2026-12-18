@@ -3448,6 +3448,8 @@ W=P+UV^\top,\qquad U\in\mathbb R^{d\times r},\ V\in\mathbb R^{D\times r},
 
 **C195b 结果（2026-12-11，单 seed、100 步、rank16）。** A `jltrain`（JL-init dense）：head PR 19.44、post-core 11.64、direct 2/256(pre)/1/256(post)、末步 loss 5.030；B `jllr16`：head PR 31.34（几乎保持 JL）、post-core 14.32、direct 2/256/0/256、loss 5.081。B 的逐层 core：head seq PR 26.44 → block2 22.00 → block4 13.97 → core.norm 12.25（−54%），压缩仍集中在 SSM block2–5，attention 只降约 5%。source CE：A other−own +0.0026、zero−own −0.1517；B other−own +0.0111、zero−own +0.0371（C195 系列首次同时为正，但仅 5/16 other 更差、检索仍随机）。结论：low-rank 残差是“可训练但不塌缩”的合理工程形态（初始化精确 JL、秩≤16、参数/算力小），但保 head PR 不足以保 post-core PR/对齐；方向比标量 PR 重要。基类默认 `text_head_lowrank_rank=0`，**0.3b/1b/3b/7b preset 默认 16**（tiny/small/base 仍 0）；这是工程默认，不是对齐修复。head 线停止；下一步转 core SSM 或教师 \(g\)/数据预算。
 
+**C658/C659 复验（2026-12-18，protection-off 100 步）。** C657 关闭全部坐标保护时使用 `--text-head-lowrank-rank 0`，p0h 的 `LowRankJLHead` 文本头键（`u/v`，rank16）因类型不兼容被丢弃，文本头变成随机 dense Linear（image head 仍加载 p0h 权重），100 步后文本 head stable_rank 114.95→23.39(ctrl)/13.38(icb)、top1 能量 .0087→.0427/.0747，head_out/core_out token PR/d 从 .0511/.0487 掉到 .0131/.0097 与 .0097/.0086（C658 分层分解，另叠加 `native_text_no_mask=1` 使冻结文本前端 token PR/d=.0135 vs p0h masked .0461）。把 rank 恢复为 16 后（`c658_init_rank16_nm1.pt` 的 text head 矩阵与 p0h 逐位差 0）：25 步 ctrl 诊断 head stable_rank 152.74、head_out PR/d .0462、core_out .0490（不再塌缩，但 25 步语义仍近随机）；C659 100 步双臂（同 C657 v3 配方仅 rank16；G3 阈值基于 rank16 init 0.5×）G3 几何 PASS（ICB 臂 text pooled PR/d .10395 vs init .07666、token global .04576 vs init .02786、within .00991、dead 0；image token global .09828 vs ctrl .17399、min_dim_std .0535 vs ctrl .3186），但 G0 末步 loss 13.2508>12.0（late mean 10.42≤11，ICB train margin 第 50 步 +2.24/+2.63 后末步回落 +.168/+.383）、G1 语义 raw .0078/.0117、G2 eval512 own−matched +.00047 CI 跨 0 / +.00515 不足门、G4 source512 ΔCE −.00111 CI 跨0 / natural96 top1 .1268，按预注册判 `negative_or_mechanical_fail`。边界：满空间 rank≥240 只保 head 秩，不保证 no-mask 低维文本输入子空间注入性、post-core 几何、语义或 decoder 源消费；C659 只证恢复兼容文本头修复了训练期文本几何塌缩，不证 ICB/原生自训练对齐，未改默认、不扫参。报告：`experiments/2026-12-18_c658-collapse-decomposition/`、`experiments/2026-12-18_c659-head-restored-icb/`。
+
 <a id="sec-2.2.14.32"></a>
 #### 2.2.14.32 C195c：SSM 扫描分支残差缩放（DEV；默认 α=1）
 
@@ -28241,7 +28243,7 @@ head max|ΔW| 9.76e-4/9.72e-4 冻结同档。
   top1 .2254、ΔCE +.03372。该预览支持下一候选 §2.2.214（余弦覆盖 × 线性增益）。
 
 <a id="sec-2.2.214"></a>
-#### 2.2.214 余弦 Q/K 覆盖 × 固定线性残差增益 `g=ρ` 组合（DEV；Lean `CosineLinearSourceGain` 已过；C654 预注册）
+#### 2.2.214 余弦 Q/K 覆盖 × 固定线性残差增益 `g=ρ` 组合（DEV；Lean `CosineLinearSourceGain` 已过；C654 `negative`：G0–G6+覆盖 PASS / G7 预算 FAIL）
 
 **动机。** C652 证明余弦 Q/K 把注意力覆盖恢复到 250/256 且 CE/保护语义几何健康，
 但软饱和把 message 范数钉死并擦除幅度差后源敏感≈0；C653 去掉饱和改为固定线性
@@ -28277,3 +28279,606 @@ seed42，Wraw 帧 + protect96 head + freeze_protected_head + post M4 cross-attn
 固定 gate value 0.2041241452319315、lr×25、skip=0、cap=0）+ 仅新增
 `--decoder-cross-attn-qk-norm cosine`（默认 none 保持旧路径）。门 G0–G7
 同 C653（G7: `ca_msg_over_h`≤.2242、effective keys≥10、entropy_norm≥.30）。
+
+<a id="sec-2.2.215"></a>
+#### 2.2.215 实例内容对照绑定（ICB）：无坐标帧的实例级 token 内容监督（DEV；Lean `InstanceContentBinding` 已通过；C656 Gate 0 v2 PASS；C657 100 步 v3 `semantic_fail`；C659 恢复 p0h LowRankJLHead 文本头后 G3 几何 PASS 但 G0/G1/G2/G4 FAIL `negative_or_mechanical_fail`；C660 诊断：detached stale bank 漂移捷径，fresh donor margin≈0；C661 协议修复：donor 改为当前参数当代重编码 + Lean stale-donor 反例；**C662 诊断：global-mean 主导（98–99% 能量）+ CE 塌缩捷径，中心化后 eval512 margin +.20；C663 因果 running-mean 中心化 100 步 `negative_or_mechanical_fail`：残差 margin 增强（+.27/+.26）但 raw global-mean 能量升至 .9967/.9892、G1/G2/G3b/G4 FAIL；下一步需结构性去共模**）
+
+**状态（2026-12-18）。** 候选理论的有限代数推导 + Lean 已通过（单文件
+`lake env lean LeanMath/Encoder/InstanceContentBinding.lean` 与
+`lake build LeanMath` 18968 jobs 全部通过，无 `sorry`）；已实现 `model/icb.py`
+与配置/训练接入（`icb_weight` 默认 0，checkpoint 不含 bank）并完成 C657 100 步
+预注册臂。C657 v3（protection-off + 固定 tau=.07/w=1.0/bank=64/seed=123）G0 PASS
+但 G1–G4 全 FAIL，判 `semantic_fail`；详见 §2.2.215 末段与实验报告。ICB 仍为 DEV，
+不是生产默认，未证明可替代 `W_raw`/保护 head。
+
+**动机与替代对象。** 当前 `0.3b_real` 及 C620/C623/C653 等行为最强臂依赖
+`head_frame_init=W_raw`、`pooled_protect_rank=96`（mode=head）与
+`freeze_protected_head`：它们把 teacher/ridge 帧的前 96 维线性坐标钉在 Z 中并
+冻结对应 head 行（§2.2.199、§2.2.200），但只提供读出结构保护，不教 encoder
+学会对齐，也不保证 decoder 消费源内容（C652/C653：G7/message 仍失败；E3
+冻结消费者仍失败）。已有的 `sample_contrast`（§2.2.27）与 ITM 是 pooled/头
+空间判别，MLP 头会吸收增益、Z 探针不变；SNC（§2.2.172）在计数任务上机制
+有效但 token PR/rank99 失败（C573 `IDENTITY_SHORTCUT`）；source margin /
+token 源 CE 已关闭。ICB 的设计目标是：**无读出头、直接作用在原生 Z token
+上的实例内容对照监督**，用候选对照消除共模/答案先验/源存在性，用正交规范
+不变性免掉固定 `W_raw` 帧，并用几何守卫防止 C573 式退化。
+
+**1. 定义。** 对实例 \(i\)（一个 image–caption 对；同图多条 caption 视为同
+实例正视图）：
+
+- 取 query 侧有效 token 集合 \(Q_i=(q_1,\dots,q_m)\) 与源候选 \(S=(s_1,\dots,s_n)\)；
+  \(m,n>0\) 为有效 token 数；实现先对 token 做
+  \(\hat z=z/(\sqrt{\langle z,z\rangle}+\varepsilon)\) 归一化，空集合/零范数
+  标 INVALID 或精确零旁路（不在 Lean 定理内）。
+- 固定温度 \(\tau>0\)（不可学习，不作为扫描参数），单 query token 对源集合
+  的 log-sum-exp 软匹配：
+  \[
+  A_\tau(q,S)=\log\sum_{b=1}^{n}\exp\!\left(\tau^{-1}\langle q,s_b\rangle\right).
+  \]
+- token 集合级内容分数：
+  \[
+  F_\tau(Q,S)=\frac{1}{m}\sum_{a=1}^{m}A_\tau(q_a,S)-\log n .
+  \]
+- 对实例 \(i\) 构造候选集
+  \(C_i=\{\text{own}=i,\ \text{matched donor}=d(i),\ \text{random donor}=r(i)\}\)
+  （K=3；donor 来自不同 image_id 且排除同图 caption 与重复行）。matched donor
+  在 caption BOW/长度/模板上与 own 接近，用于消去词面/答案先验捷径；random
+  donor 用于区分粗粒度内容。候选 logits \(u_c=F_\tau(Q_i,S_c)\)，own 为正例：
+  \[
+  L_i=-\log\frac{e^{u_{\text{own}}}}{\sum_{c\in C_i}e^{u_c}}
+      =\log\sum_{c\in C_i}e^{u_c-u_{\text{own}}} .
+  \]
+- 对称方向：文本 query→图像源、图像 query→文本源各算一项（两模态都收到
+  非零梯度）；own 侧与 query 侧反传，donor/历史队列侧 detach；多 caption
+  正视图可对 own 正例取平均 CE（本节 Lean 只证单正例，未证多正例扩展）。
+- 没有任何可学习投影/MLP/量化瓶颈；分数是固定 cosine + logsumexp + 候选
+  softmax；实现需用 fp32 计算 logsumexp，bf16 仅在模型算子。
+
+**2. 命题与推导。**
+
+**(2.1) 共享正交规范不变性（`setScore_orthogonal` / `matchRow_orthogonal`）。**
+设 \(R:\mathbb R^d\to\mathbb R^d\) 为保持内积的线性变换
+（\(\langle Rx,Ry\rangle=\langle x,y\rangle\)）。逐项有
+\(\langle Rq_a,Rs_b\rangle=\langle q_a,s_b\rangle\)，故
+\[
+F_\tau(RQ,RS)=F_\tau(Q,S),\quad L_i(RQ_c,RS_c)=L_i(Q_c,S_c).
+\]
+因此目标不依赖任何固定外部坐标帧：同时把两模态旋转到任意正交规范，损失
+不变；它不要求匹配 teacher 的 \(W_{\text{raw}}\) 轴，也不能区分不同共享
+正交帧。这是“无坐标保护”的数学依据：目标只约束两模态之间的相对几何；
+raw i2t/t2i 仍有意义，因为两模态共享同一规范（同一套 Z 坐标）。边界：不
+证明训练后坐标不漂移、不证明模态各自旋转变换下的不变性（那是“相对帧”被
+破坏，loss 会变），也不证明 decoder 会使用该帧。
+
+**(2.2) 候选无关加性项精确相消（`rowLoss_shift` / `candidateLoss_prior_cancel` /
+`candidateLoss_decompose_common`）。** 对任意 \(b\in\mathbb R\)：
+\[
+L_i(u+b\mathbf 1)
+=\log\sum_c e^{(u_c+b)-(u_{\text{own}}+b)}
+=\log\sum_c e^{u_c-u_{\text{own}}}
+=L_i(u).
+\]
+即若候选分数分解为 \(u_c=b(Q_i)+t_c\)，则 query-only 先验、答案先验偏置、
+模板偏置、源存在性公共项都只改变 \(b\)，交叉熵不变。推导中提取
+\(\sum_c e^{u_c}=e^b\sum_c e^{t_c}\) 与 \(\log(e^b)=b\) 即得；Lean 的
+`rowLoss_shift` 用 `Real.log_mul`/`Real.log_exp` 证明，`candidateLoss_prior_cancel`
+与 `candidateLoss_decompose_common` 是加性重排推论。
+
+**(2.3) 均匀/塌缩下界与长度归一化（`uniform_candidate_loss` /
+`collapsed_candidate_floor` / `candidateLoss_two_equal` / `matchRow_const_sim` /
+`setScore_const_sim`）。** 若所有候选 logit 相等（任意常数 \(c\)），每个候选
+概率 \(1/K\)，故
+\[
+L_i=\log K\quad(K=3\Rightarrow\log3;\ K=2\Rightarrow\log2).
+\]
+K=2 时退化为既有 `PairedContrastive.pairLoss`：
+\(L=\log(1+e^{u_{\text{donor}}-u_{\text{own}}})=\mathrm{softplus}(u_{\text{donor}}-u_{\text{own}})\)
+（复用 `pairLoss_eq_rowLoss`）；own/donor 间隔为 0 时损失 \(\log2\)。
+若所有 query×source token 对余弦都等于 \(c\)，则
+\(A_\tau(q,S)=\log n+c/\tau\)，从而
+\[
+F_\tau(Q,S)=\frac1m\sum_{a=1}^m\left(\log n+\frac c\tau\right)-\log n
+=\frac c\tau ,
+\]
+与 \(m,n\) 无关：减去 \(\log n\) 在常数相似度情形精确抵消源 token 数 n 的
+长度偏差。特别地，所有 token 都塌缩成同一单位向量 \(u\)（或任意实例内
+共享方向）且 \(\langle u,u\rangle=1\) 时，所有候选得分同为 \(1/\tau\)，候选
+损失固定为 \(\log K\)；常数/全局塌缩解不能通过降低损失获利（Lean
+`collapsed_candidate_floor` 与 `setScore_const_sim` 组合）。边界：长度
+归一化只在常数相似度时精确；相似度不均匀时 log-sum-exp 仍非线性依赖候选
+token 数，需优先长度匹配的 donor 或控制变量，不能宣称完全无偏。
+
+**(2.4) token 置换不变性（`matchRow_perm` / `setScore_perm_source` /
+`setScore_perm_query`）。** 对源 token 置换 \(\sigma\in S_n\)，
+\(A_\tau(q,S\circ\sigma)=\sum_b e^{\langle q,s_{\sigma(b)}\rangle/\tau}\)
+经 `Equiv.sum_comp` 与 \(\sum_b e^{\langle q,s_b\rangle/\tau}\) 相等；query 侧
+平均同理。因此分数不奖励 token 序号/排列本身，只能通过内容对应降低损失；
+位置信息若需要保留，必须写入 token 内容本身（与架构“位置可解码≠被使用”
+的警示一致）。
+
+**3. 最优性与主要边界的诚实说明。**
+
+- **只证有限代数，不证学习**：不证数据含有可辨识实例内容、encoder 优化
+  能找到它、跨 seed/长期不退化、decoder 消费或生成收益；这些由 Gate 0 与
+  预注册短训/第二 seed 裁决。Lean 定理也不蕴含任何收敛率或泛化界。
+- **实例内 token 塌缩未被本节排除**：Loss 只要求 own 与 donor 的集合分数
+  有差；若每个实例的 query/source token 全部塌缩为同一实例向量 \(u_i\)
+  （跨模态共享），own 分数高、donor 低、损失可下降，但 token 有效维数/秩会
+  塌（C573 的 `IDENTITY_SHORTCUT`）。因此必须叠加 C609 风格 between-mean
+  FIFO 守卫、token PR/d 与 `dead` 下限，并检查梯度预算；不能把“损失下降”
+  当作几何健康。
+- **matched donor 构造是前提不是定理**：候选同时存在只消掉源存在性/答案
+  先验；若 donor 未在 BOW/长度/模板上匹配，own 与 donor 的差异可来自
+  表层统计而非实例内容；若 matched donor 的难度≈random donor，说明控制失效
+  或数据中缺少实例内容，应先做数据 Gate 0。同图多 caption 必须作为正例且
+  不进负例；重复行/损坏行按既有身份契约排除（参考 §2.2.125 SNG 的
+  image_path 身份与去重，但 ICB 不使用冻结码本作为目标/头）。
+- **候选设置的边界**：\(b(Q)\) 相消要求所有候选同时存在且分数可比；若
+  donor 来自 FIFO 历史/跨 step 缓存，陈旧分布、候选缺失、温度 τ 与长度
+  差异会破坏精确相消（Lean 未建模队列）；B=1/g=4 下需要数据流预配对或
+  detached FIFO，不能用 batch 内负例假设。
+- **无头吸收 ≠ 一定有梯度到该到的位置**：没有可学习投影头意味着损失
+  只能通过改 Z token 下降，但 encoder 可以把实例信息塞进极少数 token 或
+  少数通道；仍须审计 Z 梯度、token 有效秩与 decoder message 源敏感。
+- **正/负视图与多正例**：本节只证单 own 候选；多 caption 正例平均、图像
+  增强视图、双方向对称 CE 的组合尚未 Lean 化，先单变量实现/验证。
+- **空集/零范数/数值**：Lean 定理要求 \(0<m,0<n\) 且 token 已单位化；空
+  valid、全零 token、\(\varepsilon\) 归一化与 bf16 logsumexp 的精确实现
+  必须显式定义 INVALID/零旁路与 fp32 计算（与现有契约一致），不包含在定理中。
+
+**4. 与替代坐标保护的衔接（尚未执行）。** 实现臂必须显式关闭
+`head_frame_init`/`pooled_protect_rank`/`freeze_protected_head` 及
+`require_head_frame_init` fail-closed 约束（否则旧保护偷偷生效）；对照是
+**同一配方 protection off** 的 baseline，而不是 C623/C653 的受保护读数；
+G4/G6 需改为原生 content Z 的 raw/centered i2t/t2i（不做 post-hoc ridge/
+Procrustes/CCA 帧拟合），并同时报 null/同模态天花板；G1/G2/G3/G5/G7 门与
+梯度预算沿用当前预注册纪律，双 seed/第二窗口，不扫 τ/donor/权重。正式
+实现前先 Gate 0：受控 synthetic（count/opposite region 等）与真实数据上
+验证 matched donor 难度、oracle/teacher margin>0、BOW/长度控制和无重复/
+假负例；任一控制失败不得进入 0.3B 扫描。
+
+**5. Lean 验证（2026-12-17）。** 文件
+`lean-math/LeanMath/Encoder/InstanceContentBinding.lean`，根模块
+`LeanMath.lean` 已 import。定义 `dot`、`cosUnit`、`matchRow`、`setScore`、
+`InnerProductPreserving`、`candidateLoss`；导入并复用
+`PairedContrastive.rowLoss`/`rowLoss_constant`/`pairLoss_eq_rowLoss`。
+已证定理：
+
+| 定理 | 含义 |
+|---|---|
+| `dot_self_preserved` | 保内积变换保持 token 范数 |
+| `matchRow_orthogonal` / `setScore_orthogonal` | 共享正交规范不变，无固定坐标帧依赖 |
+| `rowLoss_shift` | 候选加同一常数，softmax CE 不变 |
+| `candidateLoss_prior_cancel` / `candidateLoss_decompose_common` | query 先验/源存在性等候选无关项精确相消 |
+| `uniform_candidate_loss` / `collapsed_candidate_floor` | 候选 logit 全相等时 CE=log K；常数/全局塌缩无免费下降 |
+| `matchRow_const_sim` / `setScore_const_sim` | 常数相似度下 `−log n` 抵消长度，集合分数=c/τ |
+| `matchRow_perm` / `setScore_perm_source` / `setScore_perm_query` | 源/query token 置换不变 |
+| `candidateLoss_two_eq_softplus` / `candidateLoss_two_equal` | K=2 退化为既有 pairLoss；相等时 log2 |
+| `setScore_single` | m=n=1 时集合分数 = dot/τ |
+| `stale_donor_margin_counterexample` | 存在配置：当代 donor 间隔=0 而陈旧 donor 间隔>0（stale 假信号） |
+| `stale_donor_false_ce_decrease` | 当代分数全相等 CE=log3，陈旧 donor 分数 CE<log3 |
+| `dot_center_expand` / `dot_center_translation` | 中心化内积展开；中心化对共同平移严格不变 |
+| `mean_dominance_suppresses_cosine` | 共享均值 M≥2 把 raw unit cosine 对比压到 ≤2/5，中心化恢复 ±1 |
+| `collapse_lowers_loss_without_positive_margin` | own=0/donor=1,1 的 CE>log3，拉平候选分数即可降到 log3（无正 margin） |
+
+构建：`cd lean-math && lake env lean LeanMath/Encoder/InstanceContentBinding.lean`
+通过；`lake build LeanMath` 18968 jobs 全部成功（新文件 9.7s，仅既有
+`Mathlib` 模块系统 import 警告）；文件无 `sorry`/`admit`。本节只覆盖代数
+命题，不包含状态机/内核/前向实现，不回写 `math/current-contract.md`
+（DEV 候选、未生效）。
+
+**C656 Gate 0 实测（2026-12-17，本地 CPU 数据门；`experiments/2026-12-17_c656-icb-gate0/`）。**
+固定 `tau=.07`、seed123、bootstrap4000、dhash 阈值 12；v2 预注册六项检查全
+PASS：输入哈希一致；真实 eval512 无重复/近重复/同行 donor（unique 512/512、
+near-dup 0）；matched donor 表面控制（BOW cos .524 vs .293 Δ+.232 CI
+[+.220,+.243]、content-BOW Jaccard .128 vs .023、bigram .0665 vs .0111、
+first-token match .617 vs .424、length diff .502 vs 5.871）；teacher pooled
+双向 own−matched **+2.0005/+2.0523** CI 下界>1.92、own−random +2.5839/+2.5665；
+synthetic count oracle 双向 own−matched +1.7272/+3.0651 CI 正；synthetic
+opposite-attribute（C192 train120 240 directed phrases，模板包装且排除同图
+group）双向 own−matched +1.3819/+2.9370 CI 正、surface 控制全过。v1 曾因合成
+短语长度近似常数且允许同图另一 phrase 当 donor 而仅 length 控制失败，原始结果
+保留于 `raw/gate0_results_v1.json`，v2 修订预注册后重跑（阈值/真实数据/门不变）。
+诊断（非门）：p0h pooled/token 的 ICB own−matched margin CI 跨 0（token
+own−matched +.0390/+.0101 CI [−.0219,+.1027]/[−.0232,+.0451]，win≈.51，
+loss3 1.1748/1.1184 接近 log3 1.0986）⇒ 数据/oracle 有强信号，但当前 p0h
+原生 Z 几乎无免费实例对照信号，ICB 训练需同时过优化可达与几何守卫。边界：
+仅数据门，不证明训练收敛、几何/decoder 源消费；下一步实现 ICB loss 并预注册
+protection-off 100 步单变量臂。
+
+**C657 100 步 protection-off 结果（2026-12-18，v3；v1 中止、v2 守卫混淆均保留）。**
+B=1/g=4、seed42、p0h_s400、关闭全部坐标保护；单变量 ctrl（icb_weight=0）vs
+icb（icb_weight=1.0, tau=.07, bank64, seed123）。v1 因 pooled_mean_pr text 守卫
+（w=100,r=8）在自然轨迹外主导（step25 loss 41）中止；v2 校准后 icb 臂仍被
+co_train_mean 守卫（w=100,r=8）step100 尖峰主导（late loss 13.16>11）判机械失败；
+v3 将两处 FIFO 均值守卫均校准为 w=20、r=2 灾变底线后 **G0 PASS**（ctrl late 7.33 /
+final 6.82；icb late 9.24 / final 8.59；ICB active：bank64、valid1、train
+own−matched margin t2i/i2t +.523/+.336），但科学门全 FAIL：G1 原生语义 content
+raw .0078/.0039、centered .0234/.0117（阈值 .20/.35）；G2 eval512 token 绑定
+own−matched t2i +.00102 CI 跨 0、i2t +.00067 CI 跨 0，臂−对照配对 CI 均跨 0；
+G3 text pooled content PR/d .00948（init .0842、阈值 .0421）、token global
+text .00860（init .0487、阈值 .0244），image token global .1071（ctrl .1669）、
+min_dim_std .0571（ctrl .3062）⇒ 文本几何塌缩未恢复且 ICB 伴随尾部维度收缩代价；
+G4 source512 ΔCE +.000268 CI 跨 0（阈值 ≥.01），natural96 健康 PASS（CE 5.7101 /
+top1 .1682）但 hidden 源差仅 .00253。边界：单 seed/100 步/B=1 单 A800，固定
+eval512 donor 协议，不证优化可达、长训、跨 seed 或 decoder 源消费；按预注册停在
+100 步，不扫 tau/weight/donor/seed，不延长 200/300；下一步先解决 protection-off
+文本几何塌缩机制。实验报告：`experiments/2026-12-17_c657-icb-protection-off/`。
+
+**C658/C659 复验（2026-12-18：恢复 p0h 兼容 LowRankJLHead 文本头）。**
+C658 分层诊断发现 C657 的 protection-off 配方用了 `--text-head-lowrank-rank 0`，
+使 p0h 的 `LowRankJLHead` 文本头（`u/v`，rank16）因类型不兼容被丢弃，文本头
+变成随机 `nn.Linear(1024→256)`（image head 则加载 p0h 权重），叠加
+`native_text_no_mask=1` 使冻结文本前端 token PR/d 降到 .0135（p0h masked .0461）；
+100 步塌缩集中在文本 head 权重谱（stable_rank 114.95→ctrl 23.39/icb 13.38，top1
+能量 .0087→.0427/.0747）与共享 core（head_out token PR/d .0511→.0131/.0097、
+core_out .0487→.0097/.0086、token_mean_ratio .811→.971/.987）。用 rank16 初始化
+（`c658_init_rank16_nm1.pt`，text head 矩阵与 p0h 逐位差 0）跑 25 步 ctrl 诊断：
+head stable_rank 152.74、top1 .0065、head_out PR/d .0462、core_out .0490（均
+不再塌缩；25 步语义仍近随机）。C659 预注册 100 步双臂（同 C657 v3 配方仅
+rank16 恢复；G3 阈值改用 rank16 init 基线 0.5×）：**G3 几何 PASS**（ICB 臂
+text pooled content PR/d .10395 vs init .07666/阈值 .03833、token global .04576 vs
+init .02786/阈值 .01393、within .00991 vs 阈值 .00382、dead 0；ctrl text global
+.04660；ICB 臂 image token global .09828 vs ctrl .17399、min_dim_std .0535 vs
+ctrl .3186），证明恢复 p0h 文本头可阻止文本 rank/PR 塌缩；但 **G0 机械门 FAIL**
+（ICB 臂末步 loss 13.2508 > 12.0 上限，虽然 late mean 10.42≤11 且 ICB active：
+bank64、valid1、train own−matched 均值 +.834/+1.031，训练 margin 在第 50 步
+达 +2.24/+2.63 后在末步回落到 +.168/+.383，存在明显振荡），且 **G1/G2/G4 均
+FAIL**：G1 语义 content raw .0078/.0117、centered .0117/.0156（阈值 .20/.35，
+centered own−other .0606>0 但 top1 极低）；G2 eval512 own−matched t2i +.00047
+CI 跨 0、i2t +.00515 CI 正但不足 .05 门、臂−对照配对 CI 跨 0；G4 source512 ΔCE
+−.00111 CI 跨 0、natural96 CE 5.967 但 top1 .1268<.15（init .1612）。按预注册
+判 `negative_or_mechanical_fail`（即使忽略 G0 亦不满足 G1/G2/G4）。边界：单
+seed42/100 步/单 A800；rank16 的满空间 rank≥240 只保 head 秩，不保证 no-mask
+14 维文本输入子空间、post-core PR、语义或 decoder 源消费（与 §2.2.14.31 边界
+一致）；C659 仅证明“文本几何塌缩可归因于丢弃兼容文本头+随机 dense head”，不
+证明 ICB/原生自训练对齐成功，不转默认、不扫参，停在 100 步。报告：
+`experiments/2026-12-18_c658-collapse-decomposition/`、
+`experiments/2026-12-18_c659-head-restored-icb/`。
+
+**C660 诊断（2026-12-18）：detached FIFO bank 的 stale-donor 漂移捷径。**
+对 C659 ICB ckpt 只读前向 3 个 512 样本集（固定 eval512、当前 manifest eval
+前 512、训练同 seed42/shuffle_buffer10000/augment=True 流前 512 seen 分布
+代理），用当前权重重新生成 donor（fresh_bank64/global）时，t2i/i2t
+own−matched 仅 +.0005～+.0057（CI 多数跨 0），loss3 1.096–1.097 ≈ log3，own≈
+matched≈random≈13.97；即最终宏模型对当代 donor 无有效内容判别。对应 C659
+TensorBoard 全步训练日志：step2–10 margin 均值 t2i +2.18/i2t +2.06（step9
+峰值 +4.45/+4.51）、step11–50 +1.22/+1.24、step51–100 回落到 +.19/+.18，
+ICB loss 从 early .451 升到 late .969≈log3。机制：optimizer 每步更新后当前
+own 对（query+source 同权重）与 bank 中旧权重 detached donor 处于不同表示帧，
+“远离旧帧”即可降低候选 CE，表示快速移动期产生高 margin、减速后消失；这属于
+代码超出既有数学证明边界的协议缺陷——Lean `InstanceContentBinding` 与本节
+证明均假定固定 query/source/donor 张量，不覆盖跨参数更新后的 donor 一致性、
+优化可达或泛化。另核对数据协议：当前 manifest train/eval 均指向训练 parquet
+（29k 图，100 步仅 400 样本），G1/G4 的 manifest eval 与训练同分布，G2 固定
+eval512 来自旧 manifest sha 491061...（与当前训练 parquet caption 仅 1/512
+重叠）；G0 末步尖峰 TB late mean 9.43±1.43、max 14.31(step97)，来自
+cross_txt/recon_txt/psi_gen 文本 CE 小样本方差而非 geometry guards。
+**边界/下一步**：C660 为单 ckpt 只读诊断；在继续加长训练前必须先修复 donor
+provenance（用当前 optimizer 步权重生成当代 donor，或给出有界漂移保证），
+为该训练协议变更补充数学推导/Lean 边界与预注册单变量臂；不得把训练 log margin
+当作对齐证据，不转默认。报告：`experiments/2026-12-18_c660-icb-gap-diagnosis/`。
+
+**6. donor provenance 缺陷、Lean 反例与当代 donor 协议（C660→C661）。**
+C660 表明既有实现把 donor token 存在 detached FIFO bank 中跨 optimizer step
+复用：参数从 θ_s 更新到 θ_t 后，own 由 θ_t 编码、donor 仍是 θ_s 的旧帧，候选
+CE 可通过“远离旧表示帧”下降，并不代表 θ_t 下 own 与当代 donor 有内容间隔。
+这不在第 2.5 节 Lean 定理覆盖范围内（定理只对固定张量代数成立）。
+
+**Lean 反例（2026-12-18，`InstanceContentBinding.lean` §7 已通过）。**
+- `setScore_single`：m=n=1 时集合分数退化为 `dot q s / τ`；
+- `stale_donor_margin_counterexample`：存在 token 配置（q=own=fresh=(1,0)，
+  stale=(-1,0)，τ=1）使当代 donor 间隔 `S(own)−S(fresh)=0`，而陈旧 donor
+  间隔 `S(own)−S(stale)=2>0`；
+- `stale_donor_false_ce_decrease`：K=3 时当代分数全相等给出 `log 3`（均匀下界），
+  而陈旧 donor 分数使候选 CE 严格小于 `log 3`（复用
+  `rowLoss_lt_log_card_of_correct_max`）。因此“训练日志 ICB loss < log 3 或
+  margin>0”在无当代 donor provenance 时不能作为对齐证据。
+边界：反例只证代数可能性，不建模参数更新/优化轨迹/泛化，也不证明修复后必学到内容。
+
+**当代 donor 协议（C661 实现契约）。**
+1. `ICBDonorBank`（原 `ICBTokenBank`）从 “token 缓存” 改为 **样本输入缓存**：
+   FIFO capacity=64，按 `(img 张量, txt token ids, image_key, caption_key,
+   surface)` 存 detached CPU 副本；不含计算图、不进入 checkpoint。
+2. 每个训练 microbatch 在计算 ICB 时：先用 `bank.select` 选 matched/random
+   donor 索引（排除同 `image_key` 与同 `caption_key`；先选后入队），再取对应
+   原始输入，在 `torch.no_grad()` + `fork_rng`（不消耗主训练 RNG）下用
+   **当前参数 θ_t 的 online image/text encoder** 重新编码 donor，单位化后得到
+   当代 donor token 集合；随后才把当前样本输入入队。
+3. 同一 optimizer step 的 `grad_accum=4` 个 microbatch 共享同一组参数 θ_t
+   （期间只有 backward/梯度累积，没有 `optimizer.step()`），所以任一 microbatch
+   的 own 与 donor 都由同一 θ_t 编码；下一步被选 donor 重新编码，不存在跨 step
+   陈旧帧。B=1/g=4 协议不变，不扩 batch；每 microbatch 至多 2 个 donor × 2 模态
+   的 no_grad 编码开销。
+4. 数学边界：固定 θ_t 下第 2 节有限代数结论（正交不变、加性相消、均匀/塌缩
+   下界、置换不变）继续适用于当代 donor；但 donor 路径 stop-grad 意味着实际优化
+   的是 \(L(\theta;\ \mathrm{own}(\theta),\ \mathrm{donor}(\theta_t))\) 的替代目标，
+   不是 donor 也随 θ 移动的全梯度目标。该协议消除的是 stale-frame 伪造 margin
+   的机制（Lean 反例），**不证明**内容可辨识性、优化可达/收敛、跨 seed 稳健性、
+   token 几何不塌缩或 decoder 源消费；这些仍由 Gate 0、几何守卫与预注册实验裁决。
+5. 代码—数学边界检查：`compute_icb_loss` 必须接收当前模型的 donor 编码函数并
+   在每次选择后调用；不存在任何路径直接复用 bank 中的旧 token（bank 不再存
+   token）。预注册 G0 需记录 `icb_donor_reencoded` > 0 证明当代重编码实际执行。
+
+**7. C661 实现与 100 步结果（2026-12-18，`semantic_fail`）。**
+按 §6 协议实现并完成双臂 100 步 seed42（逐位复用 C659 rank16 protection-off 配方）：
+- G0 PASS：ctrl/icb TB 全步 steps51–100 均值 7.37/8.84、max 9.18/10.44，末步 logged 6.80/8.20；ICB 臂 late logged 均值 `icb_donor_reencoded=2.0`、bank 64、valid 1、`icb_t2i=icb_i2t=1.0927<log3`、matched surface > random surface；cfg/ckpt 检查通过（bank 不在 ckpt）。
+- 当代 donor 轨迹：TB margin（t2i/i2t）steps1–10 `−0.126/−0.130` → 26–50 `+0.001/−0.002` → 76–100 `+0.009/+0.015`，ICB loss 全程贴近 `log3=1.0986`（step25 1.0988、step50 1.0876、step100 1.0985）；对照 C659 stale bank late logged +.834/+1.031（step50 峰 +2.24/+2.63）。stale 假信号消失，train margin 与 eval512 当代 margin 同量级。
+- G1 FAIL：content raw .0156/.0156、centered .0234/.0117（阈值 .20/.35；对照 .0039/.0039、.0078/0）；
+- G2 FAIL：eval512 own−matched t2i +.00207 CI [+.0010,+.0031]、i2t +.00192 CI [+.0001,+.0038]，own−random +.00399/+.00390，loss3 1.0966/1.0970；配对 vs ctrl t2i −.00855 CI [−.055,+.039]、i2t +.01106 CI [−.013,+.037] 均跨 0（阈值 ≥.05 且 CI>0）；
+- G3 PASS：pooled content centered PR/d image .06049/text .11226；token global .10756/.04423（对照 .17442/.04588）、within .04080/.00984、dead 0、min_dim_std .0517/.0945>0；
+- G4 FAIL：source512 ΔCE +.000556 CI [−.000216,+.001377]（阈值 ≥.01 CI>0）、natural96 CE 5.6974/top1 .1766/source_z .0851 健康通过。
+- 边界：provenance 正确只保证当代对比代数成立（Lean §7 反例排除 stale 假信号），不保证 ICB 目标在 100 步/当前损失权重与初始化下产生有效学习信号；训练 margin 与 eval512 一致（~1e-3–1e-2）但几乎停在均匀下界 `log3`。下一步先做只读梯度/分数尺度诊断与数学命题，再预注册；不盲目加长/扫参/转默认。报告：`experiments/2026-12-18_c661-contemporary-donor-icb/`。
+
+**8. C662 只读诊断：global-mean 主导、CE 塌缩捷径与 C663 中心化协议。**
+C661 ckpt 在 eval512 上（`experiments/2026-12-18_c662-icb-scale-diagnosis/`）：
+- **共模主导**：C661 icb 臂 token 平均范数 15.13，全局均值向量范数 15.07/15.01（image/text，
+  `mean_energy_fraction` .9916/.9832，中心化 per-coord RMS 0.0866/0.1227，
+  `centered_rms/mean_norm` .0057/.0081；归一化 token 随机对余弦均值 .9916/.9826，
+  within-sample .9912/.9912；t2i/i2t 源 token softmax 熵 5.544≈log256 / 3.002≈log21，
+  有效 token 数 255.8/21.1，max weight .004/.054）。对照 C661 ctrl：能量占比
+  .7922/.9230、RMS .4317/.2617、ratio .0285/.0173；init rank16：.7272/.7902、RMS
+  .4962/.4384、ratio .0326/.0286。C661 icb 臂 image/text 全局均值方向余弦 0.9988
+  （init 0.2913），即训练把两模态共同均值方向压成几乎同一方向并抬到范数 15，
+  同时把中心化能量压小（RMS 相对 init 缩 4–5×）；G3 的 centered PR/d 是尺度不变
+  指标，未捕获这一共模/能量塌缩（数学边界盲点）。
+- **原始 unit-token margin 被二阶压缩**：C661 icb 臂 raw_unit eval512 own−matched
+  仅 +.0021 (CI +.0010,+.0031) / +.0019 (CI +.0001,+.0038)，loss3 1.0966/1.0970；
+  init +.034/−.039（CI 跨 0）、ctrl +.0106/−.0091（CI 跨 0）。
+- **减去全局均值后内容信号显现**（oracle 诊断）：C661 icb 臂 global-mean-centered
+  eval512 的 own−matched 为 **+0.1987 CI [+0.1405,+0.2552] / +0.1929 CI
+  [+0.1368,+0.2490]**，own−random +.386/+.427，loss3 1.004/0.998，own_gt_matched
+  .619/.641；用前一半样本估计均值、后一半评估（`global_center_split`）反而
+  +.3225/+.2652；init ckpt global_center 约 0（+0.0086/−0.0170），ctrl 约 0
+  （−0.0081/−0.0010），说明该内容对齐是 ICB 臂特有，只是被 global mean 主导藏住。
+- **per-set 中心化不能替代全局均值中心化**：每样本各自减 token 均值会删掉样本级
+  均值偏移这一内容载体，eval512 margin 仍约 0（+.0110/−.0097 CI 跨 0）；只应
+  减去跨样本共享的全局均值向量。
+- **CE 塌缩捷径（Lean §8）**：K=3 时初始 own 劣于 donor 的分数 CE>log3（C661 初态
+  loss3 约 1.15），把候选分数拉平到 margin=0（所有 token 近似平行）即可把 CE 降到
+  `log3`，不需要正 margin/内容对齐；C661 icb 臂 raw_unit loss 从 1.15→1.0986 与
+  global mean 范数升/中心化 RMS 缩同步，正是该捷径主导；中心化对共同平移严格
+  不变，减去全局均值后 loss 不再奖励共模幅度。
+- **梯度量级**：C661 icb ckpt 单训练样本手工 ICB raw_unit：token 梯度范数
+  image/text 0.0038/0.0131（`grad/token_norm` 2e-5/1.1e-4，全为切向），参数梯度
+  范数 0.517；完整 forward 总梯度 5.79，ICB 占比 8.9% 范数、与总梯度余弦 0.131；
+  源 softmax 均匀使梯度方向与 per-set centered 梯度余弦仅 0.035；全局中心化
+  梯度范数在 16 样本 proxy 均值守恒下为 126×（proxy 均值估计噪声大，loss 1.29，
+  仅作量级参考，非精确对齐读数）。
+- **Lean §8（2026-12-18 通过）**：`dot_center_expand`、`dot_center_translation`
+  （中心化对共同平移严格不变）、`mean_dominance_suppresses_cosine`（共享均值 M≥2
+  使 raw unit cosine 对比被 O(1/M²) 压缩：M=15 时 1−cos 差 ≤2/225，中心化恢复
+  ±1 对比）、`collapse_lowers_loss_without_positive_margin`（own=0, donor=1,1 的
+  CE=log(1+2e)>log3，拉平到 margin=0 即降到 log3，无正 margin）。
+  边界：只证固定 token 代数/反例，不证优化可达、中心化后必学内容或收敛。
+
+**C663 单变量协议（已实现并完成 100 步验证；仅改变 ICB token centering，其余逐位复用 C661 rank16 protection-off）**：
+1. `ICBDonorBank` 增加 per-modality **因果 running mean** `μ_img, μ_txt`
+  （detached CPU fp32 向量，初始 None；每个 microbatch 在算完 ICB 并用完当前
+  μ 之后更新：`β=1/min(count+1, W)`，`μ←(1−β)μ+β·mean_valid_tokens(own)`，
+  `W=200` microbatches≈50 optimizer steps；当前样本永不由包含自身均值的 μ 中心化）。
+2. 评分前对 own 与当代重编码 donor 的 raw token 都做 `x_c = x − μ_modality`，
+  再 `normalize_tokens` 与 `setScore`；两模态各自减自己的 μ（用同一时刻 mask 后的
+  有效 token 均值；无效/零范数旁路不变）。
+3. 数学依据：中心化内积恒等式与平移不变性（Lean §8）消除共模幅度/方向这一
+   CE 塌缩通道；own/donor 使用同一 μ 保持候选比较同帧；donor provenance 仍为
+   C661 当代重编码（§6/§7 不变）。
+4. 预注册 G0 需记录 `icb_mean_count` 增长与 `icb_mean_img_norm/icb_mean_txt_norm`、
+   `icb_mean_updates`（实际实现暴露这四项统计；原设想的 ratio 日志未在训练中单独
+   暴露，改由 C662 尺度探针在 ckpt 上计算 `centered_rms/mean_norm`）；G3 增加防
+   共模能量塌缩门：`centered_rms/mean_norm >= 0.5×rank16 init`（image≥.016323,
+   text≥.014314），并报告 raw 与 global-centered 两套 eval512/语义诊断；其他门与
+   C661 相同，不扫参、不加长、不扩 B、不转默认。
+5. 边界：running mean 是模型自身激活的数据统计（非外部标定帧/坐标保护）；
+   中心化 loss 仍只对当前 batch 优化，不证明内容可辨识/收敛/seed 稳健性；
+   μ 不进入 checkpoint（与 bank 一致，resume 时重置，需在报告中说明）。
+
+**9. C663 100 步结果（2026-12-18，`negative_or_mechanical_fail`；科学上 G1/G2/G4
+FAIL 且防共模门 FAIL）。** 完整报告：`experiments/2026-12-18_c663-centered-icb/`。
+- 机械/训练：双臂 exit0、step100、cfg/ckpt 检查通过，ctrl 健康（TB late mean
+  7.36、max 9.20）；ICB 活性通过（late `icb=1.088≈log3`、valid=1、bank64、
+  donor_reencoded=2、mean_count=298.5、mean_img/txt_norm=14.02/13.67、
+  matched_surface .262>random −.041），但 ICB 臂 late loss 健康门 FAIL：
+  logged（step50/75/100）均值 13.83>11、TB steps51–100 mean 11.53>11、max
+  **38.78**>15（尖峰步 39–56、94–100，grad_norm 峰 43.2；记录步 `drift`
+  2.37→5.91 vs ctrl .98–1.25、`align_higher` 饱和 8.999、`token_center_anchor`
+  1.85 vs ctrl 1.03；ICB 项与 cross_txt/recon_txt/psi_gen 同 ctrl 量级，非 ICB 数值爆炸）。
+- G1 FAIL：content raw .0039/.0039、centered .03125/.03125（阈值 .20/.35）。
+- G2 FAIL：eval512 own−matched t2i **+.00117 CI[−.00778,+.00971]**、i2t
+  **+.01311 CI[+.00034,+.02559]**（<.05）；配对 vs ctrl t2i −.0131 CI 跨 0、
+  i2t +.0226 CI[+.00016,+.0479]（主阈值失败且 t2i 配对失败）；invalid=0。
+- G3 FAIL（仅因新增防共模门）：既有尺度不变几何全 PASS（pooled content PR/d
+  .08034/.11762；token global .13343/.07519、within .05075/.01196，优于 C661
+  .10756/.04423），但 `centered_rms/mean_norm` image **.00358**（阈值 .016323）、
+  text **.00649**（阈值 .014314）；能量占比 **.9967/.9892**（C661 .9916/.9832；
+  init .7272/.7902），global mean norm 15.637/15.661，centered RMS .0561/.1022。
+- G4 FAIL：source512 ΔCE +.000330 CI[−.000423,+.001063]、other_worse 264/512；
+  natural96 CE 6.0208 通过、top1 .1118<.15 失败、source_z .0558>0 通过。
+- 中心化诊断：eval512 global-center own−matched **+.2719 CI[+.2126,+.3307] /
+  +.2572 CI[+.2012,+.3128]**（split-half +.3784/+.3308，loss3 .947/.957 与
+  .911/.929），**优于 C661 的 +.1987/+.1929**；但 raw_unit 仅 +.0012/+.0131；
+  per-set center +.0117/+.0030。训练 TB margin 早期 1–10 步峰 +.98/+1.33（running
+  mean 少样本初始化瞬时偏差），11 步后回落，late 均值约 +.011/−.022 量级，ICB
+  loss ≈log3；causal running mean ≠ oracle μ。
+- 结论/边界：running-mean 中心化只增强了残差空间内容 margin，**未约束 raw token
+  全局均值能量**（反而由 .9916/.9832 升到 .9967/.9892），故 raw G1/G2/G4 无改善；
+  G3b 防共模门成功捕获该塌缩（C662 边界修正有效）。Lean §8 只证固定集合代数/
+  CE 反例，不覆盖“因果 μ + 多损失共同更新”下 raw 均值增长，实验前边界声明与
+  结果一致。下一步若继续，需在 Architecture 契约内提出结构性去共模（如 Z token
+  输出空间固定/登记正交投影或零均值化层）并先完成数学推导 + Lean + 新预注册；
+  不重试 per-set 中心、不扫参/不加长/不扩 B/不转默认。
+
+**9. C663 100 步结果（2026-12-18，`negative_or_mechanical_fail`；科学上 G1/G2/G4
+FAIL 且防共模门 FAIL）。** 完整报告：`experiments/2026-12-18_c663-centered-icb/`。
+- 机械/训练：双臂 exit0、step100、cfg/ckpt 检查通过，ctrl 健康（TB late mean
+  7.36、max 9.20）；ICB 活性通过（late `icb=1.088≈log3`、valid=1、bank64、
+  donor_reencoded=2、mean_count=298.5、mean_img/txt_norm=14.02/13.67、
+  matched_surface .262>random −.041），但 ICB 臂 late loss 健康门 FAIL：
+  logged（step50/75/100）均值 13.83>11、TB steps51–100 mean 11.53>11、max
+  **38.78**>15（尖峰步 39–56、94–100，grad_norm 峰 43.2；记录步 `drift`
+  2.37→5.91 vs ctrl .98–1.25、`align_higher` 饱和 8.999、`token_center_anchor`
+  1.85 vs ctrl 1.03；ICB 项与 cross_txt/recon_txt/psi_gen 同 ctrl 量级，非 ICB 数值爆炸）。
+- G1 FAIL：content raw .0039/.0039、centered .03125/.03125（阈值 .20/.35）。
+- G2 FAIL：eval512 own−matched t2i **+.00117 CI[−.00778,+.00971]**、i2t
+  **+.01311 CI[+.00034,+.02559]**（<.05）；配对 vs ctrl t2i −.0131 CI 跨 0、
+  i2t +.0226 CI[+.00016,+.0479]（主阈值失败且 t2i 配对失败）；invalid=0。
+- G3 FAIL（仅因新增防共模门）：既有尺度不变几何全 PASS（pooled content PR/d
+  .08034/.11762；token global .13343/.07519、within .05075/.01196，优于 C661
+  .10756/.04423），但 `centered_rms/mean_norm` image **.00358**（阈值 .016323）、
+  text **.00649**（阈值 .014314）；能量占比 **.9967/.9892**（C661 .9916/.9832；
+  init .7272/.7902），global mean norm 15.637/15.661，centered RMS .0561/.1022。
+- G4 FAIL：source512 ΔCE +.000330 CI[−.000423,+.001063]、other_worse 264/512；
+  natural96 CE 6.0208 通过、top1 .1118<.15 失败、source_z .0558>0 通过。
+- 中心化诊断：eval512 global-center own−matched **+.2719 CI[+.2126,+.3307] /
+  +.2572 CI[+.2012,+.3128]**（split-half +.3784/+.3308，loss3 .947/.957 与
+  .911/.929），**优于 C661 的 +.1987/+.1929**；但 raw_unit 仅 +.0012/+.0131；
+  per-set center +.0117/+.0030。训练 TB margin 早期 1–10 步峰 +.98/+1.33（running
+  mean 少样本初始化瞬时偏差），11 步后回落，late 均值约 +.011/−.022 量级，ICB
+  loss ≈log3；causal running mean ≠ oracle μ。
+- 结论/边界：running-mean 中心化只增强了残差空间内容 margin，**未约束 raw token
+  全局均值能量**（反而由 .9916/.9832 升到 .9967/.9892），故 raw G1/G2/G4 无改善；
+  G3b 防共模门成功捕获该塌缩（C662 边界修正有效）。Lean §8 只证固定集合代数/
+  CE 反例，不覆盖“因果 μ + 多损失共同更新”下 raw 均值增长，实验前边界声明与
+  结果一致。下一步若继续，需在 Architecture 契约内提出结构性去共模（如 Z token
+  输出空间固定/登记正交投影或零均值化层）并先完成数学推导 + Lean + 新预注册；
+  不重试 per-set 中心、不扫参/不加长/不扩 B/不转默认。
+
+**9. C663 100 步结果（2026-12-18，`negative_or_mechanical_fail`；科学上 G1/G2/G4
+FAIL 且防共模门 FAIL）。** 完整报告：`experiments/2026-12-18_c663-centered-icb/`。
+- 机械/训练：双臂 exit0、step100、cfg/ckpt 检查通过，ctrl 健康（TB late mean
+  7.36、max 9.20）；ICB 活性通过（late `icb=1.088≈log3`、valid=1、bank64、
+  donor_reencoded=2、mean_count=298.5、mean_img/txt_norm=14.02/13.67、
+  matched_surface .262>random −.041），但 ICB 臂 late loss 健康门 FAIL：
+  logged（step50/75/100）均值 13.83>11、TB steps51–100 mean 11.53>11、max
+  **38.78**>15（尖峰步 39–56、94–100，grad_norm 峰 43.2；记录步 `drift`
+  2.37→5.91 vs ctrl .98–1.25、`align_higher` 饱和 8.999、`token_center_anchor`
+  1.85 vs ctrl 1.03；ICB 项与 cross_txt/recon_txt/psi_gen 同 ctrl 量级，非 ICB 数值爆炸）。
+- G1 FAIL：content raw .0039/.0039、centered .03125/.03125（阈值 .20/.35）。
+- G2 FAIL：eval512 own−matched t2i **+.00117 CI[−.00778,+.00971]**、i2t
+  **+.01311 CI[+.00034,+.02559]**（<.05）；配对 vs ctrl t2i −.0131 CI 跨 0、
+  i2t +.0226 CI[+.00016,+.0479]（主阈值失败且 t2i 配对失败）；invalid=0。
+- G3 FAIL（仅因新增防共模门）：既有尺度不变几何全 PASS（pooled content PR/d
+  .08034/.11762；token global .13343/.07519、within .05075/.01196，优于 C661
+  .10756/.04423），但 `centered_rms/mean_norm` image **.00358**（阈值 .016323）、
+  text **.00649**（阈值 .014314）；能量占比 **.9967/.9892**（C661 .9916/.9832；
+  init .7272/.7902），global mean norm 15.637/15.661，centered RMS .0561/.1022。
+- G4 FAIL：source512 ΔCE +.000330 CI[−.000423,+.001063]、other_worse 264/512；
+  natural96 CE 6.0208 通过、top1 .1118<.15 失败、source_z .0558>0 通过。
+- 中心化诊断：eval512 global-center own−matched **+.2719 CI[+.2126,+.3307] /
+  +.2572 CI[+.2012,+.3128]**（split-half +.3784/+.3308，loss3 .947/.957 与
+  .911/.929），**优于 C661 的 +.1987/+.1929**；但 raw_unit 仅 +.0012/+.0131；
+  per-set center +.0117/+.0030。训练 TB margin 早期 1–10 步峰 +.98/+1.33（running
+  mean 少样本初始化瞬时偏差），11 步后回落，late 均值约 +.011/−.022 量级，ICB
+  loss ≈log3；causal running mean ≠ oracle μ。
+- 结论/边界：running-mean 中心化只增强了残差空间内容 margin，**未约束 raw token
+  全局均值能量**（反而由 .9916/.9832 升到 .9967/.9892），故 raw G1/G2/G4 无改善；
+  G3b 防共模门成功捕获该塌缩（C662 边界修正有效）。Lean §8 只证固定集合代数/
+  CE 反例，不覆盖“因果 μ + 多损失共同更新”下 raw 均值增长，实验前边界声明与
+  结果一致。下一步若继续，需在 Architecture 契约内提出结构性去共模（如 Z token
+  输出空间固定/登记正交投影或零均值化层）并先完成数学推导 + Lean + 新预注册；
+  不重试 per-set 中心、不扫参/不加长/不扩 B/不转默认。
+
+<a id="sec-2.2.216"></a>
+#### 2.2.216 有界线性 cross-attn 残差：RMSNorm(V)+Frobenius 归一化 out_proj 的输出预算（DEV；Lean `BoundedLinearSource` 已过；C655 `bounded_linear_insufficient`：G0/G3–G7 PASS / G1/G2 FAIL）
+
+**动机（C654 的预算越界）。** C654（余弦覆盖 × 固定线性增益 `g=ρ`）行为门
+G0–G6 全过且覆盖门过（240/256、熵 .989），但 `ca_msg_over_h=.302` 仍超
+G7 预算 .2242：out_proj 权重 Frobenius 范数随训练自适应增长（C654 终点≈15.7，
+初值 .32），再次说明线性增益本身没有绝对范数上界；不约束会在 400+ 步继续增长
+并重现 C640 式 CE 伤害。C647/C652 的逐 token 饱和能约束范数，却在饱和区把
+幅度差擦除到导数因子≈.003–.03，源敏感归零。
+
+**候选结构（每 token 单位 RMS + 权重单位 Frobenius 范数的线性残差）。**
+在 C654 配方上新增一个开关 `--decoder-cross-attn-bounded-linear`：
+1. value token 逐头逐 token 做无仿射 RMSNorm：\(v_s \leftarrow v_s/\mathrm{RMS}(v_s)\)
+   （RMS≤1；V 的 kv_proj 仍可学方向）；
+2. out_proj 去掉 bias，且前向时把 float32 有效权重按 Frobenius 范数归一化为 1：
+   \(W_o^{\mathrm{eff}}=W_o/\|W_o\|_F\)（非优化器投影；存储的可训练权重仍可增长，
+   但模型实际使用的有效权重恒为单位 Frobenius 范数），只学方向不学整体幅度；
+3. 仍用固定线性 gate \(g=\rho=0.2041241452319315\) 乘在 \(W_o\) 输出上，无逐 token
+   饱和、无 Q/K 改变（余弦 Q/K 仍由既有 `qk_norm=cosine` 提供覆盖）。
+注意：V 的无仿射 RMSNorm 移除每个 token 的全局尺度、只保留其方向，out_proj 归一化
+移除整体线性增益；两者都**不**对 message 范数做饱和截断，因此 message 仍保留
+方向差与相对加权组合（与 §2.2.213 的线性缩放方向一致），但 V 逐 token 的绝对尺度
+信息确实被丢弃，这是源信号幅度的风险边界之一。代码按头逐 token 做 RMSNorm；
+全向量 `rmsSq` 等于各头 `rmsSq` 的等权平均，因此每头≤1 仍推出全向量 RMS≤1；
+若 `||W||_F<1e-6`，`clamp_min` 使有效权重范数≤1，预算不等式仍成立。
+
+**定理（Lean `BoundedLinearSource`，单文件与模块 build 通过）。**
+设 `p≥0, ∑ p_i ≤1`（softmax 权重或有效 mask 子集），每个 value token 满足
+`rmsSq(v_i)≤1`，矩阵满足 Frobenius 平方范数 `∑_{k,j} W_{kj}² ≤1`，`g≥0`：
+1. `weighted_sq_le`：加权 Cauchy–Schwarz
+   `(∑ p_i v_i)² ≤ (∑ p_i)(∑ p_i v_i²)`；
+2. `rmsSq_convex_le`：凸组合 `rmsSq(∑ p_i v_i) ≤1`；
+3. `rmsSq_frob_le`：`rmsSq(W A) ≤ rmsSq(A)`（Frobenius≤1 ⇒ 不增 RMS）；
+4. **`bounded_residual_rms`**：`rms(g·W·∑p_i v_i) ≤ g`（绝对预算与训练步数、
+   V/out_proj 权重增长无关）；
+5. `bounded_relative_ratio`：若 `g ≤ budget · RMS(h)` 且 `RMS(h)>0`，则
+   `RMS(msg)/RMS(h) ≤ budget`（相对预算条件形式）。
+
+**边界与风险。** 不证 CE、源敏感、训练收敛、语义/几何/自由生成（由 C655
+G0–G6 门裁决）；不证注意力覆盖（由 §2.2.212 余弦证明提供）；不证
+`RMS(h)` 下界：绝对预算 `RMS(msg)≤g=ρ=.2041` 无条件，若要由
+`budget=.2242` 反推相对比需 `RMS(h)≥g/.2242≈.9105`（C640–C654 观测 h token
+RMS 约 .906–.963；C655 仍以 G7 实测 `ca_msg_over_h` 为准）；不证 bf16 舍入
+（代码用 float32 做归一化再转回 dtype）、`clamp_min eps` 与全 mask 行；
+不证 Adam 轨迹/长训稳定性；单 seed42/300 步、不扫参、不转默认。
+
+**C655 预注册。** 单变量 = C654 完全同配方（300 步、schedule_steps=100、
+seed42，Wraw 帧 + protect96 head + freeze_protected_head + 固定 gate_value
+0.2041241452319315 + `qk_norm=cosine` + lr×25 + skip=0 + cap=0）+ 仅新增
+`--decoder-cross-attn-bounded-linear 1`。门 G0–G7 同 C654（G7: `ca_msg_over_h`
+≤.2242、effective keys≥10、entropy_norm≥.30）。决策：G0–G7 全 PASS 且
+G1/G2/G3 全 PASS ⇒ `bounded_linear_win`（仍需 seed43/默认门）；G0/G3/G7 PASS
+但 G1 或 G2 FAIL ⇒ `bounded_linear_insufficient`；G3/G7 FAIL 或机械失败 ⇒
+`negative`；其余 `no_conclusion`。不扫参、不调 g/ρ/种子。
+
+**C654 实测（2026-12-17，300 步 seed42，westb4090/L0777，ckpt SHA `1f16aaaa…` 已删）。**
+G0–G6 与覆盖/熵全 PASS，**仅 G7 `ca_msg_over_h` .30199 > .2242 FAIL**，按预注册
+判 **`negative`**（行为门与覆盖全过，唯一失败是残差预算）。loss 6.6828→…→7.437
+（step≥200 均值 7.7157）；cfg qk_norm=cosine、gate_value=0.2041241452319315、
+gate_learnable=False、cap=0（bounded_linear=False）。
+- G1 512 ΔCE **+.07561** CI [+.05945,+.09249]（349/512 other worse；256/128/32
+  CI 全正）；G2 natural96 hidden **.23634**；G3 own CE **5.5863**、top1 **.1821**；
+  G4 raw .71875/.75391/centered .71875/.75；G5 geometry content .19223/.16724、
+  protected .50132/.48040、dead 0；G6 差≤.0039；head max|ΔW| 9.76e-4/9.72e-4。
+- 路径：`delta_cross_only` +.07532 CI [+.05511,+.09650]、`delta_both` +.07709
+  CI 正、`delta_no_cross_attn` **−.01294** CI [−.03584,+.00818]（无显著 CE 税）、
+  `delta_reader_only` +.00055 CI 跨 0；one-shot own/other 生成 Jaccard **.45898**、
+  内容 ΔCE +.07739；配对 vs C653 512 差 +.04749 CI [+.02130,+.07394]。
+- G7：覆盖/熵通过（effective keys **241.23/256**、entropy_norm **.98910**），
+  但 `ca_msg_over_h` **.30199**（msg 4.628 / h 15.326）超 .2242；out_proj
+  Frobenius 范数增长到 **15.71**（初值 .32；V 半 18.21），再次验证 §2.2.213
+  无绝对范数上界，若继续 400+ 步可能重现 C640 CE 退化。
+- 探索性有界线性预览（同一 ckpt 仅推理置 bounded_linear=True，64/32 样本，
+  seed123）：msg/h **.01996**、keys 240.90；`delta_cross_only` +.00513 CI
+  [+.00073,+.00928]；natural32 hidden .01738（略低 .02）、CE 5.5074、top1 .1964、
+  ΔCE +.01098 → 预算严格满足但源信号接近门，支持 §2.2.216 C655 从零训练检验。
+
+**C655 实测（2026-12-17，300 步 seed42，westb4090/L0778，ckpt SHA `0c331c4d…` 已删）。**
+G0/G3/G4/G5/G6/G7 全 PASS，**G1/G2 FAIL**，按预注册判 **`bounded_linear_insufficient`**。
+loss 6.6830→5.7885(25)→7.5901(50)→8.3627(75)→7.1984(100)→7.6067(125)→
+8.3004(150)→7.4861(175)→7.8655(200)→7.7026(225)→7.7630(250)→7.5153(275)→
+**7.3320**(300)，step≥200 均值 7.6357。cfg `bounded_linear=True`、
+gate_value=0.2041241452319315（bf16 state .2041015625）、qk_norm=cosine、
+learnable=False、cap=0、lr×25、skip=0、FreezeProtectHead True、step=300。
+- G1：512 ΔCE **+.00190** CI [+.00102,+.00278]（288/512 other worse；CI 正
+  但 < .01 门）；256 +.00256 CI 正、128 +.00172 CI 正、32 +.00280 CI 跨 0。
+- G2：natural96 hidden **.00895** < .02（natural32 .00871）；reader .05481、
+  source_z .55992。
+- G3：own CE **5.5265**、top1 **.1895**、source_z .5599、ΔCE +.00156。
+- G4 raw .71875/.75391、centered .71875/.75；G5 content PR/d .17753/.16591、
+  protected .50131/.48041、dead 0；G6 差≤.0039；head max|ΔW| 9.76e-4/9.72e-4。
+- G7：`ca_msg_over_h` **.04766**（msg .7337 / h 15.393）、entropy_norm .99239、
+  effective keys 245.74/256 → 预算与覆盖全过，residual L2 仅约上界 3.266 的 22%。
+- 路径：`delta_cross_only` +.00238 CI [+.00061,+.00409]、`delta_both` +.00171
+  CI [−.00018,+.00360]、`delta_reader_only` +.00024 CI 跨 0、`delta_no_cross_attn`
+  **+.00806** CI [+.00415,+.01208]（cross-attn 小幅降低 CE，无 CE 税）、
+  `delta_zero_reader` +.05786 CI 正；one-shot own/other 生成 Jaccard **1.0000**、
+  内容 ΔCE +.00230；配对 vs C654 512 差 **−.07371** CI [−.09035,−.05778]、
+  natural96 own CE 差 −.05977 CI [−.10556,−.01876]。
+- 结论：绝对范数预算、覆盖、CE 健康、保护语义/几何/长步不变性全恢复，但源敏感
+  从 C654 +.0756/.236 跌到 +.00190/.00895；V 逐 token RMSNorm 抹平 token 尺度
+  且余弦覆盖近均匀平均稀释源内容；**预算不是唯一瓶颈**，不调 g/ρ/归一化。
+  下一步按预注册 reading 转向 message 源内容/reader 源差通路或 ICB（§2.2.215）
+  Gate 0，不改默认。

@@ -1,0 +1,40 @@
+# 信息论、率失真与可辨识性
+
+> **关注问题**：信息论根基与信息边界：熵/MI/DP I/率失真/有损性、纤维几何、信息瓶颈、CCA/ridge/多视图与时间统计、信息论不可辨识与协议一致性。
+> **lean-math 对应**：[`LeanMath/InfoTheory/`](../../lean-math/LeanMath/InfoTheory)
+> **相关实验方向**：[数据、评测与实验协议审计](../../docs/experiments/experiment-index/data-eval-protocol.md) · [语义对齐、坐标帧与跨模态对应](../../docs/experiments/experiment-index/alignment-coordinate.md)
+> **相关功能页**：[语义对齐、坐标帧与源接口](alignment-coordinate.md) · [谱势反塌缩与谱健康](anticollapse-spectral.md) · [记忆系统、M̄ 与矩统计](memory-moments.md) · [Decoder、源消费、Flow Matching 与生成](decoder-flow.md)
+> 返回 [功能索引](README.md) · [math.md](../../math.md) · [全量章节路由](../section-index.md) · [现行契约](../current-contract.md)
+> 共 **29** 条（现行 0 / DEV 11 / 归档 18 / 混合 0）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
+
+| 章节 | 功能 / 主题（检索关键词） | 状态 | Lean 证明（lean-math） |
+|---|---|---|---|
+| [§2.1](../dev.md#sec-2.1) | 世界状态与统一潜空间假设 | DEV | [MaskedJepaLoss.lean](../../lean-math/LeanMath/Encoder/MaskedJepaLoss.lean) |
+| [§2.1.1](../dev.md#sec-2.1.1) | 潜空间的非欧性质与路径存在性 | DEV | — |
+| [§2.2.204](../dev.md#sec-2.2.204) | 多视图 CCA/GCCA：SUMCOR 与共同表示最小二乘 | DEV | [MultiViewCCA.lean](../../lean-math/LeanMath/InfoTheory/MultiViewCCA.lean) |
+| [§2.2.205](../dev.md#sec-2.2.205) | 多模态 Ridge：逐模态分解、拼接耦合、缺失观测与时间分量边界 | DEV | [MultimodalRidge.lean](../../lean-math/LeanMath/InfoTheory/MultimodalRidge.lean) · [TemporalJointRidge.lean](../../lean-math/LeanMath/InfoTheory/TemporalJointRidge.lean) · [TimeWeightedRidge.lean](../../lean-math/LeanMath/InfoTheory/TimeWeightedRidge.lean) |
+| [§2.2.206](../dev.md#sec-2.2.206) | 时间分量进入 CCA：增广、去时间、独立视图与错位 | DEV | [TimeCCA.lean](../../lean-math/LeanMath/InfoTheory/TimeCCA.lean) · [TimePreprocess.lean](../../lean-math/LeanMath/InfoTheory/TimePreprocess.lean) |
+| [§2.2.208](../dev.md#sec-2.2.208) | 投影范数 Ridge GCCA 与时间预处理补证 | DEV | [RidgeGCCA.lean](../../lean-math/LeanMath/InfoTheory/RidgeGCCA.lean) |
+| [§2.3](../dev.md#sec-2.3) | 纤维几何与数据处理不等式（验证有损性） | DEV | — |
+| [§2.4](../dev.md#sec-2.4) | 率失真地板与模态不对称 | DEV | — |
+| [§2.5](../dev.md#sec-2.5) | 确定性信息瓶颈——为什么是"摘要"而非随机丢弃 | DEV | — |
+| [§2.6](../archive.md#sec-2.6) | 不可压缩内容的生成元化压缩 | 归档 | [AttentionPooling.lean](../../lean-math/LeanMath/AntiCollapse/ReadoutCollapse/AttentionPooling.lean) · [RhoCompress.lean](../../lean-math/LeanMath/Encoder/RhoCompress.lean) |
+| [§2.6.1](../archive.md#sec-2.6.1) | 推理路径关闭 $\rho$ 压缩：训练—推理解耦与 batch 无关性 | 归档 | [InferenceCompress.lean](../../lean-math/LeanMath/Encoder/InferenceCompress.lean) |
+| [§2.7](../dev.md#sec-2.7) | 视觉通道 $R_I$ 与马赛克同构（plan P2） | DEV | — |
+| [§2.8](../dev.md#sec-2.8) | 规模不变性：信息论结论跨规模的统一性验证与数值取舍 | DEV | — |
+| [§2.11](../archive.md#sec-2.11) | 跨模态训练速率对齐：编码器侧的统计同空间改造（方向 A / B / C 与统一方案 D） | 归档 | [ModalityAlignment.lean](../../lean-math/LeanMath/Encoder/ModalityAlignment.lean) |
+| [§2.11.0](../archive.md#sec-2.11.0) | 统一诊断：沿流水线的"统计空间错配" | 归档 | — |
+| [§2.11.1](../archive.md#sec-2.11.1) | 方向 A：模态前端可逆仿射标定 + 序列级方差谱匹配 | 归档 | — |
+| [§2.11.2](../archive.md#sec-2.11.2) | 方向 B：$Z$ 序列级健康信号调制 ρ 阈值（澄清：ρ 只在 token 层有损，$Z$ 从不丢弃） | 归档 | — |
+| [§2.11.3](../archive.md#sec-2.11.3) | 方向 C：per-modality 自适应 $\lambda$（共享 $\lambda$ 的代数障碍） | 归档 | — |
+| [§2.11.4](../archive.md#sec-2.11.4) | 统一方案 D：以共享摘要 $\hat W$ 为中心的"统计同空间"编码器 | 归档 | — |
+| [§2.11.5](../archive.md#sec-2.11.5) | 三档伸缩、GPU 友善与契约核对 | 归档 | — |
+| [§2.11.6](../archive.md#sec-2.11.6) | Lean 形式化（见 §1.0 对照表，全部无 sorry / 无新增公理） | 归档 | — |
+| [§3.3](../archive.md#sec-3.3) | 互补压缩与多模态 codec（plan P7） | 归档 | — |
+| [§8.2](../archive.md#sec-8.2) | 信息论根基：共同原因 $W$ 与条件独立 | 归档 | — |
+| [§8.3](../archive.md#sec-8.3) | 冗余 vs 互补：PID 分解与「机器人先验」 | 归档 | — |
+| [§8.4](../archive.md#sec-8.4) | 跨模态 $\rho$ 的单调占优（可行性定理） | 归档 | — |
+| [§8.5](../archive.md#sec-8.5) | 关键难点 1：决策可跨模态，存储/前端不可简单合并 | 归档 | — |
+| [§8.6](../archive.md#sec-8.6) | 关键难点 2：跨模态 $\rho$ 的「模态饥饿」——新的塌缩模式 | 归档 | — |
+| [§8.7](../archive.md#sec-8.7) | 规模缩减到底省在哪 | 归档 | — |
+| [§8.8](../archive.md#sec-8.8) | 前提核对（对照 math.md 既有契约） | 归档 | — |

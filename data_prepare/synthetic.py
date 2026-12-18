@@ -164,6 +164,9 @@ def synthetic_batch_fn(images, caption_ids, batch_size, device):
 
     def fn():
         idx = torch.randint(0, n, (batch_size,))
+        # 合成样本身份 = 生成索引（每张图由 seed 唯一生成），供 ICB 的 donor 排除使用。
+        fn.last_image_paths = tuple(f"syn:{int(i)}" for i in idx.tolist())
         return images[idx].to(device), caption_ids[idx].to(device)
 
+    fn.last_image_paths = None
     return fn

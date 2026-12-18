@@ -32,6 +32,12 @@ from model.sample_contrast import (
     teacher_key_contrast_loss,
     sample_slot_contrast_loss,
 )
+from model.icb import (
+    ICB_EPS_DEFAULT,
+    ICB_TAU_DEFAULT,
+    ICBDonorBank,
+    compute_icb_loss,
+)
 from model.teacher_cross_gram import teacher_cross_gram_loss
 from model.teacher_memory_distill import teacher_memory_distill_loss
 from model.image_recon import (
@@ -7412,6 +7418,47 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         model._ac_buf_tok_i = tok_buf_i + [img_tok_flat.clone()]
         model._ac_buf_tok_t = tok_buf_t + [txt_tok_flat.clone()]
 
+    # —— DEV §2.2.215 ICB：原生 Z token 集合的双向内容绑定（默认关闭）——
+    # C661 donor provenance：bank 只存原始样本输入；被选 donor 由当前 optimizer step
+    # 的 θ_t 用 online 编码器当代重编码（no_grad + 隔离 RNG），own 与 donor 同帧。
+    # C663 中心化：compute_icb_loss 用 bank 的 per-modality 因果 running mean μ
+    # 先减 μ 再 ℓ2 归一化（own 与 donor 同 μ），消除 global-mean 主导/CE 塌缩捷径。
+    # 禁止缓存旧权重 token（Lean stale_donor_margin_counterexample）。仅训练态更新 bank；
+    # 空/零范数集合由 compute_icb_loss 精确旁路；非训练态不产生 ICB 损失。
+    _icb_w = float(getattr(cfg, "icb_weight", 0.0) or 0.0)
+    icb_loss = torch.zeros((), device=device)
+    icb_stats = {}
+    if _icb_w > 0.0:
+        if model.training:
+            bank = getattr(model, "_icb_bank", None)
+            if bank is None:
+                bank = ICBDonorBank(
+                    capacity=int(getattr(cfg, "icb_bank_capacity", 64)),
+                    seed=int(getattr(cfg, "icb_seed", 123)),
+                    tau=float(getattr(cfg, "icb_tau", ICB_TAU_DEFAULT)),
+                    eps=float(getattr(cfg, "icb_eps", ICB_EPS_DEFAULT)))
+                model._icb_bank = bank
+
+            def _icb_encode_donors(donor_img, donor_txt):
+                # 当代 donor：用当前参数 θ_t 的 online image/text encoder 重编码捐赠样本；
+                # no_grad 不建图，fork_rng 不消耗主训练 RNG（对照臂 RNG 序列不变）。
+                _devs = [donor_img.device.index] if donor_img.device.type == "cuda" else []
+                with torch.no_grad(), torch.random.fork_rng(devices=_devs):
+                    d_img_tokens, d_img_valid = model.image_online(
+                        donor_img, update_frame_stats=False)
+                    d_txt_tokens, d_txt_valid = model.text_online(
+                        donor_txt, pad_id=pad_id, update_frame_stats=False)
+                return d_img_tokens, d_img_valid, d_txt_tokens, d_txt_valid
+
+            icb_loss, icb_stats = compute_icb_loss(
+                img_tokens, valid_i, txt_tokens, valid_t, txt, image_keys, bank,
+                pad_id=pad_id,
+                donor_encoder=_icb_encode_donors, img_raw=img,
+                special_ids=tuple(getattr(cfg, "text_special_token_ids", ()) or ()),
+                tau=float(getattr(cfg, "icb_tau", ICB_TAU_DEFAULT)),
+                eps=float(getattr(cfg, "icb_eps", ICB_EPS_DEFAULT)))
+            stats.update(icb_stats)
+
     # —— 组装总损失：PAC 模态门控（mscale）× 课程阶段门控（gates）——
     # base 只缓存已经算过的张量组合，不重复执行任何编码器/解码器前向。total 保持原有
     # 分组与相加顺序；return_contrib 时另生成逐模态、实际加权后的 detached 归因表。
@@ -7480,6 +7527,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         "paired_hsic": _hsic_w * paired_hsic,
         "paired_contrast": _pc_w * _pc_ramp * paired_contrast,
         "caption_bow": _bow_w * caption_bow,
+        **({"icb": _icb_w * icb_loss} if _icb_w > 0.0 else {}),
         "itm": _itm_w * itm_loss,
         "shared_concept": _scon_w * shared_concept,
         "shared_concept_token": _sct_w * shared_concept_token,
@@ -7674,6 +7722,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         + base["paired_hsic"]  # rank-local 配对统计，不乘 DDP world size
         + base["paired_contrast"]  # 同为 rank-local 窗口配对，不跨 rank 归并
         + base["caption_bow"]      # C209：B=1 有定义的多标签 BCE，不跨 rank 归并
+        + base.get("icb", 0.0)     # DEV §2.2.215：ICB token 集合绑定，rank-local
         + base["itm"]              # §2.2.140.1：逐对 BCE，下界不含 Z；rank-local
         + base["shared_concept"]   # DEV §2.2.80：文本锚定语义商空间 CE，rank-local
         + base["shared_concept_token"]  # DEV §2.2.114：集合值 token MIL，rank-local
@@ -7860,6 +7909,26 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         "paired_hsic": paired_hsic,  # -HSIC；paired_hsic_value 是原始正值
         "paired_contrast": paired_contrast,
         "caption_bow": caption_bow,
+        **({
+            "icb": icb_loss,
+            "icb_valid_t2i": icb_stats.get("icb_valid_t2i", 0),
+            "icb_valid_i2t": icb_stats.get("icb_valid_i2t", 0),
+            "icb_invalid": icb_stats.get("icb_invalid", 0),
+            "icb_bank_size": icb_stats.get("icb_bank_size", 0),
+            "icb_donor_reencoded": icb_stats.get("icb_donor_reencoded", 0),
+            **{k: icb_stats.get(k, 0.0)
+               for k in ("icb_t2i", "icb_i2t",
+                         "icb_t2i_own", "icb_t2i_matched", "icb_t2i_random",
+                         "icb_t2i_margin_matched", "icb_t2i_margin_random",
+                         "icb_i2t_own", "icb_i2t_matched", "icb_i2t_random",
+                         "icb_i2t_margin_matched", "icb_i2t_margin_random",
+                         "icb_matched_surface_score", "icb_random_surface_score",
+                         "icb_valid_frac",
+                         "icb_mean_count", "icb_mean_updates",
+                         "icb_mean_img_norm", "icb_mean_txt_norm",
+                         "icb_centered_norm_ratio_img",
+                         "icb_centered_norm_ratio_txt")}
+        } if _icb_w > 0.0 else {}),
         "itm": itm_loss.detach(),
         "caption_bow_img": caption_bow_i.detach(),
         "caption_bow_txt": caption_bow_t.detach(),
@@ -8464,6 +8533,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
             "token_within_energy": 1.0, "token_pos_energy": 1.0,
             "paired_hsic": 1.0, "paired_contrast": 1.0,
             "caption_bow": 1.0,
+            "icb": 1.0,
             # §2.2.140.1：base["itm"] 已含 itm_weight，与 caption_bow 同口径。
             "itm": 1.0,
             "shared_concept": 1.0,

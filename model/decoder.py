@@ -51,7 +51,8 @@ class SourceCrossAttention(nn.Module):
     """
 
     def __init__(self, dim, heads, gate_init=1.0, out_std=0.02,
-                 msg_ratio_cap=0.0, msg_cap_mode="hard", qk_norm="none"):
+                 msg_ratio_cap=0.0, msg_cap_mode="hard", qk_norm="none",
+                 bounded_linear=False):
         super().__init__()
         if int(dim) % int(heads) != 0:
             raise ValueError(f"dim({dim}) 必须能被 heads({heads}) 整除")
@@ -67,10 +68,14 @@ class SourceCrossAttention(nn.Module):
         if str(qk_norm) not in ("none", "cosine"):
             raise ValueError("qk_norm 只支持 none|cosine")
         self.qk_norm = str(qk_norm)
+        self.bounded_linear = bool(bounded_linear)
         self.norm = nn.LayerNorm(self.dim)
         self.q_proj = nn.Linear(self.dim, self.dim)
         self.kv_proj = nn.Linear(self.dim, 2 * self.dim)
-        self.out_proj = nn.Linear(self.dim, self.dim)
+        # DEV §2.2.216：bounded_linear 去掉 out_proj bias，并在前向把有效权重
+        # 按 Frobenius 范数归一化为 1，保证 RMS(message)≤gate_value（Lean
+        # BoundedLinearSource.bounded_residual_rms）；默认 False 逐位旧路径。
+        self.out_proj = nn.Linear(self.dim, self.dim, bias=not self.bounded_linear)
         self.gate = nn.Parameter(torch.tensor(float(gate_init)))
         nn.init.normal_(self.out_proj.weight, mean=0.0, std=float(out_std))
         if self.out_proj.bias is not None:
@@ -96,6 +101,11 @@ class SourceCrossAttention(nn.Module):
             q = F.normalize(q.float(), p=2, dim=-1, eps=1e-6).to(q.dtype)
             k = F.normalize(k.float(), p=2, dim=-1, eps=1e-6).to(k.dtype)
             q = (q.float() * (self.head_dim ** 0.5)).to(q.dtype)
+        if self.bounded_linear:
+            # DEV §2.2.216 / C655：V 逐头逐 token 无仿射 RMSNorm（RMS≤1）。
+            vf = v.float()
+            rms = vf.pow(2).mean(dim=-1, keepdim=True).sqrt().clamp_min(1e-6)
+            v = (vf / rms).to(dtype=v.dtype)
         if source_valid is None:
             attn_mask = None
             has_source = torch.ones(B, dtype=torch.bool, device=h.device)
@@ -111,7 +121,15 @@ class SourceCrossAttention(nn.Module):
             attn_mask = safe.unsqueeze(1).unsqueeze(1)
         msg = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask)
         msg = msg.transpose(1, 2).contiguous().view(B, L, d)
-        msg = self.out_proj(msg)
+        if self.bounded_linear:
+            # DEV §2.2.216：前向有效 out_proj 权重按 Frobenius 范数归一化为 1
+            # （无 bias；非优化器投影），只暴露方向不暴露整体幅度；与 V RMSNorm、
+            # 固定 gate=ρ 共同给 RMS(message)≤ρ（Lean BoundedLinearSource）。
+            w = self.out_proj.weight.float()
+            w = w / w.norm().clamp_min(1e-6)
+            msg = F.linear(msg.float(), w).to(dtype=msg.dtype)
+        else:
+            msg = self.out_proj(msg)
         if source_valid is not None:
             msg = msg * has_source.view(B, 1, 1).to(msg.dtype)
         if self.msg_ratio_cap > 0.0:
@@ -140,7 +158,7 @@ class TextDecoder(nn.Module):
                  mlp_ratio=4.0, backbone="hybrid", attn_layers=2, grad_checkpoint=False,
                  source_skip=0.0, source_cross_attn=False,
                  source_msg_ratio_cap=0.0, source_msg_cap_mode="hard",
-                 source_qk_norm="none"):
+                 source_qk_norm="none", source_bounded_linear=False):
         super().__init__()
         self.pos_embed = nn.Parameter(torch.zeros(1, max_len, dim))
         self.decoder = build_backbone(backbone, dim, heads, depth, mlp_ratio, attn_layers, grad_checkpoint)
@@ -151,7 +169,8 @@ class TextDecoder(nn.Module):
         self.source_cross_attn = (
             SourceCrossAttention(dim, heads, msg_ratio_cap=source_msg_ratio_cap,
                                  msg_cap_mode=source_msg_cap_mode,
-                                 qk_norm=source_qk_norm)
+                                 qk_norm=source_qk_norm,
+                                 bounded_linear=source_bounded_linear)
             if bool(source_cross_attn) else None)
         nn.init.trunc_normal_(self.pos_embed, std=0.02)
 

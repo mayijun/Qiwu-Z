@@ -57,6 +57,7 @@ import LeanMath.InfoTheory.DecoderSourceCrossAttnSoftCap
 import LeanMath.InfoTheory.CosineSourceAttention
 import LeanMath.InfoTheory.LinearSourceGain
 import LeanMath.InfoTheory.CosineLinearSourceGain
+import LeanMath.InfoTheory.BoundedLinearSource
 import LeanMath.InfoTheory.AdaptiveCoordinateFrame
 import LeanMath.InfoTheory.CoordinateSyncRotation
 import LeanMath.InfoTheory.PooledWeightLipschitz
@@ -173,6 +174,7 @@ import LeanMath.Encoder.ModalityUpdateScope
 import LeanMath.Encoder.CounterfactualSourceRanking
 import LeanMath.Encoder.TargetLogitMargin
 import LeanMath.Encoder.PairedContrastive
+import LeanMath.Encoder.InstanceContentBinding
 import LeanMath.Encoder.SampleSigLIP
 import LeanMath.Encoder.TeacherGramAlign
 import LeanMath.Encoder.CrossPoolDistill
