@@ -108,7 +108,7 @@ source .env.autodl
 - 表中的 token 数对应所列 patch 前端；使用 SigLIP-2、固定分辨率插值或其他图像尺寸时，token 数可能不同。
 - `text_max_len` 已独立于图像 patch 数；上表初始值沿用各 preset 原来的文本截断预算。图文 token 长度可以不同。
 - 规模化 preset 采用前端宽度 \(d_h/d=4\)；共享关系核心在 d 维运行。精确层数与 attention/SSM 分配以 [`model/config.py`](../model/config.py) 为准。
-- `0.3b_real` 是 C585/C620/C622 固化下来的 0.3B 真实数据配方（冻结双 SigLIP 塔、文本 no-mask、原生池化蒸馏、hybrid+layernorm、`pooled_protect_rank=96`）。它要求按 init 标定的 W_raw 帧与 16k 保护基：`--head-frame-init <frame.pt> --pooled-protect-basis <protect.npz>`；缺任一在 `build_config` 阶段直接报错。默认全局 M4 配置为 `decoder_source_cross_attn=True`、`decoder_cross_attn_lr_scale=25`、固定 unit gate、`decoder_source_skip=0`；encoder 共训 PR 守卫默认 `encoder_co_train_guard=auto`（仅 `jepa_weight<=0 且 recon_weight<=0` 的 CE/源共训启用）。
+- `0.3b_real` 是 C585/C620/C622 固化下来的 0.3B 真实数据配方（冻结双 SigLIP 塔、文本 no-mask、原生池化蒸馏、hybrid+scalar_rms（C637 暂定）、`pooled_protect_rank=96`）。它要求按 init 标定的 W_raw 帧与 16k 保护基：`--head-frame-init <frame.pt> --pooled-protect-basis <protect.npz>`；缺任一在 `build_config` 阶段直接报错。默认全局 M4 配置为 `decoder_source_cross_attn=True`、`decoder_cross_attn_lr_scale=25`、固定 unit gate、`decoder_source_skip=0`；encoder 共训 PR 守卫默认 `encoder_co_train_guard=auto`（仅 `jepa_weight<=0 且 recon_weight<=0` 的 CE/源共训启用）。
 - 图像前端可用 `--image-frontend patch | siglip2`。W4 去池化后不再有 `--readout-pool` 或 pooled 读出；旧 checkpoint cfg 中的该字段会在恢复时过滤。
 - 参数统计包含在线前端、共享核心、解码器、预测器、reader、Flow/score 和 PSCO 等可训练参数，不含 EMA target/冻结视觉塔；GPU 显存与吞吐仍需实测。
 - 规模手段包括 `--grad-checkpoint`、bf16/AMP、`--optim adamw8bit` 和多卡 DDP。

@@ -2078,12 +2078,6 @@ def main():
                              "内容线与 attention message 凸组合；默认 False=旧路径）")
     parser.add_argument("--decoder-source-content-alpha", type=float, default=None,
                         help="DEV §2.2.221：源内容线与 attention message 凸组合权重 α（默认 0.5）")
-    parser.add_argument("--decoder-source-content-line",
-                        type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
-                        help="DEV §2.2.221：decoder message 源内容线（源 token max-pool "
-                             "内容线与 attention message 凸组合；默认 False=旧路径）")
-    parser.add_argument("--decoder-source-content-alpha", type=float, default=None,
-                        help="DEV §2.2.221：源内容线与 attention message 凸组合权重 α（默认 0.5）")
     parser.add_argument("--decoder-cross-attn-msg-ratio-cap", type=float, default=None,
                         help="C646（DEV §2.2.209）：cross-attn message 逐 token RMS 上界 ρ（0=旧路径）")
     parser.add_argument("--decoder-cross-attn-msg-cap-mode", choices=["hard", "soft"],

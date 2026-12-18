@@ -1474,8 +1474,6 @@ PRESETS["0.3b_real"] = {
     "decoder_cross_attn_bounded_linear": False,
     "decoder_source_content_line": False,
     "decoder_source_content_alpha": 0.5,
-    "decoder_source_content_line": False,
-    "decoder_source_content_alpha": 0.5,
 }
 
 
@@ -1631,19 +1629,6 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
         if _ca_cap > 0.0:
             raise ValueError(
                 "decoder_cross_attn_bounded_linear 与 msg_ratio_cap>0 不能同时开启")
-    if bool(getattr(cfg, "decoder_source_content_line", False)):
-        if not bool(getattr(cfg, "decoder_source_cross_attn", False)):
-            raise ValueError(
-                "decoder_source_content_line 需要 decoder_source_cross_attn=True")
-        if not bool(getattr(cfg, "decoder_cross_attn_bounded_linear", False)):
-            raise ValueError(
-                "decoder_source_content_line 需要 decoder_cross_attn_bounded_linear=True")
-        if str(getattr(cfg, "decoder_cross_attn_qk_norm", "none")) != "cosine":
-            raise ValueError(
-                "decoder_source_content_line 需要 decoder_cross_attn_qk_norm=cosine")
-    _ca_alpha = float(getattr(cfg, "decoder_source_content_alpha", 0.5))
-    if not (0.0 <= _ca_alpha <= 1.0):
-        raise ValueError("decoder_source_content_alpha 必须在 [0,1] 内")
     if bool(getattr(cfg, "decoder_source_content_line", False)):
         if not bool(getattr(cfg, "decoder_source_cross_attn", False)):
             raise ValueError(
@@ -2915,10 +2900,6 @@ def config_from_checkpoint(raw_cfg):
         values["decoder_cross_attn_gate_value"] = 1.0
     if "decoder_cross_attn_bounded_linear" not in values:
         values["decoder_cross_attn_bounded_linear"] = False
-    if "decoder_source_content_line" not in values:
-        values["decoder_source_content_line"] = False
-    if "decoder_source_content_alpha" not in values:
-        values["decoder_source_content_alpha"] = 0.5
     if "decoder_source_content_line" not in values:
         values["decoder_source_content_line"] = False
     if "decoder_source_content_alpha" not in values:

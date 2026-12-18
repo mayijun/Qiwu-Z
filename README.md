@@ -34,7 +34,6 @@ GPU 真实数据训练、推理、数据准备、AutoDL、预设规模与 checkp
 | [数学文档索引](math.md) | 现行契约、完整推导、DEV 候选、archive 否定理论及 § 路由 |
 | [现行数学契约](math/current-contract.md) | 修改模型前的默认入口：当前公式、损失口径、开关、小 batch / DDP 边界与证明限制 |
 | [Lean 形式化说明](lean-math/README.md) | 核心命题、证明范围、构建方式与已知缺口 |
-| [主干选型](docs/backbone-selection.md) / [解码器选型](docs/decoder-selection.md) | 成熟模块、规模代价与条件性选型建议；旧预设数字以当前 config 为准 |
 
 ## 代码导航
 
