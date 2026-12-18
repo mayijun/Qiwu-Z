@@ -76,3 +76,27 @@ def build_model(blob, device, *, strict=False, eval_mode=True, disable_gauge=Fal
 def make_batch_fn(cfg, tok, manifest, batch_size, device, *, seed=42):
     if manifest: m = json.load(open(manifest)); A = mixture_iterator(m['train'], tok, tok.pad_id, cfg.text_len, cfg.image_size, seed=seed, shuffle_buffer=2000); return (real_batch_fn(A, batch_size, device), tok)
     from data_prepare.synthetic import build_dataset as B, synthetic_batch_fn as C; D, E, G, F = B(batch_size * 2, cfg.image_size, cfg.text_len, seed=seed); return (C(D, E, batch_size, device), F)
+
+
+def load_any_blob(path):
+    """读取 .npz/.pt/.pth 特征归档：字典返回特征字典，裸张量原样返回。
+
+    与 ``load_feature_blob`` 的区别是保留 torch 裸张量（供只用单个特征张量的
+    探针复用）；npz 与字典分支复用同一实现，避免各探针重复内联加载逻辑。
+    """
+    path = str(path)
+    try:
+        return load_feature_blob(path)
+    except ValueError:
+        return torch.load(path, map_location='cpu', weights_only=False)
+
+
+def build_preset_model(preset='tiny', *, vocab_size=32, device='cpu', seed=0):
+    """按 PRESET 构建随机模型（CPU/GPU 冒烟与结构检查复用，不绑定 ckpt/run）。"""
+    from model import MultimodalJEPA
+    from model.config import build_config
+    cfg = build_config(str(preset))
+    torch.manual_seed(int(seed))
+    model = MultimodalJEPA(cfg, int(vocab_size)).to(device)
+    model.eval()
+    return cfg, model

@@ -28882,3 +28882,306 @@ learnable=False、cap=0、lr×25、skip=0、FreezeProtectHead True、step=300。
   且余弦覆盖近均匀平均稀释源内容；**预算不是唯一瓶颈**，不调 g/ρ/归一化。
   下一步按预注册 reading 转向 message 源内容/reader 源差通路或 ICB（§2.2.215）
   Gate 0，不改默认。
+
+<a id="sec-2.2.217"></a>
+#### 2.2.217 Z 输出端结构性因果 running-mean 去共模（DEV；Lean `InstanceContentBinding` §9 已过；B1 已实现；C665 100 步 `semantic_fail`：G0 PASS，G1/G2/G3b/G4 FAIL，共模大幅削弱但 W=200 滞后仍留 94% 能量）
+
+**动机（C664 只读诊断）。** 对 C663 的 icb / ctrl / rank16 init 三个 ckpt 在固定
+eval512 上做共模来源分解与全链路中心化诊断，结果见
+`experiments/2026-12-18_c664-common-mode-origin/`：
+- **共模来源不是 bias，而是可训练 head + core 对冻结前端 h 固定均值的放大**。
+  head 输入 h 的均值在 init/ctrl/icb 完全相同（image 24.24、text 26.46；能量
+  占比 .574/.684），bias 范数仅 ~0.3；输出 Z 的全局均值由 head 映射与 core 输出
+  重新组合产生：text 侧 `lowrank_mu_h` 从 2.45（init）→7.43（ctrl）→30.85（icb），
+  image 侧 `W_mu_h` 从 7.07→7.47→18.59，core_shift 更新主导 ctrl/icb 的均值增量。
+- **每样本 token 均值与全局均值几乎同一方向**：cos(image) .949/.975/**0.9996**，
+  cos(text) .953/.983/**0.9976**（init/ctrl/icb）；全局均值 norm 15.64/15.66，
+  centered RMS 仅 .056/.102，能量占比 .9967/.9892（G3b 失败）。
+- **两模态全局均值在 ICB 训练中被拉近**：cos(μ_img, μ_txt) init .291、ctrl .205、
+  **icb .650**（head/core 输入 h 的模态均值 cos 仅 .0075）。
+- **中心化 Z 在 eval512 上恢复强 token margin**：icb 臂 global-center
+  own−matched t2i **+.272 CI[+.213,+.331]**、i2t **+.257 CI[+.201,+.313]**；
+  split-half +.378/+.331；**因果 running mean**（按 eval 顺序先评分后更新）
+  W=200 **+.280/+.284**、W=50 **+.286/+.292**；init/ctrl 各变体均≈0。也就是说
+  若 Z 输出在训练时就被结构性中心化，C663 训练态 raw Z 的全局均值主导通道会被
+  移除，而 C662 证明的 per-set centering（−δ_s）会抹掉样本均值内容，不可替代。
+- **但中心化 Z 不自动修 decoder 源消费/语义**：manifest eval256 pooled content
+  中心化后检索 top1 仅 i2t .035/t2i .023（阈值 .20）、semantic share ~.45；
+  仅中心化源 token 的 source512 ΔCE **−.00197**（other_worse 253/512）、
+  natural96 own CE 6.069（raw 6.021）/top1 .106（raw .112）/ΔCE −.0104；
+  故本候选只针对 Z 输出共模通道，不宣称语义/decoder 收益。
+- **训练动力学**（TB+日志 5 个 log 步）：icb 臂 `icb_mean_img_norm` 12.68→14.18、
+  `icb_mean_txt_norm` 13.58→13.87 单调上升，`icb_t2i_margin_matched` late 仅 .01
+  量级，`drift` 2.37→5.91、`align_higher` 饱和 9.0；非 ICB 项在尖峰步主导 loss，
+  ICB 目标停在 log3 附近。
+
+**候选结构（`--z-output-center 1`，W=200；单变量加在 C663 配方上）。**
+在 ImageEncoder / TextEncoder 的最终 Z 输出处（包括 online / EMA target / 冻结
+anchor）按模态维护一个因果 running mean μ_m ∈ ℝ^d（fp32 buffer，随 checkpoint
+持久化；`W=200`），对每个返回的 token 做
+\[
+\tilde z_{m,s,i}=z_{m,s,i}-\mu_{m,s-1},\qquad
+m_{m,s}=\frac1{N_s}\sum_{i\in\mathcal V_s}z_{m,s,i},\qquad
+\mu_{m,s}=(1-\beta_s)\mu_{m,s-1}+\beta_s m_{m,s},
+\]
+其中 $\beta_s=1/\min(s,W)$，初始 $\mu_{m,0}=0$；当前 microbatch 的所有 forward
+（clean/masked/ctx、target、anchor、donor 重编码）都使用同一个 prior
+$\mu_{m,s-1}$，在 microbatch 末端用 clean online 有效 token 更新 μ，然后同步到
+target（anchor 因冻结且不同分布，先以 prior μ 输出，再用自身 raw token 更新
+自己的 μ）；eval 只读 ckpt 中保存的 μ，不更新。不新增可训练参数、不改变
+decoder/损失定义；仅增加 opt-in 配置字段（默认 False，保持旧路径逐位不变）。
+- 与 C663 关系：单变量 = C663 完全同配方（rank16 protection-off、ICB 当代 donor、
+  C663 的 ICB 内部 running-mean 中心化仍保留但作用于已中心化残差）+
+  `z_output_center=1`；双臂 ctrl/icb 各 100 步 seed42 B=1/g=4，其余不扫参。
+- 与 Architecture 契约：Z 仍连续、无量化/离散瓶颈；中心化是仿射双射
+  （Lean `zShift_bijective`），也不按样本集去均值（保留样本级偏移 δ_s）。
+
+**定理（Lean `InstanceContentBinding` §9，`lake build LeanMath` 通过）。**
+对固定共享偏移 μ 与 token `x: Fin d → ℝ`，定义 `zShift μ x = x − μ`：
+1. `zShift_self_zero`：`zShift μ μ = 0`（完全塌缩 token 映射为零，不会制造
+   新的非零共模）；
+2. `zShift_translation` / `zShift_injective` / `zShift_bijective`：
+   `zShift μ` 是 ℝ^d 上仿射双射（显式逆 `zShift_add_inverse`），不降低 Z 的
+   连续性/信息容量；共同平移 c 对 token 的中心化输出不变；
+3. `dot_zShift_of_decomp`：若 `x=μ+a, y=μ+b`，则
+   `⟨x−μ, y−μ⟩ = ⟨a,b⟩`；`dot_zShift_self` 给出
+   `‖x−μ‖² = ‖x‖² − 2⟨x,μ⟩ + ‖μ‖²`；
+4. `sum_zShift_tokenMean_zero`：μ 取当前 token 集均值时，
+   $\sum_s (x_s-\mu)=0$（oracle 中心化的一阶矩精确消除）；
+5. `emaStep_translation` / `zShift_running_mean_cancel`：若历史 μ、样本均值 m
+   与本样本 raw token x 同时平移 c，则 EMA 更新的 μ' 也平移 c，下一 token 的
+   `zShift μ' x` 对该共同偏移严格不变；因此因果 running mean 与 token 的共同
+   偏移精确抵消；
+6. `centered_noise_zero_margin_counterexample`：存在零均值、彼此正交的残差
+   token 使 matched/random 分数都为 0、margin=0；去共模只移除共模通道，
+   不保证内容/绑定，必须由 ICB 与 G1/G2/G4 门裁决。
+
+**不证明 / 边界。** 不证明优化可达、G1/G2/G4 改善、长训/多 seed 稳健、decoder
+源消费、几何不塌缩、bf16 精度（μ buffer 保持 fp32，使用时按 z dtype 投射）、
+μ 的收敛速率（因果 lag：W=200 时 400 microbatches 仅覆盖 ~2 个窗口，慢漂移下
+残差一阶矩 ≈ O(‖Δμ‖+‖μ‖/W) 由实验检查）、online/target/anchor 在 ckpt 中
+buffer 一致性、空/单 token 样本（token mean 仍有定义；N_s=1 且重复 token 会被
+中心化为零 → 由 zero-norm 旁路/几何门 fail-closed）。不重试 per-set 中心、
+不扫 W/步数/种子、不加长、不转默认；G3b 防共模门沿用 C663 阈值，且新增 ckpt
+buffer 机械检查（μ 非零、mean_count≈400、target/anchor buffer 同步/自更新）。
+
+**预注册门（B1，100 步双臂 ctrl/icb）。** G0–G4 与 C663 完全一致（G0 含机械
+活性 + logged/TB late loss 健康；G1 semantic eval256 raw/centered；G2 eval512
+own−matched CI/阈值 + 配对臂−对照；G3 pooled/token/within PR/d + G3b
+`centered_rms/mean_norm` image≥.016323、text≥.014314；G4 source512 ΔCE≥.01
+CI>0、natural96 CE≤6.20/top1≥.15），并新增机械项：`z_output_center` cfg=True、
+ckpt 含 online/target/anchor 的 `z_out_mean`/`z_out_mean_count`、online mean_count
+≈400、μ 范数>0、target buffer 与 online 一致、anchor buffer 非零。决策规则：
+G0–G4 全 PASS ⇒ `z_center_win`；G0 PASS 而 G1 FAIL ⇒ `semantic_fail` 等同 C663；
+G3b 仍 FAIL ⇒ `common_mode_fail`。不扫参/不调 W/不转默认。
+
+**实现与本地冒烟（2026-12-18）。** `--z-output-center 1`（默认 False）已接入
+ImageEncoder/TextEncoder 输出端（`_apply_z_output_center`）：online/target/
+anchor 均在 `forward_losses` 末端或 anchor 自身 forward 中以 prior μ 输出、再用
+raw token 因果更新；target 在 online 更新后同步，μ buffer 以 fp32 随 ckpt
+持久化（bf16 存档不降精度）。CPU `tiny` B=1/grad_accum=4 冒烟通过：2 步后
+online/target/anchor `z_out_mean_count=8`、target μ 与 online 逐位一致、anchor μ
+非零（image/text norm 6.55/2.02）、loss 与梯度有限；`save_dtype=bf16` 存档后
+μ 仍为 fp32；resume 与从无 zoc 旧 ckpt `--init-from` 均成功、旧路径（zoc=0）
+逐位不变。
+
+**C665 100 步双臂结果（2026-12-18，预注册 `semantic_fail`）。** 单变量在 C663
+rank16 protection-off 配方上加 `z_output_center=1, window=200` 的双臂 ctrl/icb
+100 步 seed42；执行期修正：远端实际 encoder 为修正前 anchor 更新顺序
+`9018145c…`（仅冻结 anchor 分支、不改变主变量），双 arm 相同，已记入 prereg
+amendment。**G0 PASS**：ctrl/icb TB late loss 8.13/9.52、max 10.04/11.44（C663
+11.53/38.78 尖峰消失）、final 7.65/8.87；六 encoder buffer 均 fp32、count=400、
+target 与 online maxdiff=0；icb 活性 valid=1、bank64、donor_reencoded=2、
+mean_count 298.5、mean norms 5.46/5.18、icb≈1.084≈log3。**G1 FAIL**：raw
+.0117/.0078、centered .0234/.0195。**G2 FAIL**：raw own−matched t2i +.0062 CI
+[−.0090,+.0212]、i2t +.0193 CI [+.0023,+.0361]（均<.05；global-center 诊断仍
++.314/+.302 CI 正）；配对 arm−ctrl CI 跨 0。**G3 FAIL 仅 G3b**：pooled/token/within
+几何全 PASS（token global .1676/.0660、within .0563/.0116），但结构层后 eval512
+mean norm 仍达 4.40/6.36、energy .9437/.9390、centered_rms/mean_norm
+.01509/.01561（image 仅差 7.5% 低于 .01632；text 单侧过 .01431）。**G4 FAIL**：
+source512 ΔCE +.000674 CI 跨 0（ctrl +.00825 CI 正），natural96 CE 5.774/top1
+.1759 健康。关键机制：结构层把 C663 的 15.64/15.66 mean norm 降到 4.40/6.36
+且消除训练尖峰，但 W=200 microbatches（=50 step）相对于 100 步权重漂移存在因果
+滞后，残差一阶矩仍占 94% 能量；ctrl 臂无 ICB 时 energy 仅 .544/.597，说明 ICB
+臂 raw 均值漂移更快而慢 μ 追不上。中心化空间内容 margin 强但未自动修 G1/G4；
+ICB late margin≈0、loss≈log3 未变。下一步若沿 B1 做新预注册，唯一单变量应是
+加快 μ 追踪（缩小 W/按 optimizer step 更新）以先过 raw G3b/G2；B2/D/C 另案。
+报告 `experiments/2026-12-18_c665-z-output-center/README.md`。
+
+<a id="sec-2.2.218"></a>
+#### 2.2.218 全局均值能量势垒损失（DEV；Lean `InstanceContentBinding` §10 已过；B2 待预注册/实现）
+
+**问题。** C663 的 ICB 内部因果 running-mean 中心化只修 residual 空间 margin，raw Z 全局
+均值能量占比升至 .9967/.9892、G3b 失败；C664 进一步显示 raw Z 全局均值是几乎样本无关的
+同一常数向量（每样本 token 均值 15.637–15.654、与全局均值 cos .9992/.9962），来自可训练
+head/core 对冻结前端固定均值的放大，并以 O((σ/M)²) 压缩单位 token 余弦对比。
+
+**候选 B2（全局均值能量势垒）。** 不改变 Z 输出结构，只在总损失中加入按模态（图像/文本
+有效 token）的尺度不变势垒：
+\[
+\rho_m=\frac{\|\bar z_m\|^2}{\frac1{N_m}\sum_i \|z_{m,i}\|^2},\qquad
+\bar z_m=\frac1{N_m}\sum_i z_{m,i},\qquad
+L_{\rm barrier}=\lambda\cdot\frac12\sum_{m\in\{i,t\}}{\rm relu}(\rho_m-\tau)^2,
+\]
+其中 ρ_m ∈ [0,1] 是全局均值能量占比（与 G3b 的 centered_rms/mean_norm 同源），τ=0.5、
+λ=2.0 固定不扫。使用当前 microbatch 的有效 token 均值；B=1 时 N_m 为单样本 token 数
+（图像 256、文本有效长度），不依赖跨样本 batch 统计；空/零能量模态旁路；dims 匹配处
+直接作用于 online clean token（img_tokens/txt_tokens），不 detach 势垒项以提供梯度。
+势垒只惩罚“均值能量占比超过 τ”的通道：当 ρ≤τ 时梯度为零，不强迫 per-sample 去均值
+（不重试 per-set 中心）；当 ρ>τ 时梯度可经 token 减少均值分量或提高 token 能量，因此
+有 gaming 边界（见下）。
+
+**Lean 定理（`InstanceContentBinding` §10，`lake build LeanMath` 通过）。**
+1. `hingeBarrier_nonneg`、`hingeBarrier_eq_zero_of_le`、`hingeBarrier_pos_of_gt`：
+   `relu(ρ−τ)² ≥ 0`，ρ≤τ 时为零，ρ>τ 时严格正；
+2. `twoTokenRatio_scale`：token 整体乘 α≠0 时 ρ 不变（—尺度不变，不能靠缩尺度规避，
+   也不能靠缩尺度降低）；`dot_scale` 支撑该结论；
+3. `twoTokenRatio_constant` / `constant_collapse_barrier_positive`：常值完全塌缩
+   `x=y=v≠0` 时 ρ=1，τ<1 时 barrier 严格正 ⇒ 常值塌缩不能作为零损失捷径；
+4. `barrier_noise_zero_margin_counterexample`：零均值成对正交 token
+   `(1,0),(-1,0)` 的 ρ=0、barrier(τ=1/2)=0，但对正交 query `(0,1)` 的
+   matched/random 内积都为 0（margin=0）⇒ 势垒会被“无内容零均值噪声”满足，
+   不能单独宣称内容对齐；必须与 ICB 和 G1/G2 门联用。
+
+**不证明 / 边界。** 不证明优化后 ρ 下降伴随（而非替代）内容/绑定/G4、不证明不会通过
+增大 token 噪声或旋转共模方向满足 ρ≤τ、不证明 B=1 训练稳定/长训/多 seed；τ=0.5、
+λ=2.0 为预先固定的单一取值，不扫参；G3b 与 G1/G2/G4 门独立裁决，若噪声满足势垒与
+几何门但语义/绑定仍失败则按预注册停止，不把 ρ 下降当作成功。
+
+**预注册门（B2，100 步双臂 ctrl/icb）。** 在 C663 配方上双臂加 `z_mean_energy_barrier_weight=2.0`、
+`z_mean_energy_barrier_max_ratio=0.5`（不启用 B1 `z_output_center`）；臂间唯一变量
+icb_weight 0 vs 1；其余逐位复用 C663。G0–G4 与 C663 完全一致（含 G3b 防共模门），G0
+新增机械检查：cfg 记录 barrier_weight=2.0/max_ratio=0.5；日志/TB 中
+`z_mean_energy_ratio_image/text`、`z_mean_energy_barrier` 存在且有限；barrier active
+（late 均值>0 或 ratio 曾>τ 的机械证据，避免静默恒零）；决策同 C663（G0–G4 全 PASS ⇒
+`barrier_win`；G0 PASS/G1 FAIL ⇒ `semantic_fail`；G3b FAIL ⇒ `common_mode_fail`）。
+
+<a id="sec-2.2.219"></a>
+#### 2.2.219 正目标 margin 平方铰链 ICB 目标（DEV；Lean `InstanceContentBinding` §11 已过；D 待预注册/实现）
+
+**问题。** C661–C663 的 ICB 使用三候选 softmax CE：C662 与 Lean §8 证明当候选分数被
+共模拉平到 margin=0 时，CE 可从 >log3 降到 log3（折线收敛到 log3）；C663 训练 late
+margin≈.01、loss≈1.10≈log3，G1/G2/G4 FAIL。CE 对三候选共同加常数（共模能量进入
+logsumexp）不变，且“抹平负 margin”本身就能显著降损，不要求任何正 margin 内容信号。
+
+**候选 D（`icb_objective="hinge2"`）。** 保持 ICB 的 token 归一化、当代 donor
+provenance、per-modality 因果 running mean（C663）与候选集合分数
+$F_\tau(Q,S)$ 不变，只把每方向三候选 CE 换成对 matched/random 两个 margin 的
+**正目标平方铰链**：
+\[
+L_{\rm hinge2}=\frac12\sum_{d\in\{t2i,i2t\}}\frac12
+ \big[{\rm relu}(m-(F_{\rm own}^d-F_{\rm matched}^d))^2
+      +{\rm relu}(m-(F_{\rm own}^d-F_{\rm random}^d))^2\big],
+\]
+固定 $m=0.5$（F 已除 τ=.07，等价 cosine margin≈0.035），τ=.07、bank64、
+C663 因果 running-mean 中心化全部不变，不扫 m/τ/权重/步数/种子；新增 opt-in 配置
+`icb_objective`（默认 "ce" 保持旧路径）与 `icb_hinge_margin`（默认 0.5）。
+
+**Lean 定理（`InstanceContentBinding` §11，`lake build LeanMath` 通过）。**
+1. `hinge2_nonneg` / `hinge2_eq_zero_iff`：`relu(m−Δ)² ≥ 0`，且为零 ⇔ `m ≤ Δ`；
+2. `directionHingeLoss_eq_zero_iff`：`L_hinge2 = 0 ⇔ Δ_matched ≥ m ∧ Δ_random ≥ m`；
+   即零损失点必须双 margin 达标（正 margin），tie/负 margin 都不是零损失点；
+3. `directionHingeLoss_tie_positive`：tie（两 margin=0）时损失 = $m^2 > 0$；
+4. `directionHingeLoss_strict_decrease_pos_margin`：若 m>0、两 margin 均未达标，
+   增大 own 分数同时把两 margin 增大 ε∈(0,min(m−Δ)] 会使损失**严格下降** ⇒ tie
+   不是驻点/极小点；
+5. `directionHingeLoss_zero_requires_positive_margin`：m>0 且 L=0 ⇒ 两 margin 都 >0。
+与 §8 的 `collapse_lowers_loss_without_positive_margin` 对照：CE 在 margin=0 附近
+可接近最低 log3，而 hinge² 在 margin=0 仍有 $m^2>0$ 且沿正 margin 方向严格下降。
+
+**不证明 / 边界。** 不证明参数空间优化可达（C662：单位 token 余弦对残差 O((σ/M)²)
+压缩同样作用于任何基于 Fτ 的目标）、不证明共模主导下 hinge² 不会被压缩到 margin≈0、
+不保证 donor 质量/语义/几何/G4、不证明长训/seed 稳健。hinge² 只移除“margin=0 是
+CE 低损吸引子”这一点；若预注册 100 步仍停在 log3 或 margin 不升，则按规则停止，
+不扫 m/加长/转默认。
+
+**预注册门（D，100 步 icb 臂 + 同配方对照）。** 在 C663 配方上仅 icb 臂设
+`icb_objective="hinge2"`、`icb_hinge_margin=0.5`（不启用 B1/B2）；控制臂与 C663
+ctrl 路径逐位一致（icb_weight=0，不受 ICB 目标影响），以 C663 ctrl raw 作为历史
+对照（或同配方双臂若资源允许）。G0–G4 与 C663 完全一致（含 G3b），G0 机械检查新增：
+cfg 中 icb_objective="hinge2"、icb_hinge_margin=0.5（仅 icb 臂）；日志 ICB 项
+`icb_t2i`/`icb_i2t`/margins 有限且 late 有效活性同 C663；决策：全 PASS ⇒
+`hinge_win`，否则同 C663 分门裁决；不扫参/不加长/不转默认。
+
+<a id="sec-2.2.220"></a>
+#### 2.2.220 显式子空间 / 全局 token 拆分（DEV；Lean `InstanceContentBinding` §12 负结果；B3 不实施）
+
+**候选 B3。** 把 Z 维度显式拆成“全局槽/全局子空间”与“内容子空间”（例如前 r 维
+作为全局 token/共模槽，ICB/语义/decoder 只读剩余 d−r 维内容空间；或固定/登记
+一组正交投影方向移除全局子空间）。
+
+**负结果（Lean §12）。** `explicit_subspace_split_counterexample` 在 Fin 2 上给出
+反例：dim0 为全局槽、dim1 为内容子空间，两 token 全等且只在 dim1 非零
+（`v 0 = 0`、`v ≠ 0`），则经拆分/投影后全局槽无任何能量可删，而内容子空间
+`twoTokenRatio v v = 1`（100% 均值能量主导）。任意固定拆分/登记正交投影只能移除
+被选中的子空间；只要共同方向落在内容子空间内（模型完全可以学到这种布局），
+G3b 仍可失败。反过来若为消灭内容空间共模而强制内容 token 减去 per-sample 均值，
+则等价 C662/C664 已证会抹掉样本级内容偏移 δ_s 的 per-set centering（已停）。
+若让拆分方向/全局 token 由数据或注意力动态学习，则其本质是 B1/B2 一类的
+running-statistic/势垒层，不再受“固定拆分自动去共模”命题保护，需要单独证明
+追踪/游戏边界。
+
+**裁决。** 按 AGENTS “Lean 否定结论即停止改进”门禁，B3 不落地训练臂、不新增
+模型代码；记录为已尝试/被理论门拒绝的方向。后续若要让全局槽携带共模，必须明确
+给出“内容子空间所有方向共模都受约束”的机制（如 B1 的全向量 running-mean 减法或
+B2 的能量势垒），并先预注册。
+
+<a id="sec-2.2.221"></a>
+#### 2.2.221 Decoder message 源内容线：源 token max-pool 内容线与凸组合预算（DEV；Lean `InstanceContentBinding` §13 已过；C 方向 100 步单臂预注册）
+
+**问题（C655/C664 边界）。** C652–C655 的 decoder cross-attn message 是余弦注意力对
+RMSNorm 源 token 的凸平均；均匀覆盖（C655 effective keys 245.7/256）下均值会稀释
+单 token 的内容差，bounded linear 的 `out_proj` 归一化与固定 gate 又把 message 压到
+h 的 1–3%，source512 ΔCE≈0（C663 ctrl +.000106 / icb +.000330，C664 中心化源 Z 也不
+改善）。C664 显示 decoder 源内容瓶颈与 Z 输出共模独立；C652/C653/C654/C655 的
+“源差/预算”路线以及 C332/C337/C562 append 直连路线均未产生实例选择性。本节在
+不改变 attention 路径、不改 gate/尺度、不改默认配置的前提下，给 message 增加一条
+**源内容线**：对源 token 的 RMSNorm 值做逐维 max-pool（置换不变、不被 1/N 平均
+稀释），经独立的 Frobenius 归一化投影后与 attention message 做固定凸组合。
+
+**候选 C（`decoder_source_content_line=True`, `decoder_source_content_alpha=0.5`）。**
+记 `V` 为 bounded-linear 路径的 RMSNorm 值（逐头逐 token，`(B,heads,d_head)`），
+`P = max_j V_j` 为沿源 token 维的逐维 max-pool（置换不变），`P ← RMSNorm_ℓ2(P)`，
+`cmsg = F.linear(P, W_c / ||W_c||_F)`（无 bias，前向归一化），然后
+\[
+m = (1-lpha)\, m_{m attn} + lpha\, c\, m,\qquad lpha=0.5\ 	ext{固定},
+\]
+其中 `m_attn` 是原 attention message（V RMSNorm + out_proj Frobenius 归一化）。
+两路 RMS≤1 时凸组合 RMS≤1（RMS 是 ℓ²/√d 范数，三角不等式），固定 gate 后仍满足
+C655 的 message RMS 上界；`content_proj` 仅在 `content_line=True` 时创建，旧 ckpt
+在关闭时 state_dict 逐位不变，开启时由既有 `text_decoder.source_cross_attn.`
+allowed_missing 允许缺失。`content_proj` 与 out_proj 同初始化 std（.02），
+不扫描 α/投影/层数/位置槽；`decoder_source_content_line` 校验需要
+`decoder_source_cross_attn=True`、`decoder_cross_attn_bounded_linear=True`、
+`decoder_cross_attn_qk_norm=cosine`。
+
+**Lean 定理（`InstanceContentBinding` §13，`lake build LeanMath` 通过）。**
+1. `maxPool_perm`：两 token max-pool 置换不变（`max a b = max b a`）；
+2. `maxPool_bump_vs_mean2`：共享 baseline `c` 上单 token bump `d≥0` 时，
+   max-pool 差分 = `d`，均值差分 = `d/2`（N=2 显式见证 max-pool 不被均匀平均稀释
+   N 倍；一般 N 的直觉同源但未在 Lean 里对任意 Fin n 展开）；
+3. `blend_le_max` / `blend_nonneg`：`a∈[0,1]` 时凸组合不越过两路标量上界且非负，
+   是 RMS 预算凸性在标量范数界的见证。
+
+**不证明 / 边界。** 不证明 max-pool 特征在真实 0.3B 源 token 上具有可用语义、
+不证明 decoder 会使用该内容线（可能只学常量/先验）、不证明 C1/C2 门通过、
+不证明几何/反塌缩/长训/多 seed；max-pool 仅取逐维最大，丢弃出现位置与负峰，
+可能与 RMSNorm 后的 token 分布交互；`alpha=0.5`、max-pool、同层投影均为单一固定
+取值，不扫参；若单臂 100 步 source512/natural96 失败则按预注册停止，不调 α/改
+池化/加层/延长。
+
+**预注册门（C668，单臂 ctrl 配方 + 源内容线）。** 唯一变量是相对 C663 ctrl 配方
+新增 `decoder_source_content_line=1`、`decoder_source_content_alpha=0.5`（不启用
+B1/B2/D；icb_weight=0；protection-off rank16 配方逐位复用 C663 ctrl）。G0：exit0、
+step100、logged/TB loss 有限且 step>=50 均值<=11、末步<=15、TB 51–100 均值<=11
+max<=15；cfg 检查 C663 ctrl 全部配方字段 + `decoder_source_content_line=True`、
+`decoder_source_content_alpha=0.5`、`z_output_center=False`、barrier_weight=0、
+`decoder_source_content` 模块存在。C1（source512）：`mean_delta_other_minus_own>=.01`
+且 bootstrap CI 下界>0（主端点，同 C663 G4）。C2（natural96）：`cur_mean_ce_own<=6.20`、
+`cur_top1_own>=.15`、`source_z_absdiff>0`。C3（几何不劣化）：semantic content
+centered PR/d image>=0.035737、text>=0.038330、dead0；eval512 token global centered
+PR/d image>=0.071620、text>=0.013929、within image>=0.020225、text>=0.003822、dead0、
+min_dim_std>0（同 C663 G3 几何门，不含共模能量门，因 C 不声称修 Z 共模）。
+决策：全 PASS ⇒ `content_line_win`；G0 FAIL ⇒ `negative_or_mechanical_fail`；
+C1 FAIL ⇒ `source_content_fail`；C1 PASS/C2 FAIL ⇒ `natural_health_fail`；
+C1/C2 PASS/C3 FAIL ⇒ `geometry_fail`；否则按 G0 分门。不扫参/不加长/不转默认。

@@ -41,6 +41,8 @@ import torch
 ICB_TAU_DEFAULT = 0.07
 ICB_EPS_DEFAULT = 1e-6
 ICB_MEAN_WINDOW_DEFAULT = 200  # microbatches ≈ 50 optimizer steps (g=4)
+ICB_OBJECTIVE_DEFAULT = "ce"
+ICB_HINGE_MARGIN_DEFAULT = 0.5  # DEV §2.2.219：Fτ 单位下的正目标 margin
 
 
 def caption_surface_features(token_ids, pad_id, special_ids=()):
@@ -122,15 +124,30 @@ def _set_score(q_unit, q_ok, s_unit, s_ok, tau):
 
 
 def _direction_candidate_loss(q_u, q_ok, own_u, own_ok,
-                              mat_u, mat_ok, rnd_u, rnd_ok, tau):
-    """单方向三候选 softmax CE（own 为正），返回 (loss, scores, margins) 或 None。"""
+                              mat_u, mat_ok, rnd_u, rnd_ok, tau,
+                              objective=ICB_OBJECTIVE_DEFAULT,
+                              hinge_margin=ICB_HINGE_MARGIN_DEFAULT):
+    """单方向候选损失（own 为正），返回 (loss, scores, margins) 或 None。
+
+    objective="ce"：三候选 softmax CE（旧路径）。
+    objective="hinge2"：DEV §2.2.219 正目标平方铰链
+      ½[relu(m−Δ_matched)² + relu(m−Δ_random)²]；m>0 时 margin=0 不再接近零损失。
+    """
     own = _set_score(q_u, q_ok, own_u, own_ok, tau)
     mat = _set_score(q_u, q_ok, mat_u, mat_ok, tau)
     rnd = _set_score(q_u, q_ok, rnd_u, rnd_ok, tau)
     if own is None or mat is None or rnd is None:
         return None
-    logits = torch.stack([own, mat, rnd])
-    loss = torch.logsumexp(logits, dim=0) - own
+    if objective == "ce":
+        logits = torch.stack([own, mat, rnd])
+        loss = torch.logsumexp(logits, dim=0) - own
+    elif objective == "hinge2":
+        m = float(hinge_margin)
+        hm = torch.relu(m - (own - mat))
+        hr = torch.relu(m - (own - rnd))
+        loss = 0.5 * (hm * hm + hr * hr)
+    else:
+        raise ValueError(f"未知 icb_objective: {objective}")
     return loss, own, mat, rnd, own - mat, own - rnd
 
 
@@ -277,7 +294,9 @@ def compute_icb_loss(img_tokens, valid_i, txt_tokens, valid_t,
                      txt_ids, image_keys, bank, pad_id,
                      donor_encoder=None, img_raw=None,
                      special_ids=(), tau=ICB_TAU_DEFAULT,
-                     eps=ICB_EPS_DEFAULT):
+                     eps=ICB_EPS_DEFAULT,
+                     objective=ICB_OBJECTIVE_DEFAULT,
+                     hinge_margin=ICB_HINGE_MARGIN_DEFAULT):
     """计算当前 microbatch 的 ICB 损失并更新 donor 样本池。
 
     img_tokens/txt_tokens 为干净在线编码器的原生 Z token [B,N,d]、[B,L,d]；
@@ -308,6 +327,11 @@ def compute_icb_loss(img_tokens, valid_i, txt_tokens, valid_t,
     tau = float(tau)
     if not math.isfinite(tau) or tau <= 0.0:
         raise ValueError("icb_tau 必须为有限正数")
+    if objective not in ("ce", "hinge2"):
+        raise ValueError(f"未知 icb_objective: {objective}")
+    hinge_margin = float(hinge_margin)
+    if objective == "hinge2" and (not math.isfinite(hinge_margin) or hinge_margin <= 0.0):
+        raise ValueError("icb_hinge_margin 必须为有限正数")
 
     t2i_losses, t2i_own, t2i_mat, t2i_rnd = [], [], [], []
     t2i_mmat, t2i_mrnd = [], []
@@ -390,7 +414,8 @@ def compute_icb_loss(img_tokens, valid_i, txt_tokens, valid_t,
 
                 res_t2i = _direction_candidate_loss(
                     txt_u, txt_ok, img_u, img_ok,
-                    mat_i, mat_i_ok, rnd_i, rnd_i_ok, tau)
+                    mat_i, mat_i_ok, rnd_i, rnd_i_ok, tau,
+                    objective=objective, hinge_margin=hinge_margin)
                 if res_t2i is not None:
                     loss, own, mat, rnd, mmat, mrnd = res_t2i
                     t2i_losses.append(loss)
@@ -406,7 +431,8 @@ def compute_icb_loss(img_tokens, valid_i, txt_tokens, valid_t,
 
                 res_i2t = _direction_candidate_loss(
                     img_u, img_ok, txt_u, txt_ok,
-                    mat_t, mat_t_ok, rnd_t, rnd_t_ok, tau)
+                    mat_t, mat_t_ok, rnd_t, rnd_t_ok, tau,
+                    objective=objective, hinge_margin=hinge_margin)
                 if res_i2t is not None:
                     loss, own, mat, rnd, mmat, mrnd = res_i2t
                     i2t_losses.append(loss)

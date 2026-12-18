@@ -39,10 +39,8 @@ def list_commands() -> int:
 @command('geometry_audit')
 def _geometry_audit(argv=None):
     import json; from pathlib import Path; import torch; ap = argparse.ArgumentParser(prog='dev/probe.py geometry_audit'); ap.add_argument('--features', required=True, help='特征 .pt/.npz：任意 [N,d] 或 [N,L,d] 张量，或含该键的 dict'); ap.add_argument('--tensor-key', default='', help='dict 内的特征键；缺省依次尝试 image_final_mean/pooled/features/z'); ap.add_argument('--paired-key', default='', help='可选配对特征键（同一 N），用于 RSA/配对检索'); ap.add_argument('--labels-key', default='', help='可选标签键： [N] 单标签或 [N,K] 多标签 bool'); ap.add_argument('--captions-from', default='', help='可选 eval .pt；用 caption 词频构造弱类标签'); ap.add_argument('--min-df', type=int, default=12); ap.add_argument('--max-df', type=float, default=0.5); ap.add_argument('--top-words', type=int, default=40); ap.add_argument('--min-samples', type=int, default=12); ap.add_argument('--folds', type=int, default=4); ap.add_argument('--n-eff', type=float, default=None, help='可选有效样本数（如 EMA 的 1/eta）；只记录，不改分母'); ap.add_argument('--shrink-grid', default='0,0.05,0.1,0.2,0.4'); ap.add_argument('--output', required=True); args = ap.parse_args(argv); from dev.common import geometry
-    def load_any(path):
-        if str(path).endswith('.npz'): import numpy as np; return dict(np.load(path))
-        return torch.load(path, map_location='cpu', weights_only=False)
-    blob = load_any(args.features); key = args.tensor_key
+    from dev.common.ckpt import load_any_blob
+    blob = load_any_blob(args.features); key = args.tensor_key
     if not key:
         for cand in ('image_final_mean', 'pooled', 'features', 'z', 'tokens'):
             if isinstance(blob, dict) and cand in blob: key = cand; break
@@ -86,8 +84,8 @@ def _shared_rank(argv=None):
     if not args.output: raise SystemExit('--output 必填（或用 --self-test）')
     for flag, val in (('--features', args.features), ('--image-key', args.image_key), ('--text-key', args.text_key)):
         if not val: raise SystemExit(f'{flag} 必填（或用 --self-test）')
-    if str(args.features).endswith('.npz'): import numpy as np; blob = dict(np.load(args.features, allow_pickle=True))
-    else: blob = torch.load(args.features, map_location='cpu', weights_only=False)
+    from dev.common.ckpt import load_any_blob
+    blob = load_any_blob(args.features)
     if not isinstance(blob, dict): raise SystemExit('--features 需要 dict/npz，并用 --image-key/--text-key 指定两模态')
     for key in (args.image_key, args.text_key):
         if key not in blob: raise SystemExit(f'缺少键 {key}；现有键：{list(blob)[:12]}')
@@ -754,6 +752,18 @@ def _lipschitz_c0(argv=None):
     if args.input_scale < 0 or args.latent_scale < 0: ap.error('扰动尺度不能为负')
     from dev.common.lipschitz_c0 import run_audit; result = run_audit(args); print(json.dumps({'status': result['status'], 'samples': result['samples'], 'summary': {k: {'pair_l2_max': v['pair_l2']['max'], 'pair_l2_median': v['pair_l2']['median']} for k, v in result['summary'].items()}, 'jvp': result['jvp'], 'output': args.output}, ensure_ascii=False, indent=2)); return 0
 _lipschitz_c0.__doc__ = 'C0 经验 Lipschitz 两点/JVP 标定；只给下界与近似，不认证 q<1。'
+@command('ce_triple')
+def _ce_triple(argv=None):
+    import json; from pathlib import Path; ap = argparse.ArgumentParser(prog='dev/probe.py ce_triple'); ap.add_argument('--spec', default='', help='反例三元组 spec JSON（schema=ce-triple-spec/v1）；--self-test 时可省略'); ap.add_argument('--features', default='', help='可选特征 bundle .pt/.npz（含 image/text 行或 tokens）'); ap.add_argument('--ckpt', default='', help='可选 JEPA checkpoint；用于 A 台账检查与特征抽取'); ap.add_argument('--preset', default='', help='可选预设（如 tiny，用于无 ckpt CPU 冒烟）'); ap.add_argument('--eval-pt', default='', help='可选固定 eval .pt（与 --ckpt 联用；缺省且给了 preset 时用合成 batch）'); ap.add_argument('--samples', type=int, default=32); ap.add_argument('--seed', type=int, default=0); ap.add_argument('--device', default='cpu'); ap.add_argument('--output', default='', help='可选 JSON 报告输出（缺省仅打印摘要）'); ap.add_argument('--self-test', action='store_true', help='运行合成 PASS/PROBE/BLOCK 自检，无需外部文件'); args = ap.parse_args(argv); import torch as _torch; _torch.set_num_threads(min(4, _torch.get_num_threads())); from dev.common import ce_triple
+    if args.self_test:
+        result = ce_triple.self_test(int(args.seed)); text = json.dumps(result, ensure_ascii=False, indent=2); print(text)
+        if args.output: out = Path(args.output); out.parent.mkdir(parents=True, exist_ok=True); out.write_text(text + '\n', encoding='utf-8')
+        return 0 if result['ok'] else 1
+    if not args.spec: ap.error('需要 --spec（或 --self-test）')
+    spec_path = Path(args.spec); spec = ce_triple.load_spec(spec_path); report = ce_triple.run_check(spec, features=args.features or None, ckpt=args.ckpt or None, preset=args.preset or None, eval_pt=args.eval_pt or None, samples=int(args.samples), seed=int(args.seed), device=args.device, spec_path=str(spec_path)); text = json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False)
+    if args.output: out = Path(args.output); out.parent.mkdir(parents=True, exist_ok=True); out.write_text(text + '\n', encoding='utf-8')
+    summary = {'verdict': report['verdict'], 'reflection_required': report['reflection_required'], 'blocking': len(report['findings']['blocking']), 'probe_findings': [f['code'] for f in report['findings']['probe']], 'n_witnesses': len(report['witnesses']), 'blind_spots': len(report['gate']['blind_spots']), 'next_probes': report['next_probes'][:8], 'output': args.output or None}; print(json.dumps(summary, ensure_ascii=False, indent=2)); return {'PASS': 0, 'PROBE': 2, 'BLOCK': 3}.get(report['verdict'], 3)
+_ce_triple.__doc__ = '反例三元组 (A, θ_bad, M) CPU 冒烟检查：前提台账、退化见证、门禁负见证；三态 PASS/PROBE/BLOCK。'
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if not argv or argv[0] in ('-h', '--help'): print(__doc__); return 0 if argv else 2

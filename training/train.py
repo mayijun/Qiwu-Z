@@ -1546,7 +1546,16 @@ def _cast_floating(obj, dtype):
     if torch.is_tensor(obj):
         return obj.detach().to("cpu", dtype) if torch.is_floating_point(obj) else obj.detach().cpu()
     if isinstance(obj, dict):
-        return {k: _cast_floating(v, dtype) for k, v in obj.items()}
+        out = {}
+        for k, v in obj.items():
+            # §2.2.217 B1：因果 running-mean μ 是统计量，像 M̄ 一样保留 fp32 精度，
+            # 不被 save_dtype=bf16 降精度（否则 ~0.03 的 μ 误差会盖过 .05 的残差）。
+            if (isinstance(k, str) and k.endswith("z_out_mean")
+                    and torch.is_tensor(v) and torch.is_floating_point(v)):
+                out[k] = v.detach().to("cpu", torch.float32)
+            else:
+                out[k] = _cast_floating(v, dtype)
+        return out
     if isinstance(obj, (list, tuple)):
         return type(obj)(_cast_floating(v, dtype) for v in obj)
     return obj
@@ -2063,6 +2072,18 @@ def main():
                         type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
                         help="C655（DEV §2.2.216）：V 逐头 RMSNorm + out_proj "
                              "Frobenius 归一化（默认 False=旧路径）")
+    parser.add_argument("--decoder-source-content-line",
+                        type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
+                        help="DEV §2.2.221：decoder message 源内容线（源 token max-pool "
+                             "内容线与 attention message 凸组合；默认 False=旧路径）")
+    parser.add_argument("--decoder-source-content-alpha", type=float, default=None,
+                        help="DEV §2.2.221：源内容线与 attention message 凸组合权重 α（默认 0.5）")
+    parser.add_argument("--decoder-source-content-line",
+                        type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
+                        help="DEV §2.2.221：decoder message 源内容线（源 token max-pool "
+                             "内容线与 attention message 凸组合；默认 False=旧路径）")
+    parser.add_argument("--decoder-source-content-alpha", type=float, default=None,
+                        help="DEV §2.2.221：源内容线与 attention message 凸组合权重 α（默认 0.5）")
     parser.add_argument("--decoder-cross-attn-msg-ratio-cap", type=float, default=None,
                         help="C646（DEV §2.2.209）：cross-attn message 逐 token RMS 上界 ρ（0=旧路径）")
     parser.add_argument("--decoder-cross-attn-msg-cap-mode", choices=["hard", "soft"],
@@ -2790,6 +2811,18 @@ def main():
                         help="ICB detached FIFO donor bank 容量（默认 64）")
     parser.add_argument("--icb-seed", type=int, default=None,
                         help="ICB random donor 抽样种子（默认 123）")
+    parser.add_argument("--z-output-center", type=int, default=None,
+                        help="DEV §2.2.217 B1：Z 输出端因果 running-mean 去共模（0/1，默认 0）")
+    parser.add_argument("--z-output-center-window", type=int, default=None,
+                        help="Z 输出因果 running mean 窗口 W（默认 200）")
+    parser.add_argument("--z-mean-energy-barrier-weight", type=float, default=None,
+                        help="DEV §2.2.218 B2：全局均值能量势垒权重（默认 0 关闭）")
+    parser.add_argument("--z-mean-energy-barrier-max-ratio", type=float, default=None,
+                        help="DEV §2.2.218 B2：ρ 阈值 τ（默认 0.5）")
+    parser.add_argument("--icb-objective", type=str, default=None,
+                        help="DEV §2.2.219 D：ICB 方向目标 ce / hinge2（默认 ce）")
+    parser.add_argument("--icb-hinge-margin", type=float, default=None,
+                        help="DEV §2.2.219 D：hinge2 目标 margin m（默认 0.5）")
     parser.add_argument("--teacher-cross-gram-weight", type=float, default=None,
                         help="教师 Gram 锚定跨模态对齐；G=1 旁路（默认 0）")
     parser.add_argument("--teacher-cross-gram-min-pairs", type=int, default=None)
@@ -3434,6 +3467,8 @@ def main():
         decoder_cross_attn_gate_learnable=args.decoder_cross_attn_gate_learnable,
         decoder_cross_attn_gate_value=args.decoder_cross_attn_gate_value,
         decoder_cross_attn_bounded_linear=args.decoder_cross_attn_bounded_linear,
+        decoder_source_content_line=args.decoder_source_content_line,
+        decoder_source_content_alpha=args.decoder_source_content_alpha,
         decoder_cross_attn_msg_ratio_cap=args.decoder_cross_attn_msg_ratio_cap,
         decoder_cross_attn_msg_cap_mode=args.decoder_cross_attn_msg_cap_mode,
         decoder_cross_attn_qk_norm=args.decoder_cross_attn_qk_norm,
@@ -3647,6 +3682,13 @@ def main():
         icb_tau=args.icb_tau,
         icb_bank_capacity=args.icb_bank_capacity,
         icb_seed=args.icb_seed,
+        z_output_center=(None if args.z_output_center is None
+                         else bool(int(args.z_output_center))),
+        z_output_center_window=args.z_output_center_window,
+        z_mean_energy_barrier_weight=args.z_mean_energy_barrier_weight,
+        z_mean_energy_barrier_max_ratio=args.z_mean_energy_barrier_max_ratio,
+        icb_objective=args.icb_objective,
+        icb_hinge_margin=args.icb_hinge_margin,
         teacher_cross_gram_weight=args.teacher_cross_gram_weight,
         teacher_cross_gram_min_pairs=args.teacher_cross_gram_min_pairs,
         teacher_cross_gram_eps=args.teacher_cross_gram_eps,

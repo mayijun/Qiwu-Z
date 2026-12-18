@@ -62,6 +62,13 @@
 | [§2.2.207](../dev.md#sec-2.2.207) | 保护读出子空间的更新解耦：梯度投影 + 优化器后仿射回缩 | DEV | [ProtectedSubspaceUpdate.lean](../../lean-math/LeanMath/InfoTheory/ProtectedSubspaceUpdate.lean) |
 | [§2.2.210](../dev.md#sec-2.2.210) | W_raw 保护读出与坐标旋转同步：q→qR、C/c 迁移、P 不变条件 | DEV | [CoordinateSyncRotation.lean](../../lean-math/LeanMath/InfoTheory/CoordinateSyncRotation.lean) |
 | [§2.2.215](../dev.md#sec-2.2.215) | 实例内容对照绑定 ICB：无坐标帧的实例级 token 内容监督 | DEV | [InstanceContentBinding.lean](../../lean-math/LeanMath/Encoder/InstanceContentBinding.lean) |
+| [§2.2.220](../dev.md#sec-2.2.220) | 显式子空间 / 全局 token 拆分（B3，Lean 负结果） | DEV | [InstanceContentBinding.lean](../../lean-math/LeanMath/Encoder/InstanceContentBinding.lean) |
+| [§2.2.220](../dev.md#sec-2.2.220) | 显式子空间 / 全局 token 拆分（B3，Lean 负结果） | DEV | [InstanceContentBinding.lean](../../lean-math/LeanMath/Encoder/InstanceContentBinding.lean) |
+| [§2.2.219](../dev.md#sec-2.2.219) | 正目标 margin 平方铰链 ICB 目标（D） | DEV | [InstanceContentBinding.lean](../../lean-math/LeanMath/Encoder/InstanceContentBinding.lean) |
+| [§2.2.219](../dev.md#sec-2.2.219) | 正目标 margin 平方铰链 ICB 目标（D） | DEV | [InstanceContentBinding.lean](../../lean-math/LeanMath/Encoder/InstanceContentBinding.lean) |
+| [§2.2.218](../dev.md#sec-2.2.218) | 全局均值能量势垒损失（B2） | DEV | [InstanceContentBinding.lean](../../lean-math/LeanMath/Encoder/InstanceContentBinding.lean) |
+| [§2.2.218](../dev.md#sec-2.2.218) | 全局均值能量势垒损失（B2） | DEV | [InstanceContentBinding.lean](../../lean-math/LeanMath/Encoder/InstanceContentBinding.lean) |
+| [§2.2.217](../dev.md#sec-2.2.217) | Z 输出端结构性因果 running-mean 去共模（B1） | DEV | [InstanceContentBinding.lean](../../lean-math/LeanMath/Encoder/InstanceContentBinding.lean) |
 | [§3.1](../active.md#sec-3.1) | 从共享性假设到硬对齐 | 现行 | — |
 | [§3.2](../active.md#sec-3.2) | 编译器/解释器与交叉掩码（plan P6） | 现行 | — |
 | [§3.25](../dev.md#sec-3.25) | 源 Z 可分特异信息审计：词 presence AUC 0.60（高于置换零模型）、图像间方差 29.3%，但 caption MRR 接近 null | DEV | — |

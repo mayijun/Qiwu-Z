@@ -7456,7 +7456,9 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                 donor_encoder=_icb_encode_donors, img_raw=img,
                 special_ids=tuple(getattr(cfg, "text_special_token_ids", ()) or ()),
                 tau=float(getattr(cfg, "icb_tau", ICB_TAU_DEFAULT)),
-                eps=float(getattr(cfg, "icb_eps", ICB_EPS_DEFAULT)))
+                eps=float(getattr(cfg, "icb_eps", ICB_EPS_DEFAULT)),
+                objective=str(getattr(cfg, "icb_objective", "ce") or "ce"),
+                hinge_margin=float(getattr(cfg, "icb_hinge_margin", 0.5)))
             stats.update(icb_stats)
 
     # —— 组装总损失：PAC 模态门控（mscale）× 课程阶段门控（gates）——
@@ -7593,6 +7595,35 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         "score_dsm": cfg.score_dsm_weight * mscale(score_dsm_i, score_dsm_t),
         "score_anchor": cfg.score_anchor_weight * mscale(score_anchor_i, score_anchor_t),
     }
+    # —— DEV §2.2.218 B2：全局均值能量占比平方铰链势垒（默认 weight=0 关闭）——
+    _zme_w = float(getattr(cfg, "z_mean_energy_barrier_weight", 0.0) or 0.0)
+    if _zme_w > 0.0:
+        _zme_tau = float(getattr(cfg, "z_mean_energy_barrier_max_ratio", 0.5))
+        _zme_pens = []
+        for _mod, _zz, _vv in (("image", img_tokens, valid_i),
+                               ("text", txt_tokens, valid_t)):
+            _x = _zz.float()
+            _m = _vv.to(device=_x.device, dtype=torch.bool)
+            _rows = _x[_m]
+            if _rows.numel() == 0:
+                stats[f"z_mean_energy_ratio_{_mod}"] = float("nan")
+                continue
+            _mu = _rows.mean(0)
+            _num = (_mu * _mu).sum()
+            _den = (_rows * _rows).sum(dim=-1).mean().clamp_min(1e-12)
+            _rho = _num / _den
+            stats[f"z_mean_energy_ratio_{_mod}"] = float(_rho.detach().float())
+            _h = torch.relu(_rho - _zme_tau)
+            _zme_pens.append(_h * _h)
+        if _zme_pens:
+            _zme_bar = torch.stack(_zme_pens).mean()
+        else:
+            _zme_bar = (img_tokens.float().sum() + txt_tokens.float().sum()) * 0.0
+        base["z_mean_energy_barrier"] = _zme_w * _zme_bar
+        stats["z_mean_energy_barrier"] = float(_zme_bar.detach().float())
+    else:
+        base["z_mean_energy_barrier"] = (
+            img_tokens.float().sum() + txt_tokens.float().sum()) * 0.0
     # —— P0 最小 JEPA 阶梯：只保留当前阶段的损失，其余辅助项整体关闭 ——
     _ladder = ladder_gates(getattr(cfg, "ladder_stage", "full"))
     if _ladder != {"image": 1.0, "text": 1.0, "cross": 1.0, "decoder": 1.0}:
@@ -7706,6 +7737,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         + base.get("canonical_distill", 0.0)  # DEV §2.2.179：CCD 必须进入 total/backward
         + base.get("relational_metric", 0.0)  # DEV §2.2.159：默认关闭
         + base.get("relational_metric_nce", 0.0)  # DEV §2.2.170：默认关闭
+        + base.get("z_mean_energy_barrier", 0.0)  # DEV §2.2.218 B2：默认关闭
         + base["shared_subspace"]  # DEV §2.2.132：默认关闭；开启时必须进入 total/backward
         + base["native_token"]
         + base["teacher_token_anchor"]
@@ -8062,6 +8094,12 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         "score_dsm": score_dsm_i + score_dsm_t,
         "score_anchor": (score_anchor_i + score_anchor_t) * gates["score_anchor"],
     }
+    if _zme_w > 0.0:
+        for _k in ("z_mean_energy_ratio_image", "z_mean_energy_ratio_text",
+                   "z_mean_energy_barrier"):
+            if _k in stats:
+                parts[_k] = torch.tensor(stats[_k], device=img_tokens.device,
+                                         dtype=torch.float32)
     if full_diagnostics:
         # 纯监控分项只在完整诊断步出现；非诊断步不写假零，也不为它们建图。
         parts.update({"var": var_i + var_t, "cov": cov_i + cov_t})
@@ -8487,6 +8525,9 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                     stats[f"mbar_def_{mod}_{space}"] = float(def_m)
                     stats[f"mbar_delta_{mod}_{space}"] = float(delta_m)
 
+    if model.training and bool(getattr(cfg, "z_output_center", False)):
+        model.update_z_output_center(img_tokens, valid_i, txt_tokens, valid_t)
+
     if return_contrib:
         # 与 total 使用完全相同的 gate/world-size；recon/cross 在原始 parts 中拆成
         # 图像与文本，这里保留总损失的组合键，便于逐项求和与总 loss 对账。
@@ -8579,6 +8620,8 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
             "score_dsm": 1.0, "score_anchor": gates["score_anchor"],
             # DEV §2.2.159：关系度量蒸馏是全局项（不按 token 门控）。
             "relational_metric": 1.0,
+            # DEV §2.2.218 B2：全局均值能量势垒（默认关闭）。
+            "z_mean_energy_barrier": 1.0,
         }
         contrib = {
             f"loss_contrib_{key}": (value * gate_factor[key]).detach()

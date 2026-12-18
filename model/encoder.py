@@ -892,7 +892,82 @@ class SigLIP2Frontend(nn.Module):
         return self.proj(feat)  # [B, n_patches, hidden_dim]
 
 
-class ImageEncoder(nn.Module):
+class ZOutputCenterMixin:
+    """DEV §2.2.217 B1：Z 输出端按模态减因果 running mean μ（默认关闭）。"""
+
+    def _apply(self, fn, recurse=True):
+        super()._apply(fn, recurse)
+        # μ 统计保持 fp32 精度，即使推理加载把其余浮点 buffer 转 bf16。
+        buf = getattr(self, "z_out_mean", None)
+        if buf is not None and buf.is_floating_point():
+            buf.data = buf.data.float()
+        return self
+
+    @torch.no_grad()
+    def _update_z_output_mean_from_raw(self, raw, valid=None):
+        if not getattr(self, "z_output_center", False):
+            return
+        r = raw.detach().float()
+        if valid is None:
+            valid = torch.ones(r.shape[:2], dtype=torch.bool, device=r.device)
+        valid = valid.to(device=r.device, dtype=torch.bool)
+        if valid.shape != r.shape[:2]:
+            raise ValueError(
+                f"z_output_center valid 形状 {tuple(valid.shape)} 必须等于 {tuple(r.shape[:2])}")
+        if not bool(valid.any()):
+            return
+        m = r[valid].mean(0).to(device=self.z_out_mean.device, dtype=torch.float32)
+        n = int(self.z_out_mean_count.item()) + 1
+        window = int(getattr(self, "z_output_center_window", 200))
+        beta = 1.0 / float(min(n, window))
+        if n <= 1:
+            self.z_out_mean.copy_(m)
+        else:
+            self.z_out_mean.mul_(1.0 - beta).add_(m, alpha=beta)
+        self.z_out_mean_count.fill_(n)
+
+    @torch.no_grad()
+    def update_z_output_mean(self, z_centered, valid=None):
+        """用本次返回的中心化 token（clean online）更新 μ；raw = z_centered + prior μ。"""
+        if not getattr(self, "z_output_center", False):
+            return
+        mu = self.z_out_mean.to(device=z_centered.device, dtype=torch.float32)
+        raw = z_centered.detach().float() + mu
+        self._update_z_output_mean_from_raw(raw, valid)
+
+    @torch.no_grad()
+    def sync_z_output_mean_from(self, other):
+        if (not getattr(self, "z_output_center", False)
+                or not getattr(other, "z_output_center", False)):
+            return
+        self.z_out_mean.copy_(
+            other.z_out_mean.to(device=self.z_out_mean.device, dtype=torch.float32))
+        self.z_out_mean_count.fill_(int(other.z_out_mean_count.item()))
+
+    def _apply_z_output_center(self, z, valid):
+        if not getattr(self, "z_output_center", False):
+            return z
+        mu = self.z_out_mean.to(device=z.device, dtype=z.dtype).view(1, 1, -1)
+        out = z - mu
+        # §2.2.217 B1：anchor 也先以 prior μ 输出、再用自身 raw token 更新 μ；
+        # 当前样本不参与自己的中心化（与 online 的 causal 语义一致）。
+        if getattr(self, "z_output_mean_self_update", False) and self.training:
+            self._update_z_output_mean_from_raw(z.detach(), valid)
+        return out
+
+
+def _init_z_output_center(mod, dim, enabled, window):
+    mod.z_output_center = bool(enabled)
+    mod.z_output_center_window = int(window)
+    mod.z_output_mean_self_update = False
+    if mod.z_output_center:
+        mod.register_buffer("z_out_mean", torch.zeros(dim, dtype=torch.float32),
+                            persistent=True)
+        mod.register_buffer("z_out_mean_count", torch.zeros((), dtype=torch.long),
+                            persistent=True)
+
+
+class ImageEncoder(ZOutputCenterMixin, nn.Module):
     """E^I：把图像 [B,C,H,W] 编译为逐 token 共同 Z 与全有效位 mask。
 
     掩码时把被掩 patch 替换为可学习 mask_token，供 JEPA 推理使用。
@@ -913,7 +988,8 @@ class ImageEncoder(nn.Module):
                  core_qk_norm=False,
                  gauge_position="post_core", pooled_protect_rank=0,
                  pooled_protect_basis="", pooled_protect_mode="head",
-                 adaptive_frame=None):
+                 adaptive_frame=None, z_output_center=False,
+                 z_output_center_window=200):
         super().__init__()
         hidden_dim = hidden_dim or dim
         self.frontend_name = image_frontend
@@ -977,6 +1053,7 @@ class ImageEncoder(nn.Module):
                 pooled_protect_basis, "image", int(pooled_protect_rank), dim,
                 mode=pooled_protect_mode)
         self.adaptive_frame = adaptive_frame
+        _init_z_output_center(self, dim, z_output_center, z_output_center_window)
         nn.init.trunc_normal_(self.pos_embed, std=0.02)
         nn.init.trunc_normal_(self.mask_token, std=0.02)
 
@@ -1023,6 +1100,7 @@ class ImageEncoder(nn.Module):
         # core 输入端施加，这里不再重复。正交帧只换坐标，不改 Gram/PR。
         if gauge_R is not None and _pos != "pre_core":
             z = z @ gauge_R.to(device=z.device, dtype=z.dtype)
+        z = self._apply_z_output_center(z, valid)
         if return_frontend_pool:
             # DEV §2.2.179：规范坐标蒸馏的目标由冻结前端池化算出。
             return z, valid, masked_token_mean(h, valid)
@@ -1103,7 +1181,7 @@ class SigLIPTextFrontend(nn.Module):
         return (out, feat) if return_feat else out
 
 
-class TextEncoder(nn.Module):
+class TextEncoder(ZOutputCenterMixin, nn.Module):
     """E^T：把 token id 序列 [B,L] 编译为逐 token 共同 Z 与有效位 mask。
 
     掩码由「把部分 token 替换为 mask_id」实现，与 BERT 一致。
@@ -1129,7 +1207,8 @@ class TextEncoder(nn.Module):
                  frontend_z_bypass=False, text_connector_adapter_rank=0,
                  text_connector_adapter_scale=1.0, frontend_z_bypass_source="frontend",
                  pooled_protect_rank=0, pooled_protect_basis="",
-                 pooled_protect_mode="head", adaptive_frame=None):
+                 pooled_protect_mode="head", adaptive_frame=None,
+                 z_output_center=False, z_output_center_window=200):
         super().__init__()
         hidden_dim = hidden_dim or dim
         self.frontend_name = text_frontend
@@ -1222,6 +1301,7 @@ class TextEncoder(nn.Module):
                 pooled_protect_basis, "text", int(pooled_protect_rank), dim,
                 mode=pooled_protect_mode)
         self.adaptive_frame = adaptive_frame
+        _init_z_output_center(self, dim, z_output_center, z_output_center_window)
 
     def forward(self, ids, pad_id=None, valid=None, position_ids=None,
                 return_frontend_pool=False, update_frame_stats=False):
@@ -1267,6 +1347,7 @@ class TextEncoder(nn.Module):
             if self.z_bypass is not None:
                 z = z + self.z_bypass(
                     _tower_feat if self.z_bypass_source == "tower" else h)
+            z = self._apply_z_output_center(z, valid)
             if return_frontend_pool:
                 return z, valid, masked_token_mean(h, valid)
             return z, valid
@@ -1295,6 +1376,7 @@ class TextEncoder(nn.Module):
             z = _pooled_protect_split(z_in, z_core, self.pooled_protect)
         if self.z_bypass is not None:
             z = z + self.z_bypass(h)
+        z = self._apply_z_output_center(z, valid)
         if return_frontend_pool:
             return z, valid, masked_token_mean(h, valid)
         return z, valid

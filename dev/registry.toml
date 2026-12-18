@@ -65,6 +65,11 @@ family = "metrics"
 why = "任意 clean/perturbed 配对逐行指标 JSON（value/unit/key）的通用消费必要性审计：按显式 episode/序列/场景整组 bootstrap，校验行身份完全匹配，支持任意 remove/shuffle/zero/donor 条件；不连接模型、不绑定 ckpt、数据集、维度或特定实验 JSON，原始产物由一次性适配器展平"
 
 [[tool]]
+name = "probe:ce_triple"
+family = "metrics"
+why = "反例三元组 (A, θ_bad, M) CPU 冒烟通用检查：spec 驱动前提台账（grad_path/state_compat/tap_mask_consistency/manual）、通用退化见证（constant/mean/class_prior/common_mode/rank1/source_shuffle/source_constant/single_key）与门禁负见证；特征/ckpt/preset/eval 全部参数化，不绑定 run、维度或实验编号"
+
+[[tool]]
 name = "probe:shared_rank"
 family = "geometry"
 why = "任意两模态配对行特征（.pt/.npz + 键名）的跨模态共享秩：互相关谱 vs 行置换 null，同时给显著性秩（p+Bonferroni）与效应量秩（ratio 阈值），外加 split-half 正交帧迁移与单模态 PR/共模；不写死 ckpt、run、维度或数据集，可复用于 token 级/区域级特征；仅测量，不是训练目标"

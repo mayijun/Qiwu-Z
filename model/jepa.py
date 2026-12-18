@@ -160,6 +160,8 @@ class MultimodalJEPA(nn.Module):
             pooled_protect_basis=str(getattr(cfg, "pooled_protect_basis", "") or ""),
             pooled_protect_mode=str(getattr(cfg, "pooled_protect_mode", "head") or "head"),
             adaptive_frame=_af_arg("image"),
+            z_output_center=bool(getattr(cfg, "z_output_center", False)),
+            z_output_center_window=int(getattr(cfg, "z_output_center_window", 200)),
             **ssm_kw,
         )
         self.text_online = TextEncoder(
@@ -189,6 +191,8 @@ class MultimodalJEPA(nn.Module):
             pooled_protect_basis=str(getattr(cfg, "pooled_protect_basis", "") or ""),
             pooled_protect_mode=str(getattr(cfg, "pooled_protect_mode", "head") or "head"),
             adaptive_frame=_af_arg("text"),
+            z_output_center=bool(getattr(cfg, "z_output_center", False)),
+            z_output_center_window=int(getattr(cfg, "z_output_center_window", 200)),
             grad_checkpoint=cfg.grad_checkpoint, shared_encoder=self.shared_online,
             core_backbone=str(getattr(cfg, "trunk_backbone", "") or ""),
             core_norm_kind=str(getattr(cfg, "core_norm_kind", "layernorm")),
@@ -260,6 +264,8 @@ class MultimodalJEPA(nn.Module):
             pooled_protect_basis=str(getattr(cfg, "pooled_protect_basis", "") or ""),
             pooled_protect_mode=str(getattr(cfg, "pooled_protect_mode", "head") or "head"),
             adaptive_frame=_af_arg("image"),
+            z_output_center=bool(getattr(cfg, "z_output_center", False)),
+            z_output_center_window=int(getattr(cfg, "z_output_center_window", 200)),
             **ssm_kw,
         )
         self.text_target = TextEncoder(
@@ -294,6 +300,8 @@ class MultimodalJEPA(nn.Module):
             pooled_protect_basis=str(getattr(cfg, "pooled_protect_basis", "") or ""),
             pooled_protect_mode=str(getattr(cfg, "pooled_protect_mode", "head") or "head"),
             adaptive_frame=_af_arg("text"),
+            z_output_center=bool(getattr(cfg, "z_output_center", False)),
+            z_output_center_window=int(getattr(cfg, "z_output_center_window", 200)),
             grad_checkpoint=cfg.grad_checkpoint, shared_encoder=self.shared_target,
             core_backbone=str(getattr(cfg, "trunk_backbone", "") or ""),
             core_norm_kind=str(getattr(cfg, "core_norm_kind", "layernorm")),
@@ -462,6 +470,9 @@ class MultimodalJEPA(nn.Module):
             for m in (self.anchor_image, self.anchor_text):
                 for p in m.parameters():
                     p.requires_grad_(False)
+                # §2.2.217 B1：冻结 anchor 用自身 raw token 更新自己的 μ（不随 online 训练漂移）。
+                m.z_output_mean_self_update = bool(
+                    getattr(cfg, "z_output_center", False))
         else:
             self.anchor_image = None
             self.anchor_text = None
@@ -1007,6 +1018,10 @@ class MultimodalJEPA(nn.Module):
                 cfg, "decoder_cross_attn_qk_norm", "none") or "none"),
             source_bounded_linear=bool(getattr(
                 cfg, "decoder_cross_attn_bounded_linear", False)),
+            source_content_line=bool(getattr(
+                cfg, "decoder_source_content_line", False)),
+            source_content_alpha=float(getattr(
+                cfg, "decoder_source_content_alpha", 0.5)),
         )
         if (getattr(self.text_decoder, "source_cross_attn", None) is not None
                 and not bool(getattr(cfg, "decoder_cross_attn_gate_learnable", True))):
@@ -2355,6 +2370,21 @@ class MultimodalJEPA(nn.Module):
         self._protected_subspace_last_coord_err = max_coord_err
         return True
 
+    @torch.no_grad()
+    def update_z_output_center(self, img_tokens, valid_i, txt_tokens, valid_t):
+        """§2.2.217 B1：microbatch 末端更新 online μ 并同步 EMA target μ。"""
+        if not bool(getattr(self.cfg, "z_output_center", False)):
+            return
+        for mod, tok, val in (("image", img_tokens, valid_i),
+                              ("text", txt_tokens, valid_t)):
+            online = getattr(self, f"{mod}_online", None)
+            if online is None or not getattr(online, "z_output_center", False):
+                continue
+            online.update_z_output_mean(tok, val)
+            target = getattr(self, f"{mod}_target", None)
+            if target is not None and getattr(target, "z_output_center", False):
+                target.sync_z_output_mean_from(online)
+
     def load_state_dict_for_restore(self, state_dict, *, strict=True):
         """恢复在线权重，兼容 compile / DDP 与旧版重复共享主干 checkpoint。
 
@@ -2840,6 +2870,15 @@ class MultimodalJEPA(nn.Module):
             # C195：running 标准化缓冲从 0/1 初始化；旧 ckpt 允许缺失。
             allowed_missing += ("text_online.head_norm.", "text_target.head_norm.",
                                 "anchor_text.head_norm.")
+        if bool(getattr(self.cfg, "z_output_center", False)):
+            # C664/B1：旧 ckpt 没有因果 running-mean buffer，从 0 开始累积（warmup）。
+            allowed_missing += (
+                "image_online.z_out_mean", "image_online.z_out_mean_count",
+                "image_target.z_out_mean", "image_target.z_out_mean_count",
+                "anchor_image.z_out_mean", "anchor_image.z_out_mean_count",
+                "text_online.z_out_mean", "text_online.z_out_mean_count",
+                "text_target.z_out_mean", "text_target.z_out_mean_count",
+                "anchor_text.z_out_mean", "anchor_text.z_out_mean_count")
         if int(getattr(self.cfg, "text_head_lowrank_rank", 0) or 0) > 0:
             # C195b：低秩残差的 U/V 从 U 随机、V=0 初始化；旧 ckpt 允许缺失。
             allowed_missing += ("text_online.head.u", "text_online.head.v",

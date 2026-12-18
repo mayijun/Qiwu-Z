@@ -78,6 +78,10 @@ class MJEPAConfig:
     decoder_cross_attn_msg_cap_mode: str = "hard"
     # DEV §2.2.212 / C652：source cross-attn Q/K 归一化 none=旧路径 | cosine=逐 token ℓ2 余弦 logits。
     decoder_cross_attn_qk_norm: str = "none"
+    # DEV §2.2.221：decoder message 源内容线（源 token max-pool 内容线与 attention
+    # message 做凸组合；默认关闭，旧路径逐位不变）。
+    decoder_source_content_line: bool = False
+    decoder_source_content_alpha: float = 0.5
     core_ema_blocks: int = 0           # 追加的标量门控 EMA 块数（0=不追加）
     attn_layers: int = 2       # 前端 hybrid 下前 attn_layers 层为注意力，其余为 SSM。
     share_trunk: bool = False   # 图文共享同一个 d 维 Z 关系核心；前端仍按模态独立。
@@ -432,6 +436,16 @@ class MJEPAConfig:
     icb_bank_capacity: int = 64
     icb_seed: int = 123
     icb_eps: float = 1e-6
+    # DEV §2.2.217 B1（默认关闭）：encoder 最终 Z 输出端按模态减因果 running mean μ
+    #（online/target 同步、anchor 自更新；eval 只读 ckpt buffer），结构性去共模。
+    z_output_center: bool = False
+    z_output_center_window: int = 200
+    # DEV §2.2.218 B2（默认关闭）：全局均值能量占比平方铰链势垒。
+    z_mean_energy_barrier_weight: float = 0.0
+    z_mean_energy_barrier_max_ratio: float = 0.5
+    # DEV §2.2.219 D（默认 ce，等价旧路径）：ICB 方向目标可换正目标平方铰链。
+    icb_objective: str = "ce"
+    icb_hinge_margin: float = 0.5
     # C42/DEV §2.2.16-c42：原生 SigLIP pooler 的逐样本方向保持；默认关闭。
     native_pool_distill_weight: float = 0.0
     native_pool_distill_eps: float = 1e-12
@@ -1458,6 +1472,10 @@ PRESETS["0.3b_real"] = {
     "decoder_cross_attn_gate_learnable": False,
     "decoder_cross_attn_gate_value": 1.0,
     "decoder_cross_attn_bounded_linear": False,
+    "decoder_source_content_line": False,
+    "decoder_source_content_alpha": 0.5,
+    "decoder_source_content_line": False,
+    "decoder_source_content_alpha": 0.5,
 }
 
 
@@ -1534,6 +1552,22 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
     fresh build_config 阶段尚未读取 tokenizer，可暂时为空；tokenizer 装配后
     必须以 require_content_ids=True 复核，ckpt 恢复也走严格检查。
     """
+    _zoc_w = int(getattr(cfg, "z_output_center_window", 200) or 0)
+    if _zoc_w < 1:
+        raise ValueError("z_output_center_window 必须 >=1")
+    _zme_w = float(getattr(cfg, "z_mean_energy_barrier_weight", 0.0) or 0.0)
+    _zme_r = float(getattr(cfg, "z_mean_energy_barrier_max_ratio", 0.5))
+    if _zme_w < 0.0:
+        raise ValueError("z_mean_energy_barrier_weight 必须非负")
+    if _zme_w > 0.0 and not (0.0 < _zme_r < 1.0):
+        raise ValueError("z_mean_energy_barrier_max_ratio 必须在 (0,1)")
+    _icb_obj = str(getattr(cfg, "icb_objective", "ce") or "ce")
+    if _icb_obj not in ("ce", "hinge2"):
+        raise ValueError("icb_objective 仅支持 ce / hinge2")
+    if _icb_obj == "hinge2":
+        _hm = float(getattr(cfg, "icb_hinge_margin", 0.5))
+        if not math.isfinite(_hm) or _hm <= 0.0:
+            raise ValueError("icb_hinge_margin 必须为有限正数")
     _tca_rank = int(getattr(cfg, "text_connector_adapter_rank", 0) or 0)
     if _tca_rank < 0:
         raise ValueError("text_connector_adapter_rank 必须非负")
@@ -1597,6 +1631,32 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
         if _ca_cap > 0.0:
             raise ValueError(
                 "decoder_cross_attn_bounded_linear 与 msg_ratio_cap>0 不能同时开启")
+    if bool(getattr(cfg, "decoder_source_content_line", False)):
+        if not bool(getattr(cfg, "decoder_source_cross_attn", False)):
+            raise ValueError(
+                "decoder_source_content_line 需要 decoder_source_cross_attn=True")
+        if not bool(getattr(cfg, "decoder_cross_attn_bounded_linear", False)):
+            raise ValueError(
+                "decoder_source_content_line 需要 decoder_cross_attn_bounded_linear=True")
+        if str(getattr(cfg, "decoder_cross_attn_qk_norm", "none")) != "cosine":
+            raise ValueError(
+                "decoder_source_content_line 需要 decoder_cross_attn_qk_norm=cosine")
+    _ca_alpha = float(getattr(cfg, "decoder_source_content_alpha", 0.5))
+    if not (0.0 <= _ca_alpha <= 1.0):
+        raise ValueError("decoder_source_content_alpha 必须在 [0,1] 内")
+    if bool(getattr(cfg, "decoder_source_content_line", False)):
+        if not bool(getattr(cfg, "decoder_source_cross_attn", False)):
+            raise ValueError(
+                "decoder_source_content_line 需要 decoder_source_cross_attn=True")
+        if not bool(getattr(cfg, "decoder_cross_attn_bounded_linear", False)):
+            raise ValueError(
+                "decoder_source_content_line 需要 decoder_cross_attn_bounded_linear=True")
+        if str(getattr(cfg, "decoder_cross_attn_qk_norm", "none")) != "cosine":
+            raise ValueError(
+                "decoder_source_content_line 需要 decoder_cross_attn_qk_norm=cosine")
+    _ca_alpha = float(getattr(cfg, "decoder_source_content_alpha", 0.5))
+    if not (0.0 <= _ca_alpha <= 1.0):
+        raise ValueError("decoder_source_content_alpha 必须在 [0,1] 内")
     _ppr = int(getattr(cfg, "pooled_protect_rank", 0) or 0)
     if _ppr < 0 or _ppr > int(cfg.dim):
         raise ValueError("pooled_protect_rank 必须在 [0, dim] 内")
@@ -2855,6 +2915,14 @@ def config_from_checkpoint(raw_cfg):
         values["decoder_cross_attn_gate_value"] = 1.0
     if "decoder_cross_attn_bounded_linear" not in values:
         values["decoder_cross_attn_bounded_linear"] = False
+    if "decoder_source_content_line" not in values:
+        values["decoder_source_content_line"] = False
+    if "decoder_source_content_alpha" not in values:
+        values["decoder_source_content_alpha"] = 0.5
+    if "decoder_source_content_line" not in values:
+        values["decoder_source_content_line"] = False
+    if "decoder_source_content_alpha" not in values:
+        values["decoder_source_content_alpha"] = 0.5
     if "encoder_co_train_guard" not in values:
         values["encoder_co_train_guard"] = "off"
     if "co_train_pr_backend" not in values:
