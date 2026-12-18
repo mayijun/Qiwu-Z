@@ -217,6 +217,6 @@ GPU 算力有限是本仓库的硬约束。所有模型架构设计方案（结�
 
 - 连接档案只在本地 `.env.autodl`（git 忽略，不得提交或外传）；**不设默认主机**：远程前先 `source .env.autodl` 并显式 `jepa_use_autodl <profile>` 选机，不得猜测旧连接串；缺失时从 `.env.autodl.example` 创建并请用户提供入口。
 - 多机并行前须经 `dev/autodl_queue.py` / `dev/autodl_lease.py` 登记租约，结束（含失败 / 中止）立即释放；租约表 `.trae/autodl/registry.json` 不得写入报告或提交。超 ETA / 心跳 / TTL 先 `verify`（远端进程与产物证据），不得默认已结束；细则见 `--help`。
-- **本项目所有 `/goal` 下的排队授权**：GPU 是稀缺共享资源，但该等就等。已预注册 / 方案确定的实验若 host 被占用，直接提交队列并等待，或先做本地只读分析，**不得每轮向用户询问“能不能跑实验”**；只有需要安全或破坏性风险时才中断用户。
+- **本项目所有 `/goal` 下的排队授权**：GPU 是稀缺共享资源，但该等就等。已预注册 / 方案确定的实验若 host 被占用，直接提交队列并等待，**不得每轮向用户询问“能不能跑实验”**；只有需要安全或破坏性风险时才中断用户。
 - 产物回收走 `dev/autodl_gc.py plan`，确认候选 / 缺口 / 保护原因后执行；不得按年龄 / 通配符批量删 checkpoint，唯一 CKPT 先归档校验一致才删；细则见脚本。
 - 退租 / 关机前先 `dev/autodl_queue.py host retire`，关机后 `host retire-done`；见 `reserved_release` 须换机或等待，不得抢占。实例销毁可删档案，可能复用则设 `enabled=false`，历史租约不随档案删除。新增实例只更新 `.env.autodl`；run / 日志 / ckpt 名与远程状态以实测为准。

@@ -1818,8 +1818,10 @@ theorem sum_dot_center_decomp {ι : Type*} [Fintype ι] {d : ℕ}
       = (Fintype.card ι : ℝ) * dot (avg z) (avg g)
         + ∑ s, dot (fun k => z s k - avg z k)
                     (fun k => g s k - avg g k) := by
-  have hz : ∀ k, ∑ s, (z s k - avg z k) = 0 := fun k => sum_sub_avg_zero hcard z k
-  have hg : ∀ k, ∑ s, (g s k - avg g k) = 0 := fun k => sum_sub_avg_zero hcard g k
+  have hz : ∀ k : Fin d, ∑ s, (z s k - avg z k) = 0 :=
+    fun k => sum_sub_avg_zero hcard z k
+  have hg : ∀ k : Fin d, ∑ s, (g s k - avg g k) = 0 :=
+    fun k => sum_sub_avg_zero hcard g k
   have hcross1 : ∑ s, dot (fun k => z s k - avg z k) (avg g) = 0 := by
     unfold dot
     rw [Finset.sum_comm]
@@ -1869,11 +1871,12 @@ theorem sum_dot_center_decomp {ι : Type*} [Fintype ι] {d : ℕ}
           + (∑ s, dot (fun k => z s k - avg z k) (avg g))
           + (∑ s, dot (fun k => z s k - avg z k) (fun k => g s k - avg g k)) := by
             simp only [Finset.sum_add_distrib]
+            ring_nf
     _ = (Fintype.card ι : ℝ) * dot (avg z) (avg g)
           + ∑ s, dot (fun k => z s k - avg z k)
                       (fun k => g s k - avg g k) := by
             rw [Finset.sum_const, nsmul_eq_mul, hcross1, hcross2]
-            ring
+            simp [Finset.card_univ]
 
 /-- 两样本均值—中心化 witness 所需的点积恒等式。 -/
 lemma dot_vMean_vMean (x1 x2 y1 y2 : ℝ) :

@@ -175,6 +175,7 @@ import LeanMath.Encoder.CounterfactualSourceRanking
 import LeanMath.Encoder.TargetLogitMargin
 import LeanMath.Encoder.PairedContrastive
 import LeanMath.Encoder.InstanceContentBinding
+import LeanMath.Encoder.DensePatchReadout
 import LeanMath.Encoder.SampleSigLIP
 import LeanMath.Encoder.TeacherGramAlign
 import LeanMath.Encoder.CrossPoolDistill

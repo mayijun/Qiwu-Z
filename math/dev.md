@@ -30266,22 +30266,68 @@ C683 执行结果（单臂已跑完，预注册严格裁决 `semantic_fail`）�
 - C683 G4 source512 稳健性：mean `.0452` CI `[.0075,.0822]`、median `.0491`
   CI `[.0200,.0879]`、正例 `292/512`（`.570`，符号检验约 `.00084`）、
   trim10 `.0435` / trim20 `.0508`、min/max `-1.913/+2.042`（C676 min `-6.31`）；
-  G4 通过不是单靠左尾离群，mean/median/trimmed/sign 方向一致。
+  G4 通过不是单靠左尾离群，mean/median/trimmed/sign 方向一致。ΔCE 与 own CE
+  的相关从 C676 `-.373` 降到 `-.146`，与 other CE 从 `.273` 降到 `.113`，与
+  `source_z_absdiff` 从 `-.03` 变为 `.073`，说明 C683 的 source 效应更少依赖
+  高 own-CE/离群回归效应。按 own-CE 四分位看，C683 的 ΔCE 均值 Q1–Q4 为
+  `.105/.090/.034/-.048`（正例比例 `.72/.62/.52/.43`；C676 为
+  `.467/.186/-.055/-.357`）；bootstrap 95% CI Q1 `[.054,.155]`、Q2
+  `[.035,.151]`、Q3 `[-.044,.115]`、Q4 `[-.146,.054]`：只有 Q1/Q2 显著为正，
+  最难 Q4 仍略负，G4 通过是整体平均而非每个难度层都为正。
 - C683 raw 共模对照：mean_energy_fraction `.584/.573`（C676 `.614/.749`），
   global_mean_norm `12.275/10.010`（C676 `9.613/9.059`），centered_rms
   `.652/.545`（C676 `.480/.331`），raw PR/d `.00817/.01027`、centered PR/d
   `.0899/.0680`；raw retrieval `.1875/.2227` vs centered `.4375/.4805`；centered
   trace `68.4/68.5` vs 教师 `108.5/149.4`（相对教师 `.630/.458`，C676 为
   `.277/.131`）。stop-grad 降低了 mean energy fraction、提升了 centered variance，
-  但 mean norm 反而增大；相对教师的 centered trace 仍只有 63%/46%。
+  但 mean norm 反而增大；相对教师的 centered trace 仍只有 63%/46%。同时 C683
+  centered PR/d `.0899/.0680` 低于教师 `.1985/.1784`（也略低于 C676
+  `.1015/.0946`），min_dim_std `.360/.335` 低于教师 `.510/.592`：方差 trace
+  增大但有效秩/最小维方差仍未对齐教师，C684 需同时看 trace、PR/d、min_dim_std。
+  C683 的 centered PR/d 也低于本地 100 步代理的 `.139/.118`，说明其方差更集中
+  在少数方向；本地 300 步代理 PR/d `.170/.169` 可作为 C684 的可达性参照。
+  本地 100 步代理的 mean norm `12.27/10.78`、教师 mean norm `12.24/10.51`、
+  mean cos `.983/.974`；C683 的 mean norm `12.275/10.010` 已接近教师/本地尺度，
+  因此 C683 剩余问题更可能不是 mean norm 大小，而是 centered 方差/有效秩；
+  C684 后的 raw mean alignment 探针将直接测 mean cos 与 raw/centered 分解。
+  另注：C683 centered trace 高于 C676 但 PR/d 更低，提示 C676 的 per-token 损失
+  在污染语义的同时可能也提供了有效秩/方差正则；stop-grad 把二者一并移除。
+  若 C684 300 步仍只涨 trace 不涨 PR/d，下一候选应是**只作用于统计量**的
+  rank/variance regularizer（stop-grad 语义方向，不重新注入共同模梯度），且须先
+  数学/Lean/预注册，不直接实现。一种小 batch 可行的候选是 EMA 协方差匹配：
+  $S_t=\beta S_{t-1}+(1-\beta)z_tz_t^\top$（中心化后），教师目标协方差 $C_T$
+  用 detached EMA 估计，损失 $\|S_t-C_T\|_F^2$，对当前 $z_t$ 的梯度为
+  $4(1-\beta)(S_t-C_T)z_t$，不需要 batch 内多样本统计，B=1 可运行且 GPU 上是
+  256×256 matvec。另一种可能是：stop-grad 只隔离了
+  `semantic_pool` 参数梯度，共享 core/head 仍被 per-token 损失塑形，低 PR/d 来自
+  共享 token 表征的各向异性（C683 token centered PR/d `.176/.0869` 也偏低）；
+  若 C684 失败，应先用梯度/表征解耦诊断区分这两种来源，再决定正则还是结构解耦。
+  本地 100 步代理对上述 EMA 协方差匹配做了粗测（seed42）：λ=0（仅 RTA）
+  PR `.139/.118`、trace `71/67`、mse `.263`；λ=.01 为 `.129/.107`、`67/70`、
+  mse `.275`；λ=.05 为 `.092/.088`、`59/30`、mse `.419`；λ=.1 为 `.105/.115`、
+  `44/20`、mse `.486`。朴素 EMA 协方差项在当前形式下为负结果，不应直接采用；
+  若未来要试，需要先解释其与 RTA 梯度冲突或改用 detached target/更低权重/预条件。
+  Lean §20 新增 `sum_dot_center_decomp` 形式化 raw 内积的均值—中心化精确分解
+  `∑ dot z_s g_s = S·dot(avg z)(avg g) + ∑ dot(z_s−avg z)(g_s−avg g)`，为
+  raw/centered 分解诊断提供代数依据（`lake build LeanMath` 通过）。
 - raw token 几何仍显示强共模：within-sample cos mean `.850/.950`、random-pair cos
   mean `.586/.568`、mean energy fraction `.584/.573`；`mean_cos_image_text≈.013`
   只说明跨模态全局均值方向近正交，不消除每模态均值范数主导。按学生
   `centered_trace / mean_norm²` 计 image `.454`、text `.684`；即使不引用教师
-  mean norm，学生 centered 变异相对均值范数仍偏小。因此 G1 raw i2t 窄失败更像
-  **centered 信号相对均值范数不足**（欠方差/信共比不足），而非 per-token 污染；
-  下一步应先测 raw mean 与教师 mean 的方向对齐和 raw/centered 分解，再决定是否
-  需要新的方差/均值对齐机制，而不是直接加长或扫参。
+  mean norm，学生 centered 变异相对均值范数仍偏小。C683 token 几何相对 C676：
+  mean_token_norm `16.07/13.22`（C676 `12.27/10.46`），raw PR/d
+  `.01125/.01131`（C676 `.01016/.00689`），centered PR/d `.176/.0869`（C676
+  `.212/.0966`），min-dim std `.509/.396`（C676 `.345/.249`）；G2 边际
+  own−matched `.994/1.012`、win rate `.875/.904`；G2 margin 与 G4 ΔCE 的逐样本
+  相关仅 `.009/.001`（与 own CE `-.012/-.008`），token 绑定与 source CE 仍是独立轴。
+  scale probe 变体下 G2 改善仍成立：`raw_unit` own−matched `.994/1.012`（C676
+  `.316/.309`），`global_center` `2.269/2.249`（C676 `.916/.863`），`set_center`
+  两者均接近 0（set_center 本身坍缩）。
+  stop-grad 提升了 token 绑定与
+  min-dim std，但 token mean norm 也增大；因此 G1 raw i2t 窄失败更像 **centered
+  信号相对均值范数不足**（欠方差/信共比不足），而非 per-token 污染；下一步应先测
+  raw mean 与教师 mean 的方向对齐和 raw/centered 分解，再决定是否需要新的方差/
+  均值对齐机制，而不是直接加长或扫参。
 - 与本地 RTA-only 代理的定量吻合：本地冻结 SigLIP2 特征 + 实际 `R_jl`
   （`teacher_global_token_seed=20261211`）的 attn1+linear 代理，100 步 centered
   trace 比例为 `.653/.456`，与 C683 `.630/.458` 几乎一致；300 步为 `.765/.689`，
@@ -30298,8 +30344,18 @@ C683 执行结果（单臂已跑完，预注册严格裁决 `semantic_fail`）�
 - 3-seed 本地代理复核（seed42/43/44，实际 `R_jl`）：100 步 trace `.658/.454`、
   raw `.280/.250`、centered `.571/.580`；300 步 trace `.763/.687`、raw
   `.423/.449`、centered `.685/.717`；三 seed 均显示 300 步把 raw/centered 推过
-  阈值方向。C684 预注册与脚本已写入
+  阈值方向。局部几何亦同向：centered PR/d 100 步 `.137–.140/.118–.119` → 300 步
+  `.170–.173/.169–.170`，mean energy fraction `.68/.64` → `.65/.53`，centered
+  trace `70–71/66–67` → `81–82/101`；1000 步（2 seeds）PR/d 进一步到
+  `.195–.196/.200–.201`、trace `87–88/123–124`、mean energy fraction
+  `.63–.64/.47`、loss `.045`，接近教师 PR/d `.198/.178`。C684 预注册与脚本已写入
   `experiments/2026-12-18_c684-sap-rta-only-stopgrad-300/`，尚未占机运行。
+- 配对 raw cosine 分解（seed42 代理，按 `sum_dot_center_decomp` 口径）：100 步
+  image mean term `.627` / centered term `.250` / raw `.873` / mean cos `.983`；
+  text `.519/.321/.827/.974`；300 步 image `.612/.293/.902/.987`、text
+  `.475/.407/.874/.983`。raw cosine 由均值对齐项主导，centered term 随步数增长；
+  因此 raw retrieval 的判别力取决于 centered 项相对均值项的比例，而不是 raw cos
+  本身。
 - 注：首次运行 step100 ckpt/TB 完整；一次意外重复启动覆盖了训练日志文本，第二次
   进程在 step1 即终止；G0 用 TB（100 steps，late mean `8.837`、max `10.364`）+
   ckpt 判定，rtm 文本轨迹不可用。证据见
