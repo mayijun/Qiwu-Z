@@ -7,62 +7,75 @@
 
 | 日期 | 实验 | 标题/简报 | 状态/裁决 | 其他方向 |
 |---|---|---|---|---|
-| 2026-12-17 | [C639](../../../experiments/2026-12-17_c639-c638-ema-natural-multiseed/README.md) | C639 EMA 共训 PR 守卫：自然 caption、seed42/43 配对验证 | 状态：COMPLETED；部分支持。EMA 在两个 seed 都显著降低 natural/source own CE、 | [反塌缩/几何](anticollapse-geometry.md)、[训练/优化](training-optimizer.md) |
-| 2026-12-17 | `2026-12-17_c638-c638-ema-natural-multiseed` | c638 c638 ema natural multiseed | — | [训练/优化](training-optimizer.md) |
-| 2026-12-17 | [C630](../../../experiments/2026-12-17_c630-c625-cotrain-adaptive-fifo/README.md) | C630 共训 PR 守卫：充分统计量 FIFO 与 EMA 有效样本 | 状态：6 个 200 步臂全部 COMPLETE；A 的局部数学/数值等价成立但长轨迹 | [反塌缩/几何](anticollapse-geometry.md) |
-| 2026-12-17 | `2026-12-17_c629-c625-cotrain-adaptive-fifo` | c629 c625 cotrain adaptive fifo | — | [反塌缩/几何](anticollapse-geometry.md) |
-| 2026-12-17 | [C609](../../../experiments/2026-12-17_c609-cloze-mean-pr/README.md) | C609 全 encoder 共训 + 窗口总协方差 PR 守卫 + 图像序列均值 FIFO PR 守卫（C608 续） | 状态：COMPLETED；G0/G1a/G1b/G2/G3/G4 全 PASS（首次全 encoder 侧解冻 123.5M | [反塌缩/几何](anticollapse-geometry.md)、[Encoder/主干](encoder-trunk-pooling.md) |
-| 2026-12-17 | [C608](../../../experiments/2026-12-17_c608-cloze-window-total-pr/README.md) | C608 全 encoder 共训 + 跨样本 FIFO 窗口总协方差 PR 守卫（C607 续） | 状态：COMPLETED；G0/G1a/G1b/G2/G3 PASS，G4 反塌缩 FAIL（token PR/d .0557 < .09）； | [反塌缩/几何](anticollapse-geometry.md)、[Encoder/主干](encoder-trunk-pooling.md) |
-| 2026-12-16 | [2026-12-16_image-gauge-ema-warmup-300](../../../experiments/2026-12-16_image-gauge-ema-warmup-300/README.md) | EMA 谱守卫 warmup 校正版 300 步（gauge_ema_norm300） | 状态：已完成 · G2/G5/G6 PASS，G1/G3/G4 FAIL（阴性）；按 prereg 停止 EMA 路线（当前 G=1 梯度支撑），回退固定帧 + r=10 窗口守卫 | [反塌缩/几何](anticollapse-geometry.md)、[Gauge/故障](gauge-fault-isolation.md) |
-| 2026-12-16 | [2026-12-16_g4-promotion-cost-v107](../../../experiments/2026-12-16_g4-promotion-cost-v107/README.md) | G4/v107：提升的读出迁移代价——陈旧读出、共享读出与重拟合 | — | [读出/探针](readout-probe.md)、[多模态接入](multimodal-access-routing.md) |
-| 2026-12-16 | [2026-12-16_g3-four-readout-sides-v129](../../../experiments/2026-12-16_g3-four-readout-sides-v129/README.md) | G3/v129：双侧漂移的帧识别——四读出判「哪一侧陈旧」 | — | [读出/探针](readout-probe.md) |
-| 2026-12-16 | [C561](../../../experiments/2026-12-16_c561-shared-head-nce-100/README.md) | C561 共享适配器 + 队列 InfoNCE：100 步未建立跨模态身份，G1/G2/G4 失败 | 裁决：不延长、不扫 τ/权重/步数；不转默认。 主读数 max2×512 = .0039，总 loss 稳定性比 1.74× 超门。原 G2 按字面失败，但“首个非零步→末步上升”主要是 FIFO 负例从 8–11 个增至 256 个，不能据此判定 NCE 未学习；队列填满后的总损失只接近等 logits 参考，且缺少 po… | [损失目标](loss-objective.md)、[读出/探针](readout-probe.md)、[Encoder/主干](encoder-trunk-pooling.md) |
-| 2026-12-16 | [C553](../../../experiments/2026-12-16_c553-queue-nce-100/README.md) | C553 队列 InfoNCE + 共享适配器（§2.2.170）：单臂 × 100 步 | 状态：已预注册、脚本就绪、排在 C552 之后 | [损失目标](loss-objective.md)、[Encoder/主干](encoder-trunk-pooling.md) |
-| 2026-12-15 | [2026-12-15_image-gauge-ema-guard-300](../../../experiments/2026-12-15_image-gauge-ema-guard-300/README.md) | EMA 谱守卫 300 步：把「窗口样本谱」换成「跨 step EMA 谱」 | 状态：已完成 · G1/G2/G3 FAIL、G4/G5/G6 PASS（阴性，但发现冷启动归一化缺陷，不能据此否定 EMA 概念）；prereg 字面裁决为回退 r=10，是否修正后重跑待决策 | [反塌缩/几何](anticollapse-geometry.md)、[Gauge/故障](gauge-fault-isolation.md) |
-| 2026-12-15 | [C500](../../../experiments/2026-12-15_c500-sng-image-bank/README.md) | C500 SNG image-path frozen bank | 状态：Gate 0 未完成；真实 28k 导出与两臂训练尚未启动 | — |
-| 2026-12-15 | `2026-12-15_c499-sng-image-bank` | c499 sng image bank | — | — |
-| 2026-12-14 | [C398](../../../experiments/2026-12-14_c398-variance-guarded-relational/README.md) | C398 带方差守卫的二阶目标：z-scored distance correlation 预注册 | — | [反塌缩/几何](anticollapse-geometry.md) |
-| 2026-12-14 | [C394](../../../experiments/2026-12-14_c394-memory-bank-relational/README.md) | C394 几何审计：reader 确实卡在有效秩/带宽；PR 尾部不稳健；二阶目标预注册 | — | [Decoder 源消费](decoder-source.md)、[反塌缩/几何](anticollapse-geometry.md)、[数据/评测](data-eval-protocol.md) |
-| 2026-12-14 | [C366](../../../experiments/2026-12-14_c366-concept-set-readout/README.md) | C366 概念集合读出：词宽度真实存在（颜色 κ 38 vs 物体 66），但逐词协方差不改善读出（CPU 阴性；GPU 臂被占用阻塞） | 结论先行：宽度是真的（颜色类 κ≈38，物体类 κ≈66，词级 bootstrap CI 排除 0），但逐词协方差与宽度都不改善读出；在逐词隶属（binary）协议下，高斯密度显著差于线性头（AP −11 到 −15pp）。因此“每词一个集合”不能作为读出侧补丁落地，见 §4。 | [反塌缩/几何](anticollapse-geometry.md)、[读出/探针](readout-probe.md)、[Encoder/主干](encoder-trunk-pooling.md) |
-| 2026-12-14 | [C364](../../../experiments/2026-12-14_c364-class-gram/README.md) | C364 类均值 Gram 记忆目标：把二阶语义结构变成可优化的目标（预注册，基座改为 300 步） | — | [语义对齐](alignment-coordinate.md)、[损失目标](loss-objective.md)、[Encoder/主干](encoder-trunk-pooling.md) |
-| 2026-12-14 | [C361](../../../experiments/2026-12-14_c361-bridge-memory-staleness/README.md) | C361 桥的矩记忆对陈旧失明：post-hoc 443 行无标签校准 6.59×，ckpt 内在线累积 R 只有 2.52× | 结论先行：不可用，但同一 ckpt 的模型本身够用。同一 holdout、同一冻结锚：ckpt 内在线 R 2.52×（预测分布退化，maxshare .669），443 行 pool 配对无标签重估的 post-hoc 桥 6.59×（与恒等的配对差 CI [−.1056,−.0165] 显著），只减均值 3.32… | [反塌缩/几何](anticollapse-geometry.md)、[读出/探针](readout-probe.md)、[训练/优化](training-optimizer.md) |
-| 2026-12-14 | [C351](../../../experiments/2026-12-14_c351-readout-bank/README.md) | C351 配对记忆读出头：机制成立、几何零代价，但 100 步在线 FIFO 因覆盖与陈旧未过门 | — | [反塌缩/几何](anticollapse-geometry.md)、[读出/探针](readout-probe.md) |
-| 2026-12-14 | [C349](../../../experiments/2026-12-14_c349-token-fifo-covariance/README.md) | C349 跨图 token FIFO + 非对角相关惩罚：把软反塌缩升级为秩证书（条件性预注册，未跑） | — | [反塌缩/几何](anticollapse-geometry.md) |
-| 2026-12-14 | [C339](../../../experiments/2026-12-14_c339-mop-token-readout/README.md) | C339 MoP vs 单共享 P：混合组候选上的分组投影记忆 | 结论：图像 token 有组内词身份，但 P 是组特定线性轴；在混合组候选上按候选组选 P_g 是一个直接的记忆机制。 | [读出/探针](readout-probe.md) |
-| 2026-12-14 | [C331](../../../experiments/2026-12-14_c331-ema-logit-bias/README.md) | C331 跨 step EMA 类均值 logit 偏置：100 步——去偏消除类吞并，但 C315 的 17.3% 主要是类先验 | — | [语义对齐](alignment-coordinate.md)、[Decoder 输出](decoder-output-head.md) |
-| 2026-12-14 | [C323](../../../experiments/2026-12-14_c323-residual-queue-infonce/README.md) | C323 残差队列 InfoNCE：100 步阴性——类内方差被压掉 3–4.5×，instance 检索未升，词级对齐保持 | — | [语义对齐](alignment-coordinate.md)、[反塌缩/几何](anticollapse-geometry.md)、[损失目标](loss-objective.md)、[读出/探针](readout-probe.md) |
-| 2026-12-13 | [2026-12-13_teacher-interface-audit](../../../experiments/2026-12-13_teacher-interface-audit/README.md) | 教师 bank 样本级接口审计：train-center 85/84 是当前唯一稳定对齐，content 仅 4/3 | 裁决：教师 bank key 是当前唯一稳定的样本级对齐接口：训练清单中心（v2）在 103 holdout 上 i2t/t2i 85/84，hybrid v2 82/85；同一 eval 的 content Z 只有 4/3，冻结线性读出 56/0/1。v1 的 256 行队列中心把 t2i 拉到 36（i2t 85），说明瓶颈之一在中心… | [语义对齐](alignment-coordinate.md)、[数据/评测](data-eval-protocol.md) |
-| 2026-12-13 | `2026-12-13_teacher-bank-artifact` | teacher bank artifact | — | — |
-| 2026-12-13 | [C275](../../../experiments/2026-12-13_c275-valid-pair-nuisance-null/README.md) | C275 valid 配对 ridge 的长度层内 null：长度不能解释信号，大记忆仍不足 | 裁决：长度层内配对零模型被显著超过；二次长度残差化后信号仍在。 但这只排除所测长度解释，不证明人工语义、MI、raw Z 对齐或 decoder 使用。前 4096 对的大记忆 final→embed 桥仍弱，不支持直接实现/扩大 FIFO。 | [读出/探针](readout-probe.md)、[数据/评测](data-eval-protocol.md) |
-| 2026-12-13 | [C271](../../../experiments/2026-12-13_c271-valid-embed-memory-bridge-budget/README.md) | C271 valid 小记忆 early-embed 桥预算：i2t 几乎无增益，不实现 FIFO ridge | 裁决：不满足在线桥预注册门禁。 1024 对时 final→embed 的 t2i/i2t bridge/mean MSE 比为 0.960/0.996，top1 仅 13/10；i2t 在 256/512/1024 均无实质优于均值。不实现 FIFO 求逆、不做梯度剂量或 100 步训练，不扫 λ/容量/层。 | [读出/探针](readout-probe.md)、[训练/优化](training-optimizer.md) |
-| 2026-12-13 | [C264](../../../experiments/2026-12-13_c264-paired-memory-ridge-bridge/README.md) | C264 配对记忆 ridge bridge：final-only 因果预算门禁未通过，未接入训练 | 裁决：停止 final-only 训练接线。 在 p0h valid-mask final 上，按数据流顺序的前 256/512/1024 对作为记忆，test512 的 bridge 相对 mean-only 的标准化 MSE 改善弱且方向不一致，i2t 多个预算不优于均值，top1 仅 2–8/512。不能把 C259 的 3277 行随机 f… | [读出/探针](readout-probe.md)、[多模态接入](multimodal-access-routing.md)、[训练/优化](training-optimizer.md) |
-| 2026-12-13 | [C261](../../../experiments/2026-12-13_c261-text-decoder-clean-z-fit/README.md) | C261 decoder-only clean-Z SFT：400 行有限拟合、不迁移；16 行重复记忆恶化 held-out | 裁决：400 行主实验只让 fit64 all-valid CE 降 0.327 nats（未达 0.5 门槛），top1 反降；train-holdout 无改善，eval 小幅恶化。16 行 sanity 虽把 fit CE 降约 2.40 nats，但 top1 仅 25.6%，train-holdout/eval 恶化 1.35–1.64 na… | [Decoder 源消费](decoder-source.md)、[Decoder 输出](decoder-output-head.md) |
-| 2026-12-13 | [C200](../../../experiments/2026-12-13_c200-p0-head-curve/README.md) | C200 P0 冻结 bank 头的数据/步数曲线（100 → 200） | 结论（收窄）：P0 bank 读出在 1600 次配对采样处达到 holdout 20.39%/16.50%，hybrid_bank 19.42%/20.39%；这是当前最强样本级 Z 接口之一。保留 p0h_s400.pt 作为接口与后续 eval ckpt，删除 100/200/300 与旧 fb_s100；内容 encoder 的架构… | [数据/评测](data-eval-protocol.md)、[训练/优化](training-optimizer.md) |
-| 2026-12-12 | [C236](../../../experiments/2026-12-12_c236-bank-key-content-readout/README.md) | C236 强教师 bank key × 内容 token 读出：100 步仍在地板 | 裁决：否定“只要 key 足够强、query 换成内容 token 注意力读出，100 步教师键控对比就能把跨模态样本身份写进内容 Z”。 teacher_key_contrast 全程在 \(\ln K\) 地板附近，teacher_key_head holdout 仍为 0–5/103；crossattn 读出没有优于 mean，反而略… | [语义对齐](alignment-coordinate.md)、[读出/探针](readout-probe.md) |
-| 2026-12-12 | [C232](../../../experiments/2026-12-12_c232-moment-bank-readout/README.md) | C232 同队列双读出：矩 Bank 不能替代真实 InfoNCE 负键 | 裁决：主门禁失败，停止“纯 $(n,\mu,\Sigma)$ 矩 Bank 替代 InfoNCE”路线；不启动矩损失 100 步 A/B，不扫权重/温度。 | [反塌缩/几何](anticollapse-geometry.md)、[损失目标](loss-objective.md)、[读出/探针](readout-probe.md) |
-| 2026-12-12 | [C222](../../../experiments/2026-12-12_c222-image-adam-update-dose/README.md) | C222 固定矩 Adam 剂量：原始梯度差被二阶矩显著吸收，不支持直接放大图像损失 | 结论：不支持仅凭 C219/C221 的原始梯度 L2 小就放大图像 recon/cross。 Adam 归一化后图像方向 RMS 约 0.19–0.21，文本约 0.21–0.83，差距明显缩小且有样本重叠；继续 8×/22.6×/768× 会把方向尺度推得很大。 | [反塌缩/几何](anticollapse-geometry.md)、[损失目标](loss-objective.md)、[训练/优化](training-optimizer.md) |
-| 2026-12-12 | [C208](../../../experiments/2026-12-12_c208-default-infonce-bank/README.md) | C208 默认学生 Z InfoNCE + FIFO bank：配置启用与 100 步验证 | 裁决：实现/运行通过；对齐效果未通过。 损失与 bank 正常激活，但两窗口 pooled 直接检索接近随机，all-mask CE/source 没有稳定改善，token 无 dead。不扩到 200/300 步、不扫权重/队列/温度。默认值按用户决定保留，但不得表述为“已证明有效的对齐机制”。 | [损失目标](loss-objective.md)、[Gauge/故障](gauge-fault-isolation.md) |
-| 2026-12-12 | [C198](../../../experiments/2026-12-12_c198-frozen-key/README.md) | C198 冻结教师线性 key 映射（P0 bank → 内容 query） | 裁决（内容侧）：不扩到 200/300/400 步，不扫权重/队列/温度，不转默认。 更强的 key margin 仍不能把身份写进内容 Z；按修复后的 P0 holdout margin 0.0916，误差门槛为 \(\varepsilon<0.0458\)，与 §2.2.36 的 400/800/6400 次采样阴性一致。key 空间与头是否学习的… | — |
-| 2026-12-11 | [C197](../../../experiments/2026-12-11_c197-conditional-memory-ab/README.md) | C197 条件记忆与反事实对齐短程 A/B | — | [语义对齐](alignment-coordinate.md) |
-| 2026-12-10 | [2026-12-10_p1-sample-contrast](../../../experiments/2026-12-10_p1-sample-contrast/README.md) | P1 样本级对比头与 B=1 队列反塌缩：300 步远程对照（2026-12-10） | — | [反塌缩/几何](anticollapse-geometry.md)、[损失目标](loss-objective.md) |
-| 2026-12-10 | [C193](../../../experiments/2026-12-10_c193-modality-scope/README.md) | C193：混合配对 batch 的按模态更新掩码与 EMA 冻结 | — | [多模态接入](multimodal-access-routing.md) |
-| 2026-12-10 | [C152](../../../experiments/2026-12-10_c152-uncentered-spectral/README.md) | C152：非中心化二阶矩谱的常数点逃逸边界 | 裁决：不实现训练项、不跑远程实验、不改变默认谱势。 | [反塌缩/几何](anticollapse-geometry.md)、[归一化/尺度](normalization-scaling.md) |
+| 2026-12-17 | [C639](../../../experiments/2026-12-17_c639-c638-ema-natural-multiseed/README.md) | C639 EMA 共训 PR 守卫：自然 caption、seed42/43 配对验证 | 状态：COMPLETED | [反塌缩/几何][]、[训练/优化][] |
+| 2026-12-17 | `2026-12-17_c638-c638-ema-natural-multiseed` | — | — | [训练/优化][] |
+| 2026-12-17 | [C630](../../../experiments/2026-12-17_c630-c625-cotrain-adaptive-fifo/README.md) | C630 共训 PR 守卫：充分统计量 FIFO 与 EMA 有效样本 | 状态：6 个 200 步臂全部 COMPLETE | [反塌缩/几何][] |
+| 2026-12-17 | `2026-12-17_c629-c625-cotrain-adaptive-fifo` | — | — | [反塌缩/几何][] |
+| 2026-12-17 | [C609](../../../experiments/2026-12-17_c609-cloze-mean-pr/README.md) | C609 全 encoder 共训 + 窗口总协方差 PR 守卫 + 图像序列均值 FIFO PR… | 状态：COMPLETED | [反塌缩/几何][]、[Encoder/主干][] |
+| 2026-12-17 | [C608](../../../experiments/2026-12-17_c608-cloze-window-total-pr/README.md) | C608 全 encoder 共训 + 跨样本 FIFO 窗口总协方差 PR 守卫（C607 续） | 状态：COMPLETED | [反塌缩/几何][]、[Encoder/主干][] |
+| 2026-12-16 | [2026-12-16_image-gauge-ema-warmup-300](../../../experiments/2026-12-16_image-gauge-ema-warmup-300/README.md) | EMA 谱守卫 warmup 校正版 300 步（gauge_ema_norm300） | 状态：已完成 · G2/G5/G6 PASS，G1/G3/G4 FAIL（阴性） | [反塌缩/几何][]、[Gauge/故障][] |
+| 2026-12-16 | [2026-12-16_g4-promotion-cost-v107](../../../experiments/2026-12-16_g4-promotion-cost-v107/README.md) | G4/v107：提升的读出迁移代价——陈旧读出、共享读出与重拟合 | — | [读出/探针][]、[多模态接入][] |
+| 2026-12-16 | [2026-12-16_g3-four-readout-sides-v129](../../../experiments/2026-12-16_g3-four-readout-sides-v129/README.md) | G3/v129：双侧漂移的帧识别——四读出判「哪一侧陈旧」 | — | [读出/探针][] |
+| 2026-12-16 | [C561](../../../experiments/2026-12-16_c561-shared-head-nce-100/README.md) | C561 共享适配器 + 队列 InfoNCE：100 步未建立跨模态身份，G1/G2/G4 失败 | 裁决：不延长、不扫 τ/权重/步数 | [损失目标][]、[读出/探针][]、[Encoder/主干][] |
+| 2026-12-16 | [C553](../../../experiments/2026-12-16_c553-queue-nce-100/README.md) | C553 队列 InfoNCE + 共享适配器（§2.2.170）：单臂 × 100 步 | 状态：已预注册、脚本就绪、排在 C552 之后 | [损失目标][]、[Encoder/主干][] |
+| 2026-12-15 | [2026-12-15_image-gauge-ema-guard-300](../../../experiments/2026-12-15_image-gauge-ema-guard-300/README.md) | EMA 谱守卫 300 步：把「窗口样本谱」换成「跨 step EMA 谱」 | 状态：已完成 · G1/G2/G3 FAIL、G4/G5/G6 PASS（阴性… | [反塌缩/几何][]、[Gauge/故障][] |
+| 2026-12-15 | [C500](../../../experiments/2026-12-15_c500-sng-image-bank/README.md) | C500 SNG image-path frozen bank | 状态：Gate 0 未完成 | — |
+| 2026-12-15 | `2026-12-15_c499-sng-image-bank` | — | — | — |
+| 2026-12-14 | [C398](../../../experiments/2026-12-14_c398-variance-guarded-relational/README.md) | C398 带方差守卫的二阶目标：z-scored distance correlation 预注册 | — | [反塌缩/几何][] |
+| 2026-12-14 | [C394](../../../experiments/2026-12-14_c394-memory-bank-relational/README.md) | C394 几何审计：reader 确实卡在有效秩/带宽；PR 尾部不稳健；二阶目标预注册 | — | [Decoder 源消费][]、[反塌缩/几何][]、[数据/评测][] |
+| 2026-12-14 | [C366](../../../experiments/2026-12-14_c366-concept-set-readout/README.md) | C366 概念集合读出：词宽度真实存在（颜色 κ 38 vs 物体 66），但逐词协方差不改善读出（CPU… | 结论先行：宽度是真的（颜色类 κ≈38，物体类 κ≈66，词级 bootstrap CI 排除… | [反塌缩/几何][]、[读出/探针][]、[Encoder/主干][] |
+| 2026-12-14 | [C364](../../../experiments/2026-12-14_c364-class-gram/README.md) | C364 类均值 Gram 记忆目标：把二阶语义结构变成可优化的目标（预注册，基座改为 300 步） | — | [语义对齐][]、[损失目标][]、[Encoder/主干][] |
+| 2026-12-14 | [C361](../../../experiments/2026-12-14_c361-bridge-memory-staleness/README.md) | C361 桥的矩记忆对陈旧失明：post-hoc 443 行无标签校准 6.59×，ckpt 内在线累积 R… | 结论先行：不可用，但同一 ckpt 的模型本身够用 | [反塌缩/几何][]、[读出/探针][]、[训练/优化][] |
+| 2026-12-14 | [C351](../../../experiments/2026-12-14_c351-readout-bank/README.md) | C351 配对记忆读出头：机制成立、几何零代价，但 100 步在线 FIFO 因覆盖与陈旧未过门 | — | [反塌缩/几何][]、[读出/探针][] |
+| 2026-12-14 | [C349](../../../experiments/2026-12-14_c349-token-fifo-covariance/README.md) | C349 跨图 token FIFO + 非对角相关惩罚：把软反塌缩升级为秩证书（条件性预注册，未跑） | — | [反塌缩/几何][] |
+| 2026-12-14 | [C339](../../../experiments/2026-12-14_c339-mop-token-readout/README.md) | C339 MoP vs 单共享 P：混合组候选上的分组投影记忆 | 结论：图像 token 有组内词身份，但 P 是组特定线性轴 | [读出/探针][] |
+| 2026-12-14 | [C331](../../../experiments/2026-12-14_c331-ema-logit-bias/README.md) | C331 跨 step EMA 类均值 logit 偏置：100 步——去偏消除类吞并，但 C315 的… | — | [语义对齐][]、[Decoder 输出][] |
+| 2026-12-14 | [C323](../../../experiments/2026-12-14_c323-residual-queue-infonce/README.md) | C323 残差队列 InfoNCE：100 步阴性——类内方差被压掉 3–4.5×，instance… | — | [语义对齐][]、[反塌缩/几何][]、[损失目标][]、[读出/探针][] |
+| 2026-12-13 | [2026-12-13_teacher-interface-audit](../../../experiments/2026-12-13_teacher-interface-audit/README.md) | 教师 bank 样本级接口审计：train-center 85/84 是当前唯一稳定对齐，content 仅… | 裁决：教师 bank key 是当前唯一稳定的样本级对齐接口：训练清单中心（v2）在 103… | [语义对齐][]、[数据/评测][] |
+| 2026-12-13 | `2026-12-13_teacher-bank-artifact` | — | — | — |
+| 2026-12-13 | [C275](../../../experiments/2026-12-13_c275-valid-pair-nuisance-null/README.md) | C275 valid 配对 ridge 的长度层内 null：长度不能解释信号，大记忆仍不足 | 裁决：长度层内配对零模型被显著超过 | [读出/探针][]、[数据/评测][] |
+| 2026-12-13 | [C271](../../../experiments/2026-12-13_c271-valid-embed-memory-bridge-budget/README.md) | C271 valid 小记忆 early-embed 桥预算：i2t 几乎无增益，不实现 FIFO ridge | 裁决：不满足在线桥预注册门禁 | [读出/探针][]、[训练/优化][] |
+| 2026-12-13 | [C264](../../../experiments/2026-12-13_c264-paired-memory-ridge-bridge/README.md) | C264 配对记忆 ridge bridge：final-only 因果预算门禁未通过，未接入训练 | 裁决：停止 final-only 训练接线 | [读出/探针][]、[多模态接入][]、[训练/优化][] |
+| 2026-12-13 | [C261](../../../experiments/2026-12-13_c261-text-decoder-clean-z-fit/README.md) | C261 decoder-only clean-Z SFT：400 行有限拟合、不迁移；16 行重复记忆恶化… | 裁决：400 行主实验只让 fit64 all-valid CE 降 0.327 nats（未达… | [Decoder 源消费][]、[Decoder 输出][] |
+| 2026-12-13 | [C200](../../../experiments/2026-12-13_c200-p0-head-curve/README.md) | C200 P0 冻结 bank 头的数据/步数曲线（100 → 200） | 结论（收窄）：P0 bank 读出在 1600 次配对采样处达到 holdout… | [数据/评测][]、[训练/优化][] |
+| 2026-12-12 | [C236](../../../experiments/2026-12-12_c236-bank-key-content-readout/README.md) | C236 强教师 bank key × 内容 token 读出：100 步仍在地板 | 裁决：否定“只要 key 足够强、query 换成内容 token 注意力读出，100… | [语义对齐][]、[读出/探针][] |
+| 2026-12-12 | [C232](../../../experiments/2026-12-12_c232-moment-bank-readout/README.md) | C232 同队列双读出：矩 Bank 不能替代真实 InfoNCE 负键 | 裁决：主门禁失败，停止“纯 $(n,\mu,\Sigma)$ 矩 Bank 替代… | [反塌缩/几何][]、[损失目标][]、[读出/探针][] |
+| 2026-12-12 | [C222](../../../experiments/2026-12-12_c222-image-adam-update-dose/README.md) | C222 固定矩 Adam 剂量：原始梯度差被二阶矩显著吸收，不支持直接放大图像损失 | 结论：不支持仅凭 C219/C221 的原始梯度 L2 小就放大图像 recon/cross | [反塌缩/几何][]、[损失目标][]、[训练/优化][] |
+| 2026-12-12 | [C208](../../../experiments/2026-12-12_c208-default-infonce-bank/README.md) | C208 默认学生 Z InfoNCE + FIFO bank：配置启用与 100 步验证 | 裁决：实现/运行通过 | [损失目标][]、[Gauge/故障][] |
+| 2026-12-12 | [C198](../../../experiments/2026-12-12_c198-frozen-key/README.md) | C198 冻结教师线性 key 映射（P0 bank → 内容 query） | 裁决（内容侧）：不扩到 200/300/400 步，不扫权重/队列/温度，不转默认 | — |
+| 2026-12-11 | [C197](../../../experiments/2026-12-11_c197-conditional-memory-ab/README.md) | C197 条件记忆与反事实对齐短程 A/B | — | [语义对齐][] |
+| 2026-12-10 | [2026-12-10_p1-sample-contrast](../../../experiments/2026-12-10_p1-sample-contrast/README.md) | P1 样本级对比头与 B=1 队列反塌缩：300 步远程对照（2026-12-10） | — | [反塌缩/几何][]、[损失目标][] |
+| 2026-12-10 | [C193](../../../experiments/2026-12-10_c193-modality-scope/README.md) | C193：混合配对 batch 的按模态更新掩码与 EMA 冻结 | — | [多模态接入][] |
+| 2026-12-10 | [C152](../../../experiments/2026-12-10_c152-uncentered-spectral/README.md) | C152：非中心化二阶矩谱的常数点逃逸边界 | 裁决：不实现训练项、不跑远程实验、不改变默认谱势 | [反塌缩/几何][]、[归一化/尺度][] |
 | 2026-12-09 | [C130](../../../experiments/2026-12-09_c130-sequence-fifo-ab/README.md) | C130：序列均值跨 step FIFO 的百步同配方 A/B | — | — |
 | 2026-12-09 | [C127](../../../experiments/2026-12-09_c127-sequence-fifo/README.md) | C127：跨 step 序列均值精确行 FIFO 的实现与 GPU 预检 | — | — |
-| 2026-12-09 | [C121](../../../experiments/2026-12-09_c121-autocast-stat-audit/README.md) | C121：C119 之后的二阶/Gram 统计 autocast 审计与精度修复 | — | [损失目标](loss-objective.md)、[数据/评测](data-eval-protocol.md) |
-| 2026-12-09 | [C119](../../../experiments/2026-12-09_c119-mbar-psd/README.md) | C119：M̄ 二阶矩的 autocast 精度缺陷与修复 | — | [反塌缩/几何](anticollapse-geometry.md) |
-| 2026-12-09 | [C116](../../../experiments/2026-12-09_c116-mbar-diagnostics/README.md) | C116：M̄ 最终窗口口径、EMA 滞后与 W/G/B 只读审计 | — | [数据/评测](data-eval-protocol.md) |
+| 2026-12-09 | [C121](../../../experiments/2026-12-09_c121-autocast-stat-audit/README.md) | C121：C119 之后的二阶/Gram 统计 autocast 审计与精度修复 | — | [损失目标][]、[数据/评测][] |
+| 2026-12-09 | [C119](../../../experiments/2026-12-09_c119-mbar-psd/README.md) | C119：M̄ 二阶矩的 autocast 精度缺陷与修复 | — | [反塌缩/几何][] |
+| 2026-12-09 | [C116](../../../experiments/2026-12-09_c116-mbar-diagnostics/README.md) | C116：M̄ 最终窗口口径、EMA 滞后与 W/G/B 只读审计 | — | [数据/评测][] |
 | 2026-12-09 | [C114](../../../experiments/2026-12-09_c114-mbar-ab/README.md) | C114：\(\bar M\) window 历史合并的 on/off 百步 A/B | — | — |
-| 2026-12-09 | [C107](../../../experiments/2026-12-09_c107-moment-reset/README.md) | C107：Adam 历史动量冲突定位与一次性清零反事实 | — | [反塌缩/几何](anticollapse-geometry.md)、[训练/优化](training-optimizer.md) |
-| 2026-12-08 | [C94](../../../experiments/2026-12-08_c94-pooled-cross-moment/README.md) | C94：pooled 配对联合矩的置换零分布、长度残差与 half-split 泛化 | — | [反塌缩/几何](anticollapse-geometry.md)、[Encoder/主干](encoder-trunk-pooling.md)、[数据/评测](data-eval-protocol.md) |
-| 2026-12-08 | [C93](../../../experiments/2026-12-08_c93-joint-moments/README.md) | C93：联合模态向量与 \(C_{IT}\) 独立矩工具 | — | [反塌缩/几何](anticollapse-geometry.md) |
-| 2026-12-08 | [C80](../../../experiments/2026-12-08_c80-stat-predictability/README.md) | C80 方案 A 只读预检：低维二阶摘要可拟合但 held-out 泛化弱，长度先验解释主要文本收益 | 裁决：不建议据此进入方案 A 的端到端训练。 图像 held-out 整体不如 train-mean；文本的一些改善可由有效长度 \(N\) 基线解释，context 特征没有稳定的额外泛化收益；能量预测跨窗口/适配器不稳定。该结论只覆盖当前低维投影、ridge 和 100 步 checkpoint，不是信息论上界，也不排除更强非线性/更大 \(r… | — |
-| 2026-12-08 | `2026-12-08_c80-stat-mask-predict` | c80 stat mask predict | — | — |
-| 2026-12-08 | `2026-12-08_c79-stat-mask-predict` | c79 stat mask predict | — | — |
-| 2026-12-08 | [C54](../../../experiments/2026-12-08_c54-crossmodal-ridge/README.md) | C54 跨模态 pooled Z 线性 ridge：训练行可记忆，held-out 配对不泛化 | 裁决：不继续扫 λ，不据此提出新的跨模态对齐损失。 C49 的弱正则 ridge 可在 128 个训练行上完全拟合，但两个 held-out 窗口最好仅 4/32；高预测余弦主要来自向训练目标均值收缩，不等于样本配对。 | [语义对齐](alignment-coordinate.md)、[读出/探针](readout-probe.md)、[Encoder/主干](encoder-trunk-pooling.md)、[多模态接入](multimodal-access-routing.md) |
-| 2026-12-07 | [C29](../../../experiments/2026-12-07_c29-reader-fixed4/README.md) | C29 固定 4 对 reader/decoder 拟合：能记忆但不迁移 | 裁决：通路可以记忆 4 对，但没有 held-out 配对泛化；不据此提出新训练损失、不扫 lr/步数、不延长。 reader+decoder 的严重 held-out CE 恶化还包含 decoder 在 4 条 caption 上过拟合，不能全部归因于 reader。 | [Decoder 源消费](decoder-source.md) |
-| 2026-12-06 | [2026-12-06_recon0-frontend-mechanism](../../../experiments/2026-12-06_recon0-frontend-mechanism/README.md) | Recon=0 前端机制消融：recon 不是集中的必要驱动 | — | [损失目标](loss-objective.md)、[Encoder/主干](encoder-trunk-pooling.md) |
-| 2026-12-06 | [2026-12-06_nocrossrec-frontend-mechanism](../../../experiments/2026-12-06_nocrossrec-frontend-mechanism/README.md) | Recon=0 + Cross=0：前端集中仍存在 | — | [损失目标](loss-objective.md)、[Encoder/主干](encoder-trunk-pooling.md) |
-| 2026-12-06 | [2026-12-06_jepa-only-mechanism](../../../experiments/2026-12-06_jepa-only-mechanism/README.md) | JEPA-only、C7-only 与 Gram=0：能量—秩分叉及 SSM 扫描归因 | — | [反塌缩/几何](anticollapse-geometry.md)、[损失目标](loss-objective.md)、[Encoder/主干](encoder-trunk-pooling.md) |
-| 2026-12-05 | `2026-12-05_mbar-wg-b1g4-g8` | mbar wg b1g4 g8 | — | [多模态接入](multimodal-access-routing.md) |
-| 2026-12-05 | [2026-12-05_mbar-position-q](../../../experiments/2026-12-05_mbar-position-q/README.md) | M̄ 序列 W/G 与内容位置 q 诊断：短程验证报告 | — | [Encoder/主干](encoder-trunk-pooling.md) |
+| 2026-12-09 | [C107](../../../experiments/2026-12-09_c107-moment-reset/README.md) | C107：Adam 历史动量冲突定位与一次性清零反事实 | — | [反塌缩/几何][]、[训练/优化][] |
+| 2026-12-08 | [C94](../../../experiments/2026-12-08_c94-pooled-cross-moment/README.md) | C94：pooled 配对联合矩的置换零分布、长度残差与 half-split 泛化 | — | [反塌缩/几何][]、[Encoder/主干][]、[数据/评测][] |
+| 2026-12-08 | [C93](../../../experiments/2026-12-08_c93-joint-moments/README.md) | C93：联合模态向量与 \(C_{IT}\) 独立矩工具 | — | [反塌缩/几何][] |
+| 2026-12-08 | [C80](../../../experiments/2026-12-08_c80-stat-predictability/README.md) | C80 方案 A 只读预检：低维二阶摘要可拟合但 held-out 泛化弱，长度先验解释主要文本收益 | 裁决：不建议据此进入方案 A 的端到端训练 | — |
+| 2026-12-08 | `2026-12-08_c80-stat-mask-predict` | — | — | — |
+| 2026-12-08 | `2026-12-08_c79-stat-mask-predict` | — | — | — |
+| 2026-12-08 | [C54](../../../experiments/2026-12-08_c54-crossmodal-ridge/README.md) | C54 跨模态 pooled Z 线性 ridge：训练行可记忆，held-out 配对不泛化 | 裁决：不继续扫 λ，不据此提出新的跨模态对齐损失 | [语义对齐][]、[读出/探针][]、[Encoder/主干][]、[多模态接入][] |
+| 2026-12-07 | [C29](../../../experiments/2026-12-07_c29-reader-fixed4/README.md) | C29 固定 4 对 reader/decoder 拟合：能记忆但不迁移 | 裁决：通路可以记忆 4 对，但没有 held-out 配对泛化 | [Decoder 源消费][] |
+| 2026-12-06 | [2026-12-06_recon0-frontend-mechanism](../../../experiments/2026-12-06_recon0-frontend-mechanism/README.md) | Recon=0 前端机制消融：recon 不是集中的必要驱动 | — | [损失目标][]、[Encoder/主干][] |
+| 2026-12-06 | [2026-12-06_nocrossrec-frontend-mechanism](../../../experiments/2026-12-06_nocrossrec-frontend-mechanism/README.md) | Recon=0 + Cross=0：前端集中仍存在 | — | [损失目标][]、[Encoder/主干][] |
+| 2026-12-06 | [2026-12-06_jepa-only-mechanism](../../../experiments/2026-12-06_jepa-only-mechanism/README.md) | JEPA-only、C7-only 与 Gram=0：能量—秩分叉及 SSM 扫描归因 | — | [反塌缩/几何][]、[损失目标][]、[Encoder/主干][] |
+| 2026-12-05 | `2026-12-05_mbar-wg-b1g4-g8` | — | — | [多模态接入][] |
+| 2026-12-05 | [2026-12-05_mbar-position-q](../../../experiments/2026-12-05_mbar-position-q/README.md) | M̄ 序列 W/G 与内容位置 q 诊断：短程验证报告 | — | [Encoder/主干][] |
+
+[语义对齐]: alignment-coordinate.md
+[Decoder 源消费]: decoder-source.md
+[反塌缩/几何]: anticollapse-geometry.md
+[归一化/尺度]: normalization-scaling.md
+[损失目标]: loss-objective.md
+[读出/探针]: readout-probe.md
+[Encoder/主干]: encoder-trunk-pooling.md
+[多模态接入]: multimodal-access-routing.md
+[Gauge/故障]: gauge-fault-isolation.md
+[Decoder 输出]: decoder-output-head.md
+[数据/评测]: data-eval-protocol.md
+[训练/优化]: training-optimizer.md

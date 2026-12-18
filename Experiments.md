@@ -38,6 +38,7 @@
 | 历史阶段关键简报 / 早期发现完整读数 | [archive/key-briefs.md](docs/experiments/archive/key-briefs.md)、[archive/findings-full.md](docs/experiments/archive/findings-full.md) |
 | 现行数学契约、默认配置与证明边界 | [math/current-contract.md](math/current-contract.md) |
 | 目标架构与设计原则 | [Architecture.md](Architecture.md) |
+| 快速定位实验/数学章节、检查索引与未索引本地实验（只读） | `python3 .trae/skills/jepa-repo-tool/scripts/repo_tool.py exp status` / `math find <keywords>`（可选本地工具，用法见同目录 `SKILL.md`） |
 
 ## 维护规则（保持默认阅读路径短）
 

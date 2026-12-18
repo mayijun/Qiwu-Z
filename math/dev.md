@@ -29885,7 +29885,8 @@ JL 投影保内积的统计畸变界、不证明 G1/G2/G4 门达标、不证明�
 训练下，raw Z 均值的自身梯度学习可达到语义对齐并同时通过几何/源消费门”，
 不等于去除预训练教师或证明无限步/自由生成能力。
 
-#### 2.2.227 Semantic attention-pooled mean channel + mean–residual factorization（SAP；DEV；Lean `InstanceContentBinding` §19；C676 候选）
+<a id="sec-2.2.227"></a>
+#### 2.2.227 Semantic attention-pooled mean channel + mean–residual factorization（SAP；DEV；Lean `InstanceContentBinding` §19；C676 已裁决 `semantic_fail`：G0/G2/G3 PASS、G1/G4 FAIL；SAP 保持 opt-in DEV）
 
 C675 的 centered 诊断给出明确瓶颈：raw-mean RTA 在 ctrl 臂把 raw cos 学到
 `.760/.577`，但去全局均值后 student-teacher centered cos 仅 `.1545/.0300`，centered
@@ -29944,3 +29945,41 @@ seed42、p0h 初始化，沿用 C675 ctrl 配方（M4 gate=1.0、RTA weight=1.0�
 teacher_global_token=1、zoc/protect/adaptive_frame 均关、ICB=0），仅新增 SAP
 与其 lr scale=10.0；门禁沿用 C675 G0–G4 阈值，不扫 λ/步数/seed；若失败按
 预注册归档，不把 SAP 设为默认行为。
+
+**C676 远程结果（2026-12-18 15:15 完成，预注册裁决 `semantic_fail`；完整报告
+`experiments/2026-12-18_c676-sap-semantic-pool/README.md`，机器裁决
+`experiments/2026-12-18_c676-sap-semantic-pool/raw/verdict_c676.json`）。**
+单臂 seed42/100 步/B=1/g=4 全流程 exit=0（precheck、训练、probes 三段，
+`C676_ALL_DONE`）。**G0 PASS**：last_step=100，logged step≥50 loss 均值
+8.071、末步 7.658，TB late mean 8.208/max 9.954；SAP 参数 395,264，
+`semantic_pool_missing_keys=[]`，target/anchor SAP 键均为空，
+`semantic_pool_lr_scale=10.0`、`teacher_global_proj_shape=[256,768]` 核对一致；
+RTA raw_teacher_mean loss 1.274→0.466（late 0.476），cos image/text
+−.019/−.038→.755/.710（late .757/.694），late MSE .432/.520。
+**G1 FAIL**：eval256 seed123 raw recall i2t/t2i 仅 .046875/.027344（门 ≥.20），
+centered .1875/.15625（门 ≥.35）；own−other raw +.0340、centered +.1573，方向为正
+但绝对检索值远低于门；content geometry 本身健康（centered PR/d image/text
+.101523/.094610，dead dims=0，min dim std .234/.208）。**G2 PASS**：eval512 raw
+token text→image own−matched +.316205（CI95 [.268783,.361867]，win .71875）、
+image→text +.308660（[.267214,.350940]，win .732422），own−random +.430135/
++.430284（CI 正、win .766/.768），invalid=0；诊断性 global-center margin 更强
+（matched .916/.863、random 1.392/1.361，非硬门）。**G3 PASS**：pooled content
+centered PR/d .101523/.094610（阈值 .035737/.038330）；token global
+.212190/.096601、within .049888/.010951，token dead dims=0、min dim std
+.345/.249；mean-dominance 守卫 ratio .039080/.031658 过阈（.016323/.014314，
+C675 为 .00377/.00712），但 energy fraction 仍 .613625/.749491、mean norm
+9.613/9.059（C675 15.45/15.46），共模只被拉回而未消除。**G4 FAIL**：source512
+seed123 all-valid ΔCE(other−own) +.060533，CI95 [−.023643,+.136773] 跨 0、
+std .962602、other_worse 290/512（own/other CE 6.233963/6.294496），CI 下界未 >0
+按预注册 FAIL；natural96 PASS（cur CE 6.071541、top1 .181064、
+source_z_absdiff .512288、hidden_absdiff .447517、ΔCE +.228934）。
+
+**结论边界。** SAP 因子化在机械上成立，并修复了 C675 的极端共模指标与 raw token
+绑定失败，但训练 RTA 高 cos 没有转化为 eval256 pooled centered 检索：G2 token 强
+绑定与 G1 pooled 语义失败并存，证明 token margin、RTA cos 与 G3 几何均不能替代
+语义检索门；本地冻结特征代理的 centered .509/.598 未在端到端远程 100 步复现，仅
+保留为代理边界。Lean §19 仍只覆盖 SAP 零和残差/均值恒等有限代数命题，不覆盖泛化、
+收敛、seed 稳健或 G1–G4。按预注册精确 SAP+RTA+M4 gate=1.0 单 seed 100 步配方停止，
+不扫 lr/λ/权重/步数/seed、不扩 B、不加长，`semantic_pool_token` 保持默认关闭的
+opt-in DEV；未来重开须先只读诊断上述两层分离与 source512 宽 CI 方差，再给新数学
+命题、Lean 证明与新预注册。

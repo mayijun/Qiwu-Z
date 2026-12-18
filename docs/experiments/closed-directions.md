@@ -22,3 +22,8 @@ C94–C106 后，所测配对、同图多 caption、文本 CE 相对尺度、oth
 - **不再用 CE/margin 族补 decoder 源使用**：source-swap margin、source-necessary CE、直连 source token、token 级源损失（`NO_TOKEN_STRATUM`）、C562 计数直连等均未建立样本特异内容；C583 进一步表明冻结 reader/encoder 的 decoder-only donor-answer CE 不仅无增益，还坍缩为答案先验/方向捷径且代价不降（3.88× 梯度、cross_txt +.081），关闭 decoder-only 隔离路线；下一步是输入表示/实例级监督/匹配 tap 的消费者门，不是继续调权重。
 - **不再重复帧/尺度伪修复**：低秩化/一致性正则/白化/CCLS 之外的经验性调参；跨 ckpt 复用帧；开放集帧推断；把闭集判帧分数当唯一门禁；把教师 pooler 确定性接入说成 encoder 已学会对齐。
 - **不再做未过 G1–G5 的新模态路由/槽位实现**：详见 [实现假设 §4.6](hypotheses.md#multimodal-extension-hypotheses)；候选 A/B/C 在通过固定集、held-out、token 反塌缩与 B=1/g=4 前不得接默认/接回 encoder。
+
+### 2.3 2026-12-18 C676 SAP+RTA 精确配方停止项（不等于永久关闭注意力池化）
+
+- **停止 C676 预注册的精确单臂配方**：SAP（冻结 SigLIP2 hidden 单查询无 value-proj 注意力池化语义 token + 零和残差 `z=m+r`）+ C675 RTA（`raw_teacher_mean_weight=1.0`、`teacher_global_token=1`）+ M4 gate=1.0 unbounded decoder、`semantic_pool_lr_scale=10.0`、seed42/100 步/B=1/g=4。裁决 `semantic_fail`：G0/G2/G3 PASS（eval512 raw token own−matched/random margin `.31/.43` CI 正；mean-dominance ratio 从 C675 `.00377/.00712` 修到 `.0391/.0317` 过阈），但 G1（eval256 raw `.0469/.0273`、centered `.1875/.1563` 远低于 `.20/.35` 门）与 G4（source512 ΔCE `+.0605` CI 跨 0）FAIL。按预注册不扫 lr/λ/权重/seed/步数、不扩 B、不加长、不把 `semantic_pool_token` 转默认。
+- **不要扩大解释为「注意力池化/均值—残差因子化永久无效」**：G2/G3 的正向结构信号（token 绑定强、共模能量从 `.996/.987` 降到 `.614/.749`）说明该结构确实改变了均值通道；被关闭的是「在 400 样本/100 步内仅靠 RTA 均值回归 + 单查询池化即可获得 pooled 语义检索」这一具体假设。重开需要新的只读诊断（RTA train cos↔eval256 retrieval 分离、token binding↔pooled semantics 分离、source512 宽 CI 方差来源）、新数学命题与 Lean 证明、新预注册；不得换名重扫本轮已固定的超参网格。证据：[C676 README](../../experiments/2026-12-18_c676-sap-semantic-pool/README.md)、[verdict_c676.json](../../experiments/2026-12-18_c676-sap-semantic-pool/raw/verdict_c676.json)、[DEV §2.2.227](../../math/dev.md#sec-2.2.227)。
