@@ -4149,11 +4149,13 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     _fb_w = float(getattr(cfg, "frozen_bank_weight", 0.0) or 0.0)
     _ssd_w = float(getattr(cfg, "shared_subspace_distill_weight", 0.0) or 0.0)
     _ta_on = bool(getattr(cfg, "teacher_anchor_frame", False))
+    _rtm_w = float(getattr(cfg, "raw_teacher_mean_weight", 0.0) or 0.0)
+    raw_anchor_g_i = raw_anchor_g_t = None
     global_i = global_t = None
     if (_np_w > 0.0 or _np_rw > 0.0 or _nt_w > 0.0
             or _tcg_w > 0.0 or _cpd_w > 0.0 or _tmd_w > 0.0 or _tgt_w > 0.0
             or _tk_w > 0.0 or _fb_w > 0.0 or _ssd_w > 0.0 or _ta_on
-            or _cd_w > 0.0):
+            or _cd_w > 0.0 or _rtm_w > 0.0):
         native_teachers = {}
         global_i = global_t = None
 
@@ -4173,7 +4175,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                 or _tta_w > 0.0 or _tgt_w > 0.0
                 or _tcg_w > 0.0 or _cpd_w > 0.0 or _tmd_w > 0.0
                 or _ssd_w > 0.0 or _ta_on or _rm_w > 0.0
-                or _cd_w > 0.0):
+                or _cd_w > 0.0 or _rtm_w > 0.0):
             h_i.remove()
             h_t.remove()
             required_teachers = (
@@ -4206,6 +4208,19 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                     global_t = F.layer_norm(
                         native_teachers["text"].detach().float() @ _R.float().t(),
                         (int(cfg.dim),))
+                    if _rtm_w > 0.0:
+                        # §2.2.226：RTA 文本教师用 no-mask 协议，与 semantic probe
+                        # 的 g_jl_ln 同口径；masked-valid pooler 已证语义退化。
+                        _rtm_text_fe = getattr(
+                            getattr(model.text_target, "patch_embed", None), "text", None)
+                        if _rtm_text_fe is None:
+                            raise RuntimeError(
+                                "raw_teacher_mean_weight>0 需要 SigLIP2 文本教师塔")
+                        _rtm_text = _rtm_text_fe(
+                            input_ids=txt, attention_mask=None).pooler_output.detach()
+                        raw_anchor_g_i = global_i
+                        raw_anchor_g_t = F.layer_norm(
+                            _rtm_text.float() @ _R.float().t(), (int(cfg.dim),))
                     if (_tk_w > 0.0
                             and bool(getattr(cfg, "teacher_key_text_nomask", False))):
                         # §2.2.48：只替换 teacher-key 的文本侧 key 为固定长度
@@ -4253,6 +4268,42 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
             else:
                 img_anchor, _ = model.anchor_image(img)
                 txt_anchor, _ = model.anchor_text(txt, pad_id=pad_id)
+
+    # —— §2.2.226 RTA：raw token-mean 直接回归固定教师 g（无 adapter/保护帧）——
+    raw_teacher_mean = torch.zeros((), device=device)
+    rtm_info = {"valid": False, "image_cos": None, "text_cos": None,
+                "image_mse": None, "text_mse": None}
+    if _rtm_w > 0.0:
+        if not bool(getattr(cfg, "teacher_global_token", False)):
+            raise RuntimeError("raw_teacher_mean_weight>0 需要 teacher_global_token=True")
+        if raw_anchor_g_i is None or raw_anchor_g_t is None:
+            raise RuntimeError("raw_teacher_mean_weight>0 缺少教师 g 目标")
+        _rtm_zi = masked_token_mean(img_tokens.float(), valid_i)
+        _rtm_zt = masked_token_mean(txt_tokens.float(), valid_t)
+        _rtm_va = valid_i.any(dim=1) & valid_t.any(dim=1)
+        if bool(_rtm_va.any()):
+            _rtm_gi = raw_anchor_g_i[_rtm_va].to(
+                device=_rtm_zi.device, dtype=torch.float32)
+            _rtm_gt = raw_anchor_g_t[_rtm_va].to(
+                device=_rtm_zt.device, dtype=torch.float32)
+            _rtm_zi_v = _rtm_zi[_rtm_va].float()
+            _rtm_zt_v = _rtm_zt[_rtm_va].float()
+            _rtm_ei = _rtm_zi_v - _rtm_gi
+            _rtm_et = _rtm_zt_v - _rtm_gt
+            _rtm_mse_i = _rtm_ei.pow(2).mean(dim=-1)
+            _rtm_mse_t = _rtm_et.pow(2).mean(dim=-1)
+            raw_teacher_mean = 0.5 * (_rtm_mse_i.mean() + _rtm_mse_t.mean())
+            rtm_info = {
+                "valid": True,
+                "image_cos": float(F.cosine_similarity(
+                    _rtm_zi_v, _rtm_gi, dim=-1, eps=1e-12).mean().detach()),
+                "text_cos": float(F.cosine_similarity(
+                    _rtm_zt_v, _rtm_gt, dim=-1, eps=1e-12).mean().detach()),
+                "image_mse": float(_rtm_mse_i.mean().detach()),
+                "text_mse": float(_rtm_mse_t.mean().detach()),
+            }
+        else:
+            raw_teacher_mean = _rtm_zi.sum() * 0.0 + _rtm_zt.sum() * 0.0
 
     # —— good-view 目标（§3.18）：源视图为 crop/caption A，目标视图为
     # 完整图像/caption B；只服务 cross-pred，self-JEPA 与反塌缩仍用源视图。
@@ -7493,6 +7544,8 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         "cross_zero_util": _zero_util_w * zero_util_loss,
         "native_pool": _np_w * native_pool_loss,
         **({"canonical_distill": _cd_w * canonical_distill} if _cd_w > 0.0 else {}),
+        **({"raw_teacher_mean": _rtm_w * raw_teacher_mean}
+           if _rtm_w > 0.0 else {}),
         "native_pool_residual": _np_rw * native_pool_residual_loss,
         # DEV §2.2.159：weight=0 时不加键，旧日志与 contrib 集合逐字不变。
         **({"relational_metric": _rm_w * relational_loss}
@@ -7735,6 +7788,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         + base["native_pool"]
         + base["native_pool_residual"]
         + base.get("canonical_distill", 0.0)  # DEV §2.2.179：CCD 必须进入 total/backward
+        + base.get("raw_teacher_mean", 0.0)  # DEV §2.2.226：RTA 必须进入 total/backward
         + base.get("relational_metric", 0.0)  # DEV §2.2.159：默认关闭
         + base.get("relational_metric_nce", 0.0)  # DEV §2.2.170：默认关闭
         + base.get("z_mean_energy_barrier", 0.0)  # DEV §2.2.218 B2：默认关闭
@@ -7814,6 +7868,12 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         "native_pool": native_pool_loss,
         "native_pool_residual": native_pool_residual_loss,
         **({"canonical_distill": canonical_distill} if _cd_w > 0.0 else {}),
+        **({"raw_teacher_mean": raw_teacher_mean,
+            "raw_teacher_mean_cos_image": float(rtm_info.get("image_cos") or 0.0),
+            "raw_teacher_mean_cos_text": float(rtm_info.get("text_cos") or 0.0),
+            "raw_teacher_mean_mse_image": float(rtm_info.get("image_mse") or 0.0),
+            "raw_teacher_mean_mse_text": float(rtm_info.get("text_mse") or 0.0)}
+           if _rtm_w > 0.0 else {}),
         # DEV §2.2.179：CCD 的两侧 cos 必须可观测（无诊断就无法区分“头在拟合”与
         # “主干把 u 变得线性可读”）。
         **({"canonical_distill_cos_image": float(canonical_info.get("image_cos") or 0.0),
@@ -8551,6 +8611,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
             "native_pool_residual": 1.0,
             # DEV §2.2.179：base["canonical_distill"] 已含 _cd_w，逐样本、无课程门。
             "canonical_distill": 1.0,
+            "raw_teacher_mean": 1.0,
             "shared_subspace": 1.0,
             "native_token": 1.0,
             "instance_retention": 1.0,

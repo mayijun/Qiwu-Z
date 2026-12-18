@@ -2488,6 +2488,8 @@ def main():
     parser.add_argument("--teacher-global-pred-anti-min-count", type=int, default=None)
     parser.add_argument("--teacher-global-pred-anti-queue", type=int, default=None)
     parser.add_argument("--teacher-global-pred-anti-eps", type=float, default=None)
+    parser.add_argument("--raw-teacher-mean-weight", type=float, default=None,
+                        help="§2.2.226 raw token-mean teacher-anchor 权重（默认 0；需 teacher_global_token=1）")
     parser.add_argument("--pac-new-lr-scale", type=float, default=None,
                         help="覆盖新模态前端/解码器参数组 lr 倍率（默认 None→3.0）")
     parser.add_argument("--pac-z-lr-scale", type=float, default=None,
@@ -4073,6 +4075,7 @@ def main():
         teacher_global_pred_anti_min_count=args.teacher_global_pred_anti_min_count,
         teacher_global_pred_anti_queue=args.teacher_global_pred_anti_queue,
         teacher_global_pred_anti_eps=args.teacher_global_pred_anti_eps,
+        raw_teacher_mean_weight=args.raw_teacher_mean_weight,
         pac_new_lr_scale=args.pac_new_lr_scale,
         pac_z_lr_scale=args.pac_z_lr_scale,
         recon_weight=args.recon_weight,

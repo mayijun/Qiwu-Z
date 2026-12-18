@@ -573,6 +573,9 @@ class MJEPAConfig:
     teacher_global_pred_anti_min_count: int = 32
     teacher_global_pred_anti_queue: int = 512
     teacher_global_pred_anti_eps: float = 1e-6
+    # §2.2.226 raw token-mean teacher-anchor regression：干净 token 均值直接
+    # 回归到固定 JL-LN 教师 g；依赖 teacher_global_token=True；默认 0 不改变旧路径。
+    raw_teacher_mean_weight: float = 0.0
     # 配对集合 HSIC：在当前 optimizer window 的 paired masked-mean 上估计
     # 跨模态统计依赖；总损失为 -w*HSIC（最大化依赖）。G<min_pairs 或任一侧
     # 无变异时为 0；不是单独反塌缩或语义证明。
@@ -2515,6 +2518,11 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
     _tk_dir = str(getattr(cfg, "teacher_key_contrast_direction", "both"))
     if _tk_dir not in ("both", "i2t", "t2i"):
         raise ValueError("teacher_key_contrast_direction 只支持 both|i2t|t2i")
+    _rtm_w = float(getattr(cfg, "raw_teacher_mean_weight", 0.0) or 0.0)
+    if not math.isfinite(_rtm_w) or _rtm_w < 0.0:
+        raise ValueError("raw_teacher_mean_weight 必须为有限非负数")
+    if _rtm_w > 0.0 and not bool(getattr(cfg, "teacher_global_token", False)):
+        raise ValueError("raw_teacher_mean_weight>0 需要 teacher_global_token=True")
     _tk_hk = int(getattr(cfg, "teacher_key_contrast_hard_neg_k", 0))
     if _tk_hk < 0:
         raise ValueError("teacher_key_contrast_hard_neg_k 必须 >=0")

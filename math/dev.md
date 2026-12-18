@@ -29069,7 +29069,7 @@ natural96 CE 5.852/top1 .14940（差 0.0006 未达 .15）FAIL。裁决 `negative
 （G0 FAIL 且其余全 FAIL）；按预注册停止，不扫 λ/τ/步数/种子。
 
 <a id="sec-2.2.219"></a>
-#### 2.2.219 正目标 margin 平方铰链 ICB 目标（DEV；Lean `InstanceContentBinding` §11 已过；D 待预注册/实现）
+#### 2.2.219 正目标 margin 平方铰链 ICB 目标（DEV；Lean `InstanceContentBinding` §11 已过；D 已实现；C667 单 icb 臂 100 步 `negative_or_mechanical_fail`：G0 FAIL（loss 尖峰超门），G1–G4 全 FAIL，late margins 未达标）
 
 **问题。** C661–C663 的 ICB 使用三候选 softmax CE：C662 与 Lean §8 证明当候选分数被
 共模拉平到 margin=0 时，CE 可从 >log3 降到 log3（折线收敛到 log3）；C663 训练 late
@@ -29115,6 +29115,18 @@ cfg 中 icb_objective="hinge2"、icb_hinge_margin=0.5（仅 icb 臂）；日志 
 `icb_t2i`/`icb_i2t`/margins 有限且 late 有效活性同 C663；决策：全 PASS ⇒
 `hinge_win`，否则同 C663 分门裁决；不扫参/不加长/不转默认。
 
+**执行结果（C667，单 seed42 icb 臂 100 步 + C663 ctrl 历史 raw，`experiments/2026-12-18_c667-hinge2-icb/`）。**
+cfg 检查 PASS（hinge2/m=.5等）、ICB 活性 PASS（valid=1、bank64、donor_reencoded=2、
+mean_count 298.5、icb loss late .244、matched .262 > random −.041），但 **G0 FAIL**：
+icb logged late mean **13.975**（门≤11）、TB late mean 11.024、TB late max **39.230**
+（门≤15）、final 12.841（非 NaN，但尖峰）。late margins 仍接近 0：t2i matched
+−.0177、i2t matched +.0323；G1 raw .003906/.003906、centered i2t .042969/t2i .023438
+FAIL；G2 arm_abs/paired 均 FAIL；G3 pooled/token PASS 但 G3b ratios
+.003311/.006245（阈值 .016323/.014314）FAIL，energy .99719/.99002、mean_norm
+15.663/15.688；G4 source512 ΔCE +.000445 CI 跨0、natural96 CE 5.877/top1 .14081 FAIL。
+裁决 `negative_or_mechanical_fail`（G0 FAIL 且其余全 FAIL）；按预注册停止、不扫
+m/权重/步数/种子。
+
 <a id="sec-2.2.220"></a>
 #### 2.2.220 显式子空间 / 全局 token 拆分（DEV；Lean `InstanceContentBinding` §12 负结果；B3 不实施）
 
@@ -29139,7 +29151,7 @@ running-statistic/势垒层，不再受“固定拆分自动去共模”命题�
 B2 的能量势垒），并先预注册。
 
 <a id="sec-2.2.221"></a>
-#### 2.2.221 Decoder message 源内容线：源 token max-pool 内容线与凸组合预算（DEV；Lean `InstanceContentBinding` §13 已过；C 方向 100 步单臂预注册）
+#### 2.2.221 Decoder message 源内容线：源 token max-pool 内容线与凸组合预算（DEV；Lean `InstanceContentBinding` §13 已过；C668 单 ctrl 臂 100 步 `source_content_fail`：G0 PASS，C1 source512 FAIL（ΔCE +.00067 CI 正但<.01），C2 natural96 PASS，C3 仅 pooled text PR 低 1.7%）
 
 **问题（C655/C664 边界）。** C652–C655 的 decoder cross-attn message 是余弦注意力对
 RMSNorm 源 token 的凸平均；均匀覆盖（C655 effective keys 245.7/256）下均值会稀释
@@ -29156,7 +29168,8 @@ h 的 1–3%，source512 ΔCE≈0（C663 ctrl +.000106 / icb +.000330，C664 中
 `P = max_j V_j` 为沿源 token 维的逐维 max-pool（置换不变），`P ← RMSNorm_ℓ2(P)`，
 `cmsg = F.linear(P, W_c / ||W_c||_F)`（无 bias，前向归一化），然后
 \[
-m = (1-lpha)\, m_{m attn} + lpha\, c\, m,\qquad lpha=0.5\ 	ext{固定},
+m = (1-lpha)\, m_{
+m attn} + lpha\, c\, m,\qquad lpha=0.5\ 	ext{固定},
 \]
 其中 `m_attn` 是原 attention message（V RMSNorm + out_proj Frobenius 归一化）。
 两路 RMS≤1 时凸组合 RMS≤1（RMS 是 ℓ²/√d 范数，三角不等式），固定 gate 后仍满足
@@ -29197,3 +29210,677 @@ min_dim_std>0（同 C663 G3 几何门，不含共模能量门，因 C 不声称�
 决策：全 PASS ⇒ `content_line_win`；G0 FAIL ⇒ `negative_or_mechanical_fail`；
 C1 FAIL ⇒ `source_content_fail`；C1 PASS/C2 FAIL ⇒ `natural_health_fail`；
 C1/C2 PASS/C3 FAIL ⇒ `geometry_fail`；否则按 G0 分门。不扫参/不加长/不转默认。
+
+**执行结果（C668，单 seed42 ctrl 配方 + 源内容线 100 步，`experiments/2026-12-18_c668-content-line/`）。**
+G0 PASS：exit0、step100、logged late mean 7.282/final 6.900、TB late mean 7.363/max
+9.148；cfg 与 ckpt 检查 PASS（content_proj 存在 norm 15.80）。C1 主端点 FAIL：
+source512 ΔCE other−own **+.0006718 CI95[+.0002676,+.0010441]**（CI 下界>0 但幅度
+比门 .01 小一个数量级；other_worse 286/512）；C2 natural96 PASS：CE **5.6786**、
+top1 **.19090**、source_z_absdiff .4215；C3 geometry 仅 pooled text 中心化 PR/d
+**.037677**（门 .038330，低 1.7%）FAIL，image pooled .13898、token global
+.17429/.04647、within .05276/.01099、dead0、min_dim_std>0 全 PASS。裁决
+`source_content_fail`；按预注册停止，不扫 α/池化/投影/层/步数/种子。机制边界：
+max-pool 确实绕过均匀平均并在凸组合下保持预算（Lean §13），但 decoder 源交换 CE
+变化仍仅 ~7e-4，源内容线未被 decoder/head 放大。
+
+<a id="sec-2.2.222"></a>
+#### 2.2.222 B1-fast μ：因果 running-mean 的 W 滞后界与 W=50 双臂（DEV；Lean `InstanceContentBinding` §14；C669 预注册 v1）
+
+**动机（C665 残余边界）。** C665 在 Z 输出端用因果 running-mean（W=200）去共模：
+G0 PASS、训练尖峰消失，mean norm 15.64→4.40/6.36、能量占比 `.9967/.9892→.9437/.9390`，
+但 G3b image ratio `.01509` 略低于阈值 `.01632`（text `.01561` 通过），且 raw
+eval512 own−matched 仅 `+.006/+.019`（global-center oracle `+.314/+.302`）。均属
+μ 未追踪当前权重漂移导致的残余滞后。
+
+**滞后递推与稳态界（Lean §14）。** 对每个模态、每个坐标，记样本 token 均值为
+$m_s$，因果 EMA 为
+$$\mu_{s+1}=(1-\beta)\mu_s+\beta m_s,\qquad \beta=\frac{1}{W}.$$
+评分时使用更新前的 $\mu_s$，故当前滞后 $e_s=m_s-\mu_s$ 满足（Lean `ema_step_lag`）
+$$|e_{s+1}|\le (1-\beta)|e_s| + |m_{s+1}-m_s|.$$
+若每 micro-batch 均值漂移 $\le\delta$，则（Lean `ema_lag_bound`）
+$$|e_t|\le (1-\beta)^t |e_0| + \delta\sum_{i=0}^{t-1}(1-\beta)^i
+\le (1-\beta)^t |e_0| + \frac{\delta}{\beta}.$$
+$\beta=1/W$ 时稳态滞后上界为 $W\delta$；W 从 200 降到 50（值来自 C664 W 扫描的
+causal W=50 margin `+.286/+.292`，与 W=200 `+.280/+.284` 相当）理论上把漂移引起的
+μ 滞后压缩 4 倍，同时不改变共同平移抵消（`zShift_running_mean_cancel`）。
+以 C665 结束时 mean norm 4.40、residual token norm ~1.1 估算，W=50 时 μ 残差约
+1.1，能量占比应约 0.5（阈值门更宽松），raw 内容 margin 可保留约一半的中心化
+margin（`~+.15`），从而测试 raw G2 能否通过。
+
+**边界。** 本推导只给确定性最坏上界：$m_s$ 的随机性/跨模态耦合、真实权重漂移
+幅度、$W=50$ 的采样噪声（C664 cos≳.996）不证明；结构去共模不创造内容（Lean
+`centered_noise_zero_margin_counterexample`），G1/G4 不由本机制单独保证。C669
+双臂逐位复用 C665 配方，唯一变量 `z_output_center_window 200→50`（双臂共用），
+100 步 seed42，不扫 W/步数/种子。预注册见
+`experiments/2026-12-18_c669-fast-zcenter/preregistration.json`。
+
+**执行结果（C669，双臂 100 步，`experiments/2026-12-18_c669-fast-zcenter/`）。**
+裁决 `semantic_fail`；G0 PASS（ctrl TB late mean 7.99/max 9.85；icb 9.72/max 13.09；
+六 encoder buffer fp32/count400/target 同步 0），G1/G2/G3(G3b)/G4 FAIL。关键：W=200→50
+**没有按 Wδ 线性缩小 eval 共模残差**：mean norm `4.40/6.36 → 4.73/4.70`、energy
+`.9437/.9390 → .9556/.8588`，G3b ratio `.01343/.02368`（image 仍低于 `.01632` 17.7%，
+text 通过）；raw own−matched t2i `+.0191 CI[+.0114,+.0266]`（首次 CI 正但仍<.05）、
+i2t `+.0090 CI[−.0093,+.0281]`；配对 arm−ctrl 为负（t2i −.0105、i2t −.0183，CI 跨 0）；
+natural96 top1 `.156` 过门、source512 ΔCE `+.000389` CI 跨 0。G3a 几何全 PASS。
+解释边界：确定性滞后界 Wδ 不是 eval 残差主导项；候选竞争解释为末步 optimizer
+更新后的 μ 陈旧（一步权重漂移）、eval512 与训练 batch 的均值方向差异、或短窗样本
+噪声；需只读对比 ckpt μ buffer 与 eval/train batch 中心化均值来区分，不据此扫 W/加长。
+
+<a id="sec-2.2.223"></a>
+#### 2.2.223 Token 级样本特异信息诊断：能量正交分解、pooled 盲区与层间定位（DEV；Lean `InstanceContentBinding` §15 已过；只读诊断草案，未实现/未训练）
+
+**动机（Patch Policy 启发 + C662–C665 边界）。** Patch Policy（arXiv 2607.18236）
+用冻结预训练 ViT 的 dense patch tokens 直接替代 global pooled 表示，在机器人策略上
+给出 dense token 优于 pooled 的近 40% 相对收益且空间压缩到 1 patch 显著退化；这
+提示“全局池化/全局均值占主导”本身是应被诊断的瓶颈。我们的 [Architecture](../Architecture.md)
+已选择 token 级 Z，但当前主线的具体问题不是缺少 token，而是 raw Z token 的全局均值
+占 98–99.7% 能量（C663 icb .9967/.9892）、每样本 token 均值几乎同向（C664 cos
+.9992/.9962），且 C665 在输出端结构性中心化后 mean norm 从 15.64/15.66 降到
+4.40/6.36 但 G1/G2/G4 仍 FAIL。另一方面 C664 显示 per-set 中心化（逐样本去均值）
+会抹掉样本级偏移 $\delta_s$、对 ICB margin 几乎无效（+.012/+.003），而只减去全局
+均值可恢复 eval512 margin（+.272/+.257）；因此不能把“样本特异信息”简单等同于
+样本内 token 方差。本节建立只读诊断定义，用于在冻结前端 $h$、core 输出、Z 输出
+各层回答：
+1. 样本特异能量在哪一层损失/被转成全局共模；
+2. 样本特异信息主要位于样本级常数偏移 $\delta_s$ 还是样本内 token 残差 $r_{s,i}$；
+3. 对固定图像 patch 槽位，样本内变化里有多少只是共享位置模板 $\tau_t$，有多少是
+   真正的样本×token 交互 $u_{s,t}$；
+4. 能量占比只是几何；每个分量是否真的携带样本特异内容，需要单独的 token 级
+   对照探针 $\Delta_{\rm tok}$ 检验（C664 已提示内容信号可位于能量很小的 $\delta_s$
+   方向，不能由能量份额直接推断）。
+
+**一般（变长有效 token）一方向分解。** 固定模态 $m$ 与层 $\ell$，样本
+$s\in\{1,\dots,S\}$ 的有效 token 集为 $\mathcal V_s$，$N_s=|\mathcal V_s|>0$，
+$N=\sum_s N_s$，token 为 $z_{s,i}^{(\ell)}\in\mathbb R^d$（省略层上标）。定义
+\[
+\mu=\frac{1}{N}\sum_{s,i}z_{s,i},\qquad
+m_s=\frac{1}{N_s}\sum_{i\in\mathcal V_s}z_{s,i},\qquad
+\delta_s=m_s-\mu,\qquad r_{s,i}=z_{s,i}-m_s,
+\]
+于是 $z_{s,i}=\mu+\delta_s+r_{s,i}$。定义未归一化能量（除以 $N$ 即 token 平均）：
+\[
+E_{\rm tot}=\frac1N\sum_{s,i}\|z_{s,i}\|^2,\quad
+E_{\rm global}=\|\mu\|^2,\quad
+E_{\rm between}=\frac1N\sum_s N_s\|\delta_s\|^2,\quad
+E_{\rm within}=\frac1N\sum_{s,i}\|r_{s,i}\|^2,\quad
+E_{\rm spec}=E_{\rm between}+E_{\rm within}.
+\]
+**命题 1（一方向正交能量分解）。** 由于 $\sum_{s,i}(z_{s,i}-\mu)=0$ 且
+$\sum_{i}(z_{s,i}-m_s)=0$，所有交叉项为零，故
+\[
+E_{\rm tot}=E_{\rm global}+E_{\rm between}+E_{\rm within}.
+\]
+归一化占比 $\rho_{\rm global}=E_{\rm global}/E_{\rm tot}$、
+$\rho_{\rm between}=E_{\rm between}/E_{\rm tot}$、
+$\rho_{\rm within}=E_{\rm within}/E_{\rm tot}$ 满足三者之和为 1；$\rho_{\rm global}$
+与 G3b 的 energy fraction 同源。再定义（$E_{\rm spec}>0$ 时）
+\[
+\beta=\frac{E_{\rm between}}{E_{\rm spec}},\qquad
+\kappa=\frac{E_{\rm within}}{E_{\rm spec}},\qquad \beta+\kappa=1.
+\]
+$\beta$ 是去掉全局共模后由样本级常数偏移承担的份额，$\kappa$ 是样本内 token
+离散承担的份额。全局中心化 $z-\mu$ 保留 $E_{\rm spec}=\delta+r$；per-set 中心化
+$z-m_s$ 只保留 $r$（$E_{\rm within}$）。因此 $\beta$ 低不等于“没有样本特异信息”
+（C664：content margin 可位于小能量 $\delta_s$），$\kappa$ 高也不等于“dense token
+有内容”（$r$ 可以是共享模板或噪声，见下）。
+
+**图像固定 patch 网格的二方向 ANOVA（数学推导；Lean §15 尚未展开）。** 对图像
+模态，若样本与 token 槽位对齐为平衡数组 $z_{s,t}$（$s=1,\dots,S$，
+$t=1,\dots,P$，patch 位置可对应），定义
+\[
+\mu=\frac1{SP}\sum_{s,t}z_{s,t},\quad
+m_s=\frac1P\sum_t z_{s,t},\quad
+p_t=\frac1S\sum_s z_{s,t},
+\]
+\[
+\delta_s=m_s-\mu,\quad
+\tau_t=p_t-\mu,\quad
+u_{s,t}=z_{s,t}-\mu-\tau_t-\delta_s
+=z_{s,t}-m_s-p_t+\mu.
+\]
+**命题 2（二方向正交分解）。** 对 $s,t$ 的双重均值正交：
+\[
+E_{\rm tot}
+=\|\mu\|^2+\frac1S\sum_s\|\delta_s\|^2
++\frac1P\sum_t\|\tau_t\|^2+\frac1{SP}\sum_{s,t}\|u_{s,t}\|^2.
+\]
+并立即有
+\[
+E_{\rm within}=\frac1P\sum_t\|\tau_t\|^2+\frac1{SP}\sum_{s,t}\|u_{s,t}\|^2
+=:E_{\rm position}+E_{\rm interaction}.
+\]
+这里 $\tau_t$ 是跨样本共享的 token 槽位模板（冻结 ViT 的固定位置均值/模板会落入
+此处），$u_{s,t}$ 是扣掉全局均值、样本级偏移、共享位置模板后**真正的 token 级
+样本特异交互能量**。诊断应同时报告
+$\rho_{\rm interaction}=E_{\rm interaction}/E_{\rm spec}$ 与
+$\rho_{\rm position}=E_{\rm position}/E_{\rm spec}$：若一方向 $\kappa$ 很高但
+二方向 $E_{\rm interaction}$ 很低，说明变化主要来自共享 patch 槽位模板而非样本特异
+dense 内容。文本变长/无固定槽位时不定义二方向 ANOVA，只报一方向量；如以后按
+tokenizer 位置或角色分组，需在探针协议中显式声明并另证。
+
+**Lean 形式化草案（`InstanceContentBinding` §15，`lake env lean` 已过）。** 当前
+Lean 只证明有限代数核心（等长 token；变长加权版与二方向 ANOVA 见上公式、尚未在
+Lean 展开）：
+1. `sqNorm` / `avg` / `sumSq_center_decomp`：对任意有限 token 族
+   \[
+   \sum_t\|z_t-\mu\|^2=|\iota|\,\|\operatorname{avg}z-\mu\|^2
+     +\sum_t\|z_t-\operatorname{avg}z\|^2;
+   \]
+2. `energy_partition_balanced`：平衡 $S\times n$ 数组的精确能量分解
+   \[
+   \sum_{s,i}\|z_{s,i}\|^2
+   =Sn\|\mu\|^2+n\sum_s\|m_s-\mu\|^2+\sum_{s,i}\|z_{s,i}-m_s\|^2,
+   \]
+   除以 $Sn$ 即命题 1；变长 $N_s$ 的加权版本由同一逐样本代数得到但不纳入 Lean；
+3. `mean_linear_readout_eq`：任意线性读出 $w$ 满足
+   $\sum_i\langle w,z_i\rangle=n\langle w,m_s\rangle$，故线性 pooled 读出只依赖
+   样本均值；
+4. `mean_linear_readout_centered_zero` / `tokenMean_zShift_tokenMean_zero`：
+   per-set 中心化后 $\sum_i\langle w,z_i-m_s\rangle=0$ 且中心化 token 均值向量为 0，
+   线性 pooled 读出完全被盲化；
+5. `token_dispersion_pooled_blind_witness`：构造两组 token，均值为 0、对
+   $q=(1,0)$ 的 token 平均响应都为 0，但第一组存在 token 响应为 1、第二组全为 0；
+   说明 token 离散信息可对 pooled 线性统计完全不可见，必须使用 token 级/非线性
+   读出；
+6. `sqNorm_scale` / `energyShare_scale_invariant`：全体 token 乘非零标量 $\alpha$
+   时 $\|\alpha x\|^2=\alpha^2\|x\|^2$，任何能量占比 $E_{\rm part}/E_{\rm tot}$
+   不变，诊断门不能靠缩尺度规避。
+
+**只读诊断协议（草案；不新增训练臂/不改默认）。** 对固定 ckpt、固定 eval 样本集
+（建议复用现有 eval512 与 manifest eval 协议，并冻结 valid mask 与 token 权重）
+逐层 $\ell\in\{\text{冻结前端 }h,\ \text{core 输出},\ Z\text{ 输出 online/target}
+（可选 anchor）\}$、逐模态记录：
+- 一方向几何向量：$(E_{\rm tot},\|\mu\|,\rho_{\rm global},\rho_{\rm between},
+  \rho_{\rm within},\beta,\kappa)$；
+- 图像额外记录二方向 $(\rho_{\rm position},\rho_{\rm interaction})$（仅在
+  patch 槽位对齐且样本数平衡时）；
+- **分量对照探针 $\Delta_{\rm tok}$**：用同一 token-set 评分器（例如既有 ICB
+  `setScore` 或 matched−shuffled token 检索）分别作用于
+  (a) 全局中心化 token $z-\mu$，(b) 仅样本偏移 $\delta_s$（广播为每 token 或
+  pooled 均值），(c) per-set 中心化残差 $r_{s,i}$，(d) 图像交互项 $u_{s,t}$；
+  报告 matched 与 shuffled 的差。该量是经验量，不由 Lean 证明语义；报告它是因为
+  能量占比无法判断内容归属（C664 的 $\delta_s$ 内容信号就可能位于很小的能量份额）。
+- 诊断判读（预注册辅助规则，不是成功/默认变更依据）：
+  - $h$ 的 $\rho_{\rm global}$ 低/样本特异份额高而 $Z$ 的 $\rho_{\rm global}$ 高 ⇒
+    common mode 由可训练 head/core 制造（C664 与此一致）；
+  - $Z$ 的 $\beta$ 高而 $\kappa$ 低 ⇒ 样本特异信息是样本级常数偏移，非 dense
+    token；pooled 读出可见但 per-set 中心化会抹掉；
+  - $Z$ 的 $\kappa$ 或 $\rho_{\rm interaction}$ 高而 $\Delta_{\rm tok}\approx0$ ⇒
+    能量在残差但非样本特异内容（噪声/共享模板），不能据此宣称 dense token 收益；
+  - 图像一方向 $\rho_{\rm within}$ 高而二方向 $\rho_{\rm interaction}$ 低 ⇒ 主要是
+    冻结前端的共享 patch 槽位模板，不是样本特异 dense 细节。
+- 与现有读数对接：C664 已报 $h$ 的全局均值能量占比 .574/.684（即中心化能量份额
+  约 .426/.316），而 $Z$ icb 为 .9967/.9892；本诊断补上 between/within/interaction
+  拆分与分量 $\Delta_{\rm tok}$，用于定位是 head/core 放大了常数方向，还是 token
+  残差本来就未承载样本特异内容。C665 的 mean norm 下降只证明 $\rho_{\rm global}$
+  改善，不证明 G1/G2/G4 语义/源消费恢复；本诊断不改变这一边界。
+
+**不证明 / 边界。** 本节只是只读诊断数学与 Lean 草案：不改模型/损失/默认配置，
+不训练新臂，不声称能修复 ICB、共模或 decoder 源消费；不证明能量占比与
+语义/ICB/G1–G4 的因果关系或阈值、不证明 $\Delta_{\rm tok}$ 的具体评分器选择、
+不证明优化/泛化/跨 ckpt 稳定性。Lean §15 只覆盖等长有限代数核心；变长加权
+$N_s$、图像二方向 ANOVA、正交不变性和实现中的 fp32/bf16、mask、双塔拼接/分开统计、
+样本选择偏差均不在 Lean 证明内。后续若把诊断结果转成结构/损失改动，仍必须先
+独立数学推导 + Lean 形式化 + 新预注册，不直接以本诊断推导默认或扫参。
+
+<a id="sec-2.2.224"></a>
+#### 2.2.224 样本间内容绑定（ICB）的全局中心化均值—残差双通道公式（DEV；Lean `InstanceContentBinding` §16 已过；草案，未实现/未训练）
+
+**动机与失败边界（承接 §2.2.215 / §2.2.223）。** 原 ICB（§2.2.215）已证明
+共享正交规范不变、候选无关加性项精确相消、均匀/塌缩下界与 token 置换不变，
+并在 C657–C669 完成实现/预注册；但 C662–C668 暴露了与“样本间内容绑定”直接
+相关的三个断裂：
+1. **共模主导与 CE 捷径**：raw Z token 被样本无关的全局均值 $\mu$ 主导
+   （C663 icb 能量占比 .9967/.9892；C664 每样本 token 均值 cos .9992/.9962），
+   单位 token 余弦对比被 $O(1/M^2)$ 压缩（Lean §8 `mean_dominance_suppresses_cosine`）；
+   同时候选 CE 存在把 logits 拉平到 margin=0 即可降到 $\log 3$ 的退化下降路径
+   （`collapse_lowers_loss_without_positive_margin`），故 loss 下降不等于内容绑定。
+2. **样本级偏移是内容载体**：C664 的因果/全局中心化在 eval512 上恢复
+   own−matched $+.27/+.26$，而 per-set 中心化仅 $+.011/+.025$；说明当前内容
+   margin 主要位于样本级均值偏移 $\delta_s=m_s-\mu$，per-set 中心化会把
+   $\delta_s$ 一并抹掉，不能替代全局中心化。
+3. **通道未分离**：§2.2.223 的一方向分解把 token 写成
+   $z_{s,i}=\mu+\delta_s+r_{s,i}$；原 ICB 在中心化后的 $\delta_s+r_{s,i}$ 上
+   做 token 软匹配，未显式保护 $\delta_s$，也没有把样本级均值载体与样本内 token
+   残差分开；C665 中心化滞后仍留 94% 能量、C668 源内容线失败，说明需要新的
+   独立公式，而不是继续叠加能量势垒、hinge 或源通道补丁。
+
+本节给出 **ICB 双通道草案**：在逐模态全局中心化空间中，**均值通道**直接绑定
+样本级 $\delta_s$，**残差通道**复用原 ICB token 软匹配绑定 $r_{s,i}$。目标：
+(a) 任意逐模态共同平移 $c$ 对两通道严格不可见（共模不可能贡献分数）；
+(b) 保留样本级偏移 $\delta_s$ 而不被 per-set 中心化抹掉；
+(c) 样本内 token 残差只进入残差通道；
+(d) 明确 CE/$\log 3$/正 margin 的边界。**本节只做数学与 Lean 草案，不实现、
+不训练、不改变默认。**
+
+**1. 定义（双通道 ICB）。** 固定模态 $m\in\{I,T\}$ 与样本 $s$；有效 token 集
+$z_{m,s,i}\in\mathbb R^d$（$i\in\mathcal V_{m,s}$，$N_{m,s}>0$）。定义逐模态
+全局均值 $\mu_m$（数据集/固定窗口上的总体量；实现估计误差见边界）、样本均值
+$m_{m,s}$、样本级偏移与样本内残差：
+\[
+\mu_m=\frac{1}{N_m}\sum_{s,i}z_{m,s,i},\quad
+m_{m,s}=\frac{1}{N_{m,s}}\sum_i z_{m,s,i},\quad
+\delta_{m,s}=m_{m,s}-\mu_m,\quad
+r_{m,s,i}=z_{m,s,i}-m_{m,s},
+\]
+于是 $z_{m,s,i}=\mu_m+\delta_{m,s}+r_{m,s,i}$。记单位化向量
+$\hat\delta_{m,s}=\delta_{m,s}/(\|\delta_{m,s}\|+\varepsilon)$、
+$\hat r_{m,s,i}=r_{m,s,i}/(\|r_{m,s,i}\|+\varepsilon)$。
+
+- **均值通道（样本级内容）**：对模态 $a$ 的 query 样本 $s$ 与模态 $b$ 的候选
+  样本 $t$，定义固定温度 $\tau_{\rm mean}>0$ 下的余弦 logit
+  \[
+  G_{s,t}^{(a,b)}
+  =\frac{1}{\tau_{\rm mean}}
+   \big\langle \hat\delta_{a,s},\ \hat\delta_{b,t}\big\rangle .
+  \]
+- **残差通道（token 级内容）**：对残差 token 集
+  $R_{m,t}=\{\hat r_{m,t,j}\}_{j}$，复用原 ICB 的单 query token 软匹配
+  $A_\tau(q,R)=\log\sum_b\exp(\langle q,\hat r_b\rangle/\tau)$ 与集合分数
+  \[
+  H_{s,t}^{(a,b)}
+  =\frac{1}{N_{a,s}}\sum_{i}
+    A_\tau\!\big(\hat r_{a,s,i},R_{b,t}\big)
+   -\log N_{b,t}.
+  \]
+- **联合候选损失**：对候选集
+  $C_s=\{\text{own}=(s,s),\ \text{matched}=(s,d(s)),\ \text{random}=(s,r(s))\}$
+  （donor 协议沿用 §2.2.215/§6 的当代重编码与排除同图/同 caption 约束），
+  取固定 $\lambda\ge0$（草案不预设调参协议，正式预注册前固定），
+  \[
+  u_c = G_c+\lambda H_c,\qquad
+  L_s = -\log\frac{e^{u_{\rm own}}}{\sum_{c\in C_s}e^{u_c}}
+      = \log\Big(1+e^{u_{\rm matched}-u_{\rm own}}
+                    +e^{u_{\rm random}-u_{\rm own}}\Big).
+  \]
+  无新增可学习投影/头/量化；$\tau_{\rm mean},\tau,\lambda$ 不作为扫描参数。
+
+**2. 命题与推导。**
+
+**(2.1) 共同平移严格不变（共模消去；Lean `meanChannel_shift` /
+`residualChannel_shift`）。** 对任意逐模态常向量 $c_m$，若把该模态所有 token
+平移为 $z'_{m,s,i}=z_{m,s,i}+c_m$，则
+$\mu'_m=\mu_m+c_m$、$m'_{m,s}=m_{m,s}+c_m$，故
+\[
+\delta'_{m,s}=\delta_{m,s},\qquad r'_{m,s,i}=r_{m,s,i},
+\]
+从而 $G'=G$、$H'=H$、$u'_c=u_c$、$L'_s=L_s$。因此任何样本无关的共同模式
+（无论幅度和方向）都不进入两通道分数，抬升共模不能降低 ICB loss；这与
+§2.2.215 原“均匀/塌缩下界”不同：原目标下单位 token 余弦仍会随共模幅度
+变化，而双通道在理想全局均值下对共同平移**精确**不变。Lean 侧由
+`tokenMean_shift` + `zShift_translation` 给出 `meanChannel_shift` /
+`residualChannel_shift`。
+
+**(2.2) 均值—残差正交分工（Lean `zShift_decomp_channels` /
+`residualChannel_tokenMean_zero`）。** 对每个样本：
+\[
+z_{s,i}-\mu=\delta_s+r_{s,i},\qquad \sum_i r_{s,i}=0,
+\]
+且 §2.2.223 的能量分解
+$E_{\rm tot}=E_{\rm global}+E_{\rm between}+E_{\rm within}$ 表明 $\delta_s$
+与 $r_{s,i}$ 在 token 能量上正交。均值通道只依赖 $\delta_{m,s}$，对每样本加
+常数 $r$（per-set 均值）不变；残差通道只依赖 $r_{s,i}$，对每样本整体平移
+$\delta$ 不变。因此样本级内容由 $G$ 显式承载，token 级残差由 $H$ 承载；
+不再像 C664 那样把 per-set 中心化误用于整个表示。
+
+**(2.3) 样本级内容可辨识 witness（Lean `dual_channel_sample_offset_witness`）。**
+取 $M\ge2$，两个样本的 token 集分别恒为 $\mathrm{vMean}(M,1)$ 与
+$\mathrm{vMean}(M,-1)$（样本内残差 $r=0$），全局均值为 $\mu=\mathrm{vMean}(M,0)$。
+则：
+- 均值通道精确给出 $\delta_0=(0,1)$、$\delta_1=(0,-1)$，匹配余弦 $1$、错配
+  余弦 $-1$（margin $2$，与 $M$ 无关）；
+- 两样本的残差通道 token 均为零向量，无法分辨样本；
+- raw unit cosine 的错配 margin 被共模压缩为
+  $1-(M^2-1)/(M^2+1)=2/(M^2+1)\le2/5$（复用
+  `mean_dominance_suppresses_cosine`）。
+这说明：把内容放在样本均值方向时，均值通道对共模不敏感且可辨识；per-set
+残差或 raw unit cosine 会丢失/压缩该样本级内容（对应 C664 的机制）。
+
+**(2.4) 共模塌缩与 CE 边界（Lean `common_collapse_channels_zero` /
+`ce_below_log3_not_both_margins_witness`）。**
+- 若所有 token 均等于共同向量 $v$（完全塌缩），则 $\delta=0$、$r=0$，
+  `meanChannel=0`、`residualChannel=0`，所有候选 logits 相同，候选 CE 为
+  $\log K$；共同模式幅度不提供任何 loss 收益。
+- 但 **候选 CE $<\log3$ 不等于两侧正 margin**：取 $K=3$、logits
+  $(0,\log(7/5),\log(1/2))$，有
+  \[
+  L=\log\big(1+7/5+1/2\big)=\log(29/10)<\log3,
+  \]
+  然而 $s_0=0<s_1=\log(7/5)$，own 劣于 matched，两侧正 margin 不成立。故
+  评估/预注册必须直接报告 own−matched、own−random 两个 margin，不能只用
+  $\log3$ 阈值或 CE 降低宣称内容绑定（C661/C663/C665 的 loss≈$\log3$ 边界）。
+
+**(2.5) 正交规范不变性（Lean `unitCos_orthogonal` + 既有 `setScore_orthogonal`）。**
+均值通道只用归一化内积，残差通道沿用 §2.2.215 的 `setScore`；对任意保内积变换
+$R$（$\langle Rx,Ry\rangle=\langle x,y\rangle$），$G,H,L$ 都不变。因此双通道
+仍不依赖固定外部坐标帧（无 $W_{\rm raw}$ 依赖），也不因两模态共享正交旋转而
+改变零损失集合；边界同 §2.2.215：不证明训练后坐标不漂移或模态各自旋转。
+
+**3. 与原 ICB 的关系（为何要显式均值通道）。** 当某样本的残差 $r_{s,i}=0$
+（样本内所有 token 相同）时，原 ICB 的 token 集合分数会退化为
+$\langle\hat\delta_q,\hat\delta_s\rangle/\tau$（复用 §2.2.215
+`setScore_const_sim`），说明原 ICB 在无残差时本可看到 $\delta_s$；但当残差
+能量远大于 $\delta_s$（C664 中心化 RMS 仅 .056/.102、而 token 数很多）时，
+token 软匹配的 log-sum-exp 会被残差相似度/模板主导，且梯度被 $N$ 个 token
+平均稀释。显式均值通道给 $\delta_s$ 一条与 token 数无关的直接路径；残差通道
+只在其确有样本特异内容时提供补充，不再把样本级内容淹没在 token 噪声中。
+**这只是设计动机/待验证假设，不构成原 ICB 的否定证明，也不构成新目标的收益证明。**
+
+**4. 不证明 / 边界。**
+- 本节只证等长有限代数核心；不证优化可达、收敛、跨 seed/长训、内容可辨识性
+  或正 margin 一定能学到；不证 decoder 源消费、语义 G1/G4 或几何防塌缩。
+- 公式以理想总体均值 $\mu_m$ 定义；实现中如何估计 $\mu_m$（全量/窗口/因果
+  running/是否按 optimizer step 更新）、估计误差与滞后（C665 W=200 留 94%
+  能量）未在 Lean 中证明；若 $\hat\mu_m=\mu_m+e_m$，则均值通道收到共同偏移
+  $-e_m$，会改变 $\delta$ 方向（残差通道不变），误差界与是否需要正则需新推导
+  与新预注册。
+- 单位化/零范数/空有效集/$\varepsilon$ 旁路、多 caption 多正例、双塔拼接或分开
+  统计、bf16 logsumexp/fp32 数值协议均不在 Lean 内；多正例对称 CE 仍按原
+  §2.2.215 边界未证。
+- 残差通道仍可能学到共享 patch 位置模板 $\tau_t$ 或零均值噪声，不因此证明
+  dense token 内容；需同时报告 §2.2.223 的 $\rho_{\rm position}$、
+  $\rho_{\rm interaction}$、$\Delta_{\rm tok}$ 与 token 几何守卫。
+- 共模塌缩到零均值噪声仍可使某些势垒/几何门通过；正 margin 与内容门必须独立
+  报告。若后续实现，需先预注册单变量臂（与 C663/C665 对齐基线和门），不得
+  直接改默认或扫 $\tau,\tau_{\rm mean},\lambda$、donor 协议与步数。
+
+**Lean §16 清单（`InstanceContentBinding.lean`）。** 已新增并通过
+`lake env lean` 与全量 `lake build LeanMath` 复核：`tokenMean_shift`、`tokenMean_const`、
+`meanChannel`、`residualChannel`、`meanChannel_shift`、`residualChannel_shift`、
+`zShift_decomp_channels`、`residualChannel_tokenMean_zero`、
+`residualChannel_const_token`、`meanChannel_const_token`、
+`common_collapse_channels_zero`、`dual_channel_sample_offset_witness`、
+`unitCos_orthogonal`、`ce_below_log3_not_both_margins_witness`。
+
+<a id="sec-2.2.225"></a>
+#### 2.2.225 Head/core 输出接口的均值—残差因子化与配对内容门禁（DEV；Lean `InstanceContentBinding` §17 已过；草案，未实现/未训练）
+
+**动机（第三件事：结构性保留逐 token 差异 + 防噪声门禁）。** C664 证明 raw Z 的
+全局共模主要来自可训练 head/core 对冻结前端固定均值的映射，而 C665 用 W=200
+滞后 running-mean 做输出中心化后仍留 94% 能量、G1/G2/G4 仍 FAIL；B2 均值能量
+势垒与 D hinge² 又分别被“无内容各向同性噪声”和梯度尖峰反例击穿（§2.2.217）。
+继续在 loss 上压 mean norm 或加能量门无法结构性保证“逐 token 差异不被共模
+淹没”，也无法拒绝“共模低能量但 token 变化全是噪声/共享模板”的假通过。本节
+给出两个配套草案：
+1. **head/core 输出接口的均值—残差因子化**：把原始 token 输出 `u_{s,i}` 显式拆成
+   一个样本均值 token `m_s` 与 `N_s` 个零和残差 token `r_{s,i}=u_{s,i}-m_s`，
+   使任意样本常数/全局共模只进入均值 token，逐 token 差在残差 token 中精确保留；
+2. **配对内容门禁**：用 matched − shuffled 的样本间内容差（及按通道拆分）作为
+   门禁，凡所有样本 token 集相同的共享模板/纯噪声，对任意评分函数配对差恒为 0；
+   不以 `ρ_global`、`κ`、token 方差或 CE 单独判定内容成立。
+
+**1. 接口定义（均值—残差因子化）。** 固定模态 $m$ 与样本 $s$，head/core 原始
+输出为 $u_{s,i}\in\mathbb R^d$（$i\in\mathcal V_s$，$N_s>0$）。定义
+\[
+m_s=\frac{1}{N_s}\sum_{i\in\mathcal V_s}u_{s,i},\qquad
+r_{s,i}=u_{s,i}-m_s,
+\]
+于是 $u_{s,i}=m_s+r_{s,i}$ 且 $\sum_i r_{s,i}=0$。候选输出接口把 token 序列改写为
+\[
+Z_s^{+}=
+\big[\ \mathrm{MeanToken}(m_s),
+      \{\mathrm{ResToken}(r_{s,i})\}_{i\in\mathcal V_s}\ \big],
+\]
+即 1 个均值 token + $N_s$ 个残差 token（总长度 $N_s+1$；仍全部在共同 Z 空间内，
+解码器仍只读 Z）。可带固定通道增益
+$z^{(0)}= \alpha_m m_s$、$z^{(r)}_i=\alpha_r r_{s,i}$（$\alpha_m,\alpha_r>0$ 为
+结构协议常数，不在草案内学习或扫描；已知增益可由 $z^{(0)}/\alpha_m$、
+$z^{(r)}_i/\alpha_r$ 精确重构 $u$）。注意力/掩码可把均值 token 与残差 token
+作为不同 group 处理（与 §2.2.223 的组掩码接口兼容）。
+
+**2. 结构性质与推导。**
+
+**(2.1) 可逆重构与逐 token 差保持（Lean `token_eq_mean_add_residual` /
+`residual_diff_eq_token_diff`）。**
+\[
+u_{s,i}-u_{s,j}=r_{s,i}-r_{s,j},\qquad \sum_i r_{s,i}=0.
+\]
+若给样本 $s$ 的所有原始 token 加任意常数向量 $c_s$：
+$u'_{s,i}=u_{s,i}+c_s$，则
+\[
+m'_s=m_s+c_s,\qquad r'_{s,i}=r_{s,i}\quad(\forall i),
+\]
+所有残差 token 与逐 token 差**逐位不变**。因此：
+- 全局共同模式 $\mu$（所有样本共享）只进入 $\bar m_s$ 的均值方向，不进入任何
+  $r_{s,i}$；残差 token 的余弦/能量不再被 $\mu$ 的一阶项饱和（不依赖 running
+  mean 的滞后估计）；
+- 样本级偏移 $\delta_s$（每样本常数）同样只进入均值 token，不进入残差 token；
+  与 §2.2.215/C664 的 per-set 中心化不同，这里 $\delta_s$ 作为一个**独立的一等
+  均值通道**被保留而不是被抹掉；
+- 对任意全局中心化估计 $\hat\mu$ 的误差 $e$（含 C665 W=200 滞后），只有均值
+  token 会整体偏移 $-e$，残差 token 的逐 token 差异仍精确保持；即 C665 的“慢
+  running mean 污染所有 token”被结构性限制在单个均值 token 通道，残差通道不受
+  污染（但均值 token 自身的方向误差与滞后仍需另行处理，见边界）。
+
+**(2.2) 样本内能量精确因子化（Lean `sample_energy_factorization`）。** 对每个
+样本（由 §2.2.223 `sumSq_center_decomp` 的 $\mu=0$ 特例）：
+\[
+\sum_{i\in\mathcal V_s}\|u_{s,i}\|^2
+= N_s\|m_s\|^2+\sum_{i\in\mathcal V_s}\|r_{s,i}\|^2 .
+\]
+结合 §2.2.223 的全局分解 $E_{\rm tot}=E_{\rm global}+E_{\rm between}+E_{\rm within}$：
+- 全局共模与样本级平移能量集中在均值 token 通道（$E_{\rm global}$ 与
+  $E_{\rm between}$）；
+- 残差 token 通道精确只有 $E_{\rm within}$（零和、平移不变）。
+该变换是逐 token 索引上的正交/线性可逆分解（$u\mapsto(m,r)$ 为等距同构的重新
+坐标），**没有信息丢失**；它不制造内容、不改变 token 总能量，只改变能量的通道
+归属和 token 访问结构。
+
+**(2.3) 因子化的能力边界。** 该接口只保证隔离与可逆：
+- 残差通道仍可能是噪声或共享 patch 位置模板 $\tau_t$（§2.2.223 二方向 ANOVA），
+  仅靠高残差能量或高 $\kappa$ 不足以宣称 dense token 内容；
+- 任意有限正增益 $\alpha_r$ 只会等比放大残差（含噪声）能量，不能制造样本特异
+  信号；因此配套门禁必须是尺度不变的余弦/配对差，不能以能量/方差阈值通过；
+- 均值 token 只有 1 个（相比把均值复制进 $N_s$ 个 token），会改变 attention 对
+  样本级内容的容量/位置分布，是否影响 decoder 源读取与长程注意力未证明，需
+  作为独立预注册变量评估；因此本节仅给出结构草案与 Lean 代数核心。
+
+**3. 配对内容门禁（防“共模低能量但内容是噪声”）。** 设 $T_s$ 为样本 $s$ 的
+token 集（可分别取原始 token、均值通道 token $\hat\delta_s$ / $m_s$、残差通道
+token 集 $\{r_{s,i}\}$），$S(A,B)$ 为任意固定 token 集合评分函数（例如 §2.2.215
+残差 `setScore` 或 §2.2.224 双通道 $G/H$）。给定同一样本的匹配对
+$M=\{(s,s^+)\}$（同图不同增强/同 caption 多视图/同一样本跨模态）与固定置换
+donor 对 $Q=\{(s,\pi(s))\}$（按 §6 协议排除自身与泄漏），定义
+\[
+\Delta_{\rm pair}
+=\frac1{|M|}\sum_{(s,t)\in M}S(T_s,T_t)
+-\frac1{|Q|}\sum_{(s,t)\in Q}S(T_s,T_t),
+\]
+并用预注册的 $B$ 个固定置换计算 null 标准差 $\hat\sigma_{\rm null}$：
+\[
+Z_{\rm pair}=\frac{\Delta_{\rm pair}}{\hat\sigma_{\rm null}+\varepsilon}.
+\]
+门禁要求（阈值/置换数/置信区间在实现前预注册，本草案不预设数值）：
+- $\Delta_{\rm pair}$ 的置信区间下界 $>0$ 且 $Z_{\rm pair}$ 超阈值；
+- **按通道分别报告**：$\Delta_{\rm mean}$ 作用在全局中心化均值通道
+  （$\hat\delta$ 或 $m_s$）上，检测样本级内容；$\Delta_{\rm res}$ 作用在残差
+  token 集 $\{r_{s,i}\}$ 上，检测 dense token 级样本特异内容；
+- 若声称“dense token 内容”，必须 $\Delta_{\rm res}$ 置信区间下界 $>0$；仅有
+  $\Delta_{\rm mean}>0$ 只证明样本级内容，不证明 token 级内容；反之亦然；
+- 同时报告 §2.2.223 的 $\rho_{\rm global},\beta,\kappa,\rho_{\rm interaction}$
+  与 §2.2.224 的直接 own−matched / own−random margin、CE；任何单项（尤其
+  $\rho_{\rm global}$ 下降、$\kappa$ 高、CE<$\log3$）不得单独作为通过依据。
+
+**(3.1) 噪声/共享模板反例的零配对差值（Lean `pairedDelta_zero_of_constant_sets`）。**
+若所有样本的 token 集完全相同：$T_s=T_{s_0}$ 对所有 $s$，则对**任意**评分函数
+$S$、任意匹配/置换配对，matched 与 shuffled 的求和都等于
+$|M|\cdot S(T_{s_0},T_{s_0})$ 与 $|Q|\cdot S(T_{s_0},T_{s_0})$，故
+\[
+\Delta_{\rm pair}=0.
+\]
+（Lean 还证逆否 `pairedDelta_ne_zero_implies_not_constant_sets`：$\Delta_{\rm pair}\ne0$
+必然推出样本 token 集不全相同。）例如每样本 token 集都是
+$\{+e_1,-e_1\}$ 时：每样本均值 $0$、全局均值 $0$（$\rho_{\rm global}=0$ 最低）、
+样本内 token 能量 $>0$（$\kappa=1$），但所有样本 token 集相同，任何配对门禁
+$\Delta_{\rm pair}=0$；这正是“共模低能量但内容为噪声/共享模板”应被拒绝的反例。
+因此门禁设计必须以样本特异配对被试为必要条件，而不是只读能量占比或 token 方差。
+
+**(3.2) 小能量 $\delta_s$ 信号不应被能量门遗漏（与 §16 witness 对应）。** 若原始
+表示只带有很小的样本级偏移 $\delta_s$（例如 §16 witness 中 $M\gg1$ 的共模 +
+两样本 $(M,\pm1)$），共模/噪声可占绝大部分能量，per-set 残差为零或为共享噪声；
+但全局中心化均值通道的方向可精确分辨匹配/错配（余弦 $1$ vs $-1$），配对
+$\Delta_{\rm mean}$ 不随能量份额缩小而消失。故门禁同时看 $\Delta_{\rm mean}$
+和 $\Delta_{\rm res}$：不能用“$\delta_s$ 能量小”漏掉样本级内容，也不能用
+“残差能量大”放过共享噪声；C664（内容在 $\delta_s$、per-set 中心化抹掉）与
+C665（中心化不自动恢复 G1/G2/G4）都在此判读下得到一致解释。
+
+**4. Lean §17 清单与边界。** `InstanceContentBinding.lean` 新增并通过
+`lake env lean` 与全量 `lake build LeanMath` 复核：
+- `token_eq_mean_add_residual`：$u_{s,i}=m_s+r_{s,i}$；
+- `residual_diff_eq_token_diff`：$r_i-r_j=u_i-u_j$；
+- `sample_energy_factorization`：$\sum_i\|u_i\|^2=n\|m\|^2+\sum_i\|r_i\|^2$；
+- `pairedDelta`：匹配−置换评分均值差的定义（未除 null 标准差）；
+- `pairedDelta_zero_of_constant_sets` 及逆否
+  `pairedDelta_ne_zero_implies_not_constant_sets`。
+边界：Lean 只证确定性有限代数/零差值；不证概率意义上的噪声分布/置换 p 值/置信
+区间、门禁的统计功效或阈值、$\Delta_{\rm mean}$/$\Delta_{\rm res}$ 一定能学到
+内容、因子化接口的 attention 容量/decoder 源读取/训练收敛/泛化；也不把均值
+token 的 running-mean 误差界或双塔/多正例协议纳入证明。本节只做结构接口与
+门禁草案，不改模型/损失/默认、不训练新臂；若后续实现，需先预注册通道增益、
+分组掩码、均值 token 来源及门禁阈值，并与 C663/C665 对齐基线与几何/源消费门。
+
+---
+
+<a id="sec-2.2.226"></a>
+#### 2.2.226 Raw token-mean teacher-anchor regression（RTA；DEV；Lean `InstanceContentBinding` §18；C675 已裁决 `negative_or_mechanical_fail`）
+
+**动机与当前最大问题（承接 C669 诊断）。** C665/C669 的 protection-off 配方在
+外部 teacher frame/head 冻结全部移除后，G1 语义、G3b raw 共模几何与 G4 source
+consumption 同时失败：C669 的 raw i2t/t2i 仅 .0078/.0234、centered .0352/.0156；
+G3b mean norm 4.73/4.70（image ratio .01343<.016323），source512 ΔCE +.00039 CI
+跨 0。只读诊断（init ckpt）显示前端 LN 输出 token norm 32、mean norm 24–27，
+共享 core 输出 mean norm 12.5/token norm 15.2；把 frozen feature 预中心化只降
+约 11% 共模，bias 置零/换激活/去 pos_embed/翻转增强都不是主因。与此同时，
+`masked_token_mean` 的语义本来就弱：native_pool_distill 的共享 **可训练** 256→768
+适配器可以吸收坐标/规范差异，其 loss 在 C669 icb 臂反而从 .866 升到 1.27，
+没有把内容约束写进 raw Z。B1 running-mean 去共模（C665/C669）只作用于输出，
+损失对 raw 加性平移近似不变，留下 running-mean 滞后与 gauge 自由度；实测
+W=50 也未按 `Wδ` 线性缩小 raw 残差。B2 能量势垒（C666）、D hinge²（C667）、
+C content-line α=.5（C668）、显式拆分 B3（Lean §12 反例）均已关闭，不可盲目重试。
+因此需要一条**直接约束 raw token-mean 坐标、且不依赖可训练适配器/外部保护帧/
+running-mean 校正**的监督：让 encoder 通过自身梯度把 raw $\bar z_m$ 学进已知语义
+坐标，同时用目标的变化性排除常数共模解。
+
+**定义与目标（冻结教师，不含可训练坐标）。** 对样本 $s$ 和模态 $m\in\{I,T\}$：
+- online 编码器输出的干净 token 集 $\{z_{m,i}\}_{i\in\mathcal V_{m,s}}$，其有效
+  token 均值为
+  \[
+  \bar z_{m,s}=\frac1{|\mathcal V_{m,s}|}\sum_{i\in\mathcal V_{m,s}} z_{m,i}.
+  \]
+  这正是 G1 semantic probe 的 `content` 池化口径；$m$ 的 token 数为真实有效数，
+  图像/文本均不跨样本归一化。
+- 冻结 SigLIP 双塔 pooler $t_{m,s}\in\mathbb R^D$（$D=768$）。文本侧必须使用
+  **no-mask 协议**（`attention_mask=None`）的冻结文本塔 `pooler_output`，
+  与 semantic probe 的 `g_jl_ln` 口径一致；若用 masked-valid 文本 pooler，
+  已知配对语义明显退化（§2.2.185 记录），会把目标写成噪声。
+- 固定 JL 投影 $R\in\mathbb R^{d\times D}$ 与既有 `teacher_global_proj` 完全同源：
+  由 seed 20261211 的 QR 得到行正交基并乘 $\sqrt{D/d}$；**不训练、不参与优化、
+  不用于推理期校正**。定义目标
+  \[
+  g_{m,s}=\operatorname{LayerNorm}_{d}(R\,t_{m,s})\in\mathbb R^d,\qquad
+  \sum_{k=1}^{d} g_{m,s,k}=0,\quad \frac1d\|g_{m,s}\|_2^2=1.
+  \]
+  其中无仿射 LayerNorm 逐样本减去特征维均值并除以 RMS；$g$ 只是训练期的
+  **回归目标**（no_grad），不是对 raw Z 施加的外部标定/保护帧。
+- 对标量权重 $\lambda\ge0$，定义 raw token-mean teacher-anchor 损失
+  \[
+  \mathcal L_{\mathrm{RTA}}
+  =\frac{\lambda}{2d}\,\mathbb E_{s\in\mathcal V_{\rm pair}}
+  \Big[\|\bar z_{I,s}-g_{I,s}\|_2^2
+       +\|\bar z_{T,s}-g_{T,s}\|_2^2\Big],
+  \]
+  其中 $\mathcal V_{\rm pair}$ 是图像/文本都非空的配对样本掩码；空批/无配对
+  行精确旁路为 0。实现按特征维取均值（不是求和），使目标项为 $O(1)$ 尺度。
+  $\lambda=0$ 时旧路径逐位不变；$\lambda>0$ 要求 `teacher_global_token=True`
+  以复用固定 $R$ 并拒绝缺失目标。
+- 梯度与因果性：对有效图像 token $p$，
+  \[
+  \frac{\partial\mathcal L_{\mathrm{RTA}}}{\partial z_{I,p}}
+  =\frac{\lambda}{d\,|\mathcal V_I|}(\bar z_I-g_I),
+  \]
+  文本侧同理。所有 token 共享同一样本均值误差，不需要负样本对/队列/跨样本
+  统计；$B=1$ 与 `grad_accum=g` 都有严格定义，梯度累积只平均样本梯度。
+  干净 token 的均值输入自身 loss；教师目标来自同输入冻结教师，不含标签答案
+  泄漏到 online 残差通道（不使用干净图像/文本作为 masked target 回归）。
+
+**性质与 Lean 边界（`InstanceContentBinding.lean` §18）。**
+1. **常数塌缩非最优（Lean `pair_mean_mse_constant_lower_bound`）。** 对任意实数
+   $a,b,c$，
+   \[
+   \frac{(a-c)^2+(b-c)^2}{2}
+   =\frac{(a-b)^2}{4}+\frac{(2c-a-b)^2}{4}
+   \ge \frac{(a-b)^2}{4}.
+   \]
+   因此若两个目标在某坐标上不同，任何与样本无关的常数 $c$（含所有样本共模）
+   都有严格正平均 MSE；逐坐标相加即向量形式。共模塌缩解不能把 RTA 降到 0，
+   这是它和只罚能量/只做中心化的 B1/B2 的本质区别。
+2. **配对相似性继承与扰动分解（Lean `dot_aligned_eq` /
+   `dot_error_decomposition`）。** 记 $\bar z_m=g_m+e_m$。有限维内积满足恒等式
+   \[
+   \langle\bar z_I,\bar z_T\rangle-\langle g_I,g_T\rangle
+   =\langle e_I,g_T\rangle+\langle g_I+e_I,e_T\rangle.
+   \]
+   若 $\bar z_I=g_I$ 且 $\bar z_T=g_T$，则两模态 raw mean 的内积（以及中心化
+   后的相似度）精确等于教师目标内积；有限误差下误差按上述双线性项有界传递
+   （实现中的余弦还受范数影响，见边界）。因此 raw 语义不是靠评估期帧变换，
+   而是训练目标直接拉向教师 $g$ 的语义几何。
+3. **与 G3b 共模的关系。** $g_{m,s}$ 逐样本零特征均值、RMS=1，精确收敛会把
+   per-sample raw token mean 拉离常数方向；但没有证明 $\lambda>0$ 时模型不会
+   在特征维零和的正交补内保留另一条分布级共模方向，也没有证明 token 残差不会
+   收缩。故 G3b mean-dominance 与 G3a token geometry 仍须由独立门禁和既有守卫
+   （PR/去死维/ICB）检查；RTA 不替代反塌缩几何证明。
+4. **与 token 排列/源消费的关系。** RTA 只约束 token 均值（1 条方向/模态），
+   不约束 token 间对应、位置结构或 decoder cross-attn 的读取幅度。它可让 raw Z
+   的语义内容可检索，但 G2 token binding、G4 source consumption、natural96
+   输出健康和 seed43 稳健性都不能由本节推出，必须单独实验验证；decoder 的
+   源读出幅度/架构选择（例如 C623 的 gate=1.0 M4 vs C655 的 bounded-linear）
+   是另一条独立变量，不与 RTA 的代数结论混同。
+
+**实现/实验门禁（C675 预注册；不改默认）。** 采用与 C669 相同的
+protection-off / 无 frame / 无冻结 head / 无 zoc 配方，唯一结构新增
+`--teacher-global-token 1 --raw-teacher-mean-weight 1.0`；文本教师显式走
+no-mask 池化目标；保留既有几何守卫（window/mean PR、pooled PR、ICB 可选）。
+为同时检验 decoder 源消费是否因 C669 的 bounded-linear 幅度不足而被压掉，
+C675 恢复 C623 系列的默认固定 gate=1.0 M4 cross-attn（不启用 bounded-linear /
+qk_norm cosine / 小 gate），双臂为 `ctrl`（ICB=0）与 `icb`（ICB w=1.0,
+tau=.07, bank=64, seed=123），均 100 步、B=1/grad_accum=4、seed42、p0h 初始化。
+门禁：G0 机械/有限 loss（含 RTA late MSE 与 cos 诊断）；G1 raw/centered 语义
+（raw≥.20、centered≥.35）；G2/G3 几何与 G3b mean-dominance 阈值沿用 C657/C665/
+C669 体系；G4 source512 ΔCE≥.01 CI 下界>0 + natural96 CE≤6.20/top1≥.15；
+另报 RTA image/text cos 与 MSE 随步变化。不扫 $\lambda$、不改 B、不把 RTA
+设为默认；若 G1 仍失败或 RTA 学习不到目标，按失败归档并重新做机制归因。
+
+**C675 裁决（2026-12-18，`negative_or_mechanical_fail`）。** 完整报告见
+[`experiments/2026-12-18_c675-raw-teacher-anchor/README.md`](../../experiments/2026-12-18_c675-raw-teacher-anchor/README.md)。
+- **G0 FAIL（icb 臂）**：ctrl logged late mean 8.301 / final 7.759 / TB late mean 8.544 /
+  max 10.359 全过；icb logged late mean 14.369>12、TB late mean 12.509>12、max 33.996>16
+  （尖峰@step54），但 icb 活性全过（valid=1、bank=64、donor_reencoded=2、
+  mean_count=298.5、icb≈1.088≈log3）。
+- **G1–G4 全 FAIL（即使 ctrl 臂过 G0）**：G1 content raw `.00391/.00391`、centered
+  `.02734/.02734`；G2 raw own−matched `t2i=-.000359` CI 跨 0 / `i2t=+.0151`（<.05），
+  配对 icb−ctrl 跨 0；G3 仅 mean-dominance FAIL（ratio `.00377/.00712`、energy
+  `.9964/.9870`、mean norm `15.45/15.46`），pooled/token/within 均 PASS；
+  G4 source512 ΔCE `-.00098` CI 跨 0、natural96 CE `6.207`/top1 `.147` 未过。
+- **RTA 轨迹与机制归因**：ctrl 臂 RTA loss 1.730→0.619、MSE image/text
+  1.625/1.834→0.441/0.797、cos `.056/-.015→.760/.577`；但 `diag_teacher` 显示学生
+  content 虽与教师 `g` cos `.736/.608`、MSE `.483/.738`，其 `mean_norm=13.92/14.77`、
+  `centered_rms=.201/.156`、`centered_trace=10.38/6.31`，而教师 `g`
+  `mean_norm=12.24/10.37`、`centered_rms=.644/.761`、`centered_trace=107.0/149.5`、
+  检索 `.75/.8125`，学生检索仅 `.0078/.0078`。进一步各自去全局均值后，学生 centered
+  检索仍 `.0156/.0156`（own−other `.0268`），教师 centered 检索 `.8906/.9063`；
+  学生-教师 centered cos 仅 **`.1545/.0300`**（raw cos `.736/.608`），centered MSE
+  `.4146/.5971` 占总 raw MSE `.4830/.7383` 的 86%/81%，但 centered 方向几乎未学到。
+  即 raw-mean MSE 主要拟合教师目标的样本共享均值方向，raw cos 高是共线均值向量
+  假象，未迫使 sample-specific centered 方差进入 raw Z（与 §2.2.223 的
+  全局共模主导/几何≠内容一致）。icb 臂与 ICB 共存时 RTA 学习受抑（cos `.289/.259`）、
+  loss 尖峰并 G0 FAIL。按预注册停止，不扫 λ/步数/seed/投影；若继续需直接约束
+  centered/残差通道或采用 §2.2.225 均值—残差因子化，并重新数学 + Lean + 预注册。
+
+**诚实边界。** 本文只给目标定义、梯度因果性、常数塌缩下界与内积扰动恒等式
+（Lean §18），不证明 RTA 一定收敛到 $g$、不证明教师语义对任意样本正确、不证明
+JL 投影保内积的统计畸变界、不证明 G1/G2/G4 门达标、不证明优化器在 B=1 下
+不出现梯度冲突、也不证明多 seed 稳健。教师目标依赖冻结 SigLIP 预训练语义，
+属于蒸馏式监督；固定 $R$ 是由 seed 确定的坐标，不是训练得到的保护头，也不在
+推理时参与 Z 计算。若实验成功，它证明的是“在给定冻结教师与 100 步小 batch
+训练下，raw Z 均值的自身梯度学习可达到语义对齐并同时通过几何/源消费门”，
+不等于去除预训练教师或证明无限步/自由生成能力。

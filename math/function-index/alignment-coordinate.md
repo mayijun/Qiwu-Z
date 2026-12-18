@@ -5,7 +5,7 @@
 > **相关实验方向**：[语义对齐、坐标帧与跨模态对应](../../docs/experiments/experiment-index/alignment-coordinate.md) · [Gauge、故障隔离与可靠性门控](../../docs/experiments/experiment-index/gauge-fault-isolation.md) · [Decoder 源消费、reader 与源条件通路](../../docs/experiments/experiment-index/decoder-source.md)
 > **相关功能页**：[规范帧、故障隔离与可靠性门控](gauge-fault-isolation.md) · [Decoder、源消费、Flow Matching 与生成](decoder-flow.md) · [读出、探针、检索与文本输出头](readout-probe.md) · [损失目标、跨模态 CE、对比与蒸馏](loss-objective.md)
 > 返回 [功能索引](README.md) · [math.md](../../math.md) · [全量章节路由](../section-index.md) · [现行契约](../current-contract.md)
-> 共 **57** 条（现行 9 / DEV 47 / 归档 1 / 混合 0）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
+> 共 **60** 条（现行 9 / DEV 50 / 归档 1 / 混合 0）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
 
 | 章节 | 功能 / 主题（检索关键词） | 状态 | Lean 证明（lean-math） |
 |---|---|---|---|
@@ -67,6 +67,11 @@
 | [§2.2.218](../dev.md#sec-2.2.218) | 全局均值能量势垒损失（B2） | DEV | [InstanceContentBinding.lean](../../lean-math/LeanMath/Encoder/InstanceContentBinding.lean) |
 | [§2.2.217](../dev.md#sec-2.2.217) | Z 输出端结构性因果 running-mean 去共模（B1） | DEV | [InstanceContentBinding.lean](../../lean-math/LeanMath/Encoder/InstanceContentBinding.lean) |
 | [§2.2.221](../dev.md#sec-2.2.221) | Decoder message 源内容线（C，max-pool 内容线与凸组合预算） | DEV | [InstanceContentBinding.lean](../../lean-math/LeanMath/Encoder/InstanceContentBinding.lean) |
+| [§2.2.222](../dev.md#sec-2.2.222) | Z 输出端结构性因果 running-mean 去共模 W 滞后界与 W=50 双臂（C669 `semantic_fail`） | DEV | [InstanceContentBinding.lean](../../lean-math/LeanMath/Encoder/InstanceContentBinding.lean) |
+| [§2.2.223](../dev.md#sec-2.2.223) | Token 级样本特异信息诊断：能量正交分解、pooled 盲区与层间定位（草案，未实现/未训练） | DEV | [InstanceContentBinding.lean](../../lean-math/LeanMath/Encoder/InstanceContentBinding.lean) |
+| [§2.2.224](../dev.md#sec-2.2.224) | 样本间内容绑定（ICB）：全局中心化均值—残差双通道公式（草案，未实现/未训练） | DEV | [InstanceContentBinding.lean](../../lean-math/LeanMath/Encoder/InstanceContentBinding.lean) |
+| [§2.2.225](../dev.md#sec-2.2.225) | Head/core 输出接口的均值—残差因子化与配对内容门禁（草案，未实现/未训练） | DEV | [InstanceContentBinding.lean](../../lean-math/LeanMath/Encoder/InstanceContentBinding.lean) |
+| [§2.2.226](../dev.md#sec-2.2.226) | Raw token-mean teacher-anchor regression（RTA）：直接约束 raw mean 的教师 g 回归（C675 `negative_or_mechanical_fail`：ctrl RTA loss↓但主要拟合教师共模方向、G1–G4 FAIL） | DEV | [InstanceContentBinding.lean](../../lean-math/LeanMath/Encoder/InstanceContentBinding.lean) |
 | [§3.1](../active.md#sec-3.1) | 从共享性假设到硬对齐 | 现行 | — |
 | [§3.2](../active.md#sec-3.2) | 编译器/解释器与交叉掩码（plan P6） | 现行 | — |
 | [§3.25](../dev.md#sec-3.25) | 源 Z 可分特异信息审计：词 presence AUC 0.60（高于置换零模型）、图像间方差 29.3%，但 caption MRR 接近 null | DEV | — |

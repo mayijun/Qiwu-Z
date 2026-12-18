@@ -275,6 +275,28 @@
         "created_by": "aoci-init",
         "order": 119,
         "enabled": true
+      },
+      {
+        "rule_id": "local-temp-trae-exclude",
+        "action": "exclude",
+        "pattern": ".trae/**",
+        "pattern_kind": "glob",
+        "reason": "本地 Trae 会话缓存与临时快照，已被 .gitignore 忽略，不属于仓库受管源码",
+        "source": "user",
+        "created_by": "trae-agent",
+        "order": 400,
+        "enabled": true
+      },
+      {
+        "rule_id": "local-experiments-exclude",
+        "action": "exclude",
+        "pattern": "experiments/**",
+        "pattern_kind": "glob",
+        "reason": "本地实验原始产物与归档（.gitignore 显式忽略，约 90G），不属于受管生产源码；受管实验文档位于 docs/experiments",
+        "source": "user",
+        "created_by": "trae-agent",
+        "order": 401,
+        "enabled": true
       }
     ]
   },

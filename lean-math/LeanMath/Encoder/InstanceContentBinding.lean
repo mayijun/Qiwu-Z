@@ -842,6 +842,868 @@ theorem blend_nonneg {a x y : ℝ} (ha0 : 0 ≤ a) (ha1 : a ≤ 1)
   have h2 : 0 ≤ (1 - a) * y := mul_nonneg (by linarith) hy
   linarith
 
+/-! ## 14. 因果 running-mean 的滞后界（B1-fast μ 窗口选择依据）
+
+C665（W=200）与 C664 W 扫描显示：因果中心化不包含当前样本，μ_s 由历史 EMA
+更新，当前 token 均值相对 μ_s 的滞后会留下共模残差。一步 EMA 更新
+`μ_{s+1} = (1−β)μ_s + β m_s`（β=1/W）下，标量滞后 e_s = m_s − μ_s 满足
+`|e_{s+1}| ≤ (1−β)|e_s| + |m_{s+1}−m_s|`。若样本均值每步漂移 ≤δ，则
+W 步后稳态滞后 ≤ W·δ（β=1/W 时几何和 ≤ 1/β = W），因此把 W 从 200 降到 50
+可将由权重漂移造成的 μ 滞后上界压缩 4 倍。本节只证该确定性递推界：
+- `ema_step_lag`：单步滞后分解；
+- `geom_succ`：几何和递推恒等式；
+- `ema_lag_bound`：t 步滞后 ≤ (1−β)^t B + δ·Σ_{i<t}(1−β)^i。
+不证样本均值随机漂移的分布/独立性、多模态耦合、非零初值之外的真实优化轨迹，
+也不证 G0–G4 实验门。
+-/
+
+/-- 标量 EMA 更新 `μ' = (1−β)μ + βm`。 -/
+def emaStepScalar (β μ m : ℝ) : ℝ := (1 - β) * μ + β * m
+
+/-- **单步滞后分解**：先更新后的滞后不超过旧滞后按 (1−β) 收缩加一步漂移。 -/
+theorem ema_step_lag {β m_prev m_next μ_prev : ℝ} (hβ1 : β ≤ 1) :
+    |m_next - emaStepScalar β μ_prev m_prev|
+      ≤ (1 - β) * |m_prev - μ_prev| + |m_next - m_prev| := by
+  have hrewrite : m_next - emaStepScalar β μ_prev m_prev
+      = (1 - β) * (m_prev - μ_prev) + (m_next - m_prev) := by
+    unfold emaStepScalar
+    ring
+  rw [hrewrite]
+  calc |(1 - β) * (m_prev - μ_prev) + (m_next - m_prev)|
+      ≤ |(1 - β) * (m_prev - μ_prev)| + |m_next - m_prev| := abs_add_le _ _
+    _ = (1 - β) * |m_prev - μ_prev| + |m_next - m_prev| := by
+        rw [abs_mul, abs_of_nonneg (by linarith : (0 : ℝ) ≤ 1 - β)]
+
+/-- 几何和递推：`r · Σ_{i<s} r^i + 1 = Σ_{i<s+1} r^i`。 -/
+lemma geom_succ (r : ℝ) (s : ℕ) :
+    r * (∑ i ∈ Finset.range s, r ^ i) + 1
+      = ∑ i ∈ Finset.range (s + 1), r ^ i := by
+  induction s with
+  | zero => simp
+  | succ s ih =>
+      have hs : (∑ i ∈ Finset.range (s + 1), r ^ i)
+          = (∑ i ∈ Finset.range s, r ^ i) + r ^ s :=
+        Finset.sum_range_succ (fun i => r ^ i) s
+      calc r * (∑ i ∈ Finset.range (s + 1), r ^ i) + 1
+          = r * ((∑ i ∈ Finset.range s, r ^ i) + r ^ s) + 1 := by rw [hs]
+        _ = (r * (∑ i ∈ Finset.range s, r ^ i) + 1) + r ^ (s + 1) := by
+              rw [pow_succ]
+              ring
+        _ = (∑ i ∈ Finset.range (s + 1), r ^ i) + r ^ (s + 1) := by rw [ih]
+        _ = ∑ i ∈ Finset.range (s + 1 + 1), r ^ i := by
+              rw [Finset.sum_range_succ (fun i => r ^ i) (s + 1)]
+
+/-- **因果 EMA 滞后界**：若 `μ` 按 `emaStepScalar` 更新且样本均值每步漂移
+≤δ，则 `t` 步后滞后 ≤ `(1−β)^t B + δ·Σ_{i<t}(1−β)^i`（稳态 ≤δ/β = Wδ）。 -/
+theorem ema_lag_bound {β δ B : ℝ} (hβ1 : β ≤ 1)
+    (m μ : ℕ → ℝ) (h0 : |m 0 - μ 0| ≤ B)
+    (hμ : ∀ s, μ (s + 1) = emaStepScalar β (μ s) (m s))
+    (hm : ∀ s, |m (s + 1) - m s| ≤ δ) :
+    ∀ t : ℕ,
+      |m t - μ t|
+        ≤ (1 - β) ^ t * B + δ * (∑ i ∈ Finset.range t, (1 - β) ^ i) := by
+  intro t
+  induction t with
+  | zero => simp [h0]
+  | succ s ih =>
+      have hstep : |m (s + 1) - μ (s + 1)|
+          ≤ (1 - β) * |m s - μ s| + δ := by
+        rw [hμ s]
+        have h1 := ema_step_lag (β := β) (m_prev := m s) (m_next := m (s + 1))
+          (μ_prev := μ s) hβ1
+        have h2 := hm s
+        linarith
+      have h1 : (1 - β) * |m s - μ s| + δ
+          ≤ (1 - β) * ((1 - β) ^ s * B
+              + δ * (∑ i ∈ Finset.range s, (1 - β) ^ i)) + δ := by
+        have hcoef : 0 ≤ 1 - β := by linarith
+        gcongr
+      have hsum := geom_succ (1 - β) s
+      calc |m (s + 1) - μ (s + 1)|
+          ≤ (1 - β) * |m s - μ s| + δ := hstep
+        _ ≤ (1 - β) * ((1 - β) ^ s * B
+              + δ * (∑ i ∈ Finset.range s, (1 - β) ^ i)) + δ := h1
+        _ = (1 - β) ^ (s + 1) * B
+              + δ * (∑ i ∈ Finset.range (s + 1), (1 - β) ^ i) := by
+            rw [pow_succ]
+            have hsum' := congrArg (fun x => δ * x) hsum
+            nlinarith [hsum']
+
+/-! ## 15. token 级样本特异信息诊断（草案；`math/dev.md §2.2.223`）
+
+诊断目标：在冻结前端 h / core / Z 输出各层，对每个模态的 token 集合做
+样本级与 token 级能量正交分解，区分
+- 全局共模 `μ`；
+- 样本均值偏移 `δ_s = m_s − μ`（样本级常数，per-set 中心化会移除）；
+- 样本内 token 残差 `r_{s,i} = z_{s,i} − m_s`（token 级离散）。
+
+本节只形式化等长 token 情形的有限代数恒等式：一方向能量分解、线性读出只看
+样本均值（pooled 盲区）、per-set 中心化归零样本均值，以及 token 离散但
+pooled 读出不可见 witness；变量长加权版本与图像位置的二方向 ANOVA 推导写在
+`math/dev.md §2.2.223`，尚未在 Lean 展开。不证明语义/优化/泛化/诊断收益。
+-/
+
+/-- 向量欧氏平方范数 `‖x‖²`。 -/
+def sqNorm {d : ℕ} (x : Fin d → ℝ) : ℝ := dot x x
+
+/-- 任意有限 token 族的等权均值。 -/
+def avg {ι : Type*} [Fintype ι] {d : ℕ} (xs : ι → Fin d → ℝ) : Fin d → ℝ :=
+  fun k => (∑ t, xs t k) / (Fintype.card ι : ℝ)
+
+/-- 一维（逐坐标）中心平方和分解。 -/
+private lemma scalar_center_decomp {ι : Type*} [Fintype ι]
+    (hcard : (0 : ℝ) < (Fintype.card ι : ℝ)) (a : ι → ℝ) (μ : ℝ) :
+    ∑ i, (a i - μ) ^ 2
+      = (Fintype.card ι : ℝ) * ((∑ i, a i) / (Fintype.card ι : ℝ) - μ) ^ 2
+        + ∑ i, (a i - (∑ i, a i) / (Fintype.card ι : ℝ)) ^ 2 := by
+  let m : ℝ := (∑ i, a i) / (Fintype.card ι : ℝ)
+  have hne : (Fintype.card ι : ℝ) ≠ 0 := ne_of_gt hcard
+  have hsum : ∑ i, (a i - m) = 0 := by
+    have hconst : (∑ _i : ι, m) = (Fintype.card ι : ℝ) * m := by
+      simp [Finset.sum_const, nsmul_eq_mul]
+    rw [Finset.sum_sub_distrib, hconst]
+    dsimp [m]
+    field_simp [hne]
+    ring
+  have hpoint : ∀ i, (a i - μ) ^ 2
+      = (a i - m) ^ 2 + 2 * (m - μ) * (a i - m) + (m - μ) ^ 2 := by
+    intro i
+    ring
+  calc
+    ∑ i, (a i - μ) ^ 2
+        = ∑ i, ((a i - m) ^ 2 + 2 * (m - μ) * (a i - m) + (m - μ) ^ 2) := by
+          apply Finset.sum_congr rfl
+          intro i _
+          exact hpoint i
+    _ = (∑ i, (a i - m) ^ 2)
+          + (∑ i, 2 * (m - μ) * (a i - m))
+          + (∑ i, (m - μ) ^ 2) := by
+          rw [Finset.sum_add_distrib, Finset.sum_add_distrib]
+    _ = (Fintype.card ι : ℝ) * (m - μ) ^ 2
+          + ∑ i, (a i - m) ^ 2 := by
+          have hcross : (∑ i, 2 * (m - μ) * (a i - m)) = 0 := by
+            have hmul : (∑ i, 2 * (m - μ) * (a i - m))
+                = (2 * (m - μ)) * (∑ i, (a i - m)) := by
+              rw [Finset.mul_sum]
+            rw [hmul, hsum, mul_zero]
+          have hconst : (∑ _i : ι, (m - μ) ^ 2)
+              = (Fintype.card ι : ℝ) * (m - μ) ^ 2 := by
+            simp [Finset.sum_const, nsmul_eq_mul]
+          rw [hcross, hconst]
+          ring
+    _ = (Fintype.card ι : ℝ) * ((∑ i, a i) / (Fintype.card ι : ℝ) - μ) ^ 2
+          + ∑ i, (a i - (∑ i, a i) / (Fintype.card ι : ℝ)) ^ 2 := by
+          simp [m]
+
+/-- **向量中心平方和分解**：对有限 token 族 `z` 与任意参考向量 `μ`，
+`Σ_t ‖z_t − μ‖² = |ι|·‖avg z − μ‖² + Σ_t ‖z_t − avg z‖²`。 -/
+theorem sumSq_center_decomp {ι : Type*} [Fintype ι] {d : ℕ}
+    (hcard : (0 : ℝ) < (Fintype.card ι : ℝ))
+    (z : ι → Fin d → ℝ) (μ : Fin d → ℝ) :
+    ∑ t, sqNorm (fun k => z t k - μ k)
+      = (Fintype.card ι : ℝ) * sqNorm (fun k => avg z k - μ k)
+        + ∑ t, sqNorm (fun k => z t k - avg z k) := by
+  calc
+    ∑ t, sqNorm (fun k => z t k - μ k)
+        = ∑ t, ∑ k, (z t k - μ k) ^ 2 := by
+          simp [sqNorm, dot, pow_two]
+    _ = ∑ k, ∑ t, (z t k - μ k) ^ 2 := Finset.sum_comm
+    _ = ∑ k, ((Fintype.card ι : ℝ) * (avg z k - μ k) ^ 2
+            + ∑ t, (z t k - avg z k) ^ 2) := by
+          apply Finset.sum_congr rfl
+          intro k _
+          exact scalar_center_decomp hcard (fun t => z t k) (μ k)
+    _ = (Fintype.card ι : ℝ) * (∑ k, (avg z k - μ k) ^ 2)
+            + ∑ k, ∑ t, (z t k - avg z k) ^ 2 := by
+          rw [Finset.sum_add_distrib, ← Finset.mul_sum]
+    _ = (Fintype.card ι : ℝ) * sqNorm (fun k => avg z k - μ k)
+            + ∑ t, sqNorm (fun k => z t k - avg z k) := by
+          rw [Finset.sum_comm]
+          simp [sqNorm, dot, pow_two]
+
+/-- 等长样本数组的全局 token 均值。 -/
+def globalMean {S n d : ℕ} (z : Fin S → Fin n → Fin d → ℝ) : Fin d → ℝ :=
+  avg (fun p : Fin S × Fin n => z p.1 p.2)
+
+/-- **样本×token 能量正交分解**：总能量精确等于全局共模项、样本均值偏移项、
+样本内 token 残差项之和（全部为未归一化能量和，除以 `S·n` 即得归一化占比）。 -/
+theorem energy_partition_balanced {S n d : ℕ}
+    (hS : (0 : ℝ) < (S : ℝ)) (hn : (0 : ℝ) < (n : ℝ))
+    (z : Fin S → Fin n → Fin d → ℝ) :
+    (∑ s, ∑ i, sqNorm (z s i))
+      = ((S : ℝ) * (n : ℝ)) * sqNorm (globalMean z)
+        + ∑ s, (n : ℝ) * sqNorm (fun k => avg (z s) k - globalMean z k)
+        + ∑ s, ∑ i, sqNorm (fun k => z s i k - avg (z s) k) := by
+  let flat : (Fin S × Fin n) → Fin d → ℝ := fun p => z p.1 p.2
+  let μ : Fin d → ℝ := globalMean z
+  let m : Fin S → Fin d → ℝ := fun s => avg (z s)
+  have hcardProd : (Fintype.card (Fin S × Fin n) : ℝ) = (S : ℝ) * (n : ℝ) := by
+    simp [Fintype.card_prod]
+  have hcardFlat : (0 : ℝ) < (Fintype.card (Fin S × Fin n) : ℝ) := by
+    rw [hcardProd]
+    exact mul_pos hS hn
+  have htotal : ∑ p : Fin S × Fin n, sqNorm (flat p)
+      = ((S : ℝ) * (n : ℝ)) * sqNorm μ
+        + ∑ p : Fin S × Fin n, sqNorm (fun k => flat p k - μ k) := by
+    have h := sumSq_center_decomp (ι := Fin S × Fin n) hcardFlat flat
+      (fun _ : Fin d => (0 : ℝ))
+    simpa [sqNorm, dot, globalMean, μ, flat, hcardProd, sub_zero] using h
+  have hsample : ∀ s : Fin S,
+      ∑ i : Fin n, sqNorm (fun k => flat (s, i) k - μ k)
+        = (n : ℝ) * sqNorm (fun k => m s k - μ k)
+          + ∑ i : Fin n, sqNorm (fun k => z s i k - m s k) := by
+    intro s
+    have h := sumSq_center_decomp (ι := Fin n) (by simpa using hn)
+      (fun i => z s i) μ
+    simpa [flat, m] using h
+  calc
+    ∑ s, ∑ i, sqNorm (z s i)
+        = ∑ p : Fin S × Fin n, sqNorm (flat p) := by
+          simp [flat, Fintype.sum_prod_type]
+    _ = ((S : ℝ) * (n : ℝ)) * sqNorm μ
+          + ∑ p : Fin S × Fin n, sqNorm (fun k => flat p k - μ k) := htotal
+    _ = ((S : ℝ) * (n : ℝ)) * sqNorm μ
+          + (∑ s, (n : ℝ) * sqNorm (fun k => m s k - μ k)
+            + ∑ s, ∑ i, sqNorm (fun k => z s i k - m s k)) := by
+          congr 1
+          rw [Fintype.sum_prod_type]
+          calc
+            ∑ s, ∑ i, sqNorm (fun k => flat (s, i) k - μ k)
+                = ∑ s, ((n : ℝ) * sqNorm (fun k => m s k - μ k)
+                    + ∑ i, sqNorm (fun k => z s i k - m s k)) := by
+                  apply Finset.sum_congr rfl
+                  intro s _
+                  exact hsample s
+            _ = (∑ s, (n : ℝ) * sqNorm (fun k => m s k - μ k))
+                  + ∑ s, ∑ i, sqNorm (fun k => z s i k - m s k) := by
+                  rw [Finset.sum_add_distrib]
+    _ = ((S : ℝ) * (n : ℝ)) * sqNorm (globalMean z)
+          + ∑ s, (n : ℝ) * sqNorm (fun k => avg (z s) k - globalMean z k)
+          + ∑ s, ∑ i, sqNorm (fun k => z s i k - avg (z s) k) := by
+          simp [μ, m]
+          ring
+
+/-- `dot` 对右侧有限和可交换：`⟨w, Σ_i x_i⟩ = Σ_i ⟨w, x_i⟩`。 -/
+private lemma dot_finset_sum_right {d : ℕ} {ι : Type*} [Fintype ι]
+    (w : Fin d → ℝ) (xs : ι → Fin d → ℝ) :
+    dot w (fun k => ∑ i, xs i k) = ∑ i, dot w (xs i) := by
+  calc
+    dot w (fun k => ∑ i, xs i k)
+        = ∑ k, w k * (∑ i, xs i k) := rfl
+    _ = ∑ k, ∑ i, w k * xs i k := by
+          apply Finset.sum_congr rfl
+          intro k _
+          rw [Finset.mul_sum]
+    _ = ∑ i, ∑ k, w k * xs i k := Finset.sum_comm
+    _ = ∑ i, dot w (xs i) := rfl
+
+/-- **线性读出的 pooled 盲区**：任意线性读出 `w` 的 token 平均只依赖样本均值
+`tokenMean xs`；对 per-set 中心化后的 token 平均读出恒为 0。 -/
+theorem mean_linear_readout_eq {n d : ℕ} (hn : (0 : ℝ) < n)
+    (xs : Fin n → Fin d → ℝ) (w : Fin d → ℝ) :
+    (∑ i, dot w (xs i)) = (n : ℝ) * dot w (tokenMean xs) := by
+  have htok : dot w (tokenMean xs) = (∑ i, dot w (xs i)) / (n : ℝ) := by
+    calc
+      dot w (tokenMean xs)
+          = (dot w (fun k => ∑ i, xs i k)) / (n : ℝ) := by
+              unfold tokenMean dot
+              rw [Finset.sum_div]
+              apply Finset.sum_congr rfl
+              intro k _
+              ring
+      _ = (∑ i, dot w (xs i)) / (n : ℝ) := by
+              rw [dot_finset_sum_right]
+  rw [htok]
+  have hne : (n : ℝ) ≠ 0 := ne_of_gt hn
+  field_simp [hne]
+
+/-- **per-set 中心化归零样本均值**：减去自身 token 均值后，token 族均值向量为零；
+因此所有依赖样本均值/pooled 读出的样本级信息被完全移除。 -/
+theorem tokenMean_zShift_tokenMean_zero {n d : ℕ} (hn : (0 : ℝ) < n)
+    (xs : Fin n → Fin d → ℝ) :
+    tokenMean (fun i => zShift (tokenMean xs) (xs i)) = 0 := by
+  funext k
+  have hsum := sum_zShift_tokenMean_zero hn xs k
+  calc
+    tokenMean (fun i => zShift (tokenMean xs) (xs i)) k
+        = (∑ i, zShift (tokenMean xs) (xs i) k) / (n : ℝ) := rfl
+    _ = (0 : ℝ) / (n : ℝ) := by rw [hsum]
+    _ = 0 := by simp
+
+/-- **per-set 中心化后的线性读出归零**：`Σ_i ⟨w, x_i − m⟩ = 0`。 -/
+theorem mean_linear_readout_centered_zero {n d : ℕ} (hn : (0 : ℝ) < n)
+    (xs : Fin n → Fin d → ℝ) (w : Fin d → ℝ) :
+    (∑ i, dot w (zShift (tokenMean xs) (xs i))) = 0 := by
+  calc
+    ∑ i, dot w (zShift (tokenMean xs) (xs i))
+        = ∑ i, ∑ k, w k * zShift (tokenMean xs) (xs i) k := rfl
+    _ = ∑ k, ∑ i, w k * zShift (tokenMean xs) (xs i) k := Finset.sum_comm
+    _ = ∑ k, w k * (∑ i, zShift (tokenMean xs) (xs i) k) := by
+          apply Finset.sum_congr rfl
+          intro k _
+          rw [Finset.mul_sum]
+    _ = 0 := by
+          apply Finset.sum_eq_zero
+          intro k _
+          rw [sum_zShift_tokenMean_zero hn xs k, mul_zero]
+
+/-- **token 离散对 pooled 线性读出不可见 witness**：构造两组 token，其均值相同
+（均为 0）、对所有线性读出 `q=(1,0)` 的 token 平均相同（均为 0），但第一组存在
+非零 token 响应 `⟨q, token⟩=1`，第二组全为 0。 -/
+theorem token_dispersion_pooled_blind_witness :
+    ∃ (A B : Fin 2 → Fin 2 → ℝ) (q : Fin 2 → ℝ),
+      tokenMean A = tokenMean B ∧
+      (∑ i : Fin 2, dot q (A i)) = (∑ i : Fin 2, dot q (B i)) ∧
+      (∃ i : Fin 2, dot q (A i) ≠ 0) ∧
+      (∀ i : Fin 2, dot q (B i) = 0) := by
+  let e : Fin 2 → ℝ := fun k => if k = 0 then (1 : ℝ) else 0
+  let ne : Fin 2 → ℝ := fun k => if k = 0 then (-1 : ℝ) else 0
+  let zero : Fin 2 → ℝ := fun _ => 0
+  refine ⟨fun i => if i = 0 then e else ne,
+          fun _ => zero, e, ?_, ?_, ?_, ?_⟩
+  · funext k
+    fin_cases k <;> simp [tokenMean, e, ne, zero, Fin.sum_univ_two]
+  · simp [dot, e, ne, zero, Fin.sum_univ_two]
+  · refine ⟨0, ?_⟩
+    simp [dot, e]
+  · intro i
+    simp [dot, zero]
+
+/-- 欧氏平方范数的标量伸缩：`‖αx‖² = α²‖x‖²`。 -/
+theorem sqNorm_scale {d : ℕ} (α : ℝ) (x : Fin d → ℝ) :
+    sqNorm (fun k => α * x k) = α ^ 2 * sqNorm x := by
+  unfold sqNorm dot
+  have hterm : ∀ k, (α * x k) * (α * x k) = α ^ 2 * (x k * x k) := by
+    intro k
+    ring
+  simp only [hterm]
+  rw [← Finset.mul_sum]
+
+/-- 能量占比 `part / total`。 -/
+def energyShare (part total : ℝ) : ℝ := part / total
+
+/-- **能量占比的尺度不变性**：全体 token 同乘非零标量 `α` 时，任何能量占比
+`E_part / E_tot` 不变（`α²` 精确约去），诊断门不能靠缩尺度规避。 -/
+theorem energyShare_scale_invariant (part total α : ℝ) (hα : α ≠ 0) :
+    energyShare (α ^ 2 * part) (α ^ 2 * total) = energyShare part total := by
+  unfold energyShare
+  rw [mul_div_mul_left _ _ (pow_ne_zero 2 hα)]
+
+/-! ## 16. 样本间内容绑定（ICB）的均值—残差双通道草案（`math/dev.md §2.2.224`）
+
+在原 §2.2.215 的 token 集合软匹配（残差通道）之上，增加显式的全局中心化
+样本均值通道 `δ_{m,s} = m_{m,s} − μ_m`，使：
+- 任意逐模态共同平移 `c`（共同模式）对均值通道与残差通道都严格不可见；
+- 样本级偏移 `δ_s` 被均值通道直接保留，不被 per-set 中心化抹掉；
+- 样本内残差 `r_{s,i} = z_{s,i} − m_s` 只进入残差通道；
+- 常数塌缩时两通道均为零、候选分数相同（不奖励共模幅度）。
+
+本节只证明有限代数边界（固定全局均值 `μ` 与固定 token），不证明估计 μ 的误差/
+滞后、优化可达、内容可辨识性、样本级正 margin 学习、decoder 消费或训练收敛。
+-/
+
+/-- 样本均值在 token 共同平移 `x ↦ x + c` 下的协变：
+`tokenMean(x + c) = tokenMean(x) + c`。 -/
+theorem tokenMean_shift {n d : ℕ} (hn : (0 : ℝ) < n)
+    (xs : Fin n → Fin d → ℝ) (c : Fin d → ℝ) :
+    tokenMean (fun i k => xs i k + c k) = fun k => tokenMean xs k + c k := by
+  funext k
+  unfold tokenMean
+  rw [Finset.sum_add_distrib]
+  have hconst : (∑ _i : Fin n, c k) = (n : ℝ) * c k := by
+    simp [Finset.sum_const, Finset.card_univ, nsmul_eq_mul]
+  rw [hconst]
+  field_simp [ne_of_gt hn]
+
+/-- 常值 token 族的均值为该常向量。 -/
+theorem tokenMean_const {n d : ℕ} (hn : (0 : ℝ) < n) (v : Fin d → ℝ) :
+    tokenMean (fun _ : Fin n => v) = v := by
+  funext k
+  unfold tokenMean
+  simp [Finset.sum_const, Finset.card_univ, nsmul_eq_mul]
+  field_simp [ne_of_gt hn]
+
+/-- 均值通道向量：全局中心化后的样本均值 `δ_s = m_s − μ`。 -/
+def meanChannel {n d : ℕ} (μ : Fin d → ℝ) (xs : Fin n → Fin d → ℝ) : Fin d → ℝ :=
+  zShift μ (tokenMean xs)
+
+/-- 残差通道 token 集：per-set 中心化残差 `r_{s,i} = z_{s,i} − m_s`。 -/
+def residualChannel {n d : ℕ} (xs : Fin n → Fin d → ℝ) : Fin n → Fin d → ℝ :=
+  fun i => zShift (tokenMean xs) (xs i)
+
+/-- **均值通道对逐模态共同平移严格不变**：token 与全局均值同时加 `c`，
+`meanChannel` 输出逐位不变。 -/
+theorem meanChannel_shift {n d : ℕ} (hn : (0 : ℝ) < n)
+    (μ c : Fin d → ℝ) (xs : Fin n → Fin d → ℝ) :
+    meanChannel (fun k => μ k + c k) (fun i k => xs i k + c k) = meanChannel μ xs := by
+  unfold meanChannel
+  rw [tokenMean_shift hn]
+  exact zShift_translation μ c (tokenMean xs)
+
+/-- **残差通道对逐模态共同平移严格不变**。 -/
+theorem residualChannel_shift {n d : ℕ} (hn : (0 : ℝ) < n)
+    (c : Fin d → ℝ) (xs : Fin n → Fin d → ℝ) :
+    residualChannel (fun i k => xs i k + c k) = residualChannel xs := by
+  funext i k
+  unfold residualChannel zShift
+  rw [tokenMean_shift hn]
+  ring
+
+/-- **全局中心化 token 的均值—残差精确重构**：
+`z_{s,i} − μ = δ_s + r_{s,i}`，其中 `δ_s = meanChannel μ xs`、`r_{s,i} = residualChannel xs i`。 -/
+theorem zShift_decomp_channels {n d : ℕ} (μ : Fin d → ℝ)
+    (xs : Fin n → Fin d → ℝ) (i : Fin n) :
+    zShift μ (xs i) = fun k => meanChannel μ xs k + residualChannel xs i k := by
+  funext k
+  unfold meanChannel residualChannel zShift
+  ring
+
+/-- 残差通道的 token 集合均值恒为零（per-set 中心化精确消除一阶矩）。 -/
+theorem residualChannel_tokenMean_zero {n d : ℕ} (hn : (0 : ℝ) < n)
+    (xs : Fin n → Fin d → ℝ) :
+    tokenMean (residualChannel xs) = 0 := by
+  change tokenMean (fun i => zShift (tokenMean xs) (xs i)) = 0
+  exact tokenMean_zShift_tokenMean_zero hn xs
+
+/-- 常值 token 族的残差通道全零。 -/
+theorem residualChannel_const_token {n d : ℕ} (hn : (0 : ℝ) < n)
+    (v : Fin d → ℝ) :
+    residualChannel (fun _ : Fin n => v) = fun _ => 0 := by
+  funext i k
+  unfold residualChannel zShift
+  rw [tokenMean_const hn v]
+  simp
+
+/-- 常值 token 族的均值通道为 `v − μ`。 -/
+theorem meanChannel_const_token {n d : ℕ} (hn : (0 : ℝ) < n)
+    (μ v : Fin d → ℝ) :
+    meanChannel μ (fun _ : Fin n => v) = zShift μ v := by
+  unfold meanChannel
+  rw [tokenMean_const hn v]
+
+/-- **共模完全塌缩时两通道均归零**：所有 token 都等于共同向量 `v` 时均值通道为 0、
+残差通道全 0，均值/残差通道逻辑对该共同幅度无任何奖励。 -/
+theorem common_collapse_channels_zero {n d : ℕ} (hn : (0 : ℝ) < n) (v : Fin d → ℝ) :
+    meanChannel v (fun _ : Fin n => v) = 0 ∧
+    residualChannel (fun _ : Fin n => v) = fun _ => 0 := by
+  constructor
+  · unfold meanChannel
+    rw [tokenMean_const hn v]
+    exact zShift_self_zero v
+  · exact residualChannel_const_token hn v
+
+/-- **两样本均值偏移 witness（M≥2）**：取两个样本的 token 集分别恒为
+`vMean M 1` 与 `vMean M (-1)`（样本内残差 r=0），定义 `μ = vMean M 0`。
+- 均值通道精确给出 `vMean 0 1` 与 `vMean 0 (-1)`，匹配余弦 1、错配 -1；
+- per-set 中心化残差通道全零，无法分辨样本；
+- raw unit cosine 的错配 margin 被共模 `M` 压缩到 `2/(M²+1) ≤ 2/5`
+  （复用 `mean_dominance_suppresses_cosine`）。
+因此样本级内容在均值通道中可辨识且对共模不敏感，而仅靠 per-set 残差或 raw
+unit cosine 会丢失/压缩该样本级内容。 -/
+theorem dual_channel_sample_offset_witness {M : ℝ} (hM : 2 ≤ M) :
+    let μ : Fin 2 → ℝ := vMean M 0
+    let q0 : Fin 2 → Fin 2 → ℝ := fun _ => vMean M 1
+    let q1 : Fin 2 → Fin 2 → ℝ := fun _ => vMean M (-1)
+    meanChannel μ q0 = vMean 0 1 ∧
+    meanChannel μ q1 = vMean 0 (-1) ∧
+    (residualChannel q0 = fun _ : Fin 2 => (0 : Fin 2 → ℝ)) ∧
+    (residualChannel q1 = fun _ : Fin 2 => (0 : Fin 2 → ℝ)) ∧
+    unitCos (meanChannel μ q0) (meanChannel μ q0) = 1 ∧
+    unitCos (meanChannel μ q0) (meanChannel μ q1) = -1 ∧
+    1 - unitCos (q0 0) (q1 0) ≤ 2 / 5 := by
+  intro μ q0 q1
+  have hmean0 : meanChannel μ q0 = vMean 0 1 := by
+    funext k
+    fin_cases k <;>
+      simp [meanChannel, zShift, tokenMean, μ, q0, vMean]
+  have hmean1 : meanChannel μ q1 = vMean 0 (-1) := by
+    funext k
+    fin_cases k <;>
+      simp [meanChannel, zShift, tokenMean, μ, q1, vMean]
+  have hres0 : residualChannel q0 = fun _ => (0 : Fin 2 → ℝ) := by
+    have : q0 = fun _ : Fin 2 => vMean M 1 := rfl
+    rw [this]
+    exact residualChannel_const_token (by norm_num : (0 : ℝ) < 2) (vMean M 1)
+  have hres1 : residualChannel q1 = fun _ => (0 : Fin 2 → ℝ) := by
+    have : q1 = fun _ : Fin 2 => vMean M (-1) := rfl
+    rw [this]
+    exact residualChannel_const_token (by norm_num : (0 : ℝ) < 2) (vMean M (-1))
+  have hself : unitCos (meanChannel μ q0) (meanChannel μ q0) = 1 := by
+    rw [hmean0]
+    unfold unitCos
+    have hdot : dot (vMean 0 1) (vMean 0 1) = 1 := by
+      unfold dot vMean
+      norm_num [Fin.sum_univ_two]
+    rw [hdot]
+    norm_num
+  have hcross : unitCos (meanChannel μ q0) (meanChannel μ q1) = -1 := by
+    rw [hmean0, hmean1]
+    exact (mean_dominance_suppresses_cosine hM).2.1
+  have hraw : 1 - unitCos (q0 0) (q1 0) ≤ 2 / 5 := by
+    exact (mean_dominance_suppresses_cosine hM).2.2
+  exact ⟨hmean0, hmean1, hres0, hres1, hself, hcross, hraw⟩
+
+/-- 保内积变换保持余弦（单位模长下即内积）不变：均值/残差通道不依赖外部坐标帧。 -/
+theorem unitCos_orthogonal {d : ℕ} {R : (Fin d → ℝ) → (Fin d → ℝ)}
+    (hR : InnerProductPreserving R) (x y : Fin d → ℝ) :
+    unitCos (R x) (R y) = unitCos x y := by
+  unfold unitCos
+  rw [hR x y, hR x x, hR y y]
+
+/-- **CE<log3 不保证双正 margin**：K=3 时取 logits
+`(0, log(7/5), log(1/2))`，候选 CE = log(29/10) < log 3（own 优于 random），
+但 own 劣于 matched（`log(7/5)>0`），两侧正 margin 不成立。故不能以
+`loss < log3` 作为样本间内容绑定或正 margin 的证据。 -/
+theorem ce_below_log3_not_both_margins_witness :
+    ∃ s : Fin 3 → ℝ,
+      candidateLoss s 0 < Real.log 3 ∧ ¬ (s 0 > s 1 ∧ s 0 > s 2) := by
+  let s : Fin 3 → ℝ := fun j =>
+    if j = 0 then 0 else if j = 1 then Real.log (7 / 5) else Real.log (1 / 2)
+  refine ⟨s, ?_, ?_⟩
+  · have hsum : (∑ j : Fin 3, Real.exp (s j)) = (29 / 10 : ℝ) := by
+      have h0 : s 0 = 0 := by simp [s]
+      have h1 : s 1 = Real.log (7 / 5) := by simp [s]
+      have h2 : s 2 = Real.log (1 / 2) := by simp [s]
+      calc
+        ∑ j : Fin 3, Real.exp (s j)
+            = Real.exp (s 0) + Real.exp (s 1) + Real.exp (s 2) := by
+                rw [Fin.sum_univ_three]
+        _ = 1 + 7 / 5 + 1 / 2 := by
+              rw [h0, h1, h2, Real.exp_zero,
+                Real.exp_log (by norm_num : (0 : ℝ) < 7 / 5),
+                Real.exp_log (by norm_num : (0 : ℝ) < 1 / 2)]
+        _ = 29 / 10 := by norm_num
+    unfold candidateLoss PairedContrastive.rowLoss
+    rw [hsum]
+    have hs0 : s 0 = 0 := by simp [s]
+    rw [hs0]
+    have hlog : Real.log (29 / 10 : ℝ) < Real.log 3 := by
+      apply Real.log_lt_log (by norm_num) (by norm_num)
+    simpa using hlog
+  · intro h
+    have hs0 : s 0 = 0 := by simp [s]
+    have hs1 : s 1 = Real.log (7 / 5) := by simp [s]
+    have hpos : 0 < Real.log (7 / 5) := Real.log_pos (by norm_num : (1 : ℝ) < 7 / 5)
+    rw [hs0, hs1] at h
+    linarith [h.1, hpos]
+
+/-! ## 17. Head/core 输出接口的均值—残差因子化与配对内容门禁草案
+（`math/dev.md §2.2.225`）
+
+结构接口：把 head/core 的原始 token `u_{s,i}` 分解为一个样本均值 token
+`m_s = tokenMean xs` 与 `n` 个零和残差 token `r_{s,i} = u_{s,i} − m_s`
+（`token_eq_mean_add_residual`），准确保持逐 token 差
+`u_i − u_j = r_i − r_j`，并将样本内能量精确拆为
+`‖m_s‖²` 与 `Σ‖r_i‖²`（`sample_energy_factorization`）。
+
+门禁：任何配对内容统计都用 matched − shuffled 差
+`pairedDelta score T matchPair shuffPair`；若所有样本 token 集完全相同
+（共享模板/纯噪声），该差值对任意评分函数都为 0（`pairedDelta_zero_of_constant_sets`），
+因此“低共模 + 高 token 方差”不能替代样本特异内容证据。不证明门禁阈值、
+噪声分布下的统计显著性（真实性）、优化可达或训练收益。
+-/
+
+/-- 均值—残差因子化重构：`u_{s,i} = m_s + r_{s,i}`。 -/
+theorem token_eq_mean_add_residual {n d : ℕ}
+    (xs : Fin n → Fin d → ℝ) (i : Fin n) :
+    xs i = fun k => tokenMean xs k + residualChannel xs i k := by
+  funext k
+  unfold residualChannel zShift
+  ring
+
+/-- **逐 token 差由残差通道精确保持**：`r_i − r_j = u_i − u_j`。 -/
+theorem residual_diff_eq_token_diff {n d : ℕ}
+    (xs : Fin n → Fin d → ℝ) (i j : Fin n) :
+    (fun k => residualChannel xs i k - residualChannel xs j k)
+      = fun k => xs i k - xs j k := by
+  funext k
+  unfold residualChannel zShift
+  ring
+
+/-- **样本内能量精确因子化**：
+`Σ_i ‖u_i‖² = n‖m‖² + Σ_i ‖r_i‖²`（两边除以 `n` 即样本内 token 平均能量）。 -/
+theorem sample_energy_factorization {n d : ℕ} (hn : (0 : ℝ) < n)
+    (xs : Fin n → Fin d → ℝ) :
+    (∑ i, sqNorm (xs i))
+      = (n : ℝ) * sqNorm (tokenMean xs)
+        + ∑ i, sqNorm (residualChannel xs i) := by
+  have hcard : (0 : ℝ) < (Fintype.card (Fin n) : ℝ) := by simpa using hn
+  have h := sumSq_center_decomp (ι := Fin n) hcard xs (fun _ : Fin d => (0 : ℝ))
+  simpa [sqNorm, dot, residualChannel, zShift, avg, tokenMean, Fintype.card_fin, sub_zero] using h
+
+/-- 配对内容门禁的原始差值：匹配对评分均值 − 置换/donor 对评分均值
+（未除以 null 标准差；实现中另除以预注册置换 null 标准差并取置信区间下界）。 -/
+def pairedDelta {S n d : ℕ}
+    (score : (Fin n → Fin d → ℝ) → (Fin n → Fin d → ℝ) → ℝ)
+    (T : Fin S → Fin n → Fin d → ℝ)
+    (matchPair shuffPair : Fin S → Fin S) : ℝ :=
+  (∑ s, score (T s) (T (matchPair s))
+    - ∑ s, score (T s) (T (shuffPair s))) / (S : ℝ)
+
+/-- **共享模板/纯噪声不可通过任何配对门**：若所有样本的 token 集完全相同，
+则对任意评分函数 `score`、任意匹配/置换配对，`pairedDelta = 0`。 -/
+theorem pairedDelta_zero_of_constant_sets {S n d : ℕ} (hS : 0 < S)
+    (score : (Fin n → Fin d → ℝ) → (Fin n → Fin d → ℝ) → ℝ)
+    (T : Fin S → Fin n → Fin d → ℝ)
+    (hconst : ∀ s : Fin S, T s = T ⟨0, hS⟩)
+    (matchPair shuffPair : Fin S → Fin S) :
+    pairedDelta score T matchPair shuffPair = 0 := by
+  let s0 : Fin S := ⟨0, hS⟩
+  have hmatch : ∀ s : Fin S, score (T s) (T (matchPair s)) = score (T s0) (T s0) := by
+    intro s
+    rw [hconst s, hconst (matchPair s)]
+  have hshuff : ∀ s : Fin S, score (T s) (T (shuffPair s)) = score (T s0) (T s0) := by
+    intro s
+    rw [hconst s, hconst (shuffPair s)]
+  have hsum1 : (∑ s, score (T s) (T (matchPair s)))
+      = (S : ℝ) * score (T s0) (T s0) := by
+    calc
+      (∑ s, score (T s) (T (matchPair s)))
+          = ∑ _s : Fin S, score (T s0) (T s0) := by
+              apply Finset.sum_congr rfl
+              intro s _
+              exact hmatch s
+      _ = (S : ℝ) * score (T s0) (T s0) := by
+              simp [Finset.sum_const, Finset.card_univ, nsmul_eq_mul]
+  have hsum2 : (∑ s, score (T s) (T (shuffPair s)))
+      = (S : ℝ) * score (T s0) (T s0) := by
+    calc
+      (∑ s, score (T s) (T (shuffPair s)))
+          = ∑ _s : Fin S, score (T s0) (T s0) := by
+              apply Finset.sum_congr rfl
+              intro s _
+              exact hshuff s
+      _ = (S : ℝ) * score (T s0) (T s0) := by
+              simp [Finset.sum_const, Finset.card_univ, nsmul_eq_mul]
+  unfold pairedDelta
+  rw [hsum1, hsum2]
+  simp
+
+/-- 配对门差值非零必然要求样本 token 集不全相同（噪声反例的逆否）。 -/
+theorem pairedDelta_ne_zero_implies_not_constant_sets {S n d : ℕ} (hS : 0 < S)
+    (score : (Fin n → Fin d → ℝ) → (Fin n → Fin d → ℝ) → ℝ)
+    (T : Fin S → Fin n → Fin d → ℝ)
+    (matchPair shuffPair : Fin S → Fin S)
+    (hΔ : pairedDelta score T matchPair shuffPair ≠ 0) :
+    ¬ ∀ s : Fin S, T s = T ⟨0, hS⟩ := by
+  intro hconst
+  exact hΔ (pairedDelta_zero_of_constant_sets hS score T hconst matchPair shuffPair)
+
+/-! ## 18. Raw token-mean teacher-anchor regression（RTA；`math/dev.md §2.2.226`）
+
+C670 候选目标：对每种模态的 raw 有效 token 均值
+`z̄_s = (1/n) Σ_i z_{s,i}`，用冻结教师固定 JL-LN 目标
+`g_s = LN_d(R t_s)`（逐样本特征零均值、RMS=1）做直接 MSE 回归；
+无 trainable adapter、无 running-mean 校正、无外部保护帧。
+
+本文件只证明三条有限代数性质：
+1. `pair_mean_mse_constant_lower_bound`：两样本标量目标不同时，任何与样本无关
+   的常数解都有严格正平均 MSE，排除常数/共模塌缩成为零损失最优；
+2. `dot_error_decomposition`：raw 双模态内积与教师目标内积之差精确分解为
+   `⟨e_I, g_T⟩ + ⟨z_I, e_T⟩`（有限维双线性恒等式）；
+3. `dot_error_zero_of_aligned`：若两模态 raw 均值逐坐标等于各自教师目标，
+   则内积差为 0，raw 语义内积精确继承教师目标几何。
+
+边界：不证明 RTA 在 B=1/小 batch 优化的收敛性、不证明 JL 投影的统计畸变界、
+不证明目标教师语义对任意样本可靠、不证明 G1/G2/G3/G4 门达标或 token 级
+排列/残差几何；向量形式与逐坐标标量下界一致，但实现仍须用几何门与实验裁决。
+-/
+
+/-- **常数塌缩有严格正代价（两样本标量下界）**：对任意 `a b c`，
+平均平方误差不小于两目标差平方的四分之一；当 `a≠b` 时任何常数 `c`
+都不能使损失降到 0。 -/
+theorem pair_mean_mse_constant_lower_bound (a b c : ℝ) :
+    (a - b) ^ 2 / 4 ≤ ((a - c) ^ 2 + (b - c) ^ 2) / 2 := by
+  nlinarith [sq_nonneg (2 * c - a - b)]
+
+/-- **内积误差精确分解**：令 `e_I = z_I - g_I`、`e_T = z_T - g_T`，则
+`⟨z_I,z_T⟩ − ⟨g_I,g_T⟩ = ⟨e_I,g_T⟩ + ⟨z_I,e_T⟩`（有限维逐坐标展开）。 -/
+theorem dot_error_decomposition {d : ℕ} (zI zT gI gT : Fin d → ℝ) :
+    dot zI zT - dot gI gT
+      = dot (fun k => zI k - gI k) gT
+        + dot zI (fun k => zT k - gT k) := by
+  have h1 : dot (fun k => zI k - gI k) gT
+      = dot zI gT - dot gI gT := by
+    simp [dot, sub_mul, Finset.sum_sub_distrib]
+  have h2 : dot zI (fun k => zT k - gT k)
+      = dot zI zT - dot zI gT := by
+    simp [dot, mul_sub, Finset.sum_sub_distrib]
+  rw [h1, h2]
+  ring
+
+/-- **精确对齐继承教师内积**：若两模态 raw 均值逐坐标等于教师目标
+（`zI = gI` 且 `zT = gT`），则 raw 内积与教师目标内积之差为 0。 -/
+theorem dot_error_zero_of_aligned {d : ℕ} {zI zT gI gT : Fin d → ℝ}
+    (hI : ∀ k, zI k = gI k) (hT : ∀ k, zT k = gT k) :
+    dot zI zT - dot gI gT = 0 := by
+  have hzI : zI = gI := funext hI
+  have hzT : zT = gT := funext hT
+  rw [hzI, hzT, sub_self]
+
+/-! ## 19. Trainable attention-pooled semantic mean channel + mean–residual factorization
+（SAP；`math/dev.md §2.2.227`）
+
+结构接口：冻结塔原始 token 序列 `xs` 经可学习注意力池化得到语义池化 token `m`
+（`softmaxAttnWeight` 权重非负且和为 1；`convexPool` 对常值输入不制造样本差异，
+只做凸组合与共同平移等变）；随后把旧样本均值通道替换为 `m`，保留零和残差：
+`factorizeWithSemantic m xs i = m + residualChannel xs i`。
+
+本节只证明有限代数边界：
+1. `softmaxAttnWeight_pos` / `softmaxAttnWeight_sum_one`：softmax 权重是合法凸组合；
+2. `convexPool_const` / `convexPool_shift`：常值输入池化后仍为常值（池化本身不
+   创造样本特异信息），共同平移下只协变平移；
+3. `factorized_mean_eq_semantic`：因子化后 token 集均值恰等于语义池化 token `m`；
+4. `factorized_diff_eq_old_diff`：逐 token 差由旧残差通道精确保持；
+5. `factorized_energy_decomp`：样本内能量精确分解为 `n‖m‖² + Σ‖r_i‖²`；
+6. `mean_pool_grad_split`：等权均值损失对每个 token 的梯度是总梯度 `e/n`
+   （说明广播均值通道的梯度按 token 数摊薄；独立语义 token 不再被 `1/n` 摊薄）。
+
+边界：不证明注意力池化在 400 样本/100 步下泛化到评测集、不证明 RTA 优化可达、
+不证明 G1–G4 门达标或 seed 稳健性、不证明 value projection / softmax 数值稳定、
+不证明变长 valid mask 或 text padding 的加权实现（等长证明与实现按 valid 计数
+一一对应，但实现须另行检查 mask/NaN 边界）。
+-/
+
+noncomputable def softmaxAttnWeight {ι : Type*} [Fintype ι]
+    (s : ι → ℝ) (i : ι) : ℝ :=
+  Real.exp (s i) / (∑ j, Real.exp (s j))
+
+theorem softmaxAttnWeight_pos {ι : Type*} [Fintype ι] [Nonempty ι]
+    (s : ι → ℝ) (i : ι) : 0 < softmaxAttnWeight s i := by
+  unfold softmaxAttnWeight
+  have hden : 0 < ∑ j, Real.exp (s j) :=
+    Finset.sum_pos (fun j _ => Real.exp_pos (s j)) Finset.univ_nonempty
+  exact div_pos (Real.exp_pos (s i)) hden
+
+theorem softmaxAttnWeight_sum_one {ι : Type*} [Fintype ι] [Nonempty ι]
+    (s : ι → ℝ) : (∑ i, softmaxAttnWeight s i) = 1 := by
+  unfold softmaxAttnWeight
+  have hden : 0 < ∑ j, Real.exp (s j) :=
+    Finset.sum_pos (fun j _ => Real.exp_pos (s j)) Finset.univ_nonempty
+  rw [← Finset.sum_div]
+  exact div_self (ne_of_gt hden)
+
+/-- 有限 token 族的加权池化（任意权重，不先假设非负/归一化）。 -/
+def convexPool {ι : Type*} [Fintype ι] {d : ℕ}
+    (w : ι → ℝ) (xs : ι → Fin d → ℝ) : Fin d → ℝ :=
+  fun k => ∑ i, w i * xs i k
+
+/-- **常值输入池化后仍为常值**：权重和为 1 时，池化不能给常值 token 集
+制造任何样本间差异。 -/
+theorem convexPool_const {ι : Type*} [Fintype ι] {d : ℕ}
+    (w : ι → ℝ) (hw : (∑ i, w i) = 1) (v : Fin d → ℝ) :
+    convexPool w (fun _ => v) = v := by
+  funext k
+  unfold convexPool
+  calc
+    (∑ i, w i * v k) = (∑ i, w i) * v k := by
+      rw [Finset.sum_mul]
+    _ = v k := by rw [hw, one_mul]
+
+/-- **共同平移等变**：token 族整体加 `c` 时，池化输出同步平移 `c`；
+池化不会把共同平移变成样本特异差异。 -/
+theorem convexPool_shift {ι : Type*} [Fintype ι] {d : ℕ}
+    (w : ι → ℝ) (hw : (∑ i, w i) = 1)
+    (xs : ι → Fin d → ℝ) (c : Fin d → ℝ) :
+    convexPool w (fun i k => xs i k + c k)
+      = fun k => convexPool w xs k + c k := by
+  funext k
+  unfold convexPool
+  calc
+    (∑ i, w i * (xs i k + c k))
+        = (∑ i, w i * xs i k) + ∑ i, w i * c k := by
+          rw [← Finset.sum_add_distrib]
+          apply Finset.sum_congr rfl
+          intro i _
+          ring
+    _ = (∑ i, w i * xs i k) + (∑ i, w i) * c k := by
+          rw [Finset.sum_mul]
+    _ = (∑ i, w i * xs i k) + c k := by rw [hw, one_mul]
+
+/-- 语义池化均值通道因子化：`z_i = m + (x_i − x̄)`。 -/
+def factorizeWithSemantic {n d : ℕ} (m : Fin d → ℝ)
+    (xs : Fin n → Fin d → ℝ) : Fin n → Fin d → ℝ :=
+  fun i k => m k + residualChannel xs i k
+
+/-- **因子化后的 token 集均值恰为语义池化 token**。 -/
+theorem factorized_mean_eq_semantic {n d : ℕ} (hn : (0 : ℝ) < n)
+    (m : Fin d → ℝ) (xs : Fin n → Fin d → ℝ) :
+    tokenMean (factorizeWithSemantic m xs) = m := by
+  funext k
+  have hres_sum : (∑ i : Fin n, residualChannel xs i k) = 0 := by
+    have ht := congrFun (residualChannel_tokenMean_zero hn xs) k
+    unfold tokenMean at ht
+    have hnR : (n : ℝ) ≠ 0 := ne_of_gt hn
+    exact (div_eq_zero_iff.mp ht).resolve_right hnR
+  unfold tokenMean factorizeWithSemantic
+  rw [Finset.sum_add_distrib]
+  have hconst : (∑ _i : Fin n, m k) = (n : ℝ) * m k := by
+    simp [Finset.sum_const, Finset.card_univ, nsmul_eq_mul]
+  rw [hconst, hres_sum, add_zero]
+  field_simp [ne_of_gt hn]
+
+/-- **逐 token 差由旧残差通道精确保持**：因子化加语义均值通道不改变 token 间差异。 -/
+theorem factorized_diff_eq_old_diff {n d : ℕ}
+    (m : Fin d → ℝ) (xs : Fin n → Fin d → ℝ) (i j : Fin n) :
+    (fun k => factorizeWithSemantic m xs i k - factorizeWithSemantic m xs j k)
+      = fun k => xs i k - xs j k := by
+  funext k
+  have h := congrFun (residual_diff_eq_token_diff xs i j) k
+  unfold factorizeWithSemantic
+  calc
+    (m k + residualChannel xs i k) - (m k + residualChannel xs j k)
+        = residualChannel xs i k - residualChannel xs j k := by ring
+    _ = xs i k - xs j k := h
+
+/-- **样本内能量精确分解**：`Σ_i ‖z_i‖² = n‖m‖² + Σ_i ‖r_i‖²`
+（零和残差与均值通道正交，因子化不产生交叉能量）。 -/
+theorem factorized_energy_decomp {n d : ℕ} (hn : (0 : ℝ) < n)
+    (m : Fin d → ℝ) (xs : Fin n → Fin d → ℝ) :
+    (∑ i, sqNorm (factorizeWithSemantic m xs i))
+      = (n : ℝ) * sqNorm m
+        + ∑ i, sqNorm (residualChannel xs i) := by
+  have hcard : (0 : ℝ) < (Fintype.card (Fin n) : ℝ) := by simpa using hn
+  have h := sumSq_center_decomp (ι := Fin n) hcard xs
+    (fun k => tokenMean xs k - m k)
+  have hshift : ∀ i : Fin n,
+      (fun k => xs i k - (tokenMean xs k - m k))
+        = factorizeWithSemantic m xs i := by
+    intro i
+    funext k
+    unfold factorizeWithSemantic residualChannel zShift
+    ring
+  have hres : ∀ i : Fin n,
+      (fun k => xs i k - avg xs k) = residualChannel xs i := by
+    intro i
+    funext k
+    unfold residualChannel zShift avg
+    simp [tokenMean, Fintype.card_fin]
+  have havg : (fun k => avg xs k - (tokenMean xs k - m k)) = m := by
+    funext k
+    unfold avg tokenMean
+    simp [Fintype.card_fin]
+  -- 将 sumSq_center_decomp 的三部分改写为因子化/残差/语义通道。
+  have hleft : (∑ t, sqNorm (fun k => xs t k - (tokenMean xs k - m k)))
+      = ∑ t, sqNorm (factorizeWithSemantic m xs t) := by
+    apply Finset.sum_congr rfl
+    intro t _
+    rw [hshift t]
+  have hright : (∑ t, sqNorm (fun k => xs t k - avg xs k))
+      = ∑ t, sqNorm (residualChannel xs t) := by
+    apply Finset.sum_congr rfl
+    intro t _
+    rw [hres t]
+  rw [hleft, hright] at h
+  simpa [havg, Fintype.card_fin] using h
+
+/-- **等权均值损失的逐 token 梯度分摊**：总梯度 `e` 对每个 token 的贡献是
+`e/n`，和为 `e`；说明广播均值通道的梯度按 token 数摊薄。 -/
+theorem mean_pool_grad_split {n : ℕ} (hn : (0 : ℝ) < n) (e : ℝ) :
+    (∑ _i : Fin n, e / (n : ℝ)) = e := by
+  have hnR : (n : ℝ) ≠ 0 := ne_of_gt hn
+  simp [Finset.sum_const, Finset.card_univ, nsmul_eq_mul]
+  field_simp [hnR]
+
 end
 
 end InstanceContentBinding
