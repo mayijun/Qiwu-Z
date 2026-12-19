@@ -31038,8 +31038,9 @@ $$
 - **前提与边界**：证明依赖 `Vmax` 上界（冻结源 token 范数经验值）；不证 CE、源敏感、
   收敛/泛化或覆盖（覆盖由 §2.2.212 提供）；bf16/eps 不在证明内。不扫描 K/g/步数/
   seed；若 C696 失败不调参、不转默认。代码边界：新增 config
-  `decoder_cross_attn_bound_out_unit`（默认 False，旧路径与 C695 `bound_out_norm`
-  均逐位不变），启用时 forward 用 `W/||W||_F`（无 bias），与 `bounded_linear`/
+  `decoder_cross_attn_bound_out_unit`（2026-12-19 C713 起默认 True；旧 ckpt 缺字段
+  由 `config_from_checkpoint` 迁移为 False，旧路径与 C695 `bound_out_norm` 均逐位不变；
+  `0.3b_real` 预设显式 pin 旧配方），启用时 forward 用 `W/||W||_F`（无 bias），与 `bounded_linear`/
   `bound_out_norm`/`msg_ratio_cap>0` 互斥；无新增超参。
 
 **C696 实测（已完成，Q0101，westb4090/L0816；裁决 `unit_projection_win`）。**
@@ -31176,6 +31177,28 @@ msg norm `4.414`、h norm `15.309`、src token norm `17.744`。训练 step600 lo
 schedule_steps 固定 300、G1/G4 同分布 manifest，不证收敛/更大规模，不自动转默认。
 证据目录 `experiments/2026-12-19_c707-sap-bound-out-unit-s600-seed44/`。
 
+**C711 step600 三 seed 独立 val1k 全门（已完成，只读；裁决 `heldout_step600_fullgate_pass`）。**
+seed42/43/44 在 `flickr_val_1000` 上 H0–H4 全 PASS：H1 native centered i2t/t2i
+`.7227/.7422`、`.7461/.7695`、`.7383/.7969`（raw `.4766–.5273/.5938–.6367`）；H2 ICB
+双向 matched `1.375–1.455`（CI 下界 >1.30）、pooled centered PR/d `.128–.145`、
+mean-dominance `.045–.047`；H3 source512 ΔCE `+.1183/+.1111/+.1025` CI 全正、natural96
+CE/top1 `5.886/5.915/5.857` 与 `.1647/.1676/.1545`；H4 msg/h `.2898/.3181/.2846`、keys
+`249.2/247.9/250.8`、熵 `.9941–.9963`。native Z 独立过 H1，后验教师帧（g_jl_ln/hybrid）
+单列诊断不参与门；train-vs-heldout gap：centered i2t/t2i `-.008–+.070`、source512 ΔCE
+`-.005–-.012`、natural96 CE `+.28–.40`、msg/h 近零。证据
+`experiments/2026-12-19_c711-sap-heldout-fullgate-protocol/`。
+
+**C713 SAP 三开关默认化（已完成；裁决 `defaultization_ready`）。**
+新默认：`decoder_cross_attn_qk_norm=cosine`、`decoder_cross_attn_gate_value=0.2041241452319315`、
+`decoder_cross_attn_bound_out_unit=True`；`config_from_checkpoint` 对缺失 `qk_norm`
+迁移为 `none`（`gate_value→1.0`、`bound_out_unit→False` 已有），`0.3b_real` 显式 pin 旧配方。
+CPU patch-policy 测试 19 passed；GPU 300 步 seed42 不传三开关仅用新默认：保存 cfg 三字段
+等于 cosine/ρ/True、`cfg_equal=true`、step300 loss `8.7749` vs C696 `8.7799`（|Δ|=.005；
+late mean |Δ|=.0197≤.05）、探针 G0–G5 全 PASS（source512 ΔCE `+.0510` vs `+.0559`、
+ICB matched `1.287` vs `1.296`、msg/h `.1584` vs `.1574`）。证据
+`experiments/2026-12-19_c713-sap-defaultization-patch/`。边界：0.3b/单域/单 seed 300 步；
+1b/7b 与更大数据未验证；不证收敛/更大规模。
+
 <a id="sec-2.2.237"></a>
 #### 2.2.237 区域不动点框架：区域化文本目标、条件 PSCO 与条件 Flow 的三块补齐（DEV；Lean `RegionConditionedTransport` 已过）
 
@@ -31207,8 +31230,44 @@ schedule_steps 固定 300、G1/G4 同分布 manifest，不证收敛/更大规模
   条件交换 psi Δ`+.0151`/L1 `.0707`、输出 token var `.1891`（target `.2369`）；Flow 端点 `.1826` vs `.2065`（`.885×`）、
   cos `.8996>.8890`、条件交换 flow Δ`+.0090`/L1 `.0512`、velocity Δ`+.0086`/L1 `.0505`、var `.1953`（target `.2334`）。
   组合臂 both 的 PSCO 端点过门（`.1688`，`.818×`，cos `.9061`）但 Flow 端点 MSE `.2023`（`.980×`）未过 0.95× 门；
-  按预注册停止，不扫参、不转默认。证据 `experiments/2026-12-19_c709-z-transform-v2/README.md`。边界：冻结 encoder、
+  按预注册停止，不扫参、不转默认。只读诊断：both 臂 Flow cond-swap Δ `.0010` vs 单 flow 臂 `.0090`、
+  velocity Δ `.0010` vs `.0086`，PSCO 端点/条件交换健康；共享条件编码器上两支路梯度近正交同量级
+  （tiny 诊断 cos `.065`，范数 `.382/.398`；both 全局梯度范数 `1.88` vs flow-only `1.59`），提示
+  共享条件编码/联合优化干扰假设（未验证，不据此改判）。证据 `experiments/2026-12-19_c709-z-transform-v2/README.md`。边界：冻结 encoder、
   合成指令、固定 eval、单 seed/300 步；未证真实指令/长训/主模型集成。
+- **C721 text 条件 pilot（2026-12-19，DEV）**：把 C709 的条件换成冻结 C696 文本编码器 + 短模板文本
+  （`cond_mode=text`），训练 6 条 seen 指令（identity/brighten/darken/contrast_up/contrast_down/noise），
+  另留 warmer/cooler 两条未见指令做零样本诊断（300 步/B=1/g=4/seed42，两臂）。seen 上两臂 G0–G3 全 PASS：
+  PSCO 端点 MSE `.2183` vs identity `.2799`（`.780×`）、cos `.8777>.8495`、cond-swap Δ`+.0117`/L1 `.0427`、
+  var `.1784`/target `.2309`；Flow 端点 `.1465` vs `.1677`（`.874×`）、cos `.9181>.9098`、cond-swap Δ`+.0162`/L1 `.0545`、
+  velocity Δ`+.0138`、var `.1767`/`.2385`。heldout warmer/cooler（仅报告）：端点 MSE 仍低于 identity
+  （PSCO `.853×`、Flow `.911×`），但 cond-swap MSE Δ 为负（PSCO `−.0016`、Flow `−.0043`）、Flow velocity Δ `−.0035`；
+  零样本条件迁移不成立。裁决 `text_seen_pass`；边界为合成光度变换+短模板、冻结 encoder、单 seed/300 步、
+  heldout 仅两条且仅报告，不据此扫参/换 split/转默认。证据
+  `experiments/2026-12-19_c721-z-transform-heldout-command/README.md`。
+- **条件编码隔离假设（C723，DEV，推导/Lean 先行）**：C709 both 臂中 PSCO 与 Flow 共享条件编码器
+  $\theta_c$（`cmd_embed`/`cond_norm`/`cond_proj`）；总损失 $L=L_\psi(\theta_c,\theta_\psi)+L_f(\theta_c,\theta_f)$，
+  共享条件编码器收到 $\nabla_{\theta_c}L_\psi+\nabla_{\theta_c}L_f$，而分离编码器
+  $\theta_c^\psi,\theta_c^f$ 各自只收到本支路梯度。数学边界：共享编码器容量足够时也可同时表示两支路，
+  隔离只去掉条件编码器上的跨支路项，不保证任一支路学到目标或泛化（若自身梯度为零仍为零）；局部 tiny
+  梯度诊断显示 C709 both 臂两支路对共享条件编码器梯度范数 `.382/.398`、余弦 `.065`（近正交同量级），
+  全局梯度范数 `1.88` vs flow-only `1.59`，只构成假设证据，不是因果证明。Lean `ConditionIsolation`
+  已证：共享更新可非零梯度抵消（`shared_gradient_cancellation_witness`）、分离更新保留分量
+  （`separated_preserves_components`）、冲突标量条件码共享不可能/分离可能、自身零梯度仍为零。
+  该结构改动先独立预注册、单臂 300 步验证，不改默认；不扫参、不据此改判 C709。
+  **C723 实测（`both_sep_pass`）**：单臂 `both + cond_isolation=separate`（300 步/B=1/g=4/seed42，
+  其余同 C709 both）G0–G3 全 PASS：PSCO 端点 `.1707` vs identity `.2065`（`.827×`）、cos `.9052>.8890`、
+  cond-swap Δ`+.00989`/L1 `.03841`、var `.1838`/`.2334`；Flow 端点 `.1841`（`.892×`）、cos `.8989>.8890`、
+  cond-swap Δ`+.00824`/L1 `.05042`、velocity Δ`+.00770`、var `.1903`/`.2334`。相对 C709 both：
+  Flow 端点 `.2023→.1841`、cond-swap Δ `.0010→.00824`（达单 flow 臂 `.00899` 的 92%）、velocity Δ `.0010→.00770`；
+  PSCO 端点 `.1688→.1707` 轻微回退仍过门。支持共享条件编码器跨支路干扰假设，但不证明唯一因果/普遍收敛。
+  证据 `experiments/2026-12-19_c723-z-transform-cond-isolation/README.md`。边界：冻结 encoder、合成光度变换、
+  command 条件、单 seed/300 步、固定 eval；不改默认、不接入主模型、不扫参。
+  **C725 多 seed 复现（`both_sep_multiseed_pass`）**：seed43/44 同配方 G0–G3 全 PASS：seed43 PSCO 端点
+  `.1718` vs identity `.2032`（`.846×`）、Flow `.1804`（`.888×`）、Flow cond-swap Δ`+.00871`/velocity Δ`+.00579`；
+  seed44 PSCO `.1507` vs `.1747`（`.862×`）、Flow `.1594`（`.912×`）、Flow cond-swap Δ`+.00556`/velocity Δ`+.00490`；
+  token var 比值 .761–.813、region member .883–.893。seed42/43/44 三 seed 均过门；证据
+  `experiments/2026-12-19_c725-z-transform-cond-isolation-multiseed/README.md`。边界同 C723，仍不证真实指令/长训/泛化。
 
 **统一形式化目标。**
 - 重建：$Z_1=E(x_1)$，$D(Z_1)\approx x_1$，在 $Z$ 上对应 $L_0$ 恒等/同点（$E\circ D$ 在 $Z_1$ 附近
@@ -31372,3 +31431,91 @@ v(z_2,z_1)=-v(z_1,z_2),
 **Lean 验证。** 新增 `lean-math/LeanMath/Reasoning/TrajectoryDirection.lean`（已加入 `LeanMath.lean` 根导入）；`lake build LeanMath.Reasoning.TrajectoryDirection` 通过（无 `sorry`/`axiom`）。覆盖：`linearPath_reverse`、`targetVelocity_reverse`、`unordered_pair_supports_both_directions`（无序点对支持双向流）、`direction_swap_witness`、`reverse_underdetermined_witness`（非单射反向欠定 witness）、`identity_preserves_region`、`satisfied_condition_zero_motion`、`constant_path_mem_region`、`rollout_zero`/`rollout_succ`/`rollout_split`（前向 rollout 与中间节点拆分）、`feedbackCorrect_eq_observed`/`feedbackCorrect_of_eq`、`rollout_after_feedback`（中间反馈后继续后缀 rollout）。边界：只证标量/有限代数与通用函数复合；不证学习动力学、统计可辨识性、高维区域投影、反馈收敛/稳定性、策略成功、多模态对齐、时间表示有效性或训练收益。
 
 **开放问题。** 角色/方向在仅有弱监督或无序数据时是否可部分辨识；动作条件转移是否真实使用动作而非时间平滑；中间节点反馈的误差累积与稳定性；多模态未来轨迹的覆盖/多样性/时序一致性；时间表示与区域/轨迹目标的组合；与现有图文对齐/反塌缩/SAP 的兼容性。均需新推导 + Lean + 预注册，不改当前默认。
+
+<a id="sec-2.2.239"></a>
+#### 2.2.239 相对条件：相对位移区域、幅度控制与零位移特例（DEV；Lean `RelativeRegion` 已过）
+
+**问题。** §2.2.237 把条件写成绝对区域 \(R(c)=\{z:E_c(z)\le\epsilon\}\)，§2.2.238 给出任务角色/方向/闭环修正；但真实指令常是相对的，例如“把照片里的灯光变得更亮一点”：它不指定 Z 中一个固定的绝对目标区域，而是相对当前照片点 \(Z_1\) 的一个位移方向与幅度。本节给出相对条件的形式化、幅度控制、零位移特例与有限代数 Lean 核心；不引入新默认模块或训练损失。
+
+**与现有实现/证据的边界。** §2.2.237 的 \(R(c)\) 与 \(Z_1\) 无关，Lean `RegionConditionedTransport` 只证固定区间区域；C709 的 `TokenRegionHead` 虽以 `center = z1 + center_res` 预测相对中心残差（`training/z_transform.py`），但它是学习到的状态依赖残差，不是显式“方向 + 幅度/半径”条件区域；C709 是冻结 encoder + 合成光度指令 pilot（单臂 PSCO/Flow 过 G0–G3，both 臂 Flow 未过 G1），不转默认。主模型默认没有条件变换路径。本节只证标量、固定位移区间与固定锚点的有限代数核心；不证高维流形投影、学习到的方向/幅度场、状态依赖 \(D(c;Z_1)\) 的收敛、条件语义接地、真实自然语言幅度校准、跨图像泛化或训练收益。
+
+**定义。** 设条件 \(c\) 定义位移区域
+\[
+D(c)=\{\delta:E_c(\delta)\le\epsilon\},\qquad
+R(c;Z_1)=Z_1+D(c)=\{z:z-Z_1\in D(c)\}.
+\]
+更一般地允许状态依赖的相对条件
+\[
+R(c;Z_1)=Z_1+D(c;Z_1),\qquad
+T_c(Z_1)=Z_1+\delta,\ \delta\in D(c;Z_1).
+\]
+绝对条件是该统一形式的一个特例：取 \(D(c;Z_1)=R(c)-Z_1\) 即退化为 \(R(c;Z_1)=R(c)\)；纯相对条件则要求 \(D(c)\) 与 \(Z_1\) 无关（固定位移区域）。标量区间 \(D(c)=[l,u]\) 时
+\[
+R(c;Z_1)=\{z:l\le z-Z_1\le u\}.
+\]
+
+**“更亮一点”的分解。** 条件编码方向 \(u(c)\) 与幅度区间 \([\alpha_-,\alpha_+]\)：
+\[
+D(c)=\{\alpha u(c):\alpha\in[\alpha_-,\alpha_+]\}
+\]
+（或球/椭球/区间区域），其中“更亮”决定方向 \(u(c)\)，“一点”对应小的上界/步长；“一点”不要求固定绝对亮度，而是相对 \(Z_1\) 的小位移。若 \(0<\alpha_-<\alpha_+\)，条件要求非零位移；若 \(\alpha_-\le0\le\alpha_+\)，零位移可行，对应描述/恒等/已满足条件的特例。一般高维区域可写为逐坐标区间或椭球，本节 Lean 只覆盖标量闭区间。
+
+**算子形式。**
+1. **相对条件残差**：\(E_c(Z-Z_1)\)（而非 \(E_c(Z)\)）；条件满足 iff \(Z-Z_1\in D(c)\)。
+2. **相对 PSCO 投影**：
+\[
+\mathrm{relativeProject}(Z_1,\delta)=Z_1+P_{D(c)}(\delta),
+\]
+标量区间即 \(Z_1+\mathrm{clamp}_{[l,u]}(\delta)\)；近恒等残差版本可写为
+\(Z'=Z+P_{D(c)}(\alpha f_\theta(Z,c))\)。固定 \(D(c)\) 时对锚点平移等变：
+\[
+\mathrm{relativeProject}(Z_1+a,\delta)=\mathrm{relativeProject}(Z_1,\delta)+a.
+\]
+3. **相对条件 Flow**：目标位移 \(Z_2-Z_1\in D(c)\)，
+\[
+z_t=(1-t)Z_1+tZ_2,\qquad
+v_\psi(z_t,t\mid c,Z_1)\to Z_2-Z_1\in D(c).
+\]
+若 \(0\in D(c)\) 且 \(Z_2\in R(c;Z_1)\)，直线路径整条留在相对区域内；若 \(l>0\)，锚点 \(Z_1\notin R(c;Z_1)\)，路径从区域外出发，只在位移进入 \([l,u]\) 后留在区域内——不能直接套用绝对区域“两端在区域内 ⇒ 整条路径在区域内”的凸性结论。
+4. **幅度控制与零位移特例**：
+   - 若 \(l\le0\le u\)，则 \(Z_1\in R(c;Z_1)\)，零位移合法，描述/恒等是特例；
+   - 若 \(l>0\)，则 \(Z_1\notin R(c;Z_1)\)，任意目标位移满足 \(Z_2-Z_1\ge l>0\)；对零建议位移做相对投影得到最小步长
+     \[
+     \mathrm{relativeProject}(Z_1,0)=Z_1+l\neq Z_1,
+     \]
+     即正幅度下限把恒等解排除，保证“必须变一点”；
+   - 相对投影映射进相对区域、在相对区域上为恒等、幂等；相对条件 Flow 的精确恒定目标速度 Euler 终点落在相对区域内。
+
+**与绝对条件/方向框架的关系。** 相对条件仍是同一个连续 Z、同一个条件端口与同一个 decoder：方向仍是当前状态 \(Z_1\to R(c;Z_1)\)（§2.2.238），条件 \(c\) 仍是目标约束/位移参数而非起点；相对指令是 §3.9 意义下 \(Z_1\) 邻域内的近恒等变换（方向 + 小步长），描述是零位移特例。绝对与相对不是两套空间或两套输出通路，而是 \(D(c;Z_1)\) 是否依赖 \(Z_1\)：固定 \(D(c)\) 给平移等变的结构先验，状态依赖 \(D(c;Z_1)\) 允许“更亮方向”随图像内容变化（C709 的 `center_res` 属于后者雏形）。条件类型（绝对 vs 相对、方向/幅度 vs 绝对区域）应由任务 tuple/条件头类型/非内容控制显式给出，不由 Z 内容猜。
+
+**方向确定性判据（相对条件）。** 设锚点 \(Z_1\)、目标 \(Z_2\)、位移 \(\delta=Z_2-Z_1\)。正向与反向可行性分别为
+\[
+\mathrm{Fwd}\iff \delta\in D(c;Z_1),\qquad
+\mathrm{Rev}\iff -\delta\in D(c;Z_2).
+\]
+固定位移区域 \(D(c)\) 时 \(\mathrm{Rev}\iff -\delta\in D(c)\)。由此得到确定性逻辑：
+
+| 条件类型 | 方向由什么确定 | 反向是否可行 | 端点+条件能否单独定方向 |
+|---|---|---|---|
+| 绝对区域 \(R(c)\) | 角色：\(Z_1\) 是观测锚点 | 写成 \(D(c;z)=R(c)-z\)，\(\mathrm{Rev}\iff Z_1\in R(c)\)；两端都在区域内时可行 | 不能，需角色 |
+| 有向相对 \(D(c)\)（\(0<l\le u\) 或 \(\{\alpha u:\alpha\in[\alpha_-,\alpha_+]\},0<\alpha_-\)） | 条件方向 + 锚点 \(Z_1\) | 需 \(-\delta\in D(c)\)，与 \(\delta\in D(c)\) 不相容（\(D\cap(-D)=\varnothing\)） | 条件本身带方向；正向排除反向 |
+| 对称相对 \(D(c)=[-a,a]\)（\(a\ge0\)） | 角色：\(Z_1\) 是观测锚点 | \(\delta\in D\iff -\delta\in D\)，正反都可行 | 不能，需角色 |
+| 描述/恒等 \(0\in D(c),\delta=0\) | 零位移 | 正反重合 | 退化、无方向 |
+
+具体结论：
+1. **互斥判据**：若 \(D_1\cap(-D_2)=\varnothing\)（固定 \(D\) 时 \(D\cap(-D)=\varnothing\)），则 \(\mathrm{Fwd}\) 与 \(\mathrm{Rev}\) 不能同时成立；端点与条件可辨识方向：\(\mathrm{Fwd}\land\neg\mathrm{Rev}\)（`directionDetermined`）。
+2. **有向相对条件**：\(D(c)=[l,u]\) 且 \(0<l\le u\) 时，\(\delta\in D\) 与 \(-\delta\in D\) 互斥（`forward_excludes_reverse_pos_lower`）；对“更亮一点”正向 \(Z_1\to Z_1+\delta\)，反向需 \(-\delta\in D(c)\) 不成立，反向对应逆指令（如“更暗一点”）或另一锚点任务。
+3. **对称相对条件**：\(D(c)=[-a,a]\) 时 \(-\delta\in D\iff\delta\in D\)，正反都可（`symmetric_interval_both_directions`）；条件本身不能辨识方向，需观测锚点角色给定；若只有无序端点，仍与 §2.2.238 的无序点对双向流一致。
+4. **绝对区域**：写成 \(D(c;z)=R(c)-z\) 时 \(\mathrm{Fwd}\iff Z_2\in R(c)\)、\(\mathrm{Rev}\iff Z_1\in R(c)\)；两端都在 \(R(c)\) 时正反都可行（`absolute_both_directions_of_mem`），条件本身不提供方向。
+5. **描述/恒等**：\(0\in D(c)\)、\(\delta=0\) 时正反重合、方向退化（`zero_displacement_both_directions`）。
+6. **角色与条件的层次**：有向条件可在端点+条件层面排除反向；对称/绝对条件不能，方向由“观测锚点=起点”的任务角色固定。动力学只能学给定角色与条件下的位移场/幅度，不能从无序端点对里学方向。
+
+**Lean 验证。** 新增 `lean-math/LeanMath/Reasoning/RelativeRegion.lean`（已加入 `LeanMath.lean` 根导入）；`lake build LeanMath.Reasoning.RelativeRegion` 通过（无 `sorry`/`axiom`）。覆盖：
+- 区域/成员：`relative_mem_iff`、`relative_shift_mem_iff`、`relative_anchor_mem_iff`、`relative_anchor_not_mem_of_pos_lower`、`relative_displacement_ge_lower`、`relative_displacement_le_upper`、`relative_displacement_pos_of_pos_lower`；
+- 相对投影：`relativeProject_mapsTo_relativeRegion`、`relativeProject_eq_self_of_mem`、`relativeProject_idempotent`、`relativeProject_translation`、`relative_zero_motion_feasible`、`relativeProject_zero_of_pos_lower`；
+- 相对 Flow：`relative_euler_endpoint_mem_region`、`relative_linearPath_mem_region_of_zero_mem`、`relative_linearPath_start_not_mem_of_pos_lower`；
+- 方向确定性：`forwardAdmissible`、`reverseAdmissible`、`reverseAdmissible_iff_neg_mem`、`forward_excludes_reverse_of_disjoint`、`directionDetermined`、`directionDetermined_of_forward_of_disjoint`、`not_directionDetermined_of_both`、`pos_lower_interval_disjoint_neg`、`forward_excludes_reverse_pos_lower`、`symmetric_interval_both_directions`、`absoluteAsRelative`、`absolute_forward_iff`、`absolute_reverse_iff`、`absolute_both_directions_of_mem`、`zero_displacement_both_directions`、`stateDependent_forward_excludes_reverse`。
+
+证明边界：标量闭区间、固定位移区域、固定锚点；方向确定性只证端点+固定条件/区间下的有限代数互斥或不可辨识，不证统计/学习意义上的方向可辨识性、高维流形/椭球投影、学习到的方向/幅度场、状态依赖 \(D(c;Z_1)\) 的收敛/等变、真实自然语言“更亮一点”的语义接地与幅度校准、跨图像泛化、重复指令漂移、训练收益或默认配置。
+
+**开放问题。** 绝对/相对条件类型如何在数据与接口中显式区分；方向 \(u(c)\) 是否固定还是状态依赖场；幅度“一点/很多”如何在 Z 中校准与跨样本一致；重复相对指令的近似可组合性与漂移边界；正幅度相对区域（不含 0）的路径凸性/收敛；状态依赖 \(D(c;Z_1)\) 下方向互斥条件（\(D(c;Z_1)\cap(-D(c;Z_2))=\varnothing\)）与有向条件头如何训练；真实相对指令、幅度交换/条件交换反事实、跨图像泛化与端点可解码性验证。均需新推导 + Lean + 预注册，不改当前默认。

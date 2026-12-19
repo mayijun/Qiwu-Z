@@ -21,8 +21,8 @@
 | **Encoder、主干与池化/序列结构**（159） | 编码器与主干结构：frontend/SigLIP 塔、core/trunk（hybrid/transformer/mamba/SSM）、attention、pooling/mean-last-max、token/patch、层/宽度/位置… | [encoder-trunk-pooling.md](encoder-trunk-pooling.md) |
 | **多模态接入、路由、槽位与对应性**（44） | 多模态扩展与生命周期：动态模态接入/退役/注册表、缺失模态、slot/自适应槽位/事件读出、路由 R0–R3、new-modality 对应性门 G1–G5（对应 ≠ 帧）与共享/私有分解、多视图/跨视图共享坐标。 | [multimodal-access-routing.md](multimodal-access-routing.md) |
 | **动力学定帧（Gauge）、故障隔离与可靠性门控**（113） | 动力学/多模态定帧与动态故障可靠性：gauge/规范帧、数据支持图与树/森林、故障隔离与静默损坏、一致性/可靠性证书、参考多数票与阈值、门控/掩码决策、反馈闭环、fail-closed 与代价不对称阈值、退役重定帧。 | [gauge-fault-isolation.md](gauge-fault-isolation.md) |
-| **动力学、Flow/Score、动作与轨迹**（19） | 动力学与生成轨迹：Flow/score/DSM、flow-stage、动作条件、IDM/FDM/O2LaF、逆动力学、轨迹预算/rollout/闭环、PSCO 算子、自反馈修正与生成轨迹。 | [dynamics-flow-action.md](dynamics-flow-action.md) |
+| **动力学、Flow/Score、动作与轨迹**（23） | 动力学与生成轨迹：Flow/score/DSM、flow-stage、动作条件、IDM/FDM/O2LaF、逆动力学、轨迹预算/rollout/闭环、PSCO 算子、自反馈修正与生成轨迹。 | [dynamics-flow-action.md](dynamics-flow-action.md) |
 | **Decoder 文本输出、LM Head 与生成解码**（42） | decoder 输出侧与文本生成：LM head/输出头方向与标定、logit 校准/温度/岭回归、cloze 标定、文本生成/重建/answer、decoder 隐状态压缩与输出健康；与 decoder-source 同时挂接。 | [decoder-output-head.md](decoder-output-head.md) |
 | **数据、评测与实验协议审计**（162） | 数据与评测纪律：数据集/配对（Flickr/COCO/OCR）、eval 窗口/去重/泄漏审计、多 caption 假负例、teacher mask 协议、显著性/bootstrap/置换检验、仪器 tap 错配、manifest/读取容… | [data-eval-protocol.md](data-eval-protocol.md) |
 | **训练、优化器、调度与恢复**（148） | 训练过程与工程：优化器（AdamW/8bit/fp32）、学习率/分组 lr/schedule、梯度累积/裁剪/梯度归因、seed 方差与跨批波动、检查点/保存恢复/续训、dtype/性能/显存/吞吐、训练稳定性与实验运维。 | [training-optimizer.md](training-optimizer.md) |
-| **区域—短语 Grounding 与区域源选择性**（42） | 区域/短语级对应与定位：phrase→region/box/crop 候选、跨图区域-短语检索、区域 mask/crop/oracle 干预、区域源必要性与区域擦除归因、recolor/区域查询门禁与 grounding 体检。 | [region-grounding.md](region-grounding.md) |
+| **区域—短语 Grounding 与区域源选择性**（46） | 区域/短语级对应与定位：phrase→region/box/crop 候选、跨图区域-短语检索、区域 mask/crop/oracle 干预、区域源必要性与区域擦除归因、recolor/区域查询门禁与 grounding 体检。 | [region-grounding.md](region-grounding.md) |

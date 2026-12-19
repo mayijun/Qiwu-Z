@@ -3,10 +3,12 @@
 > **关注问题**：decoder/reader 是否真正消费源内容：own/other/zero/donor 反事实、source-necessary/SNC、源残差与 skip、cross-attention（M4/M4b）、gate/cap/softcap/余弦覆盖/线性增益、reader 汇聚与源通路定位。
 > **相关方向**：[读出、线性探针与检索/语义测量](readout-probe.md)、[损失目标、蒸馏与训练目标设计](loss-objective.md)、[训练、优化器、调度与恢复](training-optimizer.md)、[数据、评测与实验协议审计](data-eval-protocol.md)
 > 返回 [方向索引](README.md) · [实验文档索引](../../../Experiments.md)
-> 共 **226** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
+> 共 **228** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
 
 | 日期 | 实验 | 标题/简报 | 状态/裁决 | 其他方向 |
 |---|---|---|---|---|
+| 2026-12-19 | [C713](../../../experiments/2026-12-19_c713-sap-defaultization-patch/README.md) | C713 SAP 三开关默认化与 patch-policy | COMPLETED — `defaultization_ready`；新默认 cosine/ρ/bound_out_unit=True；旧 ckpt/0.3b_real 兼容；CPU 19 passed；GPU 300 步 cfg_equal、late absΔ=.0197、G0–G5 PASS | [数据/评测协议][]、[语义对齐][] |
+| 2026-12-19 | [C711](../../../experiments/2026-12-19_c711-sap-heldout-fullgate-protocol/README.md) | C711 SAP step600 三 seed 独立 held-out 全门 | COMPLETED（只读）— `heldout_step600_fullgate_pass`；H0–H4 全 PASS；source512 ΔCE +.1183/+.1111/+.1025、natural96 CE 5.886/5.915/5.857、msg/h .2898/.3181/.2846、native centered .7227–.7461/.7422–.7969 | [语义对齐][]、[反塌缩/几何][]、[读出/探针][]、[数据/评测协议][] |
 | 2026-12-19 | [C707](../../../experiments/2026-12-19_c707-sap-bound-out-unit-s600-seed44/README.md) | C707 C698 seed44 step300→step600 长步续训 | 状态：COMPLETED —— `long_horizon_seed44_pass`（G0–G5 全 PASS；source512 ΔCE `+.1071` CI `[+.0889,+.1262]` std `.221`、natural96 CE/top1 `5.578/.1674`；msg/h `.2881`、Δno_cross `+.0307`、Δcross `+.1101`、keys `250.97`、熵 `.9964`） | [语义对齐][]、[反塌缩/几何][]、[读出/探针][] |
 | 2026-12-19 | [C703](../../../experiments/2026-12-19_c703-sap-bound-out-unit-s600-seed43/README.md) | C703 C697 seed43 step300→step600 长步续训 | 状态：COMPLETED —— `long_horizon_seed43_pass`（G0–G5 全 PASS；source512 ΔCE `+.1197` CI `[+.0994,+.1408]` std `.247`、natural96 CE/top1 `5.515/.1911`；msg/h `.3078`、Δno_cross `+.0805`、Δcross `+.1334`、keys `248.08`、熵 `.9943`） | [语义对齐][]、[反塌缩/几何][]、[读出/探针][] |
 | 2026-12-19 | [C702](../../../experiments/2026-12-19_c702-c700-heldout-val-eval/README.md) | C702 C700 step600 检查点 held-out flickr val1k 只读评测 | 状态：COMPLETED（只读诊断）—— `heldout_step600_pass`（H0–H3 全 PASS；source512 ΔCE `+.1183` CI `[+.0994,+.1385]` std `.227`、natural96 CE/top1 `5.886/.1647`；msg/h `.2898`、keys `249.16`、熵 `.9951`、Δno_cross `+.0619`、Δcross `+.1447`） | [语义对齐][]、[反塌缩/几何][]、[读出/探针][] |

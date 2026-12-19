@@ -3,10 +3,11 @@
 > **关注问题**：表示如何读出与测量：线性/岭回归/非线性探针、readout/head-only、检索（i2t/t2i/MRR/top1/候选 CE）、语义/属性/词义/颜色探针、CCA/身份可读性、探针协议与指标审计。
 > **相关方向**：[Decoder 源消费、reader 与源条件通路](decoder-source.md)、[Encoder、主干与池化/序列结构](encoder-trunk-pooling.md)、[语义对齐、坐标帧与跨模态对应](alignment-coordinate.md)、[数据、评测与实验协议审计](data-eval-protocol.md)
 > 返回 [方向索引](README.md) · [实验文档索引](../../../Experiments.md)
-> 共 **237** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
+> 共 **238** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
 
 | 日期 | 实验 | 标题/简报 | 状态/裁决 | 其他方向 |
 |---|---|---|---|---|
+| 2026-12-19 | [C711](../../../experiments/2026-12-19_c711-sap-heldout-fullgate-protocol/README.md) | C711 SAP step600 三 seed 独立 held-out 全门评测与 native/后验帧分离 | 状态：COMPLETED（只读）—— `heldout_step600_fullgate_pass`；native Z 独立过 H1，后验教师帧（g_jl_ln/hybrid）单列不参与门；ICB 双向 matched `1.375–1.455`、pooled centered PR/d `.128–.145`、mean-dominance `.045–.047` | [Decoder 源消费][]、[语义对齐][]、[反塌缩/几何][]、[数据/评测协议][] |
 | 2026-12-19 | [C701](../../../experiments/2026-12-19_c701-c687-residual-msa-decompose/README.md) | C701 C687 残差几何差距分解只读诊断 | 完成；flattened `.5693`、per-token `.254`（非局部化）；JEPA 对角敏感度 `1.04–1.32×` DINO；差距为分布式各向异性；详见 README | [反塌缩/几何](./anticollapse-geometry.md)、[Encoder/主干](./encoder-trunk-pooling.md) |
 | 2026-12-19 | [C694](../../../experiments/2026-12-19_c694-c693-qk-aware-path-split/README.md) | C694 C693 qk-aware decoder path split（cosine coverage + raw msg/gate） | 状态：COMPLETED（只读诊断）—— `probe_artifact_high_coverage`：实际 cosine keys `238.87/256`、熵 `.9873`；msg/h `.5192`、raw msg/h `2.5438`、Δno_cross_attn `−.2881` | [Decoder 源消费](./decoder-source.md) |
 | 2026-12-19 | [C692](../../../experiments/2026-12-19_c692-decoder-message-anatomy/README.md) | C692 C683/C684 decoder message anatomy & pathway split（256 eval 样本只读） | 状态：COMPLETED（只读诊断）—— `c640_like_high_msg_low_cover` + `message_growth`：C684 msg/h `.9926`、熵 `.0541`、有效 key `1.62`、Δno_cross_attn `−.7940`；C683 `.5816`/`.3099`/`8.46`/`−.2962` | [Decoder 源消费](./decoder-source.md) |

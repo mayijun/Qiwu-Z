@@ -3,10 +3,12 @@
 > **关注问题**：数据与评测纪律：数据集/配对（Flickr/COCO/OCR）、eval 窗口/去重/泄漏审计、多 caption 假负例、teacher mask 协议、显著性/bootstrap/置换检验、仪器 tap 错配、manifest/读取容量与测量口径。
 > **相关方向**：[读出、线性探针与检索/语义测量](readout-probe.md)、[训练、优化器、调度与恢复](training-optimizer.md)、[Decoder 源消费、reader 与源条件通路](decoder-source.md)、[反塌缩、表示几何与谱健康](anticollapse-geometry.md)
 > 返回 [方向索引](README.md) · [实验文档索引](../../../Experiments.md)
-> 共 **162** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
+> 共 **164** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
 
 | 日期 | 实验 | 标题/简报 | 状态/裁决 | 其他方向 |
 |---|---|---|---|---|
+| 2026-12-19 | [C713](../../../experiments/2026-12-19_c713-sap-defaultization-patch/README.md) | C713 SAP 三开关默认化与 patch-policy 兼容验证 | COMPLETED — `defaultization_ready`；CPU 19 passed；GPU 默认配置 300 步 G0–G5 PASS、loss late absΔ=.0197≤.05；1b/更大数据未验证 | [Decoder 源消费][]、[语义对齐][] |
+| 2026-12-19 | [C711](../../../experiments/2026-12-19_c711-sap-heldout-fullgate-protocol/README.md) | C711 SAP step600 三 seed 独立 held-out 全门 | COMPLETED（只读）— `heldout_step600_fullgate_pass`；独立 val1k+val512 dhash；补齐 G2/G3；gap natural96 CE +.28–.40、source ΔCE -.005–-.012 | [Decoder 源消费][]、[语义对齐][]、[读出/探针][] |
 | 2026-12-16 | [2026-12-16_qwen35-08b-content-audit](../../../experiments/2026-12-16_qwen35-08b-content-audit/README.md) | Qwen3.5-0.8B 内容几何与“重复记录”只读审计 | — | [反塌缩/几何][] |
 | 2026-12-16 | [2026-12-16_g4-multi-candidate-v105](../../../experiments/2026-12-16_g4-multi-candidate-v105/README.md) | G4/v105：多候选接入的显著性折算（Šidák）与功效代价 | — | [多模态接入][] |
 | 2026-12-16 | [2026-12-16_g4-correspondence-gate-v103](../../../experiments/2026-12-16_g4-correspondence-gate-v103/README.md) | G4/v103：语义新模态的对应型接入证据——置换零标定 + 协议实现 | — | [读出/探针][]、[多模态接入][] |

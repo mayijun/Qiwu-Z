@@ -66,8 +66,9 @@ class MJEPAConfig:
     # C616：cross-attn 残差 gate 是否可学习（默认 False = 固定 gate；可学习 gate 在 C615/C616 200 步会塌缩到 ~.056 并关闭源消费）。
     decoder_cross_attn_gate_learnable: bool = False
     # DEV §2.2.213 / C653：固定 gate 的残差增益值（仅 gate_learnable=False 生效；
-    # 默认 1.0 = 旧路径；C653 用 g=1/sqrt(depth)=0.2041241452319315 线性残差）。
-    decoder_cross_attn_gate_value: float = 1.0
+    # 2026-12-19 起默认 g=1/sqrt(depth)=0.2041241452319315（C696/C700/C707/C711 配方）；
+    # 旧 ckpt 缺字段由 config_from_checkpoint 迁移为 1.0。
+    decoder_cross_attn_gate_value: float = 0.2041241452319315
     # DEV §2.2.216 / C655：有界线性残差（V 逐头逐 token 无仿射 RMSNorm +
     # out_proj 去 bias 且前向有效权重按 Frobenius 范数归一化；默认 False = 旧路径）。
     decoder_cross_attn_bounded_linear: bool = False
@@ -75,15 +76,17 @@ class MJEPAConfig:
     # 权重 Frobenius 范数固定为 out_std*dim 并忽略 bias；默认 False = 旧路径）。
     decoder_cross_attn_bound_out_norm: bool = False
     # DEV §2.2.236 / C696：unit-Frobenius out_proj 投影（不 RMSNorm V；前向把
-    # out_proj 权重归一化到 ||W||_F=1 并忽略 bias；默认 False = 旧路径）。
-    decoder_cross_attn_bound_out_unit: bool = False
+    # out_proj 权重归一化到 ||W||_F=1 并忽略 bias；2026-12-19 起默认 True
+    # （C696/C700/C707/C711 配方）；旧 ckpt 缺字段由 config_from_checkpoint 迁移为 False）。
+    decoder_cross_attn_bound_out_unit: bool = True
     # DEV §2.2.209 / C646：cross-attn message 逐 token 径向限幅 ρ（0=关闭旧路径；
     # 激活时 RMS(m̃) ≤ ρ RMS(h)，Lean `DecoderSourceCrossAttnCap`）。
     decoder_cross_attn_msg_ratio_cap: float = 0.0
     # DEV §2.2.211 / C647：上界饱和函数形状 hard=min(1,R/r) | soft=R/sqrt(r²+R²)。
     decoder_cross_attn_msg_cap_mode: str = "hard"
     # DEV §2.2.212 / C652：source cross-attn Q/K 归一化 none=旧路径 | cosine=逐 token ℓ2 余弦 logits。
-    decoder_cross_attn_qk_norm: str = "none"
+    # 2026-12-19 起默认 cosine（C696/C700/C707/C711 配方）；旧 ckpt 缺字段迁移为 none。
+    decoder_cross_attn_qk_norm: str = "cosine"
     # DEV §2.2.221：decoder message 源内容线（源 token max-pool 内容线与 attention
     # message 做凸组合；默认关闭，旧路径逐位不变）。
     decoder_source_content_line: bool = False
@@ -1491,6 +1494,7 @@ PRESETS["0.3b_real"] = {
     "decoder_cross_attn_bounded_linear": False,
     "decoder_cross_attn_bound_out_norm": False,
     "decoder_cross_attn_bound_out_unit": False,
+    "decoder_cross_attn_qk_norm": "none",
     "decoder_source_content_line": False,
     "decoder_source_content_alpha": 0.5,
 }
@@ -2986,6 +2990,8 @@ def config_from_checkpoint(raw_cfg):
         values["decoder_cross_attn_bound_out_norm"] = False
     if "decoder_cross_attn_bound_out_unit" not in values:
         values["decoder_cross_attn_bound_out_unit"] = False
+    if "decoder_cross_attn_qk_norm" not in values:
+        values["decoder_cross_attn_qk_norm"] = "none"
     if "decoder_source_content_line" not in values:
         values["decoder_source_content_line"] = False
     if "decoder_source_content_alpha" not in values:

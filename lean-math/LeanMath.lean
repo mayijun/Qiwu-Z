@@ -361,6 +361,8 @@ import LeanMath.Reasoning.ActionFeedbackCore
 import LeanMath.Reasoning.TrajectoryBudget
 import LeanMath.Reasoning.RegionConditionedTransport
 import LeanMath.Reasoning.TrajectoryDirection
+import LeanMath.Reasoning.RelativeRegion
+import LeanMath.Reasoning.ConditionIsolation
 
 -- 阶段三·解码 / 生成
 import LeanMath.Decoder.ImageReconReduction

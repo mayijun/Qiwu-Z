@@ -158,9 +158,37 @@
 - **时间箭头**：视频/机器人数据本身带时间顺序和因果结构，正向动力学（当前+动作→未来）可学；反向时间不是任务目标。反馈修正通过真实观测残差更新未来，不反转时间。
 - **条件变换方向**：当前状态 → \(R(c)\)；若当前已满足条件则零位移；反向 \(R(c)\to\) 当前状态是另一个任务（从条件生成特定目标），通常欠定。
 
+### 5.6 相对条件：相对位移区域、幅度控制与零位移特例
+
+真实指令常是相对的，例如“把照片里的灯光变得更亮一点”：它不指定 Z 中固定绝对目标区域，而是相对当前状态 \(Z_1\) 的位移方向与幅度。
+
+- **定义**：条件 \(c\) 定义位移区域 \(D(c)=\{\delta:E_c(\delta)\le\epsilon\}\)，目标区域
+  \[
+  R(c;Z_1)=Z_1+D(c)=\{z:z-Z_1\in D(c)\};
+  \]
+  更一般允许状态依赖 \(D(c;Z_1)\)。绝对条件 \(R(c)\) 是特例：取 \(D(c;Z_1)=R(c)-Z_1\)；纯相对条件要求 \(D(c)\) 与 \(Z_1\) 无关（固定位移区域）。
+- **“更亮一点”的分解**：条件编码方向 \(u(c)\) 与幅度区间 \([\alpha_-,\alpha_+]\)，
+  \[
+  D(c)=\{\alpha u(c):\alpha\in[\alpha_-,\alpha_+]\}
+  \]
+  （或球/椭球/区间区域）；“更亮”决定方向，“一点”对应小上界/步长。若 \(0<\alpha_-<\alpha_+\)，要求非零位移；若 \(\alpha_-\le0\le\alpha_+\)，零位移可行（描述/恒等/已满足条件的特例）。
+- **相对算子**：
+  - 相对条件残差为 \(E_c(Z-Z_1)\)，不是 \(E_c(Z)\)；
+  - 相对 PSCO：\(\mathrm{relativeProject}(Z_1,\delta)=Z_1+P_{D(c)}(\delta)\)，标量区间即 \(Z_1+\mathrm{clamp}_{[l,u]}(\delta)\)；固定 \(D(c)\) 时对锚点平移等变；
+  - 相对 Flow：\(z_t=(1-t)Z_1+tZ_2\)，目标位移 \(Z_2-Z_1\in D(c)\)；若 \(l>0\)，锚点 \(Z_1\notin R(c;Z_1)\)，路径从区域外出发，不能直接套用绝对区域“两端在区域内 ⇒ 整条路径在区域内”的凸性；
+  - 幅度控制：若 \(l>0\)，任意目标位移 \(Z_2-Z_1\ge l>0\)，对零建议位移投影得到 \(Z_1+l\neq Z_1\)（排除恒等解，保证“必须变一点”）。
+- **与框架的关系**：仍是同一个连续 Z、同一个条件端口与同一个 decoder；方向仍是 \(Z_1\to R(c;Z_1)\)（§2.2.238）；相对指令是 §3.9 意义下 \(Z_1\) 邻域内的近恒等变换，描述是零位移特例。条件类型（绝对 vs 相对、方向/幅度 vs 绝对区域）应由任务 tuple/条件头类型/非内容控制显式给出，不由 Z 内容猜。
+- **方向确定性判据**：设 \(\delta=Z_2-Z_1\)，正向可行 \(\mathrm{Fwd}\iff\delta\in D(c;Z_1)\)，反向可行 \(\mathrm{Rev}\iff-\delta\in D(c;Z_2)\)；固定 \(D(c)\) 时 \(\mathrm{Rev}\iff-\delta\in D(c)\)。
+  - 若 \(D_1\cap(-D_2)=\varnothing\)（固定 \(D\) 时 \(D\cap(-D)=\varnothing\)），正反互斥，端点+条件可辨识方向；
+  - 有向相对条件（如“更亮一点”：\(D(c)=[l,u]\) 且 \(0<l\le u\)，或 \(\{\alpha u:\alpha\in[\alpha_-,\alpha_+]\}\) 且 \(0<\alpha_-\)）正向可行排除反向可行，反向对应逆指令或另一锚点任务；
+  - 对称相对条件（如 \(D(c)=[-a,a]\)）正反都可行，条件本身不能辨识方向，需观测锚点角色给定；
+  - 绝对区域 \(R(c)\) 写成 \(D(c;z)=R(c)-z\) 时，\(\mathrm{Fwd}\iff Z_2\in R(c)\)、\(\mathrm{Rev}\iff Z_1\in R(c)\)；两端都在区域内时正反都可行；
+  - 描述/恒等 \(0\in D(c),\delta=0\) 时方向退化。动力学只学给定角色与条件下的位移场/幅度，不能从无序端点学方向。
+- **当前实现边界**：§2.2.237 的 \(R(c)\) 与 \(Z_1\) 无关；C709 的 `TokenRegionHead` 虽以 `center = z1 + center_res` 预测相对中心残差（`training/z_transform.py`），但它是学习到的状态依赖残差，不是显式“方向 + 幅度/半径”条件区域；C709 是冻结 encoder + 合成光度指令 pilot（单臂 PSCO/Flow 过 G0–G3，both 臂 Flow 未过 G1），不转默认；主模型默认没有条件变换路径。
+
 ## 6. 数学推导与 Lean 边界
 
-本节讨论对应 [math/dev.md §2.2.238](../math/dev.md#sec-2.2.238)（DEV）与 Lean 文件 [TrajectoryDirection.lean](../lean-math/LeanMath/Reasoning/TrajectoryDirection.lean)（已加入 `LeanMath.lean` 根导入，`lake build` 通过，无 `sorry`/`axiom`）。
+本节讨论对应 [math/dev.md §2.2.238](../math/dev.md#sec-2.2.238) 与 [§2.2.239](../math/dev.md#sec-2.2.239)（DEV），以及 Lean 文件 [TrajectoryDirection.lean](../lean-math/LeanMath/Reasoning/TrajectoryDirection.lean)、[RelativeRegion.lean](../lean-math/LeanMath/Reasoning/RelativeRegion.lean)（均已加入 `LeanMath.lean` 根导入，`lake build` 通过，无 `sorry`/`axiom`）。
 
 **任务 tuple。** 统一写
 \[
@@ -183,8 +211,16 @@
 | 中间节点拆分 | 先走 \(k\) 步再走后缀 \(m\) 步 = 直接走 \(k+m\) 步 | `rollout_split` |
 | 中间反馈修正 | \(Z_k^{+}=Z_k+(Z_k^{\rm obs}-Z_k)=Z_k^{\rm obs}\)；零残差恒等 | `feedbackCorrect_eq_observed`、`feedbackCorrect_of_eq` |
 | 修正后继续 rollout | 修正后按同一后缀动作 rollout = 从观测状态出发 rollout | `rollout_after_feedback` |
+| 相对位移区域 | \(z\in R(c;Z_1)\iff z-Z_1\in D(c)\)；\(Z_1\in R(c;Z_1)\iff 0\in D(c)\) | `relative_mem_iff`、`relative_anchor_mem_iff` |
+| 正幅度排除零位移 | \(l>0\Rightarrow Z_1\notin R(c;Z_1)\)，目标位移 \(\ge l>0\)；零建议投影得 \(Z_1+l\) | `relative_anchor_not_mem_of_pos_lower`、`relative_displacement_pos_of_pos_lower`、`relativeProject_zero_of_pos_lower` |
+| 相对投影/平移等变 | 投影映射进相对区域、区域内恒等、幂等、对锚点平移等变 | `relativeProject_mapsTo_relativeRegion`、`relativeProject_eq_self_of_mem`、`relativeProject_idempotent`、`relativeProject_translation` |
+| 相对条件 Flow | 端点 \(Z_2\in R(c;Z_1)\Rightarrow\) 精确 Euler 终点在相对区域；\(0\in D(c)\) 时整条路径在相对区域；\(l>0\) 时起点不在区域 | `relative_euler_endpoint_mem_region`、`relative_linearPath_mem_region_of_zero_mem`、`relative_linearPath_start_not_mem_of_pos_lower` |
+| 相对方向互斥判据 | \(\mathrm{Fwd}\iff\delta\in D(c;Z_1)\)，\(\mathrm{Rev}\iff-\delta\in D(c;Z_2)\)；\(D_1\cap(-D_2)=\varnothing\Rightarrow\mathrm{Fwd}\land\neg\mathrm{Rev}\) | `forward_excludes_reverse_of_disjoint`、`directionDetermined_of_forward_of_disjoint`、`directionDetermined` |
+| 正幅度排除反向 | \(l>0\Rightarrow\delta\in D\) 与 \(-\delta\in D\) 互斥 | `pos_lower_interval_disjoint_neg`、`forward_excludes_reverse_pos_lower` |
+| 对称/绝对/零位移不辨方向 | \([-a,a]\) 正反都可；绝对 \(R(c)\) 两端在区域内正反都可；\(0\in D,\delta=0\) 退化 | `symmetric_interval_both_directions`、`absolute_both_directions_of_mem`、`zero_displacement_both_directions` |
+| 状态依赖方向互斥 | \(D(c;Z_1)\cap(-D(c;Z_2))=\varnothing\Rightarrow\) 正向排除反向 | `stateDependent_forward_excludes_reverse` |
 
-**边界**：Lean 只证标量/有限代数与通用函数复合性质；不证明学习到的动力学、统计意义上的方向可辨识性、高维区域投影、反馈收敛/稳定性、策略成功、多模态对齐、时间表示有效性或训练收益。方向仍必须由任务 tuple、接口端口与非内容控制给定；动力学只能学“给定角色后怎么走”。
+**边界**：Lean 只证标量/有限代数与通用函数复合性质；不证明学习到的动力学、统计意义上的方向可辨识性、高维区域投影、反馈收敛/稳定性、策略成功、多模态对齐、时间表示有效性或训练收益；相对条件部分只覆盖标量闭区间、固定位移区域与固定锚点，方向确定性只证端点+固定条件/区间下的有限代数互斥或不可辨识，不证高维流形/椭球投影、学习到的方向/幅度场、状态依赖 \(D(c;Z_1)\) 的收敛/等变、真实自然语言“更亮一点”的语义接地与幅度校准、跨图像泛化或重复指令漂移。方向仍必须由任务 tuple、接口端口与非内容控制给定；动力学只能学“给定角色后怎么走”。
 
 ## 7. 机器人场景的关键开放问题
 

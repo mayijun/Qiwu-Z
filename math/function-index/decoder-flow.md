@@ -5,7 +5,7 @@
 > **相关实验方向**：[Decoder 源消费、reader 与源条件通路](../../docs/experiments/experiment-index/decoder-source.md) · [Decoder 文本输出、LM Head 与生成解码](../../docs/experiments/experiment-index/decoder-output-head.md) · [动力学、Flow/Score、动作与轨迹](../../docs/experiments/experiment-index/dynamics-flow-action.md)
 > **相关功能页**：[语义对齐、坐标帧与源接口](alignment-coordinate.md) · [读出、探针、检索与文本输出头](readout-probe.md) · [区域—短语 Grounding 与区域源选择性](region-grounding.md) · [损失目标、跨模态 CE、对比与蒸馏](loss-objective.md)
 > 返回 [功能索引](README.md) · [math.md](../../math.md) · [全量章节路由](../section-index.md) · [现行契约](../current-contract.md)
-> 共 **46** 条（现行 7 / DEV 38 / 归档 0 / 混合 1）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
+> 共 **47** 条（现行 7 / DEV 39 / 归档 0 / 混合 1）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
 
 | 章节 | 功能 / 主题（检索关键词） | 状态 | Lean 证明（lean-math） |
 |---|---|---|---|
@@ -51,6 +51,7 @@
 | [§4.1.13](../dev.md#sec-4.1.13) | system 0/1/2 作为 z 轨迹预算：深度截断、目标偏差、度量排序/约束投影与候选选择不可互相替代；V0–V6 与 C575 首轮… | DEV | [TrajectoryBudget.lean](../../lean-math/LeanMath/Reasoning/TrajectoryBudget.lean) |
 | [§2.2.237](../dev.md#sec-2.2.237) | 区域不动点框架：条件 Flow 从 $Z_1$ 到 $R(c)$ 的路径凸性/精确 Euler 端点，及条件 PSCO 投影与文本区域目标（与 §4.1/§3.7.3 衔接） | DEV | [RegionConditionedTransport.lean](../../lean-math/LeanMath/Reasoning/RegionConditionedTransport.lean) |
 | [§2.2.238](../dev.md#sec-2.2.238) | Z 轨迹方向与输入角色：前向时间 rollout、条件变换方向、视频/机器人输入组合与中间反馈修正（与 §2.2.237/§4.1 衔接） | DEV | [TrajectoryDirection.lean](../../lean-math/LeanMath/Reasoning/TrajectoryDirection.lean) |
+| [§2.2.239](../dev.md#sec-2.2.239) | 相对条件：相对位移区域 \(R(c;Z_1)=Z_1+D(c)\)、幅度控制/零位移特例、相对投影与相对条件 Flow 端点、方向互斥判据（与 §2.2.237/§2.2.238 衔接） | DEV | [RelativeRegion.lean](../../lean-math/LeanMath/Reasoning/RelativeRegion.lean) |
 | [§4.2](../active.md#sec-4.2) | 与本模型实现的对齐 | 现行 | — |
 | [§4.3](../dev.md#sec-4.3) | GPU 并行实现：离散瓶颈与条件后验 | DEV | — |
 | [§4.4](../dev.md#sec-4.4) | 噪声作为熵源：为什么后验采样必须从噪声出发 | DEV | — |

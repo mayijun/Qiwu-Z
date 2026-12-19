@@ -88,6 +88,9 @@ class CheckpointTests(unittest.TestCase):
         self.assertTrue(cfg.decoder_source_cross_attn)
         self.assertEqual(cfg.decoder_cross_attn_lr_scale, 25.0)
         self.assertFalse(cfg.decoder_cross_attn_gate_learnable)
+        self.assertEqual(cfg.decoder_cross_attn_gate_value, 0.2041241452319315)
+        self.assertEqual(cfg.decoder_cross_attn_qk_norm, 'cosine')
+        self.assertTrue(cfg.decoder_cross_attn_bound_out_unit)
         self.assertEqual(cfg.decoder_source_skip, 0.0)
         self.assertEqual(cfg.encoder_co_train_guard, 'auto')
         self.assertEqual(cfg.co_train_window_pr_weight, 100.0)
@@ -99,15 +102,26 @@ class CheckpointTests(unittest.TestCase):
         old = dataclasses.asdict(cfg)
         for key in ('decoder_source_cross_attn', 'decoder_cross_attn_lr_scale',
                     'decoder_cross_attn_gate_learnable', 'decoder_source_skip',
+                    'decoder_cross_attn_gate_value', 'decoder_cross_attn_qk_norm',
+                    'decoder_cross_attn_bound_out_unit',
                     'encoder_co_train_guard', 'require_head_frame_init'):
             old.pop(key, None)
         restored = config_from_checkpoint(old)
         self.assertFalse(restored.decoder_source_cross_attn)
         self.assertEqual(restored.decoder_cross_attn_lr_scale, 1.0)
         self.assertTrue(restored.decoder_cross_attn_gate_learnable)
+        self.assertEqual(restored.decoder_cross_attn_gate_value, 1.0)
+        self.assertEqual(restored.decoder_cross_attn_qk_norm, 'none')
+        self.assertFalse(restored.decoder_cross_attn_bound_out_unit)
         self.assertEqual(restored.decoder_source_skip, 0.0)
         self.assertEqual(restored.encoder_co_train_guard, 'off')
         self.assertFalse(restored.require_head_frame_init)
+        explicit = build_config('tiny', decoder_cross_attn_qk_norm='none',
+                                decoder_cross_attn_gate_value=1.0,
+                                decoder_cross_attn_bound_out_unit=False)
+        self.assertEqual(explicit.decoder_cross_attn_qk_norm, 'none')
+        self.assertEqual(explicit.decoder_cross_attn_gate_value, 1.0)
+        self.assertFalse(explicit.decoder_cross_attn_bound_out_unit)
     def test_0_3b_real_preset_pins_de_facto_recipe_and_requires_artifacts(self):
         with self.assertRaises(ValueError):
             build_config('0.3b_real')
@@ -136,6 +150,9 @@ class CheckpointTests(unittest.TestCase):
         self.assertTrue(cfg.decoder_source_cross_attn)
         self.assertEqual(cfg.decoder_cross_attn_lr_scale, 25.0)
         self.assertFalse(cfg.decoder_cross_attn_gate_learnable)
+        self.assertEqual(cfg.decoder_cross_attn_gate_value, 1.0)
+        self.assertEqual(cfg.decoder_cross_attn_qk_norm, 'none')
+        self.assertFalse(cfg.decoder_cross_attn_bound_out_unit)
         self.assertEqual(cfg.decoder_source_skip, 0.0)
     def test_c56_teacher_protocol_config_roundtrip_and_old_default(self):
         raw = dataclasses.asdict(build_config('tiny', native_pool_distill_weight=0.05, native_pool_text_last_nomask=True)); cfg = config_from_checkpoint(raw)

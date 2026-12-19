@@ -5,7 +5,7 @@
 > **相关实验方向**：[动力学、Flow/Score、动作与轨迹](../../docs/experiments/experiment-index/dynamics-flow-action.md) · [训练、优化器、调度与恢复](../../docs/experiments/experiment-index/training-optimizer.md) · [Gauge、故障隔离与可靠性门控](../../docs/experiments/experiment-index/gauge-fault-isolation.md)
 > **相关功能页**：[编码器、前端、主干与池化](encoder-trunk-pooling.md) · [训练课程、优化器、数据与评测协议](training-protocol.md) · [Decoder、源消费、Flow Matching 与生成](decoder-flow.md) · [时间维反塌缩与 slow-feature collapse](anticollapse-temporal.md)
 > 返回 [功能索引](README.md) · [math.md](../../math.md) · [全量章节路由](../section-index.md) · [现行契约](../current-contract.md)
-> 共 **67** 条（现行 4 / DEV 58 / 归档 2 / 混合 3）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
+> 共 **68** 条（现行 4 / DEV 59 / 归档 2 / 混合 3）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
 
 | 章节 | 功能 / 主题（检索关键词） | 状态 | Lean 证明（lean-math） |
 |---|---|---|---|
@@ -13,6 +13,7 @@
 | [§2.2.177](../dev.md#sec-2.2.177) | O2LaF 式转移 IDM–FDM：连续 q、前向曝光控制、C-use/C-gain/A-read 分离 | DEV | [TransitionExposure.lean](../../lean-math/LeanMath/Encoder/TransitionExposure.lean) |
 | [§2.2.237](../dev.md#sec-2.2.237) | 区域不动点框架：文本区域投影/能量与固定点集、严格收缩单点负结果、中性方向示例、投影收缩与条件 PSCO、条件 Flow 端点区域；Lean `RegionConditionedTransport` | DEV | [RegionConditionedTransport.lean](../../lean-math/LeanMath/Reasoning/RegionConditionedTransport.lean) |
 | [§2.2.238](../dev.md#sec-2.2.238) | Z 轨迹方向、输入角色与闭环修正：任务角色四轴、前向 rollout/中间反馈、条件满足零位移与方向不可辨识；Lean `TrajectoryDirection` | DEV | [TrajectoryDirection.lean](../../lean-math/LeanMath/Reasoning/TrajectoryDirection.lean) |
+| [§2.2.239](../dev.md#sec-2.2.239) | 相对条件：相对位移区域 \(R(c;Z_1)=Z_1+D(c)\)、幅度下限与零位移特例、相对投影/平移等变、相对 Flow 端点、方向互斥判据与对称/绝对/状态依赖边界；Lean `RelativeRegion` | DEV | [RelativeRegion.lean](../../lean-math/LeanMath/Reasoning/RelativeRegion.lean) |
 | [§3.5](../dev.md#sec-3.5) | 描述与推理：隐含模式 $h$（plan P5） | DEV | — |
 | [§3.6](../dev.md#sec-3.6) | 预测-校正闭环观测器（plan P8） | DEV | [StreamingFeedback.lean](../../lean-math/LeanMath/Reasoning/StreamingFeedback.lean) |
 | [§3.7](../active.md#sec-3.7) | 文字的时间性与情态：表征空间的可容纳边界 | 混合 | [FixedPoint.lean](../../lean-math/LeanMath/Reasoning/FixedPoint.lean) |
