@@ -13,7 +13,8 @@ def main(argv=None):
     if args.split not in manifest or not manifest[args.split]: raise SystemExit(f'manifest 缺少非空 split={args.split!r}')
     stream = mixture_iterator(manifest[args.split], tok, tok.pad_id, cfg.text_len, cfg.image_size, seed=args.seed, shuffle_buffer=args.shuffle_buffer, include_source=False, augment=False); special = set(getattr(tok.tok, 'all_special_ids', []) or []); special.update({int(tok.pad_id), int(getattr(tok, 'mask_id', 4))}); images, text_ids, captions = ([], [], [])
     for _ in range(int(args.samples)):
-        d, ids = next(stream)
+        item = next(stream)
+        d, ids = item[0], item[1]
         if not torch.is_tensor(d): d = torch.as_tensor(d)
         images.append((d.float().clamp(0, 1) * 255.0).round().to(torch.uint8)); ids_t = torch.as_tensor(ids, dtype=torch.long).flatten(); text_ids.append(ids_t); toks = [int(t) for t in ids_t.tolist() if int(t) not in special]; captions.append(tok.tok.decode(toks, skip_special_tokens=True))
     if not images: raise SystemExit('没有导出任何样本')

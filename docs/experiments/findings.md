@@ -2,7 +2,7 @@
 
 > **定位**：每次新实验前与 [current-status.md](current-status.md)、[closed-directions.md](closed-directions.md) 一起读。只收跨实验或强单点、能改变方向 / 仪器 / 门禁 / 假设的发现；每条只留「结论 + 证据入口 + 边界/决策」，不复制协议与原始读数。
 > **归档**：拆分前的完整发现原表在 [archive/findings-full.md](archive/findings-full.md)；原始数字留在对应实验 `README.md` / `raw/`。
-> **更新**：2026-12-19 08:25（C702 C700 step600 held-out val1k 全 PASS；C696–C700 修复链完成，见 A4）。
+> **更新**：2026-12-19 12:22（C709 v2 PSCO/Flow 单臂 G0–G3 PASS、both 臂 G1 FAIL，`partial_pass:psco,flow`，见 A8；C707 三 seed 长步证据见 A4）。
 
 ## A. 当前主线（2026-12-16 ~ 2026-12-19）
 
@@ -37,7 +37,7 @@
 - **C630/C639 EMA**：C630 合成冷启动优、长轨迹不等价；C639 自然 caption CE 稳健但 top1 方向相反 ⇒ 仅 DEV。证据：[C630](../../experiments/2026-12-17_c630-c625-cotrain-adaptive-fifo/README.md)、[C639](../../experiments/2026-12-17_c639-c638-ema-natural-multiseed/README.md)。
 - **C657 FIFO 标定教训**：过高的 mean-PR target 会主导尖峰；target 必须低于自然轨迹，权重只作灾变底线。证据：[C657](../../experiments/2026-12-17_c657-icb-protection-off/README.md)。
 
-### A4. ICB、去共模与 SAP decoder 修复（C657–C702）
+### A4. ICB、去共模与 SAP decoder 修复（C657–C707）
 
 | 发现（压缩） | 证据入口 | 边界 / 决策 |
 |---|---|---|
@@ -55,6 +55,8 @@
 | **C696–C698 unit-Frobenius out_proj（WIN）**：三 seed（42/43/44）G0–G5 全 PASS；source512 ΔCE `+.0559/+.0473/+.0405`、natural96 CE `5.563/5.529/5.628`、msg/h `.1574/.1538/.1693`、CE 税 `+.0212/+.0331/+.0051`、key `249.1/246.7/252.7`。 | [C696](../../experiments/2026-12-19_c696-sap-bound-out-unit/README.md)、[C697](../../experiments/2026-12-19_c697-sap-bound-out-unit-seed43/README.md)、[C698](../../experiments/2026-12-19_c698-sap-bound-out-unit-seed44/README.md) | 300 步/B=1/g=4；不转默认。 |
 | **C699 held-out val1k**：三 seed H0–H3 全 PASS；source512 ΔCE `+.0454/+.0414/+.0448`、natural96 CE/top1 `5.859/5.889/5.887` 与 `.1658/.1678/.1524`、msg/h `.1544/.1575/.1637`。 | [C699](../../experiments/2026-12-19_c699-heldout-val-eval/README.md) | 只读 val1k；语义弱代理；不证长训/更大规模。 |
 | **C700/C702 step600 续训与 held-out**：C700 G0–G5 PASS（source512 ΔCE `+.1299`、natural96 CE/top1 `5.551/.1881`、msg/h `.2975`、有效谱范数 `.512`）；C702 val1k H0–H3 PASS（ΔCE `+.1183`、CE/top1 `5.886/.1647`、msg/h `.2898`）。 | [C700](../../experiments/2026-12-19_c700-sap-bound-out-unit-s600/README.md)、[C702](../../experiments/2026-12-19_c702-c700-heldout-val-eval/README.md) | 单 seed42 续训、schedule 固定 300；不转默认。 |
+| **C703 C697 seed43 step300→step600 续训**：G0–G5 全 PASS → `long_horizon_seed43_pass`。G1 raw `.5078/.5547`、centered `.6836/.7031`、own−other `.1562/.3634`；G2 `1.413/1.501`；G3 PASS（content centered PR/d `.1356/.1309`）；G4 source512 ΔCE `+.1197` CI `[+.0994,+.1408]` std `.2473` own CE `5.692`、natural96 CE/top1 `5.515/.1911` source_absdiff `.832` hidden_absdiff `.235` delta `+.1312`；G5 msg/h `.3078`、raw `1.5083`、Δno_cross `+.0805`、Δcross `+.1334`、Δreader `+.0015`、keys `248.08/256`、熵 `.9943`、msg/h/src norm `4.618/14.999/17.767`。与 C700 seed42 step600 高度一致，形成双 seed 长步证据。 | [C703](../../experiments/2026-12-19_c703-sap-bound-out-unit-s600-seed43/README.md)、[verdict](../../experiments/2026-12-19_c703-sap-bound-out-unit-s600-seed43/raw/verdict_c703.json)、[DEV §2.2.236](../../math/dev.md#sec-2.2.236) | 单 seed43 续训、schedule_steps 固定 300、B=1/g=4；G1/G4 同分布 manifest；不证收敛/更大规模；不自动转默认。 |
+| **C707 C698 seed44 step300→step600 续训**：G0–G5 全 PASS → `long_horizon_seed44_pass`。G1 raw `.4844/.5547`、centered `.6953/.7266`、own−other `.1555/.3625`；G2 `1.446/1.480`；G3 PASS（content centered PR/d `.1401/.1242`）；G4 source512 ΔCE `+.1071` CI `[+.0889,+.1262]` std `.2209` own CE `5.681`、natural96 CE/top1 `5.578/.1674` source_absdiff `.828` hidden_absdiff `.246` delta `+.1022`；G5 msg/h `.2881`、raw `1.4115`、Δno_cross `+.0307`、Δcross `+.1101`、Δreader `+.0037`、keys `250.97/256`、熵 `.9964`、msg/h/src norm `4.414/15.309/17.744`。与 C700/C703 一致，三 seed 长步证据完成。 | [C707](../../experiments/2026-12-19_c707-sap-bound-out-unit-s600-seed44/README.md)、[verdict](../../experiments/2026-12-19_c707-sap-bound-out-unit-s600-seed44/raw/verdict_c707.json)、[DEV §2.2.236](../../math/dev.md#sec-2.2.236) | 单 seed44 续训、schedule_steps 固定 300、B=1/g=4；G1/G4 同分布 manifest；不证收敛/更大规模；不自动转默认。 |
 
 ### A5. 主干 core / norm 与 QK norm（C624, C637, C645, C649）
 
@@ -85,6 +87,13 @@
 | **C685/C686 prefit-VQ**：C685 final-ckpt VQ 健康、无过拟合、相变延迟；C686 prefit-VQ 两 seed 进入 obs-conditioned（total 191/554≤650、obs zero +523%/+126%），解除右删失。 | [C685](../../experiments/2026-12-18_c685-dense-patch-ckpt-diag/README.md)、[C686](../../experiments/2026-12-18_c686-dense-patch-prefit-vq/README.md) | 2-epoch/2 seeds；coverage 噪声；不证明长预算/闭环。 |
 | **C688 S1 pooled dense-token skip 主门 FAIL**：raw dense 2 seeds 停在忽略 obs 先验解（total 859/854，obs zero 不足）；零初始化 + 1 policy epoch 学习不足，非接线错误。 | [C688](../../experiments/2026-12-18_c688-dense-patch-pooled-skip/README.md) | 仅 raw dense/2 seeds；不证明非零初始化/更大预算无效。 |
 | **C687/C701 残差内在几何**：JEPA vs DINOv2 spectral-ratio `.5694` 显著高于零分布 `.2291` 但仅中等对齐；C701 显示差距为分布式 per-token 各向异性 + 状态因子结构，非单一塌缩/坏 token。 | [C687](../../experiments/2026-12-18_c687-c685-residual-msa/README.md)、[C701](../../experiments/2026-12-19_c701-c687-residual-msa-decompose/README.md) | 只读；单 ckpt/Push-T/单域；不改默认。 |
+
+### A8. Z 变换 / 区域条件 PSCO 与 Flow（C705/C708/C709，DEV）
+
+| 发现（压缩） | 证据入口 | 边界 / 决策 |
+|---|---|---|
+| **C705/C708 负结果**：冻结 Z 条件 PSCO/Flow pilot 两臂未过 G1；C708 修正 region_energy 后 PSCO 端点仅好 1.8%、Flow 条件交换 delta `-6.7e-8`。 | [C705](../../experiments/2026-12-19_c705-z-transform-psco-flow/README.md)、[C708](../../experiments/2026-12-19_c708-z-transform-psco-fixed/README.md) | 不扫参、不转默认；结构重做为 C709 v2。 |
+| **C709 v2 单臂 PASS、组合臂 G1 FAIL**：冻结 C696 encoder + 合成光度变换指令，300 步/B=1/g=4/seed42。PSCO v2 端点 MSE `.1786` vs identity `.2213`（`.807×`）、cos `.9003>.8811`、cond swap psi Δ`+.0151`/L1 `.0707`、var `.1891`（target `.2369`）→ G0–G3 PASS；Flow v2 端点 `.1826` vs `.2065`（`.885×`）、cos `.8996>.8890`、cond swap flow Δ`+.0090`/L1 `.0512`、vel Δ`+.0086`、var `.1953` → G0–G3 PASS；both 臂 PSCO 端点过门（`.1688`，`.818×`）但 Flow 端点 MSE `.2023`（`.980×`）未过 0.95× 门 → G1 FAIL。 | [C709](../../experiments/2026-12-19_c709-z-transform-v2/README.md)、[DEV §2.2.237](../../math/dev.md#sec-2.2.237) | 冻结 encoder、合成指令、固定 eval、单 seed/300 步；不扫参、不转默认、未接入主模型；不证真实指令/长训/自由生成。 |
 
 ## B. 早期稳定边界（2026-12-05 ~ 2026-12-15，压缩保留）
 

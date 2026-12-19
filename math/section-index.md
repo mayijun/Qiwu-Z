@@ -511,6 +511,7 @@
 | <a id="sec-2.2.235"></a>[§2.2.235](dev.md#sec-2.2.235) | 固定范数 out_proj 投影：不 RMSNorm V 的线性 message 预算（C695 候选） | DEV |
 | <a id="sec-2.2.236"></a>[§2.2.236](dev.md#sec-2.2.236) | unit-Frobenius out_proj 投影（不 RMSNorm V；C696 候选） | DEV |
 | <a id="sec-2.2.237"></a>[§2.2.237](dev.md#sec-2.2.237) | 区域不动点框架：区域化文本目标、条件 PSCO 与条件 Flow 三块补齐（DEV；Lean `RegionConditionedTransport` 已过） | DEV |
+| <a id="sec-2.2.238"></a>[§2.2.238](dev.md#sec-2.2.238) | Z 轨迹方向、输入角色与闭环修正：任务角色四轴、前向 rollout/中间反馈、条件满足零位移与方向不可辨识（DEV；Lean `TrajectoryDirection` 已过） | DEV |
 | <a id="sec-2.2.224"></a>[§2.2.224](dev.md#sec-2.2.224) | 样本间内容绑定（ICB）的全局中心化均值—残差双通道公式 | DEV |
 | <a id="sec-2.2.220"></a>[§2.2.220](dev.md#sec-2.2.220) | 显式子空间 / 全局 token 拆分 | DEV |
 | <a id="sec-2.2.221"></a>[§2.2.221](dev.md#sec-2.2.221) | Decoder message 源内容线：源 token max-pool 内容线与凸组合预算（DEV；Lean `InstanceContentBinding` §13 已过… | DEV |

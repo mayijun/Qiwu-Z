@@ -31142,6 +31142,40 @@ natural96 CE/top1 `5.551/.1881`、msg/h `.2975`）一致。只读单 ckpt val1k 
 生成/更大规模/收敛，不自动转默认。证据目录
 `experiments/2026-12-19_c702-c700-heldout-val-eval/`。
 
+**C703 C697 seed43 step300→step600 长步续训（已完成，Q0107，westb4090/L0822；裁决 `long_horizon_seed43_pass`）。**
+从 C697（seed43）step300 ckpt resume 到绝对 step600（`schedule-steps=300`、`--seed 43`、
+rng/optimizer 恢复），G0–G5 全 PASS：G1 raw i2t/t2i `.5078/.5547`、centered
+`.6836/.7031`、own_minus_other `.1562/.3634`；G2 `1.413/1.501`；G3 PASS（content
+centered PR/d `.1356/.1309`）；G4 source512 ΔCE `+.1197` CI `[+.0994,+.1408]`、std
+`.2473`、own CE `5.692`、other CE `5.812`；natural96 own CE `5.515`、top1 `.1911`、
+source_absdiff `.832`、hidden_absdiff `.235`、delta `+.1312`；G5
+`ca_msg_over_h=.3078`、`ca_raw_msg_over_h=1.5083`、`delta_no_cross_attn=+.0805`、
+`delta_cross_only=+.1334`、`delta_reader_only=+.0015`、keys `248.08/256`、熵 `.9943`、
+msg norm `4.618`、h norm `14.999`、src token norm `17.767`。训练 step600 loss
+`8.8079`。与 C700 seed42 step600 高度一致（source512 ΔCE `+.1197` vs `+.1299`、
+natural96 CE/top1 `5.515/.1911` vs `5.551/.1881`、msg/h `.3078` vs `.2975`、Δno_cross
+`+.0805` vs `+.0451`、Δcross `+.1334` vs `+.1451`、keys `248.08` vs `249.06`），
+形成双 seed 长步证据；仍为 B=1/g=4、schedule_steps 固定 300、G1/G4 同分布 manifest，
+不证收敛/更大规模，不自动转默认。证据目录
+`experiments/2026-12-19_c703-sap-bound-out-unit-s600-seed43/`。
+
+**C707 C698 seed44 step300→step600 长步续训（已完成，Q0109，westb4090/L0824；裁决 `long_horizon_seed44_pass`）。**
+从 C698（seed44）step300 ckpt resume 到绝对 step600（`schedule-steps=300`、`--seed 44`、
+rng/optimizer 恢复），G0–G5 全 PASS：G1 raw i2t/t2i `.4844/.5547`、centered
+`.6953/.7266`、own_minus_other `.1555/.3625`；G2 `1.446/1.480`；G3 PASS（content
+centered PR/d `.1401/.1242`）；G4 source512 ΔCE `+.1071` CI `[+.0889,+.1262]`、std
+`.2209`、own CE `5.681`、other CE `5.788`；natural96 own CE `5.578`、top1 `.1674`、
+source_absdiff `.828`、hidden_absdiff `.246`、delta `+.1022`；G5
+`ca_msg_over_h=.2881`、`ca_raw_msg_over_h=1.4115`、`delta_no_cross_attn=+.0307`、
+`delta_cross_only=+.1101`、`delta_reader_only=+.0037`、keys `250.97/256`、熵 `.9964`、
+msg norm `4.414`、h norm `15.309`、src token norm `17.744`。训练 step600 loss
+`9.0676`。与 C700 seed42、C703 seed43 step600 高度一致（source512 ΔCE
+`+.1071` vs `+.1299/+.1197`、natural96 CE/top1 `5.578/.1674` vs `5.551/.1881` 与
+`5.515/.1911`、msg/h `.2881` vs `.2975/.3078`、keys `250.97` vs `249.06/248.08`、
+熵 `.9964` vs `.9950/.9943`），三 seed 长步证据完成；仍为 B=1/g=4、
+schedule_steps 固定 300、G1/G4 同分布 manifest，不证收敛/更大规模，不自动转默认。
+证据目录 `experiments/2026-12-19_c707-sap-bound-out-unit-s600-seed44/`。
+
 <a id="sec-2.2.237"></a>
 #### 2.2.237 区域不动点框架：区域化文本目标、条件 PSCO 与条件 Flow 的三块补齐（DEV；Lean `RegionConditionedTransport` 已过）
 
@@ -31168,6 +31202,13 @@ natural96 CE/top1 `5.551/.1881`、msg/h `.2975`）一致。只读单 ckpt val1k 
 - 文本区域：§3.9 的“离散 token ↔ 连续 $Z$ 区域/纤维”是概念层；`dev/probe.py setvalued_text` 只是
   多 caption 集合性的只读探针；生产文本编码器输出 token/point，没有显式 $R(c)$、成员能量、覆盖/
   多样性损失，也没有 $(Z_1,c,Z_2)$ 变换对训练。
+- **C709 v2 pilot（2026-12-19，DEV）**：冻结 C696 encoder + 合成光度变换指令，三臂 300 步（B=1/g=4/seed42）。
+  PSCO v2 与 Flow v2 单臂均过预注册 G0–G3：PSCO 端点 MSE `.1786` vs identity `.2213`（`.807×`）、cos `.9003>.8811`、
+  条件交换 psi Δ`+.0151`/L1 `.0707`、输出 token var `.1891`（target `.2369`）；Flow 端点 `.1826` vs `.2065`（`.885×`）、
+  cos `.8996>.8890`、条件交换 flow Δ`+.0090`/L1 `.0512`、velocity Δ`+.0086`/L1 `.0505`、var `.1953`（target `.2334`）。
+  组合臂 both 的 PSCO 端点过门（`.1688`，`.818×`，cos `.9061`）但 Flow 端点 MSE `.2023`（`.980×`）未过 0.95× 门；
+  按预注册停止，不扫参、不转默认。证据 `experiments/2026-12-19_c709-z-transform-v2/README.md`。边界：冻结 encoder、
+  合成指令、固定 eval、单 seed/300 步；未证真实指令/长训/主模型集成。
 
 **统一形式化目标。**
 - 重建：$Z_1=E(x_1)$，$D(Z_1)\approx x_1$，在 $Z$ 上对应 $L_0$ 恒等/同点（$E\circ D$ 在 $Z_1$ 附近
@@ -31259,3 +31300,75 @@ natural96 CE/top1 `5.551/.1881`、msg/h `.2975`）一致。只读单 ckpt val1k 
 `projOp_*`/`condOp_projected_contraction`/`projOp_comp_contractive`、`linearPath_*`/`eulerIter_*`/
 `conditioned_euler_endpoint_mem_region`。证明边界为标量/逐坐标区间与固定条件；不证明高维流形投影、
 学习到的算子/速度场、状态依赖外层收缩、CFM 收敛、ODE 误差、覆盖率/多样性、语义或训练收益。
+
+<a id="sec-2.2.238"></a>
+#### 2.2.238 Z 轨迹方向、输入角色与闭环修正：任务角色四轴与有限代数核心（DEV；Lean `TrajectoryDirection` 已过）
+
+**问题。** 机器人/视频场景里，同一连续 \(Z\) 同时承载观测、指令、历史、动作后果与未来轨迹；需要回答：
+（1）不同 encoder 输入（图片、视频、文字、动作、噪声/查询）如何区分角色；
+（2）Z 轨迹的变化方向由什么确定，哪些能由动力学学到、哪些不能；
+（3）文字指令（如“抓取”）下的动作决策与中间节点反馈修正如何在同一 Z 中表达；
+（4）视频生成在图片/视频/文字的不同输入组合下方向如何确定。
+本节给出统一角色/方向的形式化、有限代数推导与 Lean 核心；不引入新默认模块或训练损失。
+
+**与现有实现/证据的边界。** 当前主线仍是图文单帧（`Architecture.md` §1.3）；动作条件动力学、时间轴与视频生成属于后续阶段；`model/dynamics.py` 的 `ActionConditionedTransition` 默认不创建、训练入口未接线；PSCO/Flow 为候选（§2.2.237），C709 只是冻结 encoder + 合成光度指令 pilot，不转默认。本节只证有限代数/函数复合性质，不证学习动力学、统计可辨识性、高维区域、反馈收敛或任务成功。
+
+**四层方向。** 必须分开：
+
+| 方向层 | 回答的问题 | 由什么决定 | 典型场景 |
+|---|---|---|---|
+| 任务角色方向 | 谁是起点/操作数、谁是条件/目标、谁是历史/查询 | 任务 tuple、接口端口、非内容控制 | 图+文变换、图→视频、文→视频 |
+| 物理时间方向 | 过去/当前 → 未来 | 因果时间箭头、数据时间顺序 | 机器人 rollout、视频未来帧 |
+| 条件变换方向 | 当前状态 → \(R(c)\) | 当前状态与条件区域关系 | 图像/视频指令变换、区域条件生成 |
+| 计算迭代方向 | 求解器内部步 | PSCO/Flow 迭代 | 投影、积分、去噪 |
+
+同一条轨迹可同时叠加多层；不能用“时间反向”解释条件变换，也不能把条件区域当物理时间起点。
+
+**任务 tuple 与角色。** 统一写
+\[
+\tau=(Z_0,\ c,\ R(c),\ H,\ q,\ a_{0:T-1},\ T),
+\]
+其中 \(Z_0\) 是观测锚点/操作数，\(c\) 是条件，\(R(c)=\{z:E_c(z)\le\epsilon\}\)（或条件分布 \(p_c\)）是目标区域/约束，\(H\) 是历史/上下文（非内容控制或过去 Z 状态），\(q\) 是无观测锚点时的查询/噪声起点，\(a_t\) 是动作/控制（非内容条件，只决定转移）。角色由接口端口与任务 tuple 给定，不由 Z 内容标签或模态名单独决定：
+
+| 输入 | 可担任角色 | 对方向的影响 |
+|---|---|---|
+| 图片 | 当前观测/首帧锚点；目标参考/终点约束；风格/内容条件；被变换操作数 | 锚点/操作数 → 起点；目标/条件 → 约束/目标区域 |
+| 视频 | 观测历史/时序上下文；被编辑操作数轨迹；目标/参考；待续写未来 | 历史 → 时间正向起点/上下文；操作数 → 变换轴起点；目标 → 端点约束 |
+| 文字 | 全局条件/指令；目标区域 \(R(c)\)；时间区间/关系约束；描述 | 条件/目标约束，不是起点；无时间=全局，有时间=区间/关系 |
+| 动作 | 控制输入/非内容条件 | 决定转移，不是 Z 内容，不定义任务方向 |
+| 噪声/查询 | 无观测锚点时的起点 | 从噪声/查询 → 条件区域采样 |
+
+**方向规则与推导。**
+1. **条件变换方向**：当前状态 \(Z_0\to R(c)\)（§2.2.237 的 \(T_c:Z_1\mapsto Z_2\in R(c)\) 或 \(p(Z_2\mid Z_1,c)\)）；若 \(E_c(Z_0)=0\)（条件已满足，如描述与当前观测一致或任务已达成），恒等算子 \(T(z)=z\) 位移为零且留在区域；若未满足则向区域移动。反向 \(R(c)\to Z_0\) 需要从区域反推特定锚点，在非单射生成映射下欠定（两个不同源可映射到同一目标）。
+2. **时间方向**：机器人/视频的未来预测与动作决策按因果时间正向 rollout：
+\[
+Z_{t+1}=F(Z_t,a_t,c)\quad\text{或}\quad Z_{t+1}\sim p(\cdot\mid Z_t,a_t,c),
+\]
+轨迹 \(Z_0\to Z_1\to\cdots\to Z_T\)。动作头/decoder 从任意节点 \(Z_k\) 读出动作/结果；中间节点是不同 horizon 的预测未来状态，不是另一个空间。
+3. **反馈修正**：在中间节点 \(k\) 执行动作后得到真实观测 \(Z_k^{\rm obs}\)，修正
+\[
+Z_k^{+}=Z_k+(Z_k^{\rm obs}-Z_k)=Z_k^{\rm obs}
+\]
+（全量修正；若残差为零则恒等）；后续从 \(Z_k^{+}\) 按同一后缀动作继续正向 rollout。反馈修正不反转时间箭头。
+4. **方向不可仅由无序数据辨识**：直线路径满足
+\[
+\mathrm{linearPath}(z_2,z_1,t)=\mathrm{linearPath}(z_1,z_2,1-t),\qquad
+v(z_2,z_1)=-v(z_1,z_2),
+\]
+同一无序点对 \(\{z_1,z_2\}\) 同时支持两个方向的直线流；Flow Matching 时间反演对称。方向必须由任务 tuple/接口端口（操作数 vs 条件 vs 历史 vs 查询）与有序训练元组给定，动力学只能学到“给定角色后怎么走、走多少、何时零位移/停止、多模态采样与中间修正”。
+
+**机器人：文字指令与动作决策。** 当前多模态观测编码为 \(Z_0\)；文字“抓取”作为条件 \(c\) 定义目标区域/约束 \(R(c)\)；动作 \(a_t\) 是共享非内容条件（`model/dynamics.py` 契约：动作不进入 Z 内容，只决定转移）；条件动力学/策略头在 Z 中前向预测 \(Z_1,\dots,Z_T\)，中间节点可解码动作、检查条件残差、执行后与新观测比较并修正。Flow 候选用于多模态未来轨迹分布/输运，PSCO 候选用于一致性投影/区域约束修正；两者都需覆盖/多样性/闭环稳定性验证，不是默认承诺。
+
+**视频：输入组合。**
+- 图片 + 文字指令 → 视频：图片是首帧/当前锚点 \(Z_0\)，文字是条件 \(c\)（无时间为全局条件，有时间表达为区间/关系约束）；轨迹沿物理时间正向 \(Z_0\to\cdots\to Z_T\)，decoder 逐帧/逐节点读出；文本 token 顺序不是帧索引（`Architecture.md` §2.7）。
+- 视频 + 图片 + 文字：若视频是观测历史/上下文、图片是当前/参考、文字是指令 → 从当前状态正向续写/生成；若图片是目标终点约束 → 视频当前状态正向 rollout 到目标图片区域；若视频是被编辑操作数、文字是变换指令 → 变换轴：源视频 Z 轨迹 → 条件定义的编辑后区域，视频提供时间支撑；若图片是风格/参考 → 图片是条件，起点由视频历史或噪声决定。
+- 只有视频：未来预测/续写（历史锚点、时间正向）或编辑/重建（视频操作数、变换轴）；无条件时任务欠定。
+- 只有图片：图片是锚点/操作数；描述/预测方向为“图片 → 文字/未来”；无指令/运动条件时未来欠定。
+- 只有文字：文字是条件 \(R(c)\)，无观测锚点；从噪声/查询出发做条件 Flow/采样到 \(R(c)\)，再 decoder 生成；文字不是起点。
+- 只有部分输入：先确定观测锚点/操作数、条件/目标、历史上下文、噪声/查询四类角色；有锚点从锚点出发，无锚点从噪声/查询出发，条件定义目标区域/约束，目标参考是端点约束。
+
+**动力学能学到什么。** 给定角色与时间箭头后，条件动力学/速度场/动作条件转移可学：向条件区域移动的路径与幅度、条件满足时零位移/停止、多模态轨迹分布、动作效果、中间节点反馈修正；不能仅从无序对称数据学角色/方向本身。动作是共享非内容条件，文字是区域约束，观测是锚点；交换端口/顺序会得到另一个任务（反向流或带目标锚的生成），不是同一问题。
+
+**Lean 验证。** 新增 `lean-math/LeanMath/Reasoning/TrajectoryDirection.lean`（已加入 `LeanMath.lean` 根导入）；`lake build LeanMath.Reasoning.TrajectoryDirection` 通过（无 `sorry`/`axiom`）。覆盖：`linearPath_reverse`、`targetVelocity_reverse`、`unordered_pair_supports_both_directions`（无序点对支持双向流）、`direction_swap_witness`、`reverse_underdetermined_witness`（非单射反向欠定 witness）、`identity_preserves_region`、`satisfied_condition_zero_motion`、`constant_path_mem_region`、`rollout_zero`/`rollout_succ`/`rollout_split`（前向 rollout 与中间节点拆分）、`feedbackCorrect_eq_observed`/`feedbackCorrect_of_eq`、`rollout_after_feedback`（中间反馈后继续后缀 rollout）。边界：只证标量/有限代数与通用函数复合；不证学习动力学、统计可辨识性、高维区域投影、反馈收敛/稳定性、策略成功、多模态对齐、时间表示有效性或训练收益。
+
+**开放问题。** 角色/方向在仅有弱监督或无序数据时是否可部分辨识；动作条件转移是否真实使用动作而非时间平滑；中间节点反馈的误差累积与稳定性；多模态未来轨迹的覆盖/多样性/时序一致性；时间表示与区域/轨迹目标的组合；与现有图文对齐/反塌缩/SAP 的兼容性。均需新推导 + Lean + 预注册，不改当前默认。
