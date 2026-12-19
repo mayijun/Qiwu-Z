@@ -52,7 +52,8 @@ class SourceCrossAttention(nn.Module):
 
     def __init__(self, dim, heads, gate_init=1.0, out_std=0.02,
                  msg_ratio_cap=0.0, msg_cap_mode="hard", qk_norm="none",
-                 bounded_linear=False, content_line=False, content_alpha=0.5):
+                 bounded_linear=False, bound_out_norm=False, bound_out_unit=False,
+                 content_line=False, content_alpha=0.5):
         super().__init__()
         if int(dim) % int(heads) != 0:
             raise ValueError(f"dim({dim}) 必须能被 heads({heads}) 整除")
@@ -69,6 +70,12 @@ class SourceCrossAttention(nn.Module):
             raise ValueError("qk_norm 只支持 none|cosine")
         self.qk_norm = str(qk_norm)
         self.bounded_linear = bool(bounded_linear)
+        self.bound_out_norm = bool(bound_out_norm)
+        self.bound_out_unit = bool(bound_out_unit)
+        if sum((self.bounded_linear, self.bound_out_norm, self.bound_out_unit)) > 1:
+            raise ValueError(
+                "bounded_linear / bound_out_norm / bound_out_unit 互斥")
+        self.out_std = float(out_std)
         self.content_line = bool(content_line)
         self.content_alpha = float(content_alpha)
         if self.content_line and not (0.0 <= self.content_alpha <= 1.0):
@@ -138,6 +145,20 @@ class SourceCrossAttention(nn.Module):
             w = self.out_proj.weight.float()
             w = w / w.norm().clamp_min(1e-6)
             msg = F.linear(msg.float(), w).to(dtype=msg.dtype)
+        elif self.bound_out_norm:
+            # DEV §2.2.235 / C695：固定 out_proj Frobenius 范数到初始化尺度
+            # K=out_std*dim（不 RMSNorm V、不做逐 token 饱和；忽略 bias）。
+            # Lean BoundedProjectionSource.bounded_projected_rms / linear_message_diff。
+            w = self.out_proj.weight.float()
+            k0 = self.out_std * float(self.dim)
+            w = w * (k0 / w.norm().clamp_min(1e-6))
+            msg = F.linear(msg.float(), w).to(dtype=msg.dtype)
+        elif self.bound_out_unit:
+            # DEV §2.2.236 / C696：unit-Frobenius out_proj 投影（不 RMSNorm V、
+            # 忽略 bias；谱范数≤1）。Lean BoundedProjectionSource.unit_projected_rms。
+            w = self.out_proj.weight.float()
+            w = w / w.norm().clamp_min(1e-6)
+            msg = F.linear(msg.float(), w).to(dtype=msg.dtype)
         else:
             msg = self.out_proj(msg)
         if self.content_line and self.content_proj is not None:
@@ -181,6 +202,7 @@ class TextDecoder(nn.Module):
                  source_skip=0.0, source_cross_attn=False,
                  source_msg_ratio_cap=0.0, source_msg_cap_mode="hard",
                  source_qk_norm="none", source_bounded_linear=False,
+                 source_bound_out_norm=False, source_bound_out_unit=False,
                  source_content_line=False, source_content_alpha=0.5):
         super().__init__()
         self.pos_embed = nn.Parameter(torch.zeros(1, max_len, dim))
@@ -194,6 +216,8 @@ class TextDecoder(nn.Module):
                                  msg_cap_mode=source_msg_cap_mode,
                                  qk_norm=source_qk_norm,
                                  bounded_linear=source_bounded_linear,
+                                 bound_out_norm=source_bound_out_norm,
+                                 bound_out_unit=source_bound_out_unit,
                                  content_line=source_content_line,
                                  content_alpha=source_content_alpha)
             if bool(source_cross_attn) else None)

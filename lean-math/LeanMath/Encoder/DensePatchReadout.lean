@@ -46,6 +46,29 @@ theorem poolMean_perm {p d : ℕ} (σ : Equiv.Perm (Fin p))
   congr 1
   exact Equiv.sum_comp σ (fun i => x i j)
 
+/-- 逐 patch 去均值后的 residual token（对应 `our_jepa_residual` 的 `r_t = z_t - mu`）。 -/
+def residualToken {p d : ℕ} (x : Fin p → Fin d → ℝ) : Fin p → Fin d → ℝ :=
+  fun i j => x i j - poolMean x j
+
+/-- residual_only 的 patch 均值为 0：`poolMean (residualToken x) = 0`。
+因此 pooled skip-readout `φ(poolMean x)` 在 residual_only 上退化为常数 `φ(0)`，
+不携带任何 obs 信息；S1 必须在非零均值的 raw dense / mean 通路上检验。 -/
+theorem poolMean_residual {p d : ℕ} (hp : (p : ℝ) ≠ 0)
+    (x : Fin p → Fin d → ℝ) :
+    poolMean (residualToken x) = 0 := by
+  funext j
+  simp only [poolMean, residualToken]
+  have hsum :
+      (∑ i : Fin p, (x i j - (∑ i' : Fin p, x i' j) / (p : ℝ)))
+        = (∑ i : Fin p, x i j) - (p : ℝ) * ((∑ i' : Fin p, x i' j) / (p : ℝ)) := by
+    rw [Finset.sum_sub_distrib]
+    congr 1
+    rw [Finset.sum_const, Finset.card_univ, Fintype.card_fin]
+    simp
+  rw [hsum]
+  field_simp [hp]
+  simp
+
 /-- pooled skip-readout：GPT 输出 `u` 加池化 token 的浅层读出 `φ(poolMean x)`。 -/
 def skipReadout {p d m : ℕ} (u : Fin m → ℝ)
     (φ : (Fin d → ℝ) → Fin m → ℝ) (x : Fin p → Fin d → ℝ) : Fin m → ℝ :=

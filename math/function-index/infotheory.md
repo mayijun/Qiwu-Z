@@ -15,6 +15,8 @@
 | [§2.2.205](../dev.md#sec-2.2.205) | 多模态 Ridge：逐模态分解、拼接耦合、缺失观测与时间分量边界 | DEV | [MultimodalRidge.lean](../../lean-math/LeanMath/InfoTheory/MultimodalRidge.lean) · [TemporalJointRidge.lean](../../lean-math/LeanMath/InfoTheory/TemporalJointRidge.lean) · [TimeWeightedRidge.lean](../../lean-math/LeanMath/InfoTheory/TimeWeightedRidge.lean) |
 | [§2.2.206](../dev.md#sec-2.2.206) | 时间分量进入 CCA：增广、去时间、独立视图与错位 | DEV | [TimeCCA.lean](../../lean-math/LeanMath/InfoTheory/TimeCCA.lean) · [TimePreprocess.lean](../../lean-math/LeanMath/InfoTheory/TimePreprocess.lean) |
 | [§2.2.208](../dev.md#sec-2.2.208) | 投影范数 Ridge GCCA 与时间预处理补证 | DEV | [RidgeGCCA.lean](../../lean-math/LeanMath/InfoTheory/RidgeGCCA.lean) |
+| [§2.2.235](../dev.md#sec-2.2.235) | 固定范数 out_proj 投影：不 RMSNorm V 的线性 message 预算 | DEV | [BoundedProjectionSource.lean](../../lean-math/LeanMath/InfoTheory/BoundedProjectionSource.lean) |
+| [§2.2.236](../dev.md#sec-2.2.236) | unit-Frobenius out_proj 投影（不 RMSNorm V） | DEV | [BoundedProjectionSource.lean](../../lean-math/LeanMath/InfoTheory/BoundedProjectionSource.lean) |
 | [§2.3](../dev.md#sec-2.3) | 纤维几何与数据处理不等式（验证有损性） | DEV | — |
 | [§2.4](../dev.md#sec-2.4) | 率失真地板与模态不对称 | DEV | — |
 | [§2.5](../dev.md#sec-2.5) | 确定性信息瓶颈——为什么是"摘要"而非随机丢弃 | DEV | — |

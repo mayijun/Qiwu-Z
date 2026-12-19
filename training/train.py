@@ -2102,6 +2102,14 @@ def main():
                         type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
                         help="C655（DEV §2.2.216）：V 逐头 RMSNorm + out_proj "
                              "Frobenius 归一化（默认 False=旧路径）")
+    parser.add_argument("--decoder-cross-attn-bound-out-norm",
+                        type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
+                        help="C695（DEV §2.2.235）：固定 out_proj Frobenius 范数为 "
+                             "out_std*dim（不 RMSNorm V；默认 False=旧路径）")
+    parser.add_argument("--decoder-cross-attn-bound-out-unit",
+                        type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
+                        help="C696（DEV §2.2.236）：unit-Frobenius out_proj 投影 "
+                             "||W||_F=1（不 RMSNorm V；默认 False=旧路径）")
     parser.add_argument("--decoder-source-content-line",
                         type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
                         help="DEV §2.2.221：decoder message 源内容线（源 token max-pool "
@@ -3499,6 +3507,8 @@ def main():
         decoder_cross_attn_gate_learnable=args.decoder_cross_attn_gate_learnable,
         decoder_cross_attn_gate_value=args.decoder_cross_attn_gate_value,
         decoder_cross_attn_bounded_linear=args.decoder_cross_attn_bounded_linear,
+        decoder_cross_attn_bound_out_norm=args.decoder_cross_attn_bound_out_norm,
+        decoder_cross_attn_bound_out_unit=args.decoder_cross_attn_bound_out_unit,
         decoder_source_content_line=args.decoder_source_content_line,
         decoder_source_content_alpha=args.decoder_source_content_alpha,
         decoder_cross_attn_msg_ratio_cap=args.decoder_cross_attn_msg_ratio_cap,

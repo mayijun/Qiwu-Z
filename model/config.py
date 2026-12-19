@@ -71,6 +71,12 @@ class MJEPAConfig:
     # DEV §2.2.216 / C655：有界线性残差（V 逐头逐 token 无仿射 RMSNorm +
     # out_proj 去 bias 且前向有效权重按 Frobenius 范数归一化；默认 False = 旧路径）。
     decoder_cross_attn_bounded_linear: bool = False
+    # DEV §2.2.235 / C695：固定范数 out_proj 投影（不 RMSNorm V；前向把 out_proj
+    # 权重 Frobenius 范数固定为 out_std*dim 并忽略 bias；默认 False = 旧路径）。
+    decoder_cross_attn_bound_out_norm: bool = False
+    # DEV §2.2.236 / C696：unit-Frobenius out_proj 投影（不 RMSNorm V；前向把
+    # out_proj 权重归一化到 ||W||_F=1 并忽略 bias；默认 False = 旧路径）。
+    decoder_cross_attn_bound_out_unit: bool = False
     # DEV §2.2.209 / C646：cross-attn message 逐 token 径向限幅 ρ（0=关闭旧路径；
     # 激活时 RMS(m̃) ≤ ρ RMS(h)，Lean `DecoderSourceCrossAttnCap`）。
     decoder_cross_attn_msg_ratio_cap: float = 0.0
@@ -1483,6 +1489,8 @@ PRESETS["0.3b_real"] = {
     "decoder_cross_attn_gate_learnable": False,
     "decoder_cross_attn_gate_value": 1.0,
     "decoder_cross_attn_bounded_linear": False,
+    "decoder_cross_attn_bound_out_norm": False,
+    "decoder_cross_attn_bound_out_unit": False,
     "decoder_source_content_line": False,
     "decoder_source_content_alpha": 0.5,
 }
@@ -1640,6 +1648,35 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
         if _ca_cap > 0.0:
             raise ValueError(
                 "decoder_cross_attn_bounded_linear 与 msg_ratio_cap>0 不能同时开启")
+    if bool(getattr(cfg, "decoder_cross_attn_bound_out_norm", False)):
+        if not bool(getattr(cfg, "decoder_source_cross_attn", False)):
+            raise ValueError(
+                "decoder_cross_attn_bound_out_norm 需要 decoder_source_cross_attn=True")
+        if bool(getattr(cfg, "decoder_cross_attn_gate_learnable", False)):
+            raise ValueError(
+                "decoder_cross_attn_bound_out_norm 需要固定 gate（gate_learnable=False）")
+        if bool(getattr(cfg, "decoder_cross_attn_bounded_linear", False)):
+            raise ValueError(
+                "decoder_cross_attn_bound_out_norm 与 bounded_linear 不能同时开启")
+        if _ca_cap > 0.0:
+            raise ValueError(
+                "decoder_cross_attn_bound_out_norm 与 msg_ratio_cap>0 不能同时开启")
+    if bool(getattr(cfg, "decoder_cross_attn_bound_out_unit", False)):
+        if not bool(getattr(cfg, "decoder_source_cross_attn", False)):
+            raise ValueError(
+                "decoder_cross_attn_bound_out_unit 需要 decoder_source_cross_attn=True")
+        if bool(getattr(cfg, "decoder_cross_attn_gate_learnable", False)):
+            raise ValueError(
+                "decoder_cross_attn_bound_out_unit 需要固定 gate（gate_learnable=False）")
+        if bool(getattr(cfg, "decoder_cross_attn_bounded_linear", False)):
+            raise ValueError(
+                "decoder_cross_attn_bound_out_unit 与 bounded_linear 不能同时开启")
+        if bool(getattr(cfg, "decoder_cross_attn_bound_out_norm", False)):
+            raise ValueError(
+                "decoder_cross_attn_bound_out_unit 与 bound_out_norm 不能同时开启")
+        if _ca_cap > 0.0:
+            raise ValueError(
+                "decoder_cross_attn_bound_out_unit 与 msg_ratio_cap>0 不能同时开启")
     if bool(getattr(cfg, "decoder_source_content_line", False)):
         if not bool(getattr(cfg, "decoder_source_cross_attn", False)):
             raise ValueError(
@@ -2945,6 +2982,10 @@ def config_from_checkpoint(raw_cfg):
         values["decoder_cross_attn_gate_value"] = 1.0
     if "decoder_cross_attn_bounded_linear" not in values:
         values["decoder_cross_attn_bounded_linear"] = False
+    if "decoder_cross_attn_bound_out_norm" not in values:
+        values["decoder_cross_attn_bound_out_norm"] = False
+    if "decoder_cross_attn_bound_out_unit" not in values:
+        values["decoder_cross_attn_bound_out_unit"] = False
     if "decoder_source_content_line" not in values:
         values["decoder_source_content_line"] = False
     if "decoder_source_content_alpha" not in values:

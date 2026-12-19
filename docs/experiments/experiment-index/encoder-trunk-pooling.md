@@ -3,10 +3,16 @@
 > **关注问题**：编码器与主干结构：frontend/SigLIP 塔、core/trunk（hybrid/transformer/mamba/SSM）、attention、pooling/mean-last-max、token/patch、层/宽度/位置、adapter/bypass、层供给与架构组件消融。
 > **相关方向**：[反塌缩、表示几何与谱健康](anticollapse-geometry.md)、[读出、线性探针与检索/语义测量](readout-probe.md)、[损失目标、蒸馏与训练目标设计](loss-objective.md)、[训练、优化器、调度与恢复](training-optimizer.md)
 > 返回 [方向索引](README.md) · [实验文档索引](../../../Experiments.md)
-> 共 **165** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
+> 共 **167** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
 
 | 日期 | 实验 | 标题/简报 | 状态/裁决 | 其他方向 |
 |---|---|---|---|---|
+| 2026-12-19 | [C701](../../../experiments/2026-12-19_c701-c687-residual-msa-decompose/README.md) | C701 C687 残差内在几何差距分解只读诊断（per-token / 状态因子 / 谱） | 完成（只读）；flattened 复现 `.5693`；per-token `.254` 非局部化；JEPA 对角敏感度 `1.04–1.32×` DINO；极端方向 block_angle+agent_y / agent_x+block_x；2D 最差 agent_x\|block_x `.729`；差距为分布式各向异性；详见 README | [读出/探针](./readout-probe.md)、[反塌缩/几何](./anticollapse-geometry.md) |
+| 2026-12-19 | [C688](../../../experiments/2026-12-18_c688-dense-patch-pooled-skip/README.md) | C688 S1 pooled dense-token skip-readout（raw dense，seeds 42/43，2-epoch） | 完成；主机制门 FAIL（total 859/794、854/822；obs zero −1.39%/+3.59%；pred 1/1；VQ health PASS）；零初始化 + 1 policy epoch 不足；不进入 400-epoch；详见 README | [读出/探针](./readout-probe.md)、[训练/优化](./training-optimizer.md) |
+| 2026-12-18 | [C684](../../../experiments/2026-12-18_c684-sap-rta-only-stopgrad-300/README.md) | C684 SAP + RTA-only + stop-grad 300 步 | COMPLETED — `source_health_fail`（G0–G3 PASS、G4 FAIL；raw `.375/.477`、centered `.613/.664`；PR/d `.113/.101`） | [语义对齐](./alignment-coordinate.md)、[反塌缩/几何](./anticollapse-geometry.md)、[读出/探针](./readout-probe.md)、[Decoder 源消费](./decoder-source.md) |
+| 2026-12-18 | [C687](../../../experiments/2026-12-18_c687-c685-residual-msa/README.md) | C687 C685 冻结 dense-patch 残差空间 MSA spectral-ratio 只读诊断 | 完成（只读）；`intrinsic_above_null`：residual vs DINOv2 residual `.5694` vs null `.2291`（diff `+.3403`）；共模近状态不变、残差空间才是几何载体；详见 README | [读出/探针](./readout-probe.md)、[反塌缩/几何](./anticollapse-geometry.md) |
+| 2026-12-18 | [C686](../../../experiments/2026-12-18_c686-dense-patch-prefit-vq/README.md) | C686 dense patch prefit-VQ + 2 policy epochs（paired seeds 42/43） | 完成；short-gate 机制门 PASS（两 seed train/test ≤650、obs zero +522.72%/+125.86%、VQ health 16/16、256/256 combos）；coverage 独立报告不宣称；详见 README | [读出/探针](./readout-probe.md)、[训练/优化](./training-optimizer.md) |
+| 2026-12-18 | [C685](../../../experiments/2026-12-18_c685-dense-patch-ckpt-diag/README.md) | C685 dense patch final-ckpt 只读诊断：VQ code usage / loss gap / obs 条件化（seed42 完成相变、seed43 中间、其余先验解） | 完成（只读）；关闭 §2.2.232 诊断项；瓶颈为 1 个有效 policy epoch/右删失；详见 README | [读出/探针](./readout-probe.md)、[训练/优化](./training-optimizer.md) |
 | 2026-12-18 | [C682](../../../experiments/2026-12-18_c682-p5-dino-vs-z-probe/README.md) | C682 P5：官方 DINOv2 ViT-S/14 patch token 与冻结 JEPA dense Z 同协议线性空间/动作探针对照 | 完成；判定 `linear_parity`（均差 <0.05）；详见 README | [读出/探针](./readout-probe.md) |
 | 2026-12-18 | [C681](../../../experiments/2026-12-18_c681-p4-official-dino-calibration/README.md) | C681 P4：官方 DINOv2 ViT-S/14 dense patch 2-epoch 短 gate 校准基线 | 完成；判定 `H2_short_gate_indistinguishable`；详见 README | [数据/评测](./data-eval-protocol.md)、[读出/探针](./readout-probe.md) |
 | 2026-12-18 | [C680](../../../experiments/2026-12-18_c680-p3-residual-replication/README.md) | C680 P3：residual_only 短 gate 优势 seed43 配对复现（dense vs residual_only） | 完成；复现失败 1/3，按预注册不进入更长预算；详见 README | [训练/优化](./training-optimizer.md)、[数据/评测](./data-eval-protocol.md) |

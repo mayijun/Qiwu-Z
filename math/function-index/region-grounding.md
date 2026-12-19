@@ -5,7 +5,7 @@
 > **相关实验方向**：[区域—短语 Grounding 与区域源选择性](../../docs/experiments/experiment-index/region-grounding.md) · [语义对齐、坐标帧与跨模态对应](../../docs/experiments/experiment-index/alignment-coordinate.md) · [读出、线性探针与检索](../../docs/experiments/experiment-index/readout-probe.md)
 > **相关功能页**：[语义对齐、坐标帧与源接口](alignment-coordinate.md) · [读出、探针、检索与文本输出头](readout-probe.md) · [Decoder、源消费、Flow Matching 与生成](decoder-flow.md) · [损失与跨模态诊断（§2.2.16 C 系列及证据）](loss-diagnostics.md)
 > 返回 [功能索引](README.md) · [math.md](../../math.md) · [全量章节路由](../section-index.md) · [现行契约](../current-contract.md)
-> 共 **16** 条（现行 0 / DEV 15 / 归档 1 / 混合 0）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
+> 共 **17** 条（现行 0 / DEV 16 / 归档 1 / 混合 0）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
 
 | 章节 | 功能 / 主题（检索关键词） | 状态 | Lean 证明（lean-math） |
 |---|---|---|---|
@@ -25,3 +25,4 @@
 | [§2.2.184](../dev.md#sec-2.2.184) | 指称安全的局部 phrase–region 候选分布：先排除文本/共现捷径 | DEV | [ReferredRegionContrast.lean](../../lean-math/LeanMath/Encoder/ReferredRegionContrast.lean) |
 | [§3.19.8.9](../dev.md#sec-3.19.8.9) | 共享属性帧与区域语义：S7 区域稳定、S8 类内零和不变、S9 行均值 1/n 稀释；Lean `SemanticRegion`；不证明当前 Z 已满足属性区域 | DEV | [SemanticRegion.lean](../../lean-math/LeanMath/Decoder/SemanticRegion.lean) |
 | [§3.19.8.15](../dev.md#sec-3.19.8.15) | 像素锚定的 patch 级属性目标（“文本颜色词 → 一组 patch 的 Z 坐标”）：像素色相伪标签定义区域质心 \(\mu_c\)、竞争颜色 softmax… | DEV | [PatchColorObjective.lean](../../lean-math/LeanMath/Encoder/PatchColorObjective.lean) |
+| [§2.2.237](../dev.md#sec-2.2.237) | 区域不动点框架：文本区域 $R(c)$ 的投影/能量/固定点集与区域成员目标（标量区间 Lean 核心） | DEV | [RegionConditionedTransport.lean](../../lean-math/LeanMath/Reasoning/RegionConditionedTransport.lean) |

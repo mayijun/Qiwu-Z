@@ -58,6 +58,7 @@ import LeanMath.InfoTheory.CosineSourceAttention
 import LeanMath.InfoTheory.LinearSourceGain
 import LeanMath.InfoTheory.CosineLinearSourceGain
 import LeanMath.InfoTheory.BoundedLinearSource
+import LeanMath.InfoTheory.BoundedProjectionSource
 import LeanMath.InfoTheory.AdaptiveCoordinateFrame
 import LeanMath.InfoTheory.CoordinateSyncRotation
 import LeanMath.InfoTheory.PooledWeightLipschitz
@@ -358,6 +359,7 @@ import LeanMath.Reasoning.UnifiedReconGen
 import LeanMath.Reasoning.StreamingFeedback
 import LeanMath.Reasoning.ActionFeedbackCore
 import LeanMath.Reasoning.TrajectoryBudget
+import LeanMath.Reasoning.RegionConditionedTransport
 
 -- 阶段三·解码 / 生成
 import LeanMath.Decoder.ImageReconReduction

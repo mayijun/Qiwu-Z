@@ -7,6 +7,8 @@
 
 | 日期 | 实验 | 标题/简报 | 状态/裁决 | 其他方向 |
 |---|---|---|---|---|
+| 2026-12-19 | [C688](../../../experiments/2026-12-18_c688-dense-patch-pooled-skip/README.md) | C688 S1 pooled dense-token skip-readout（raw dense，seeds 42/43，2-epoch/1 policy epoch） | 完成；主机制门 FAIL（obs zero −1.39%/+3.59%、pred 1/1；VQ health PASS）；零初始化最终 Linear + 1 policy epoch 学习不足；不进入 400-epoch；详见 README | [Encoder/主干](./encoder-trunk-pooling.md)、[读出/探针](./readout-probe.md) |
+| 2026-12-18 | [C686](../../../experiments/2026-12-18_c686-dense-patch-prefit-vq/README.md) | C686 dense patch prefit-VQ + 2 policy epochs（paired seeds 42/43） | 完成；short-gate 机制门 PASS（两 seed train/test ≤650、obs zero +522.72%/+125.86%、VQ health 16/16、256/256 combos）；seed42 test−train +26.08% 过拟合边界；coverage 独立报告不宣称；详见 README | [Encoder/主干](./encoder-trunk-pooling.md)、[读出/探针](./readout-probe.md) |
 | 2026-12-17 | [C649](../../../experiments/2026-12-17_c649-transformer-qk-norm-seed-variance/README.md) | C649 transformer × QK 归一化：两 seed 方差裁决（未复现 C645） | 裁决：不支持 QK 归一化提升 transformer（也不支持它会稳定地拖差，CI 都跨 0） | [反塌缩/几何][]、[归一化/尺度][]、[Encoder/主干][] |
 | 2026-12-17 | `2026-12-17_c648-transformer-qk-norm-seed-variance` | — | — | [归一化/尺度][]、[Encoder/主干][] |
 | 2026-12-17 | [C645](../../../experiments/2026-12-17_c645-transformer-qk-norm-lr-schedule/README.md) | C645 transformer × QK 归一化（三格） | — | [归一化/尺度][]、[Encoder/主干][] |

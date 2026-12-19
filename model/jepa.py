@@ -1035,6 +1035,10 @@ class MultimodalJEPA(nn.Module):
                 cfg, "decoder_cross_attn_qk_norm", "none") or "none"),
             source_bounded_linear=bool(getattr(
                 cfg, "decoder_cross_attn_bounded_linear", False)),
+            source_bound_out_norm=bool(getattr(
+                cfg, "decoder_cross_attn_bound_out_norm", False)),
+            source_bound_out_unit=bool(getattr(
+                cfg, "decoder_cross_attn_bound_out_unit", False)),
             source_content_line=bool(getattr(
                 cfg, "decoder_source_content_line", False)),
             source_content_alpha=float(getattr(

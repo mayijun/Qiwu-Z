@@ -789,6 +789,14 @@ def _ce_triple(argv=None):
     if args.output: out = Path(args.output); out.parent.mkdir(parents=True, exist_ok=True); out.write_text(text + '\n', encoding='utf-8')
     summary = ce_triple.summarize_report(report); summary['output'] = args.output or None; print(json.dumps(summary, ensure_ascii=False, indent=2)); return {'PASS': 0, 'PROBE': 2, 'BLOCK': 3}.get(report['verdict'], 3) if args.strict_exit else 0
 _ce_triple.__doc__ = '反例三元组 (A, θ_bad, M) 推荐提前判别（advisory，非强制）：前提台账、退化见证、门禁负见证；默认恒返 0，--strict-exit 才按 PASS/PROBE/BLOCK 返 0/2/3。'
+@command('psco_diag')
+def _psco_diag(argv=None):
+    import json; from pathlib import Path; ap = argparse.ArgumentParser(prog='dev/probe.py psco_diag'); ap.add_argument('--ckpt', default='', help='任意兼容 JEPA checkpoint；--self-test 时可省略'); ap.add_argument('--z', default='', help='可选真实 Z token 文件（.pt/.npz，[B,L,d] 或 [N,d]）；缺省用合成分布'); ap.add_argument('--z-dist', choices=('iso', 'common_mode', 'low_rank'), default='iso'); ap.add_argument('--batch', type=int, default=64); ap.add_argument('--tokens', type=int, default=64); ap.add_argument('--seed', type=int, default=0); ap.add_argument('--dtype', choices=('fp32', 'bf16'), default='fp32'); ap.add_argument('--device', default='cpu'); ap.add_argument('--self-test', action='store_true', help='运行合成小层自检，不需要 ckpt'); ap.add_argument('--output', default='', help='JSON 结果输出（本机记录）'); args = ap.parse_args(argv)
+    from dev.common.psco_diag import run_cli; result = run_cli(args); text = json.dumps(result, ensure_ascii=False, indent=1, allow_nan=False)
+    if args.output: out = Path(args.output); out.parent.mkdir(parents=True, exist_ok=True); out.write_text(text + '\n', encoding='utf-8')
+    if args.self_test: print(json.dumps(result, ensure_ascii=False, indent=1)); return 0 if result.get('ok') else 1
+    s = result['summary']; print(json.dumps({'ckpt': result['ckpt'], 'z_source': result['z_source'], 'shape': result['shape'], 'a_h': {k: s['a_h'][k] for k in ('min', 'p0_05', 'p0_5', 'p0_95', 'max', 'frac_lt_delta_plus_0.01', 'frac_gt_upper_minus_0.01')}, 'first_step_disp': {k: s['first_step_disp'][k] for k in ('mean', 'p0_5', 'p0_95', 'psi_nontriv_eps', 'frac_below_eps')}, 'fixed_point': {k: s['fixed_point'][k] for k in ('resid_to_closed_form_rel_fp', 'closure_abs_max', 'one_step_resid_rel_z')}, 'scan_vs_sequential': s['scan_vs_sequential']}, ensure_ascii=False, indent=1)); return 0
+_psco_diag.__doc__ = 'PSCO/Ψ_h 只读诊断：a_h 谱夹层分布、首步位移、闭式/迭代不动点残差、扫描-顺序误差与反塌缩指标；参数化 ckpt/Z/分布/seed/dtype。'
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if not argv or argv[0] in ('-h', '--help'): print(__doc__); return 0 if argv else 2

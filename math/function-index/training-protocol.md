@@ -33,3 +33,5 @@
 | [§2.2.230](../dev.md#sec-2.2.230) | 语义通道的梯度稀释与污染：1/L、共同模梯度、共同平移不变条件与 stop-grad 下一臂候选（只读理论边界） | DEV | [InstanceContentBinding.lean](../../lean-math/LeanMath/Encoder/InstanceContentBinding.lean) |
 | [§2.2.231](../dev.md#sec-2.2.231) | C679/C680 后的数学补充：seed×treatment 不可辨识、线性可读性与优化增益的规范分离、残差投影几何（只读理论边界） | DEV | [InstanceContentBinding.lean](../../lean-math/LeanMath/Encoder/InstanceContentBinding.lean) |
 | [§2.2.232](../dev.md#sec-2.2.232) | C679/C680 step-level 只读重分析：延迟相变、固定 2-epoch 右删失与决策边界（只读证据） | DEV | [InstanceContentBinding.lean](../../lean-math/LeanMath/Encoder/InstanceContentBinding.lean) |
+| [§2.2.233](../dev.md#sec-2.2.233) | C685 final-ckpt 只读诊断（VQ code usage/loss gap/obs 条件化）与 prefit-VQ + pooled skip-readout 候选（DEV；C686 prefit-VQ 机制门 PASS） | DEV | [DensePatchReadout.lean](../../lean-math/LeanMath/Encoder/DensePatchReadout.lean) |
+| [§2.2.234](../dev.md#sec-2.2.234) | 结构 S1 落地：pooled dense-token skip-readout（raw dense + official 2-epoch paired seeds 42/43；C688 预注册；含 residual_only 退化 `poolMean_residual`） | DEV | [DensePatchReadout.lean](../../lean-math/LeanMath/Encoder/DensePatchReadout.lean) |
