@@ -31202,8 +31202,8 @@ schedule_steps 固定 300、G1/G4 同分布 manifest，不证收敛/更大规模
 - 文本区域：§3.9 的“离散 token ↔ 连续 $Z$ 区域/纤维”是概念层；`dev/probe.py setvalued_text` 只是
   多 caption 集合性的只读探针；生产文本编码器输出 token/point，没有显式 $R(c)$、成员能量、覆盖/
   多样性损失，也没有 $(Z_1,c,Z_2)$ 变换对训练。
-- **C709 v2 pilot（2026-12-19，DEV）**：冻结 C696 encoder + 合成光度变换指令，三臂 300 步（B=1/g=4/seed42）。
-  PSCO v2 与 Flow v2 单臂均过预注册 G0–G3：PSCO 端点 MSE `.1786` vs identity `.2213`（`.807×`）、cos `.9003>.8811`、
+- **C709 pilot（2026-12-19，DEV）**：冻结 C696 encoder + 合成光度变换指令，三臂 300 步（B=1/g=4/seed42）。
+  PSCO 与 Flow 单臂均过预注册 G0–G3：PSCO 端点 MSE `.1786` vs identity `.2213`（`.807×`）、cos `.9003>.8811`、
   条件交换 psi Δ`+.0151`/L1 `.0707`、输出 token var `.1891`（target `.2369`）；Flow 端点 `.1826` vs `.2065`（`.885×`）、
   cos `.8996>.8890`、条件交换 flow Δ`+.0090`/L1 `.0512`、velocity Δ`+.0086`/L1 `.0505`、var `.1953`（target `.2334`）。
   组合臂 both 的 PSCO 端点过门（`.1688`，`.818×`，cos `.9061`）但 Flow 端点 MSE `.2023`（`.980×`）未过 0.95× 门；
