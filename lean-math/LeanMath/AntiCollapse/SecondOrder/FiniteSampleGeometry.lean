@@ -708,4 +708,45 @@ theorem token_within_between_decomposition_euclidean {B d : ℕ} {N : Fin B → 
           _ = _ := by simp only [euclideanSq, Pi.sub_apply]
       rw [hwithin, hbetween]
 
+/-! ## 6. `n = d + 1` 边界的可达性 witness：紧框架达到 full gauss 下界
+
+`isotropic_requires_dim_add_one` 给出必要条件 `d+1 ≤ n`；本节给出 `d=1,n=2` 与
+`d=2,n=3` 的显式 witness，说明该边界 sharp：`n = d+1` 时 full gauss 的秩亏下界
+`1 - r/d` 可达（紧框架），而 `n ≤ d` 时不可达。 -/
+
+/-- `d=1, n=2`：`(-1, 1)` 的总体协方差恰为 `I_1`。 -/
+theorem isotropic_exists_d1_n2 :
+    AntiCollapseRedundancy.IsIsotropic
+      (fun (i : Fin 2) (_p : Fin 1) => if i = 0 then (-1 : ℝ) else 1) := by
+  intro j1 j2
+  fin_cases j1
+  fin_cases j2
+  simp [AntiCollapseRedundancy.covMatrix, AntiCollapseRedundancy.center,
+    Fin.sum_univ_two]
+
+/-- `d=2, n=3`：等边三角形（外接圆半径 `√2`）的中心化总体协方差恰为 `I_2`。 -/
+theorem isotropic_exists_d2_n3 :
+    AntiCollapseRedundancy.IsIsotropic
+      (fun (i : Fin 3) (p : Fin 2) =>
+        if p = 0 then
+          (if i = 0 then Real.sqrt 2 else -(Real.sqrt 2) / 2)
+        else
+          (if i = 0 then 0 else if i = 1 then Real.sqrt 6 / 2 else -(Real.sqrt 6) / 2)) := by
+  intro j1 j2
+  have h2 : (Real.sqrt 2) ^ 2 = 2 := Real.sq_sqrt (by norm_num)
+  have h6 : (Real.sqrt 6) ^ 2 = 6 := Real.sq_sqrt (by norm_num)
+  fin_cases j1 <;> fin_cases j2 <;>
+    simp [AntiCollapseRedundancy.covMatrix, AntiCollapseRedundancy.center,
+      Fin.sum_univ_three] <;>
+    nlinarith [h2, h6]
+
+/-- `n = d + 1` 边界上 full gauss 与 covariance 损失可同时归零（下界可达）。 -/
+theorem gauss_cov_zero_at_boundary_d1 :
+    AntiCollapseRedundancy.gaussLoss
+        (fun (i : Fin 2) (_p : Fin 1) => if i = 0 then (-1 : ℝ) else 1) = 0 ∧
+      AntiCollapseRedundancy.covarianceLoss
+        (fun (i : Fin 2) (_p : Fin 1) => if i = 0 then (-1 : ℝ) else 1) = 0 :=
+  (AntiCollapseRedundancy.gauss_cov_zero_iff_isotropic _
+    (by norm_num) (by norm_num)).mpr isotropic_exists_d1_n2
+
 end FiniteSampleGeometry

@@ -3,10 +3,11 @@
 > **关注问题**：数据与评测纪律：数据集/配对（Flickr/COCO/OCR）、eval 窗口/去重/泄漏审计、多 caption 假负例、teacher mask 协议、显著性/bootstrap/置换检验、仪器 tap 错配、manifest/读取容量与测量口径。
 > **相关方向**：[读出、线性探针与检索/语义测量](readout-probe.md)、[训练、优化器、调度与恢复](training-optimizer.md)、[Decoder 源消费、reader 与源条件通路](decoder-source.md)、[反塌缩、表示几何与谱健康](anticollapse-geometry.md)
 > 返回 [方向索引](README.md) · [实验文档索引](../../../Experiments.md)
-> 共 **170** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
+> 共 **147** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
 
 | 日期 | 实验 | 标题/简报 | 状态/裁决 | 其他方向 |
 |---|---|---|---|---|
+| 2026-12-20 | [C766](../../../experiments/2026-12-20_c766-resume-stream-restart-audit/README.md) | C766 续训数据流重启只读审计 | `resume_stream_restart_confound_confirmed`：续训不恢复数据流游标；C753 stage1/stage2 与 C757 同 manifest/seed 重启，6000 micro-samples 唯一位置 2400（unique `.40`）；CE drift 混杂数据重复 | [Decoder 源消费][] |
 | 2026-12-20 | [C758](../../../experiments/2026-12-20_c758-inference-cap-c753/README.md) | C758 C753 step1800 权重推断硬 cap 1.95 | `inference_cap_health_restored_semantic_preserved_pass`：全门 PASS；G5 `.374`、语义同 C753、G4 own CE `5.167/5.585`、source ΔCE `.460/.404` | [语义对齐][]、[Decoder 源消费][] |
 | 2026-12-20 | [C757](../../../experiments/2026-12-20_c757-no-cap-continuation-control/README.md) | C757 C753→step2100 无 cap 续训对照 | `continuation_only_ce_drift`：G0/G1/G6/G2/G3 PASS；G4 natural own CE `5.275/5.765` 与 C755/C756 几乎一致 → CE 代价来自续训本身非 cap；G5 如预期 `.526` FAIL | [语义对齐][]、[Decoder 源消费][] |
 | 2026-12-20 | [C756](../../../experiments/2026-12-20_c756-soft-msg-cap-s2100/README.md) | C756 C753→step2100 保序软饱和消息 cap（rho=1.95 soft） | `soft_cap_health_fail`：G5 恢复 `.304`、语义非劣（val `.6963`/eval `.6475`）、G0/G1/G6/G2/G3 PASS；仅 G4 FAIL natural own CE `+.107/+.161`（与 C755 硬 cap 近似）；source ΔCE `.551/.489` | [语义对齐][]、[Decoder 源消费][] |
@@ -31,7 +32,6 @@
 | 2026-12-16 | [C560](../../../experiments/2026-12-16_c560-pooled-tap-consistency-100/README.md) | C560 pooled tap 一致性（100 步双臂）：先修仪器，再判机制 | 状态：已预注册、脚本就绪、待跑（2026-12-16 11:3x） | [Encoder/主干][] |
 | 2026-12-15 | [2026-12-15_zreadout-identity](../../../experiments/2026-12-15_zreadout-identity/README.md) | zid200：让判别项看见评测 Z（§2.2.137；G1 弱正向，G2 不完整，未确认机制） | — | [读出/探针][] |
 | 2026-12-15 | [2026-12-15_zid-frame-audit](../../../experiments/2026-12-15_zid-frame-audit/README.md) | zid200 帧审计与力分解：identity 读出既没有定帧，也没有可辨识换帧；瓶颈是共模饱和 | 状态：完成 | [反塌缩/几何][]、[归一化/尺度][]、[读出/探针][]、[Gauge/故障][] |
-| 2026-12-15 | `2026-12-15_weste5090-drain` | — | — | [训练/优化][] |
 | 2026-12-15 | [2026-12-15_three-view-frame-audit](../../../experiments/2026-12-15_three-view-frame-audit/README.md) | 三视图定帧审计：图像–caption 配对边的噪声与可支撑子空间 | — | [Gauge/故障][] |
 | 2026-12-15 | [2026-12-15_sam-region-p0](../../../experiments/2026-12-15_sam-region-p0/README.md) | SAM 数据侧 region 掩码 P0（只读几何对照） | 状态：探索性只读，未训练、未改默认配置、未产生新能力 | [反塌缩/几何][]、[区域 Grounding][] |
 | 2026-12-15 | [2026-12-15_rmm-geometry-audit](../../../experiments/2026-12-15_rmm-geometry-audit/README.md) | RMM / 数据支撑几何对 JEPA 的可迁移性审计 | — | [反塌缩/几何][]、[损失目标][] |
@@ -43,47 +43,30 @@
 | 2026-12-15 | [2026-12-15_dynamics-gauge-toy-v25](../../../experiments/2026-12-15_dynamics-gauge-toy-v25/README.md) | G3/v25：深层 attention 的故障泄漏、门控放置与 sensitivity 估计器（DEV… | — | [Gauge/故障][] |
 | 2026-12-15 | [2026-12-15_dynamics-gauge-toy-v20](../../../experiments/2026-12-15_dynamics-gauge-toy-v20/README.md) | 动力学定帧 v20：树深、数据预算与噪声（DEV §2.2.141 / G2 扩展） | — | [Gauge/故障][]、[训练/优化][] |
 | 2026-12-15 | [2026-12-15_common-mode-notch-audit](../../../experiments/2026-12-15_common-mode-notch-audit/README.md) | 共模分解与均值方向陷波：只读审计 | — | [反塌缩/几何][] |
-| 2026-12-15 | `2026-12-15_c537-text-nomask-100` | — | — | [损失目标][] |
 | 2026-12-15 | [C536](../../../experiments/2026-12-15_c536-text-nomask-100/README.md) | C536 文本塔 valid-mask 协议把共享秩从 8 压到 2（只读审计），以及 p0h 下的… | 状态：审计完成 | — |
 | 2026-12-15 | [C515](../../../experiments/2026-12-15_c515-synthetic-trainpy-preflight/README.md) | C515：生产 train.py 合成数据 2 步预检（CPU 不可行，待 GPU） | 状态：COMPLETED_PASS_GPU（2026-12-15 14:52，修正两处启动器缺陷后） | [训练/优化][] |
-| 2026-12-15 | `2026-12-15_c514-synthetic-trainpy-preflight` | — | — | [训练/优化][] |
 | 2026-12-15 | [C511](../../../experiments/2026-12-15_c511-synthetic-source-ce-preflight/README.md) | C511 / S27：合成 K 因子 query 前提核验与 Lean 下界（无训练） | — | [Decoder 源消费][]、[训练/优化][] |
-| 2026-12-15 | `2026-12-15_c510-synthetic-source-ce-preflight` | — | — | [Decoder 源消费][]、[训练/优化][] |
 | 2026-12-15 | [C509](../../../experiments/2026-12-15_c509-synthetic-minimal-ce-preflight/README.md) | C509：合成最小 JEPA/recon/I→T CE 的两步接线预检 | 状态：修正版两步预检 PREFLIGHT_PASS（p0h CPU） | [损失目标][]、[训练/优化][] |
-| 2026-12-15 | `2026-12-15_c508-synthetic-minimal-ce-preflight` | — | — | [训练/优化][] |
 | 2026-12-15 | [C503](../../../experiments/2026-12-15_c503-ocr-lowercase-v1/README.md) | C503 OCR 小写化短训（C405 单变量 follow-up） | 状态：训练与双域探针已完成 | — |
 | 2026-12-15 | [C498](../../../experiments/2026-12-15_c498-region-text-leakage-audit/README.md) | C498：C446/C452 答案词复制审计——直接泄漏仅 6/68，不能解释区域阴性 | 结论：可直接复制的目标答案 token 只出现在 6/68 个角色（6 对、5 张图），不是普遍现象 | [区域 Grounding][] |
-| 2026-12-15 | `2026-12-15_c497-region-text-leakage-audit` | — | — | [区域 Grounding][] |
 | 2026-12-15 | [C494](../../../experiments/2026-12-15_c494-top1-direction-audit/README.md) | C494：C472 top1 响应方向的语义与跨图一致性审计 | 结论仅限于“没有观察到明显的关键词类别方向聚类” | — |
-| 2026-12-15 | `2026-12-15_c493-top1-direction-audit` | — | — | — |
 | 2026-12-15 | [C484](../../../experiments/2026-12-15_c484-ocr-dedup-v1/README.md) | C484 OCR 去重短训（C405 单变量 follow-up） | 状态：未开跑 | — |
-| 2026-12-15 | `2026-12-15_c483-ocr-dedup-v1` | — | — | — |
 | 2026-12-15 | [C482](../../../experiments/2026-12-15_c482-history-route-audit/README.md) | C482：历史实验路线复核台账 | 结论：值得做一次保存权重的官方 eval + source CE，不值得直接延长… | [多模态接入][] |
-| 2026-12-15 | `2026-12-15_c481-history-route-audit` | — | — | [多模态接入][] |
 | 2026-12-15 | [C474](../../../experiments/2026-12-15_c474-color-counterfactual-source-gate/README.md) | C474：相同全 mask query 的红/蓝互补目标对——数据可识别性与 source-use 门 | 状态：128 对有效评分完成 | [Decoder 源消费][]、[损失目标][] |
 | 2026-12-15 | [C470](../../../experiments/2026-12-15_c470-hard-negative-reaudit/README.md) | C470：历史路线复核后的难候选审计——code 有信号，原生 Z 仍无直接对应 | — | [损失目标][] |
-| 2026-12-15 | `2026-12-15_c469-hard-negative-reaudit` | — | — | [损失目标][] |
 | 2026-12-15 | [C462](../../../experiments/2026-12-15_c462-ocr-teacher-feasibility/README.md) | C462 OCR 教师信号可行性闸门 | 状态：已完成 256 图教师闸门 | — |
-| 2026-12-15 | `2026-12-15_c461-ocr-teacher-feasibility` | — | — | — |
 | 2026-12-15 | [C458](../../../experiments/2026-12-15_c458-multipositive-geometry/README.md) | C458：同 scene 多 caption 的集合几何与假负例前提审计（只读，未训练） | 裁决：当前 p0h 直接 Z 的多 caption 训练提案否定停止 | [反塌缩/几何][] |
 | 2026-12-15 | [C454](../../../experiments/2026-12-15_c454-flickr-only-control/README.md) | C454 Flickr-only control for C405 OCR pairing | 状态：已完成 2 步预检、100 步训练与 Flickr 双窗口探针 | — |
-| 2026-12-15 | `2026-12-15_c453-flickr-only-control` | — | — | — |
 | 2026-12-15 | [C450](../../../experiments/2026-12-15_c450-region-text-prior-audit/README.md) | C450：C192 区域候选的纯文本充分性审计（待可用离线 LM） | 状态：仅预留与方法设计 | [Decoder 输出][]、[区域 Grounding][] |
-| 2026-12-15 | `2026-12-15_c449-region-text-prior-audit` | — | — | [区域 Grounding][] |
 | 2026-12-15 | [C438](../../../experiments/2026-12-15_c438-ridge-pool2048-400/README.md) | C438：2048 行 ridge 读出 400 步——检索随数据量改善，但健康与绝对精度仍未达标 | 状态：完成 | [读出/探针][]、[Encoder/主干][] |
 | 2026-12-15 | [C429](../../../experiments/2026-12-15_c429-text-layer-readout-audit/README.md) | C429 文本/图像分层 ridge 审计：初版缓存混用，p0h 结论已更正 | 状态：初版 raw/layer_ridge.json 的 p0h 解释作废 | [读出/探针][]、[训练/优化][] |
-| 2026-12-15 | `2026-12-15_c428-text-layer-readout-audit` | — | — | [读出/探针][] |
 | 2026-12-14 | [2026-12-14_safe-exit-nma1a800](../../../experiments/2026-12-14_safe-exit-nma1a800/README.md) | A800（nma1a800）安全退出归档 — 2026-12-14 | — | [训练/优化][] |
 | 2026-12-14 | [C417](../../../experiments/2026-12-14_c417-train4096-teacher-readout/README.md) | C417 新信息源剂量：train4096 配对拟合 → 独立 eval/test512 | — | [读出/探针][] |
 | 2026-12-14 | [C415](../../../experiments/2026-12-14_c415-multicaption-scene-readout/README.md) | C415 新信息源：多 caption 场景均值读出 | 状态：只读完成 | [读出/探针][] |
-| 2026-12-14 | `2026-12-14_c414-multicaption-scene-readout` | — | — | [读出/探针][] |
 | 2026-12-14 | [C409](../../../experiments/2026-12-14_c409-teacher-cca-topk-audit/README.md) | C409 教师 CCA top-k 共享子空间审计：top1 是真实配对轴，但不足以支撑身份目标 | 状态：只读完成 | [语义对齐][]、[读出/探针][] |
-| 2026-12-14 | `2026-12-14_c408-teacher-cca-topk-audit` | — | — | [语义对齐][] |
 | 2026-12-14 | [C407](../../../experiments/2026-12-14_c407-minimal-pair-block/README.md) | C407 目标侧最小编辑反事实：id/数据门修复与 δ 先验差分预检 | 状态：未训练、未改默认 | [损失目标][] |
 | 2026-12-14 | [C405](../../../experiments/2026-12-14_c405-ocr-pair-v1/README.md) | C405 OCR 作为配对文本：第一版数据通路 pilot | 状态：第一版已完成：数据适配、真实 OCR 流、2 步预检、100 步 B=1/g=4… | — |
-| 2026-12-14 | `2026-12-14_c404-ocr-pair-v1` | — | — | — |
 | 2026-12-14 | [C403](../../../experiments/2026-12-14_c403-reliability-cka-audit/README.md) | C403 重复观测 CKA 可靠性审计：单 caption 显著低估，去共模后绝对对齐仍弱 | 裁决：测量层面部分 reopen | [语义对齐][]、[反塌缩/几何][]、[Gauge/故障][] |
-| 2026-12-14 | `2026-12-14_c402-reliability-cka-audit` | — | — | [Gauge/故障][] |
 | 2026-12-14 | [C394](../../../experiments/2026-12-14_c394-memory-bank-relational/README.md) | C394 几何审计：reader 确实卡在有效秩/带宽；PR 尾部不稳健；二阶目标预注册 | — | [Decoder 源消费][]、[反塌缩/几何][]、[记忆/矩][] |
 | 2026-12-14 | [C386](../../../experiments/2026-12-14_c386-word-width-300/README.md) | C386 逐词角宽度 300 步剂量审计：w=0.10 收窄确认，w=0.03 不确定 | 状态：完成 | [Encoder/主干][] |
 | 2026-12-14 | [C384](../../../experiments/2026-12-14_c384-multicaption-set-oracle/README.md) | C384 同图多 caption 集合 oracle：不优于随机异图参考，未产生配对特异收益 | 状态：完成 | — |
@@ -93,7 +76,6 @@
 | 2026-12-14 | [C335](../../../experiments/2026-12-14_c335-data-scaling-token-readout/README.md) | C335 数据放大：44 词 / 1936 条随机候选任务，检验 train-fit→test 转化 | 裁决：G0c/G1/G2/G3 全过（G2 用无偏 test） | [归一化/尺度][]、[读出/探针][] |
 | 2026-12-14 | [C322](../../../experiments/2026-12-14_c322-instance-residual-audit/README.md) | C322 Instance 残差审计：去掉词类均值后 instance 检索不升——残差不是被共模掩盖的… | — | [语义对齐][]、[反塌缩/几何][]、[读出/探针][] |
 | 2026-12-14 | [C314](../../../experiments/2026-12-14_c314-source-specific-info/README.md) | C314 源 Z 可分特异信息审计 | — | [Decoder 源消费][] |
-| 2026-12-14 | `2026-12-14_a800-drain` | — | — | [训练/优化][] |
 | 2026-12-13 | [2026-12-13_text-source-audit](../../../experiments/2026-12-13_text-source-audit/README.md) | 文本源只读审计：caption 前缀/长度不是共享身份缺失的主因，C252 训练不获支持 | 裁决：caption 前缀/模板与长度都不是共享身份缺失的主因 | [语义对齐][]、[Decoder 源消费][]、[读出/探针][]、[多模态接入][] |
 | 2026-12-13 | [2026-12-13_teacher-interface-audit](../../../experiments/2026-12-13_teacher-interface-audit/README.md) | 教师 bank 样本级接口审计：train-center 85/84 是当前唯一稳定对齐，content 仅… | 裁决：教师 bank key 是当前唯一稳定的样本级对齐接口：训练清单中心（v2）在 103… | [语义对齐][]、[记忆/矩][] |
 | 2026-12-13 | [C314](../../../experiments/2026-12-13_c314-cloze-g05-ab/README.md) | C314 判别性 cloze 修正协议：G0.5 冻结 reader 可学性 | 裁决：按预注册，主门失败、诊断门成立 → reader/interface 瓶颈 | [Decoder 源消费][] |
@@ -119,10 +101,6 @@
 | 2026-12-12 | [C215](../../../experiments/2026-12-12_c215-instance-subspace-d0/README.md) | C215 / D0：实例子空间与共模遮蔽审计——H1′ 未获支持 | 裁决：H1′“共模稳定遮蔽实例方向”未通过 | [反塌缩/几何][] |
 | 2026-12-12 | [C211](../../../experiments/2026-12-12_c211-core-semantic-gain/README.md) | C211 shared core 语义增益只读审计：静态 core、final LN 与线性读出都不是主因 | 裁决：H2（后置 LayerNorm 压缩）与 C1（线性读出失效）被否定 | [读出/探针][]、[Encoder/主干][] |
 | 2026-12-12 | [C207](../../../experiments/2026-12-12_c207-eval-group-leakage/README.md) | C207 固定评测重复、多 caption 与词义可解码性审计 | 裁决：主 512 holdout 未受同图跨切分重复污染 | [读出/探针][] |
-| 2026-12-11 | `2026-12-11-text-head-audit` | — | — | [读出/探针][]、[Decoder 输出][] |
-| 2026-12-11 | `2026-12-11-peira-ridge-audit` | — | — | [读出/探针][] |
-| 2026-12-11 | `2026-12-11-layer-supply-audit` | — | — | [Encoder/主干][] |
-| 2026-12-10 | `2026-12-10_c192-regression` | — | — | — |
 | 2026-12-10 | [C192](../../../experiments/2026-12-10_c192-opposite-dataset/README.md) | C192：最小对立难负例数据集构建 | 裁决理由：data/opposite_region_v1/review/decisions_*.j… | — |
 | 2026-12-10 | [C190](../../../experiments/2026-12-10_c190-c188-hard-negative-replication/README.md) | C190：独立 test 复现 correct−shuffle 与核验对立 hard negatives | — | [损失目标][] |
 | 2026-12-10 | [C187](../../../experiments/2026-12-10_c187-query-region-g0c/README.md) | C187 G0c：query×region 2×2 交互与上下文增益审计 | — | [区域 Grounding][] |
@@ -147,7 +125,6 @@
 | 2026-12-09 | [C118](../../../experiments/2026-12-09_c118-subspace-audit/README.md) | C118：固定随机子空间谱势的可估计性审计 | — | [反塌缩/几何][] |
 | 2026-12-09 | [C118](../../../experiments/2026-12-09_c118-core-route-audit-window/README.md) | C118：shared-core I2T/T2I 窗口梯度路由审计 | 裁决：未达到干预标准，不实施 alternate/project，保持路由 off | [Encoder/主干][]、[多模态接入][]、[训练/优化][] |
 | 2026-12-09 | [C116](../../../experiments/2026-12-09_c116-mbar-diagnostics/README.md) | C116：M̄ 最终窗口口径、EMA 滞后与 W/G/B 只读审计 | — | [记忆/矩][] |
-| 2026-12-09 | `2026-12-09_c113-checkpoint-step-audit-c113` | — | — | [训练/优化][] |
 | 2026-12-09 | [C113](../../../experiments/2026-12-09_c113-checkpoint-step-audit/README.md) | C113：同 run 不同 step checkpoint 审计与“负系数同向化”边界 | — | [训练/优化][] |
 | 2026-12-09 | [C105](../../../experiments/2026-12-09_c105-random-caption/README.md) | C105：训练时随机选择同图 caption 的百步实验 | — | — |
 | 2026-12-09 | [C104](../../../experiments/2026-12-09_c104-multicaption/README.md) | C104：Flickr30k 同图多 caption 检索审计 | — | [读出/探针][] |

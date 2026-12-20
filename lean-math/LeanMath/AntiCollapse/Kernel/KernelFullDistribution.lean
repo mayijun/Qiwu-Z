@@ -311,4 +311,92 @@ theorem kernelMMD2_lin_nonneg {n m : ℕ} (hn : 0 < n) (hm : 0 < m)
   rw [hk]
   exact kernelMMD2_feature_nonneg hn hm (fun x _ => x) X Y
 
+/- ======================================================================== -/
+-- B=1 逐样本 MMD 边界：单点经验分布 δ_z 到中心对称目标的 MMD² 在原点取严格极小
+--
+-- 结论（math/dev.md §2.2.251）：B=1 时逐样本把 δ_z 推向中心对称目标 N(0,1)（或
+-- 有限对称两点目标 {-1,+1}）会**奖励塌缩到原点**，而不是促进离散。因此逐样本
+-- MMD 不能替代 batch 级分布匹配来承担 B=1 反塌缩。
+/- ======================================================================== -/
+
+/-- 单点经验分布 `δ_z`（`Fin 1 → ℝ`）。 -/
+def singletonDist (z : ℝ) : Fin 1 → ℝ := fun _ => z
+
+/-- 中心对称两点目标（均值 0、方差 1）：`{-1, +1}` 等权。 -/
+def symmetricTarget : Fin 2 → ℝ := fun i => if i = 0 then -1 else 1
+
+/-- `x ≠ 0` 时 `cosh x < exp (x^2/2)`：`Real.cosh_le_exp_half_sq` 的严格化。
+    幂级数逐项比较在 `n=2` 处严格：`x^4/24 < x^4/8`。 -/
+theorem cosh_lt_exp_half_sq {x : ℝ} (hx : x ≠ 0) :
+    Real.cosh x < Real.exp (x ^ 2 / 2) := by
+  rw [Real.cosh_eq_tsum, Real.exp_eq_exp_ℝ, NormedSpace.exp_eq_tsum ℝ]
+  have hle : ∀ i : ℕ, x ^ (2 * i) / ((Nat.factorial (2 * i) : ℝ))
+      ≤ ((Nat.factorial i : ℝ)⁻¹) • (x ^ 2 / 2) ^ i := by
+    intro i
+    simp only [div_pow, pow_mul, smul_eq_mul, inv_mul_eq_div, div_div]
+    gcongr
+    norm_cast
+    exact Nat.two_pow_mul_factorial_le_factorial_two_mul i
+  have hstrict : x ^ (2 * 2) / ((Nat.factorial (2 * 2) : ℝ))
+      < ((Nat.factorial 2 : ℝ)⁻¹) • (x ^ 2 / 2) ^ 2 := by
+    have hx4 : 0 < x ^ 4 := by
+      have hx2 : 0 < x ^ 2 := sq_pos_of_ne_zero hx
+      positivity
+    norm_num [pow_mul]
+    nlinarith [hx4]
+  have hnonneg : ∀ i : ℕ, 0 ≤ x ^ (2 * i) / ((Nat.factorial (2 * i) : ℝ)) := by
+    intro i
+    apply div_nonneg
+    · rw [pow_mul]
+      exact pow_nonneg (sq_nonneg x) i
+    · exact Nat.cast_nonneg _
+  exact Summable.tsum_lt_tsum_of_nonneg hnonneg hle hstrict
+    (NormedSpace.expSeries_summable' (x ^ 2 / 2))
+
+/-- 单点经验分布 `δ_z` 到 `{-1,+1}` 目标的 Gaussian-kernel MMD² 闭式。 -/
+theorem kernelMMD2_gaussKer_singleton_symmetricTarget (z : ℝ) :
+    kernelMMD2 gaussKer (singletonDist z) symmetricTarget =
+      1 + (1 + Real.exp (-2)) / 2
+        - (Real.exp (-(z - 1) ^ 2 / 2) + Real.exp (-(z + 1) ^ 2 / 2)) := by
+  simp [kernelMMD2, gaussKer, singletonDist, symmetricTarget, Fin.sum_univ_two]
+  ring_nf
+
+/-- **B=1 逐样本 Gaussian MMD 奖励塌缩**：对中心对称目标 `{-1,+1}`，
+    单点经验分布 `δ_z` 的 MMD² 在 `z=0` 取严格极小；任意 `z ≠ 0` 都严格更差。
+    （`cosh z < exp(z²/2)` 使 `exp(-(z-1)²/2) + exp(-(z+1)²/2)` 在原点严格极大。） -/
+theorem kernelMMD2_gaussKer_singleton_strict_min_at_origin
+    {z : ℝ} (hz : z ≠ 0) :
+    kernelMMD2 gaussKer (singletonDist 0) symmetricTarget
+      < kernelMMD2 gaussKer (singletonDist z) symmetricTarget := by
+  rw [kernelMMD2_gaussKer_singleton_symmetricTarget,
+    kernelMMD2_gaussKer_singleton_symmetricTarget]
+  have hcosh : Real.cosh z < Real.exp (z ^ 2 / 2) := cosh_lt_exp_half_sq hz
+  have hexp_pos : 0 < Real.exp (-(z ^ 2 + 1) / 2) := Real.exp_pos _
+  have hsum_all : ∀ w : ℝ,
+      Real.exp (-(w - 1) ^ 2 / 2) + Real.exp (-(w + 1) ^ 2 / 2)
+        = 2 * Real.exp (-(w ^ 2 + 1) / 2) * Real.cosh w := by
+    intro w
+    have h1 : -(w - 1) ^ 2 / 2 = -(w ^ 2 + 1) / 2 + w := by ring
+    have h2 : -(w + 1) ^ 2 / 2 = -(w ^ 2 + 1) / 2 + (-w) := by ring
+    rw [h1, h2, Real.exp_add, Real.exp_add, Real.cosh_eq]
+    simp only [Real.exp_neg]
+    ring
+  rw [hsum_all z, hsum_all 0]
+  have hbound : Real.exp (-(z ^ 2 + 1) / 2) * Real.cosh z
+      < Real.exp (-(z ^ 2 + 1) / 2) * Real.exp (z ^ 2 / 2) :=
+    mul_lt_mul_of_pos_left hcosh hexp_pos
+  have hsimp : Real.exp (-(z ^ 2 + 1) / 2) * Real.exp (z ^ 2 / 2)
+      = Real.exp (-1 / 2) := by
+    rw [← Real.exp_add]
+    congr 1
+    ring
+  rw [hsimp] at hbound
+  have hzero : 2 * Real.exp (-(0 ^ 2 + 1) / 2) * Real.cosh 0
+      = 2 * Real.exp (-1 / 2) := by
+    rw [Real.cosh_zero, mul_one]
+    congr 1
+    norm_num
+  rw [hzero]
+  nlinarith [hbound]
+
 end KernelFullDistribution

@@ -5,7 +5,7 @@
 > **相关实验方向**：[动力学、Flow/Score、动作与轨迹](../../docs/experiments/experiment-index/dynamics-flow-action.md) · [训练、优化器、调度与恢复](../../docs/experiments/experiment-index/training-optimizer.md) · [Gauge、故障隔离与可靠性门控](../../docs/experiments/experiment-index/gauge-fault-isolation.md)
 > **相关功能页**：[编码器、前端、主干与池化](encoder-trunk-pooling.md) · [训练课程、优化器、数据与评测协议](training-protocol.md) · [Decoder、源消费、Flow Matching 与生成](decoder-flow.md) · [时间维反塌缩与 slow-feature collapse](anticollapse-temporal.md)
 > 返回 [功能索引](README.md) · [math.md](../../math.md) · [全量章节路由](../section-index.md) · [现行契约](../current-contract.md)
-> 共 **71** 条（现行 4 / DEV 62 / 归档 2 / 混合 3）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
+> 共 **73** 条（现行 4 / DEV 64 / 归档 2 / 混合 3）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
 
 | 章节 | 功能 / 主题（检索关键词） | 状态 | Lean 证明（lean-math） |
 |---|---|---|---|
@@ -13,6 +13,8 @@
 | [§2.2.177](../dev.md#sec-2.2.177) | O2LaF 式转移 IDM–FDM：连续 q、前向曝光控制、C-use/C-gain/A-read 分离 | DEV | [TransitionExposure.lean](../../lean-math/LeanMath/Encoder/TransitionExposure.lean) |
 | [§2.2.237](../dev.md#sec-2.2.237) | 区域不动点框架：文本区域投影/能量与固定点集、严格收缩单点负结果、中性方向示例、投影收缩与条件 PSCO、条件 Flow 端点区域；Lean `RegionConditionedTransport` | DEV | [RegionConditionedTransport.lean](../../lean-math/LeanMath/Reasoning/RegionConditionedTransport.lean) |
 | [§2.2.238](../dev.md#sec-2.2.238) | Z 轨迹方向、输入角色与闭环修正：任务角色四轴、前向 rollout/中间反馈、条件满足零位移与方向不可辨识；Lean `TrajectoryDirection` | DEV | [TrajectoryDirection.lean](../../lean-math/LeanMath/Reasoning/TrajectoryDirection.lean) |
+| [§2.2.252](../dev.md#sec-2.2.252) | 条件化初始调制与逐步递归：全局条件调制初始 Z、逐步条件递归、零条件恒等、gauge 等变与候选塌缩边界 | DEV | [ConditionedDynamics.lean](../../lean-math/LeanMath/Encoder/ConditionedDynamics.lean) |
+| [§2.2.253](../dev.md#sec-2.2.253) | 条件 Flow 线性插值泄漏：目标速度由 `(z_t,t,z1)` 确定、条件冗余；C763 只读诊断 C744/C740 条件对比轨迹与 heldout OOD 边界 | DEV | [RegionConditionedTransport.lean](../../lean-math/LeanMath/Reasoning/RegionConditionedTransport.lean) |
 | [§2.2.239](../dev.md#sec-2.2.239) | 相对条件：相对位移区域 \(R(c;Z_1)=Z_1+D(c)\)、幅度下限与零位移特例、相对投影/平移等变、相对 Flow 端点、方向互斥判据与对称/绝对/状态依赖边界；Lean `RelativeRegion` | DEV | [RelativeRegion.lean](../../lean-math/LeanMath/Reasoning/RelativeRegion.lean) |
 | [§2.2.240](../dev.md#sec-2.2.240) | 条件 Z 漂移场：反对称平衡、stop-grad 损失恒等、有限样本同多重集零场/两点塌缩反例、满秩核与场矩阵可辨识充分条件、队列 staleness、与 PSCO/Flow 的算子谱系关系；Lean `DriftingField` | DEV | [DriftingField.lean](../../lean-math/LeanMath/Reasoning/DriftingField.lean) |
 | [§2.2.241](../dev.md#sec-2.2.241) | 连续条件参数 Z 变换：平滑光度变换、条件 PSCO/Flow transport、seen 插值 vs heldout 外推不可辨识边界、条件交换使用≠正确、可见+masked λ 与 B=1 小批量边界；Lean `ContinuousConditionTransport`；C741 预注册未运行 | DEV | [ContinuousConditionTransport.lean](../../lean-math/LeanMath/Reasoning/ContinuousConditionTransport.lean) |

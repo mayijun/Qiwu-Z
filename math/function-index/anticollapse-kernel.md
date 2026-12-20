@@ -5,7 +5,7 @@
 > **相关实验方向**：[反塌缩、表示几何与谱健康](../../docs/experiments/experiment-index/anticollapse-geometry.md)
 > **相关功能页**：[谱势反塌缩与谱健康](anticollapse-spectral.md) · [二阶反塌缩与逃逸损失](anticollapse-second-order.md) · [信息论、率失真与可辨识性](infotheory.md)
 > 返回 [功能索引](README.md) · [math.md](../../math.md) · [全量章节路由](../section-index.md) · [现行契约](../current-contract.md)
-> 共 **22** 条（现行 0 / DEV 22 / 归档 0 / 混合 0）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
+> 共 **23** 条（现行 0 / DEV 23 / 归档 0 / 混合 0）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
 
 | 章节 | 功能 / 主题（检索关键词） | 状态 | Lean 证明（lean-math） |
 |---|---|---|---|
@@ -31,3 +31,4 @@
 | [§2.2.13.8.5](../dev.md#sec-2.2.13.8.5) | 小 batch / $B=1$ 行为（S1 可用性的核心） | DEV | — |
 | [§2.2.13.8.9](../dev.md#sec-2.2.13.8.9) | 与现有机制的关系（避免重复计数） | DEV | — |
 | [§2.2.240](../dev.md#sec-2.2.240) | 条件 Z 漂移场：核加权正/负均值偏移的反对称平衡、stop-grad 损失、有限样本同多重集零场/两点塌缩反例、满秩核/场矩阵可辨识充分条件、共同塌缩零场边界与队列 staleness；Lean `DriftingField` | DEV | [DriftingField.lean](../../lean-math/LeanMath/Reasoning/DriftingField.lean) |
+| [§2.2.251](../dev.md#sec-2.2.251) | B=1 逐样本 Gaussian-kernel MMD 到中心对称目标在原点取严格极小（奖励塌缩）：闭式与 `cosh z < e^{z²/2}`；与 token 秩边界/EMA 滞后界合成结构机制 | DEV | [KernelFullDistribution.lean](../../lean-math/LeanMath/AntiCollapse/Kernel/KernelFullDistribution.lean) |

@@ -370,4 +370,54 @@ theorem conditioned_euler_endpoint_mem_region {C : Type*}
   rw [eulerIter_reaches_target hN]
   exact hz2
 
+/-! ## 条件泄漏：线性插值 + 源点输入使目标速度与条件无关（DEV §2.2.253 / C763）
+
+训练目标 `z_t = linearPath z1 z2 t`、`v_target = z2 - z1`，且速度网络输入包含
+`(z_t, t, z1)` 时，对任意 `t ≠ 0`，`(z_t - z1)/t = z2 - z1`：目标速度是
+`(z_t, t, z1)` 的确定性函数，不依赖条件 `cond`。因此条件无关 shortcut 场在
+`t ≠ 0` 上逐点达到零误差；条件对比 hinge 在 Bayes 最优处没有可辨识优势。
+-/
+
+/-- 目标速度 `z₂ - z₁`。 -/
+noncomputable def targetVelocity (z1 z2 : ℝ) : ℝ := z2 - z1
+
+/-- 精确泄漏恒等式：`t ≠ 0` 时 `(linearPath z1 z2 t - z1)/t = z2 - z1`。 -/
+theorem linearPath_shortcut_eq_targetVelocity {z1 z2 t : ℝ} (ht : t ≠ 0) :
+    (linearPath z1 z2 t - z1) / t = targetVelocity z1 z2 := by
+  unfold linearPath targetVelocity
+  field_simp [ht]
+  ring
+
+/-- 条件无关 shortcut 场的逐点平方误差为 0（`t ≠ 0` 上条件无关类达到全局最优）。 -/
+theorem linearPath_shortcut_sq_error_zero {z1 z2 t : ℝ} (ht : t ≠ 0) :
+    ((linearPath z1 z2 t - z1) / t - targetVelocity z1 z2) ^ 2 = 0 := by
+  rw [linearPath_shortcut_eq_targetVelocity ht]
+  ring
+
+/-- 有限维逐坐标版本：对任意 `d` 与逐坐标线性插值，shortcut 等于目标速度。 -/
+theorem linearPath_shortcut_eq_targetVelocity_vec {d : ℕ}
+    {z1 z2 : Fin d → ℝ} {t : ℝ} (ht : t ≠ 0) :
+    (fun i => (linearPath (z1 i) (z2 i) t - z1 i) / t)
+      = fun i => targetVelocity (z1 i) (z2 i) := by
+  funext i
+  exact linearPath_shortcut_eq_targetVelocity ht
+
+/-! ## 查表条件编码的 heldout 不可辨识（DEV §2.2.253 补充 / C744 静态核对）
+
+命令条件模式 `encode_cond(c) = cond_proj(LayerNorm(E[c]))` 只使用命令 ID 查表行。
+若训练损失只依赖已见命令集合 `S` 的行，则任意未见命令 `h ∉ S` 的嵌入行取值
+不改变训练损失：同一训练数据下存在无穷多个训练损失完全相同的嵌入表，heldout
+响应不由训练目标约束。
+-/
+
+theorem lookup_heldout_unidentifiable {K : ℕ} (S : Finset (Fin K)) (h : Fin K)
+    (hh : h ∉ S) (L : (Fin K → ℝ) → ℝ)
+    (hL : ∀ E E' : Fin K → ℝ, (∀ i ∈ S, E i = E' i) → L E = L E')
+    (v v' : ℝ) (E : Fin K → ℝ) :
+    L (Function.update E h v) = L (Function.update E h v') := by
+  apply hL
+  intro i hi
+  have hih : i ≠ h := fun hEq => hh (hEq ▸ hi)
+  simp [Function.update, hih]
+
 end RegionConditionedTransport

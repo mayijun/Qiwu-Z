@@ -2993,6 +2993,12 @@ def config_from_checkpoint(raw_cfg):
         values["decoder_cross_attn_bound_out_unit"] = False
     if "decoder_cross_attn_qk_norm" not in values:
         values["decoder_cross_attn_qk_norm"] = "none"
+    if "decoder_cross_attn_msg_ratio_cap" not in values:
+        # C647 前的 checkpoint 未启用消息径向限幅；缺省恢复旧路径（cap=0）。
+        values["decoder_cross_attn_msg_ratio_cap"] = 0.0
+    if "decoder_cross_attn_msg_cap_mode" not in values:
+        # 旧路径没有软饱和；缺省保持 hard。
+        values["decoder_cross_attn_msg_cap_mode"] = "hard"
     if "decoder_source_content_line" not in values:
         values["decoder_source_content_line"] = False
     if "decoder_source_content_alpha" not in values:

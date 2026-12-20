@@ -3,7 +3,7 @@
 > **关注问题**：训练目标与损失设计：JEPA/重建/cross-pred/CE/margin/对比/InfoNCE/HSIC/蒸馏/辅助损失、损失权重/课程/PAC/正则项/多目标调度与目标形式诊断。
 > **相关方向**：[Decoder 源消费、reader 与源条件通路](decoder-source.md)、[反塌缩、表示几何与谱健康](anticollapse-geometry.md)、[训练、优化器、调度与恢复](training-optimizer.md)、[读出、线性探针与检索/语义测量](readout-probe.md)
 > 返回 [方向索引](README.md) · [实验文档索引](../../../Experiments.md)
-> 共 **186** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
+> 共 **176** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
 
 | 日期 | 实验 | 标题/简报 | 状态/裁决 | 其他方向 |
 |---|---|---|---|---|
@@ -35,20 +35,16 @@
 | 2026-12-17 | [C629](../../../experiments/2026-12-17_c629-protected-head-freeze-200-seed43/README.md) | C629 冻结保护 head 行 + 固定 curriculum 200 步 seed43——G0–G6 全… | 状态：COMPLETED | [语义对齐][] |
 | 2026-12-17 | [C628](../../../experiments/2026-12-17_c628-protected-head-freeze-200/README.md) | C628 冻结保护 head 行 + 固定 curriculum 200 步——G0–G6 全… | 状态：COMPLETED | [语义对齐][]、[Decoder 源消费][] |
 | 2026-12-17 | [C626](../../../experiments/2026-12-17_c626-c568-cross-objective/README.md) | C626：C568 冻结共享 CCA 头 self→cross 目标单变量实验 | — | [语义对齐][] |
-| 2026-12-17 | `2026-12-17_c625-c568-cross-objective` | — | — | — |
 | 2026-12-17 | [C622](../../../experiments/2026-12-17_c622-wraw-200step/README.md) | C622 固定 curriculum 200 步剂量检验——源消费 G1 512 显著增强（+.0399）… | 状态：COMPLETED | [语义对齐][]、[Decoder 源消费][]、[反塌缩/几何][] |
 | 2026-12-17 | [C604](../../../experiments/2026-12-17_c604-natural-skip-margin/README.md) | C604 自然 caption：decoder 源残差 + source-swap margin（C603… | 状态：COMPLETED | [Decoder 源消费][] |
 | 2026-12-17 | [C596](../../../experiments/2026-12-17_c596-cloze-head-cv/README.md) | C596 输出头标定的真留出岭正则选择（C595 续）：取消温度、按留出 CE 选 λ | 状态：COMPLETED | [归一化/尺度][]、[读出/探针][]、[Decoder 输出][] |
 | 2026-12-16 | [2026-12-16_qwen-token-content-distill](../../../experiments/2026-12-16_qwen-token-content-distill/README.md) | Qwen token 级内容目标蒸馏：方案与预注册草案（未实现、未训练） | 状态：数学方案与 Lean 四引理已完成（lake build 18890 jobs） | — |
 | 2026-12-16 | [C588](../../../experiments/2026-12-16_c588-source-swap-margin-c585/README.md) | C588 保护帧 Z + append + source-swap margin：强源身份信号下… | 状态：COMPLETED | [Decoder 源消费][]、[读出/探针][] |
 | 2026-12-16 | [C577](../../../experiments/2026-12-16_c577-topic-hardneg-margin/README.md) | C577：同主题难负例的细粒度局部次序 | 状态：已完成（2026-12-16 20:20）：阴性，主机制与联合门禁失败，停止本 hinge… | [数据/评测][] |
-| 2026-12-16 | `2026-12-16_c576-topic-hardneg-margin` | — | — | — |
 | 2026-12-16 | [C567](../../../experiments/2026-12-16_c567-snc-count-decoder-100/README.md) | C567 计数 SNC：逐行 margin 修复与训练前预检（未开 0.3B 臂） | 状态：重复预留，不运行 | [Decoder 源消费][] |
 | 2026-12-16 | [C567](../../../experiments/2026-12-16_c567-canonical-distill-100/README.md) | C567 规范坐标蒸馏（CCD）：把 16k 行标定出的共享坐标蒸馏进 z（预注册 + 可行性已测） | — | [语义对齐][]、[读出/探针][] |
 | 2026-12-16 | [C565](../../../experiments/2026-12-16_c565-frame-lambda-anchor/README.md) | C565 帧的正则化、教师锚定与 Z 的秩：.35 → .43 / .60，瓶颈是 256 维 | 状态：离线部分已完成 | [语义对齐][] |
 | 2026-12-16 | [C564](../../../experiments/2026-12-16_c564-pooler-distill-100/README.md) | C564 教师注意力池化蒸馏：用逐 token 稠密目标修"池化 −40%" | 状态：已实现、待跑（2026-12-16 14:0x） | [Encoder/主干][] |
-| 2026-12-16 | `2026-12-16_c564-pooled-unmasked-nce` | — | — | [Encoder/主干][] |
-| 2026-12-16 | `2026-12-16_c563-pooled-unmasked-nce` | — | — | [Encoder/主干][] |
 | 2026-12-16 | [C561](../../../experiments/2026-12-16_c561-shared-head-nce-100/README.md) | C561 共享适配器 + 队列 InfoNCE：100 步未建立跨模态身份，G1/G2/G4 失败 | 裁决：不延长、不扫 τ/权重/步数 | [记忆/矩][]、[读出/探针][]、[Encoder/主干][] |
 | 2026-12-16 | [C553](../../../experiments/2026-12-16_c553-queue-nce-100/README.md) | C553 队列 InfoNCE + 共享适配器（§2.2.170）：单臂 × 100 步 | 状态：已预注册、脚本就绪、排在 C552 之后 | [记忆/矩][]、[Encoder/主干][] |
 | 2026-12-16 | [C551](../../../experiments/2026-12-16_c551-joint-paired-weight-100/README.md) | C551 联合 Gram + 配对项加权（§2.2.167）：单臂 × 100 步 | 状态：已预注册、脚本就绪、排在 C550 之后 | — |
@@ -59,29 +55,23 @@
 | 2026-12-15 | [2026-12-15_mean-gradient-projection](../../../experiments/2026-12-15_mean-gradient-projection/README.md) | 损失项 / 梯度的均值方向投影：插桩与首轮 smoke | — | [Encoder/主干][]、[训练/优化][] |
 | 2026-12-15 | [2026-12-15_closed-form-distill-100](../../../experiments/2026-12-15_closed-form-distill-100/README.md) | CFD：闭式适配器蒸馏 200 步（DEV §2.2.119 (9k)） | 状态：200 步完成，EXIT=0 | [Encoder/主干][] |
 | 2026-12-15 | [2026-12-15_centered-cfd-100](../../../experiments/2026-12-15_centered-cfd-100/README.md) | P1b：中心化闭式适配器蒸馏（ccfd，200 步） | 状态：200 步完成、EXIT=0 | [归一化/尺度][]、[Encoder/主干][] |
-| 2026-12-15 | `2026-12-15_c537-text-nomask-100` | — | — | [数据/评测][] |
 | 2026-12-15 | [C534](../../../experiments/2026-12-15_c534-snc-loss-smoke/README.md) | C534：SNC 损失实现与 CPU 冒烟（opt-in，默认关闭） | 状态：实现完成、冒烟通过、未训练 | [Decoder 源消费][]、[训练/优化][] |
 | 2026-12-15 | [C533](../../../experiments/2026-12-15_c533-content-word-head-v3-power/README.md) | C533 内容词辅助头 900 步功效补足：G1/G2 只读探针裁决 | 状态：预注册 underpowered（有效行 796 < 800 的密度子门，差 4 行 /… | [Decoder 源消费][]、[读出/探针][]、[Gauge/故障][]、[Decoder 输出][] |
 | 2026-12-15 | [C528](../../../experiments/2026-12-15_c528-content-word-head-v2/README.md) | C528 内容词辅助头 300 步预算扩展：G1/G2 只读探针裁决 | 状态：预注册 underpowered（有效行 290 < 300 的密度子门） | [Decoder 源消费][]、[读出/探针][]、[Decoder 输出][]、[训练/优化][] |
 | 2026-12-15 | [C525](../../../experiments/2026-12-15_c525-content-word-head/README.md) | C525 内容词辅助头 100 步 A/B：G1/G2 只读探针裁决 | 状态：否决（预注册 negative 分支） | [Decoder 源消费][]、[读出/探针][]、[Decoder 输出][] |
 | 2026-12-15 | [C509](../../../experiments/2026-12-15_c509-synthetic-minimal-ce-preflight/README.md) | C509：合成最小 JEPA/recon/I→T CE 的两步接线预检 | 状态：修正版两步预检 PREFLIGHT_PASS（p0h CPU） | [数据/评测][]、[训练/优化][] |
 | 2026-12-15 | [C486](../../../experiments/2026-12-15_c486-c464-frozen-center-hardneg/README.md) | C486：C464 direct-Z 的难候选与跨窗口冻结中心复核（只读，完成） | — | — |
-| 2026-12-15 | `2026-12-15_c485-c464-frozen-center-hardneg` | — | — | — |
 | 2026-12-15 | [C480](../../../experiments/2026-12-15_c480-crossce-source-vjp-anchor/README.md) | C480：cross-CE 源 token VJP 对冻结锚空间的一阶耦合 | 状态：完成（p0h，两窗口 32/31 有效行）… | [语义对齐][]、[Decoder 源消费][] |
-| 2026-12-15 | `2026-12-15_c479-crossce-source-vjp-anchor` | — | — | [Decoder 源消费][] |
 | 2026-12-15 | [C478](../../../experiments/2026-12-15_c478-native-z-paired-baseline/README.md) | C478：只让配对 InfoNCE 作用，并未把原生 Z 配对写得更好 | — | [语义对齐][] |
 | 2026-12-15 | [C474](../../../experiments/2026-12-15_c474-color-counterfactual-source-gate/README.md) | C474：相同全 mask query 的红/蓝互补目标对——数据可识别性与 source-use 门 | 状态：128 对有效评分完成 | [Decoder 源消费][]、[数据/评测][] |
 | 2026-12-15 | [C470](../../../experiments/2026-12-15_c470-hard-negative-reaudit/README.md) | C470：历史路线复核后的难候选审计——code 有信号，原生 Z 仍无直接对应 | — | [数据/评测][] |
-| 2026-12-15 | `2026-12-15_c469-hard-negative-reaudit` | — | — | [数据/评测][] |
 | 2026-12-15 | [C452](../../../experiments/2026-12-15_c452-contrast-only-region-source/README.md) | C452：全词汇 mask 后的区域源必要复核——仍无正确区域优势 | 状态：只读完成 | [Decoder 源消费][]、[区域 Grounding][] |
-| 2026-12-15 | `2026-12-15_c451-contrast-only-region-source` | — | — | [Decoder 源消费][]、[区域 Grounding][] |
 | 2026-12-15 | [C423](../../../experiments/2026-12-15_c423-source-token-structure/README.md) | C423 源 token 的均值、残差与顺序：p0h 两窗口只读消融 | 状态：完成 | [Decoder 源消费][]、[Encoder/主干][] |
 | 2026-12-14 | [2026-12-14_pooled-aux-cotrained-reader](../../../experiments/2026-12-14_pooled-aux-cotrained-reader/README.md) | 弱语义池化辅助 + 共同训练 reader：在“已过门禁”的几何骨架上加语义（预注册，待跑） | 状态：已预注册 | [Decoder 源消费][]、[反塌缩/几何][]、[Encoder/主干][] |
 | 2026-12-14 | [2026-12-14_gauge-synthetic-probe](../../../experiments/2026-12-14_gauge-synthetic-probe/README.md) | 定帧机制的合成探针：为什么 InfoNCE 不行、居中的强配对对齐才行 | — | [读出/探针][]、[Gauge/故障][] |
 | 2026-12-14 | [2026-12-14_gauge-shared-head-100](../../../experiments/2026-12-14_gauge-shared-head-100/README.md) | 定帧对照：共用线性对比头 vs 逐模态线性对比头（100 步，预注册，排队） | 状态：已预注册、排队（与 C393 串联在同一 westb4090 租约上，C393 成功后立即跑） | [Gauge/故障][] |
 | 2026-12-14 | [2026-12-14_cpd-shared-teacher-frame-100](../../../experiments/2026-12-14_cpd-shared-teacher-frame-100/README.md) | 共用教师帧（CPD shared）：把两模态拉进同一坐标的语义版定帧（预注册，排队） | 状态：已预注册、排队（westb 由 GAUGE1/C393 链占用后接入；不抢他人租约） | [Gauge/故障][] |
 | 2026-12-14 | [C407](../../../experiments/2026-12-14_c407-minimal-pair-block/README.md) | C407 目标侧最小编辑反事实：id/数据门修复与 δ 先验差分预检 | 状态：未训练、未改默认 | [数据/评测][] |
-| 2026-12-14 | `2026-12-14_c406-minimal-pair-block` | — | — | — |
 | 2026-12-14 | [C401](../../../experiments/2026-12-14_c401-two-sided-geometry/README.md) | C401 双侧冻结教师几何：token + pooled 等距蒸馏 | 状态：有效 100 步完成（A8 no-mask pooled 修正）：G1/G3/G5 通过… | [反塌缩/几何][]、[Encoder/主干][] |
 | 2026-12-14 | [C400](../../../experiments/2026-12-14_c400-instance-collapse-attribution/README.md) | C400 实例身份塌缩归因：关掉哪一项主损失能保住 init 的实例方向 | 状态：100 步五臂 + 300 步 no_cross 已完成 | [反塌缩/几何][]、[读出/探针][] |
 | 2026-12-14 | [C393](../../../experiments/2026-12-14_c393-bilateral-anchor-ce-300/README.md) | C393 对称双侧锚 CE：让文本 CE 也塑形文本塔（预注册，等待主机） | 状态：300 步完成（seed43，EXIT=0） | [语义对齐][] |
@@ -100,7 +90,6 @@
 | 2026-12-14 | [C358](../../../experiments/2026-12-14_c358-intercept-only/README.md) | C358 只做截距（中心化）的消融臂：把 C354 的"截距 vs 旋转"分开 | 裁决：截距修正单独就能让零样本读出（centered 口径）从 ~0.5–0.7× 抬到… | [归一化/尺度][] |
 | 2026-12-14 | [C357](../../../experiments/2026-12-14_c357-frozen-distill-35word/README.md) | C357 35 词固定物体词表：教师 .656，但学生只到 .115/+5.2pp（未过门；已跑） | 状态：已跑（nma1a800，exit 0） | — |
 | 2026-12-14 | [C356](../../../experiments/2026-12-14_c356-frozen-distill-seeds/README.md) | C356 400 步操作点的 seed 分布：seed7/13 均过选择门（3/3 seeds，已跑） | 状态：两臂已跑（nma1a800，exit 0） | — |
-| 2026-12-14 | `2026-12-14_c356-frozen-distill-multi-seed` | — | — | [训练/优化][] |
 | 2026-12-14 | [C355](../../../experiments/2026-12-14_c355-frozen-distill-400-seed7/README.md) | C355 步数/种子稳健性：400 步 seed42 过门，300 步 seed7 只到 +8.3pp（已跑） | 状态：两臂已跑（nma1a800，exit 0） | [训练/优化][] |
 | 2026-12-14 | [C353](../../../experiments/2026-12-14_c353-frozen-distill-300/README.md) | C353 冻结源 + 校准蒸馏 300 步：首次通过选择门（val own .219，gap +14.1pp… | 状态：已跑（nma1a800，exit 0） | — |
 | 2026-12-14 | [C352](../../../experiments/2026-12-14_c352-frozen-distill-200/README.md) | C352 冻结源 + 校准蒸馏的 200 步增量：val own .151、gap +8.9pp、CI 排除… | 状态：已跑（nma1a800，exit 0） | — |

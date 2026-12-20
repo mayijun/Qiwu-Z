@@ -3,10 +3,11 @@
 > **关注问题**：表示如何读出与测量：线性/岭回归/非线性探针、readout/head-only、检索（i2t/t2i/MRR/top1/候选 CE）、语义/属性/词义/颜色探针、CCA/身份可读性、探针协议与指标审计。
 > **相关方向**：[Decoder 源消费、reader 与源条件通路](decoder-source.md)、[Encoder、主干与池化/序列结构](encoder-trunk-pooling.md)、[语义对齐、坐标帧与跨模态对应](alignment-coordinate.md)、[数据、评测与实验协议审计](data-eval-protocol.md)
 > 返回 [方向索引](README.md) · [实验文档索引](../../../Experiments.md)
-> 共 **248** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
+> 共 **228** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
 
 | 日期 | 实验 | 标题/简报 | 状态/裁决 | 其他方向 |
 |---|---|---|---|---|
+| 2026-12-20 | [C761](../../../experiments/2026-12-20_c761-b1-estimability-boundary/README.md) | C761 B=1 反塌缩可估计性边界本地只读诊断（冻结 C749 val512 text_z） | `boundary_confirmed_local`：G0–G6 全 PASS；逐样本秩 `≤L−1<d`、`full_gauss` 均值 `1.1071` vs 地板 `0.9258`、`L_r` 均值 `2.5693`、一阶差分 `0.0`（float64 二次项相对误差 `8.2e-8`）、MMD² 原点严格极小、EMA `max_lag .6774≤2.0` | [反塌缩/几何][]、[记忆/矩][] |
 | 2026-12-20 | [C758](../../../experiments/2026-12-20_c758-inference-cap-c753/README.md) | C758 C753 step1800 权重推断硬 cap 1.95 | `inference_cap_health_restored_semantic_preserved_pass`：全门 PASS；G5 `.374`、语义同 C753、G4 own CE `5.167/5.585`、source ΔCE `.460/.404` | [语义对齐][]、[Decoder 源消费][] |
 | 2026-12-20 | [C757](../../../experiments/2026-12-20_c757-no-cap-continuation-control/README.md) | C757 C753→step2100 无 cap 续训对照 | `continuation_only_ce_drift`：G0/G1/G6/G2/G3 PASS；G4 natural own CE `5.275/5.765` 与 C755/C756 几乎一致 → CE 代价来自续训本身非 cap；G5 如预期 `.526` FAIL | [语义对齐][]、[Decoder 源消费][] |
 | 2026-12-20 | [C756](../../../experiments/2026-12-20_c756-soft-msg-cap-s2100/README.md) | C756 C753→step2100 保序软饱和消息 cap（rho=1.95 soft） | `soft_cap_health_fail`：G5 恢复 `.304`、语义非劣（val `.6963`/eval `.6475`）、G0/G1/G6/G2/G3 PASS；仅 G4 FAIL natural own CE `+.107/+.161`（与 C755 硬 cap 近似）；source ΔCE `.551/.489` | [语义对齐][]、[Decoder 源消费][] |
@@ -32,7 +33,6 @@
 | 2026-12-18 | [C682](../../../experiments/2026-12-18_c682-p5-dino-vs-z-probe/README.md) | C682 P5：官方 DINOv2 ViT-S/14 patch token 与冻结 JEPA dense Z 同协议线性空间/动作探针对照 | 完成；判定 `linear_parity`（均差 <0.05）；详见 README | [Encoder/主干](./encoder-trunk-pooling.md) |
 | 2026-12-18 | [C674](../../../experiments/2026-12-18_c674-p0-dense-spatial-probe/README.md) | C674 P0：逐层 dense 空间信息只读诊断（Push-T × 本架构 Z，5 taps，线性状态探针… | 完成（只读） | [Encoder/主干][]、[反塌缩/几何][] |
 | 2026-12-17 | [C651](../../../experiments/2026-12-17_c651-sync-readout-rotation/README.md) | C651：W_raw 保护读出与坐标同步旋转（ridge/CCA × sync_readout） | 裁决：按预注册 no_effect——“C632 崩坏不是同步缺失单独导致” | [语义对齐][] |
-| 2026-12-17 | `2026-12-17_c650-sync-readout-rotation` | — | — | — |
 | 2026-12-17 | [C627](../../../experiments/2026-12-17_c627-protected-head-freeze-seed43/README.md) | C627 冻结保护 head 行 seed43 复现——G4 原始语义检索与 G6 种子不变性精确复现；G3… | 状态：COMPLETED | [语义对齐][] |
 | 2026-12-17 | [C623](../../../experiments/2026-12-17_c623-protected-head-freeze/README.md) | C623 冻结保护 head 行/bias——G0–G5 全 PASS（保护坐标 raw 语义检索… | 状态：COMPLETED | [语义对齐][] |
 | 2026-12-17 | [C617](../../../experiments/2026-12-17_c617-natural-crosstn-seed43/README.md) | C617 C616 固定 gate 配方 seed43 复现（128 主样本源探针） | 状态：COMPLETED | [Decoder 源消费][] |
@@ -78,7 +78,6 @@
 | 2026-12-15 | [2026-12-15_zid-frame-audit](../../../experiments/2026-12-15_zid-frame-audit/README.md) | zid200 帧审计与力分解：identity 读出既没有定帧，也没有可辨识换帧；瓶颈是共模饱和 | 状态：完成 | [反塌缩/几何][]、[归一化/尺度][]、[Gauge/故障][]、[数据/评测][] |
 | 2026-12-15 | [2026-12-15_gauge-fixed-readout-audit](../../../experiments/2026-12-15_gauge-fixed-readout-audit/README.md) | 规范（gauge）修正后的臂重读：池化级词目标的 raw 增益是 gauge，不是内容 | 状态：完成 | [Encoder/主干][]、[Gauge/故障][]、[数据/评测][] |
 | 2026-12-15 | [2026-12-15_frozen-readout-metric-toy](../../../experiments/2026-12-15_frozen-readout-metric-toy/README.md) | 冻结共享度量读出：速率谱、度量陷波与子空间限制（2026-12-15） | — | [反塌缩/几何][] |
-| 2026-12-15 | `2026-12-15_focus-support-phase0` | — | — | [语义对齐][] |
 | 2026-12-15 | [2026-12-15_dz-interface-feasibility](../../../experiments/2026-12-15_dz-interface-feasibility/README.md) | Δz 作为语义/动作接口的可行性：PushT 冻结表征只读探针 | 结论：Δz 不是通用 JEPA/视觉编码器天然具备的语义接口 | [动力学/Flow][] |
 | 2026-12-15 | [2026-12-15_dose400-recipe-guard](../../../experiments/2026-12-15_dose400-recipe-guard/README.md) | 400 步剂量：唯一同时改善 identity 与锚的配方能否继续收益 | 状态：已完成 400 步与固定探针：D1 identity 平台，D2/D3 通过 | [反塌缩/几何][] |
 | 2026-12-15 | [C533](../../../experiments/2026-12-15_c533-content-word-head-v3-power/README.md) | C533 内容词辅助头 900 步功效补足：G1/G2 只读探针裁决 | 状态：预注册 underpowered（有效行 796 < 800 的密度子门，差 4 行 /… | [Decoder 源消费][]、[损失目标][]、[Gauge/故障][]、[Decoder 输出][] |
@@ -86,36 +85,20 @@
 | 2026-12-15 | [C528](../../../experiments/2026-12-15_c528-content-word-head-v2/README.md) | C528 内容词辅助头 300 步预算扩展：G1/G2 只读探针裁决 | 状态：预注册 underpowered（有效行 290 < 300 的密度子门） | [Decoder 源消费][]、[损失目标][]、[Decoder 输出][]、[训练/优化][] |
 | 2026-12-15 | [C525](../../../experiments/2026-12-15_c525-content-word-head/README.md) | C525 内容词辅助头 100 步 A/B：G1/G2 只读探针裁决 | 状态：否决（预注册 negative 分支） | [Decoder 源消费][]、[损失目标][]、[Decoder 输出][] |
 | 2026-12-15 | [C517](../../../experiments/2026-12-15_c517-synthetic-attribute-source-gate/README.md) | C517：合成属性源门（T-S，只读） | 状态：TASK_PRIOR_TOO_STRONG | [Decoder 源消费][] |
-| 2026-12-15 | `2026-12-15_c516-synthetic-attribute-source-gate` | — | — | [Decoder 源消费][] |
 | 2026-12-15 | [C507](../../../experiments/2026-12-15_c507-synthetic-student-readout/README.md) | C507：p0h 学生在受控合成因子上的 pooled-Z 可读性门（只读） | 状态：COMPLETED_VALID_RUN = INCONCLUSIVE（2026-12-15… | [Encoder/主干][] |
-| 2026-12-15 | `2026-12-15_c506-synthetic-student-readout` | — | — | — |
 | 2026-12-15 | [C505](../../../experiments/2026-12-15_c505-source-necessary-content-gate/README.md) | C505：p0h_s400 图像源必要性门（只读） | 状态：SOURCE_USE_PARTIAL，但不支持“正确视觉内容被选择” | [Decoder 源消费][] |
-| 2026-12-15 | `2026-12-15_c504-source-necessary-content-gate` | — | — | [Decoder 源消费][] |
 | 2026-12-15 | [C502](../../../experiments/2026-12-15_c502-synthetic-siglip-teacher-gate/README.md) | C502：受控合成因子的 SigLIP2 教师可读性门（只读） | 状态：GO_STUDENT_PREFLIGHT | — |
-| 2026-12-15 | `2026-12-15_c501-synthetic-siglip-teacher-gate` | — | — | [语义对齐][] |
-| 2026-12-15 | `2026-12-15_c492-c464-recovery-decoder-eval512` | — | — | [Decoder 源消费][] |
-| 2026-12-15 | `2026-12-15_c491-c464-recovery-decoder-eval512` | — | — | [Decoder 源消费][] |
 | 2026-12-15 | [C490](../../../experiments/2026-12-15_c490-c464-decoder-bridge-feasibility/README.md) | C490：decoder own/other/zero 管线可行性——16 行区间跨 0，不构成源特异性 | — | [Decoder 源消费][] |
-| 2026-12-15 | `2026-12-15_c489-c464-decoder-bridge-feasibility` | — | — | [Decoder 源消费][] |
 | 2026-12-15 | [C472](../../../experiments/2026-12-15_c472-input-cdc-gate0/README.md) | C472 输入响应 CDC Gate 0：执行配置、运行手册与结果 | 状态：正式 32 图已完成 | [语义对齐][] |
-| 2026-12-15 | `2026-12-15_c471-input-cdc-gate0` | — | — | [语义对齐][] |
 | 2026-12-15 | [C468](../../../experiments/2026-12-15_c468-multicap-ridge-denoise/README.md) | C468：多 caption 均值的 ridge 降噪检验——增益不稳定，未过预注册门（只读） | 裁决：mean 降噪臂停止，不进入训练机制 | — |
-| 2026-12-15 | `2026-12-15_c467-multicap-ridge-denoise` | — | — | — |
 | 2026-12-15 | [C456](../../../experiments/2026-12-15_c456-c436-stage1-train4096-ridge/README.md) | C456 / C417b：stage1 专属 train4096 ridge 对照 | 状态：完成 | — |
-| 2026-12-15 | `2026-12-15_c455-c436-stage1-train4096-ridge` | — | — | — |
 | 2026-12-15 | [C448](../../../experiments/2026-12-15_c448-freeze-proj-head-only/README.md) | C448：冻结 projection 的 head-only 100 步判别——prehead… | 状态：有效 100 步已完成（PREFLIGHT_EXIT=0、ARM EXIT=0） | [Encoder/主干][] |
-| 2026-12-15 | `2026-12-15_c447-freeze-proj-head-only` | — | — | — |
 | 2026-12-15 | [C440](../../../experiments/2026-12-15_c440-rdet-pool2048-400/README.md) | C440：2048 行 ridge + pool-detach 400 步——编码器健康恢复，但直接 Z… | 状态：完成，EXIT=0 | [语义对齐][]、[Encoder/主干][] |
 | 2026-12-15 | [C438](../../../experiments/2026-12-15_c438-ridge-pool2048-400/README.md) | C438：2048 行 ridge 读出 400 步——检索随数据量改善，但健康与绝对精度仍未达标 | 状态：完成 | [Encoder/主干][]、[数据/评测][] |
-| 2026-12-15 | `2026-12-15_c437-ridge-pool2048-400` | — | — | [Encoder/主干][] |
 | 2026-12-15 | [C436](../../../experiments/2026-12-15_c436-ridge-independent-test/README.md) | C436：ridge400 独立行复现——实例迁移通过，反塌缩/语义/decoder 迁移未通过 | 状态：完成 | [Decoder 源消费][]、[反塌缩/几何][] |
-| 2026-12-15 | `2026-12-15_c435-ridge-independent-test` | — | — | — |
 | 2026-12-15 | [C434](../../../experiments/2026-12-15_c434-text-token-color-readout/README.md) | C434 文本 token 读出与颜色语义：跨模型预检，非 C404 同模型裁决 | 状态：只读完成 | — |
-| 2026-12-15 | `2026-12-15_c433-text-token-color-readout` | — | — | — |
 | 2026-12-15 | [C429](../../../experiments/2026-12-15_c429-text-layer-readout-audit/README.md) | C429 文本/图像分层 ridge 审计：初版缓存混用，p0h 结论已更正 | 状态：初版 raw/layer_ridge.json 的 p0h 解释作废 | [数据/评测][]、[训练/优化][] |
-| 2026-12-15 | `2026-12-15_c428-text-layer-readout-audit` | — | — | [数据/评测][] |
 | 2026-12-15 | [C425](../../../experiments/2026-12-15_c425-shared-ridge-frame/README.md) | C425 独立双侧 ridge 与共享斜率：C404 的检索增益是不是共同标架？ | 状态：完成（只读，无训练） | [语义对齐][] |
-| 2026-12-15 | `2026-12-15_c424-shared-ridge-frame` | — | — | [语义对齐][] |
 | 2026-12-15 | [C404](../../../experiments/2026-12-15_c404-discriminative-pool/README.md) | C404 池化目标的判别式改造 + 语义槽位读出 | 状态（2026-12-15 08:55 更新）： | [Encoder/主干][]、[多模态接入][] |
 | 2026-12-14 | [2026-12-14_source-necessity-quotient](../../../experiments/2026-12-14_source-necessity-quotient/README.md) | G1 源必要性基线：实例身份被语义子空间遮蔽，商空间里训练增益 5.5× | 结论据此收紧为：锚项比 init 略好（−0.035 nat，CI 排除 0），主目标破坏… | [Decoder 源消费][] |
 | 2026-12-14 | [2026-12-14_m3-teacher-readout-ceiling](../../../experiments/2026-12-14_m3-teacher-readout-ceiling/README.md) | 教师读出上限：共用教师适配器为何不能定帧（只读诊断，无训练、无 GPU） | — | [Encoder/主干][]、[Gauge/故障][] |
@@ -123,13 +106,9 @@
 | 2026-12-14 | [2026-12-14_frozen-readout-after-decoupled-geometry](../../../experiments/2026-12-14_frozen-readout-after-decoupled-geometry/README.md) | 解耦几何后的“新鲜冻结读出”验证：Z 本身是否变得更可读（预注册，待跑） | 状态：已预注册并排队 | [反塌缩/几何][] |
 | 2026-12-14 | [2026-12-14_concept-cone-zeroshot](../../../experiments/2026-12-14_concept-cone-zeroshot/README.md) | 集合值词锥（零拟合）：文本词方向本身能不能读出图像里的这个词 | 状态：只读测量完成 | [语义对齐][] |
 | 2026-12-14 | [C417](../../../experiments/2026-12-14_c417-train4096-teacher-readout/README.md) | C417 新信息源剂量：train4096 配对拟合 → 独立 eval/test512 | — | [数据/评测][] |
-| 2026-12-14 | `2026-12-14_c416-train4096-teacher-readout` | — | — | — |
 | 2026-12-14 | [C415](../../../experiments/2026-12-14_c415-multicaption-scene-readout/README.md) | C415 新信息源：多 caption 场景均值读出 | 状态：只读完成 | [数据/评测][] |
-| 2026-12-14 | `2026-12-14_c414-multicaption-scene-readout` | — | — | [数据/评测][] |
 | 2026-12-14 | [C413](../../../experiments/2026-12-14_c413-instance-metric-reaudit/README.md) | C413 实例识别 CE 的共同码本复核：撤回“主目标专门压掉实例身份”的强结论 | — | — |
-| 2026-12-14 | `2026-12-14_c412-instance-metric-reaudit` | — | — | — |
 | 2026-12-14 | [C411](../../../experiments/2026-12-14_c411-teacher-fullspace-student-readout/README.md) | C411 教师全空间/PCA/随机投影的学生配对读出验证 | — | — |
-| 2026-12-14 | `2026-12-14_c410-teacher-fullspace-student-readout` | — | — | — |
 | 2026-12-14 | [C409](../../../experiments/2026-12-14_c409-teacher-cca-topk-audit/README.md) | C409 教师 CCA top-k 共享子空间审计：top1 是真实配对轴，但不足以支撑身份目标 | 状态：只读完成 | [语义对齐][]、[数据/评测][] |
 | 2026-12-14 | [C400](../../../experiments/2026-12-14_c400-instance-collapse-attribution/README.md) | C400 实例身份塌缩归因：关掉哪一项主损失能保住 init 的实例方向 | 状态：100 步五臂 + 300 步 no_cross 已完成 | [反塌缩/几何][]、[损失目标][] |
 | 2026-12-14 | [C392](../../../experiments/2026-12-14_c392-calibrated-concept-anchor/README.md) | C392 校准复合概念锚：V0 自读提升，但原锚迁移显著失败（SELF_READOUT_ONLY） | 裁决：SELF_READOUT_ONLY，停止该锚线，不延长、不扫 λ/权重 | [语义对齐][] |
@@ -226,8 +205,6 @@
 | 2026-12-12 | [C199](../../../experiments/2026-12-12_c199-token-readout/README.md) | C199 冻结 token 上的可训练读出（§2.2.39） | 裁决：不扩步、不扫 pooling 结构/权重/队列，不转默认 | — |
 | 2026-12-11 | [2026-12-11_p0-frozen-baseline](../../../experiments/2026-12-11_p0-frozen-baseline/README.md) | P0 冻结 SigLIP 双塔检索基线（2026-12-11） | 结论：同预算下，冻结教师的 32 候选检索上限约为 native 的 6–8/32 | — |
 | 2026-12-11 | [C195](../../../experiments/2026-12-11_c195-text-head-compression/README.md) | C195 文本 head 宽度接口几何：只读探针与 100 步对照（2026-12-11） | — | [反塌缩/几何][]、[Encoder/主干][]、[Decoder 输出][] |
-| 2026-12-11 | `2026-12-11-text-head-audit` | — | — | [Decoder 输出][]、[数据/评测][] |
-| 2026-12-11 | `2026-12-11-peira-ridge-audit` | — | — | [数据/评测][] |
 | 2026-12-10 | [C189](../../../experiments/2026-12-10_c189-text-layer-oracle/README.md) | C189：文本答案信息的逐层恢复 oracle | — | [Encoder/主干][] |
 | 2026-12-10 | [C184](../../../experiments/2026-12-10_c184-target-logit-readout/README.md) | C184：目标 logit 分解与 decoder 逐层 readout | — | [Decoder 源消费][] |
 | 2026-12-10 | [C182](../../../experiments/2026-12-10_c182-window-protocol-audit/README.md) | C182：C176–C180 窗口探针的生产口径核对 | — | [数据/评测][] |
@@ -235,7 +212,6 @@
 | 2026-12-10 | [C143](../../../experiments/2026-12-10_c143-attention-position/README.md) | C143：重排/平均目标位置的 attention 输出——候选 CE 反事实 | — | [损失目标][] |
 | 2026-12-10 | [C141](../../../experiments/2026-12-10_c141-reader-source-identity/README.md) | C141：reader pooled 消息的源身份与 query×source 交互——只读探针 | — | [Decoder 源消费][]、[Encoder/主干][] |
 | 2026-12-09 | [C138](../../../experiments/2026-12-09_c138-teacher-ce/README.md) | C138：教师语义相似度能否解释学生 CE 候选排序 | — | [损失目标][] |
-| 2026-12-09 | `2026-12-09_c133-text-within` | — | — | — |
 | 2026-12-09 | [C115](../../../experiments/2026-12-09_c115-source-identity/README.md) | C115：固定集 CE 下降中的源身份与参数路径分解 | — | [Decoder 源消费][] |
 | 2026-12-09 | [C104](../../../experiments/2026-12-09_c104-multicaption/README.md) | C104：Flickr30k 同图多 caption 检索审计 | — | [数据/评测][] |
 | 2026-12-09 | [C101](../../../experiments/2026-12-09_c101-data-pairing/README.md) | C101：训练图文配对与原生 SigLIP 读出审计 | — | [数据/评测][] |
@@ -252,7 +228,6 @@
 | 2026-12-07 | [C46](../../../experiments/2026-12-07_c46-native-token/README.md) | C46 逐 token 原生 hidden 蒸馏：训练方向拟合下降，held-out 可读性与配对均未改善 | 裁决：不转默认、不扫权重/层/λ、不延长、不扩大 B | [损失目标][] |
 | 2026-12-07 | [C45](../../../experiments/2026-12-07_c45-ce-calibration/README.md) | C45 CE 校准、直接文本可读性与逐 token ridge：未发现被难度偏置掩盖的强配对 | 裁决：不把弱 CE 间隔归因于 caption 难度加性偏置，不据此新增校准损失或继续… | — |
 | 2026-12-07 | [C42](../../../experiments/2026-12-07_c42-native-pool/README.md) | C42 原生 pooler 逐对余弦保持：教师方向可拟合，但未恢复配对/检索 | 裁决：不转默认、不扫权重/eps、不延长、不扩大 B | [Encoder/主干][] |
-| 2026-12-07 | `2026-12-07_c40-frozen-tower-readout` | — | — | — |
 | 2026-12-07 | [C34](../../../experiments/2026-12-07_c34-native-ridge/README.md) | C34 JEPA pooled Z→原生 SigLIP 教师 ridge：高读出余弦，不恢复配对 | 裁决：不进入 pooled ridge/蒸馏扫参 | [损失目标][]、[Encoder/主干][] |
 | 2026-12-07 | [C27](../../../experiments/2026-12-07_c27-allmask-cf/README.md) | C27 全 mask query + other-source CE margin：single-other… | 裁决：不转默认、不扫权重/margin、不延长、不扩大 B | [Decoder 源消费][]、[损失目标][] |
 | 2026-12-07 | [C25](../../../experiments/2026-12-07_c25-zero-util/README.md) | C25 zero-attention source utility：候选 CE 间隔小正… | 裁决：不转默认、不扫权重/margin、不延长 | [Decoder 源消费][] |

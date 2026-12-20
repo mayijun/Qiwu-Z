@@ -6,6 +6,7 @@
 """
 
 import argparse
+import dataclasses
 
 import numpy as np
 import torch
@@ -200,17 +201,28 @@ def predict_masked_text(model, ids, pad_id, mask_id, mask_ratio):
     return logits.argmax(-1), mask
 
 
-def load_checkpoint(path, device):
+def load_checkpoint(path, device, cfg_overrides=None):
     """从 training.train --save 落盘的 checkpoint 恢复 (model, cfg, tokenizer)。
 
     推理只走在线编码器 + 解码器 + 速度场，故加载后：
       1. 删除 EMA 目标编码器（share_trunk 下 3.06B），释放约一半参数显存；
       2. CUDA 下把权重转 bf16，进一步减半显存并利用 Tensor Core 提速。
+
+    ``cfg_overrides`` 仅用于推理期显式覆盖配置字段（如
+    ``decoder_cross_attn_msg_ratio_cap`` / ``decoder_cross_attn_msg_cap_mode``），
+    不修改 checkpoint 文件；未知字段或非法取值会在构建模型前报错。
     """
     # 先加载到 CPU：checkpoint 含优化器状态，直接 map_location=cuda 会在删除
     # target/anchor 前额外占用大量显存。只取模型/cfg 后再把在线部分移到 CUDA。
     blob = torch.load(path, map_location="cpu", weights_only=False)
     cfg = config_from_checkpoint(blob["cfg"])
+    if cfg_overrides:
+        unknown = sorted(set(cfg_overrides) - set(type(cfg).__dataclass_fields__))
+        if unknown:
+            raise ValueError(f"未知 cfg override 字段: {unknown}")
+        values = dataclasses.asdict(cfg)
+        values.update(cfg_overrides)
+        cfg = config_from_checkpoint(values)
     model = MultimodalJEPA(cfg, blob["vocab_size"])
     model.load_state_dict_for_restore(blob["model"])
     tokenizer = _restore_tokenizer(blob)
@@ -274,7 +286,7 @@ def solver_hint(n_steps, solver):
     return rec, why
 
 
-def main():
+def _build_arg_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ckpt", type=str, required=True)
     parser.add_argument("--text", type=str, default="")          # 文本 → 图像
@@ -290,10 +302,28 @@ def main():
     parser.add_argument("--mask-ratio", type=float, default=0.0)  # 0→用 cfg.mask_ratio
     parser.add_argument("--block-mask", action="store_true")      # I-JEPA 式块掩码（默认随机）
     parser.add_argument("--compile", type=lambda s: s.lower() in ("1", "true", "yes"), default=None)  # None=auto：CUDA 自动开 torch.compile
+    # 推理期显式覆盖（默认 None = 沿用 checkpoint cfg，不改变旧行为）
+    parser.add_argument("--decoder-cross-attn-msg-ratio-cap", type=float, default=None)
+    parser.add_argument("--decoder-cross-attn-msg-cap-mode", type=str, default=None, choices=("hard", "soft"))
+    return parser
+
+
+def _cfg_overrides_from_args(args):
+    overrides = {}
+    if args.decoder_cross_attn_msg_ratio_cap is not None:
+        overrides["decoder_cross_attn_msg_ratio_cap"] = args.decoder_cross_attn_msg_ratio_cap
+    if args.decoder_cross_attn_msg_cap_mode is not None:
+        overrides["decoder_cross_attn_msg_cap_mode"] = args.decoder_cross_attn_msg_cap_mode
+    return overrides or None
+
+
+def main():
+    parser = _build_arg_parser()
     args = parser.parse_args()
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    model, cfg, tokenizer = load_checkpoint(args.ckpt, device)
+    model, cfg, tokenizer = load_checkpoint(
+        args.ckpt, device, cfg_overrides=_cfg_overrides_from_args(args))
     use_compile = args.compile if args.compile is not None else (device.type == "cuda")
     compile_for_inference(model, use_compile)
     print(f"device: {device} | dim={cfg.dim} depth={cfg.depth} latent_len={cfg.text_len} "

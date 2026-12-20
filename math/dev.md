@@ -28004,12 +28004,19 @@ s_t=\frac{R_t}{\sqrt{r_t^2+R_t^2+\varepsilon^2}},\quad
 - `softFactor_mul_le`：\(s r\le R=\rho\|h\|\)（残差范数上界）；
 - `softNormSq_strictMono`：\(R>0\) 时 \(r^2/(r^2+R^2)\) 关于 \(r\) 严格递增
   ⇒ 平方范数比保序；故软饱和不产生硬 clamp 的平台（恒等幅度）区；
+- `softNorm_strictMono`：\(R>0\) 时实际输出范数 \(r\mapsto s r\) 关于 \(r\) 严格递增
+  （保序，不在硬阈值处出现平台）；
+- `softNorm_hasDerivAt` / `softNorm_deriv_pos`：径向映射导数
+  \(\frac{d}{dr}(sr)=R^3/(r^2+R^2)^{3/2}>0\)（有限 \(r\) 处径向梯度非退化，
+  区别于硬 clamp 超限区零梯度）；
 - `soft_same_message_same_output` / `soft_zero_message_unchanged`：同 message
   同输出、零 message 输出不变。
 **不证**：CE、源敏感恢复、训练收敛/泛化；ε>0 实现严格小于上界；\(R=0\) 时
 Lean 的 ℝ 除零=0 与 torch 需 eps 的数值边界不同（代码用 eps）；软模式激活时
 处处轻微缩放，没有「未超预算逐位恒等」区，只有 \(\rho=0\) 默认关闭走旧路径；
-严格单调只保证幅度序，不保证 CE/头会使用该信息。
+严格单调只保证幅度序，不保证 CE/头会使用该信息；径向导数严格正只说明标量
+径向因子在有限 \(r\) 处不进入硬 clamp 的零梯度平台，不代表完整参数梯度非零
+或 autograd 行为。
 
 **C647 预注册（单变量：硬 clamp → 严格单调软饱和）。** 基线 = C646 完全同
 配方（300 步，schedule_steps=100，seed42，freeze_protected_head + post M4
@@ -32344,7 +32351,8 @@ R_t=\rho r_h,\qquad s_t=\frac{R_t}{\sqrt{r_m^2+R_t^2+\varepsilon}},\qquad
 
 **推导与 Lean（`lean-math/LeanMath/InfoTheory/DecoderSourceCrossAttnSoftCap.lean`，已 build）。** 沿用既有 `softFactor_nonneg` / `softFactor_le_one` / `softFactor_mul_le`（\(\|s_t m_t\|\le R_t=\rho\|h_t\|\)）/ `softNormSq_strictMono`（保序）/ `soft_same_message_same_output` / `soft_zero_message_unchanged`，新增：
 - `postGate_softFactor_mul_le`：\(\gamma\ge0,R\ge0,r\ge0\Rightarrow \gamma(s r)\le \gamma R\)；
-- `postGate_softFactor_ratio_le`：若 \(\gamma\rho\le\rho_{\rm post}\)，则 \(\|\gamma s_t m_t\|\le\rho_{\rm post}\|h_t\|\)。
+- `postGate_softFactor_ratio_le`：若 \(\gamma\rho\le\rho_{\rm post}\)，则 \(\|\gamma s_t m_t\|\le\rho_{\rm post}\|h_t\|\)；
+- `softNorm_strictMono`（实际输出范数保序）与 `softNorm_hasDerivAt` / `softNorm_deriv_pos`（径向映射导数 \(R^3/(r^2+R^2)^{3/2}>0\)，有限 \(r\) 处无硬 clamp 零梯度平台；只证标量径向因子，不证完整参数梯度/autograd）。
 取 \(\gamma=.2041241452319315,\rho=1.95\)，\(\gamma\rho=.398042<.40\)，逐 token 取均值即 G5 `ca_msg_over_h ≤ .39804 < .40`。软饱和处处光滑（\(\varepsilon>0\) 实际严格小于上界），保序且无硬平台；但收缩更强（预计 post-gate `msg/h ~.30`），可能降低源分离/CE 拟合，不证 CE/源敏感/训练收敛。C756 固定单点 `soft, ρ=1.95`，不扫 \(\rho\)/温度，不改默认；预注册门与 C755 相同以便直接比较硬/软两种保范数机制，不事后放宽 G4。
 
 **C756 结果（已远端完成，见 [C756 README](../experiments/2026-12-20_c756-soft-msg-cap-s2100/README.md)）。** C753 step1800 seed44 ckpt（cfg cap=1.95/soft，权重/优化器验证不变）resume 300 步到 step2100，train28k，其余 flags 同 C753/C755。预注册裁决 **`soft_cap_health_fail`**：G0/G1_semantic_centering/G1_semantic_improvement/G1_semantic_non_inferiority/G6/G2/G3/**G5** 全 PASS，**仅 G4 FAIL**。G5 为 `ca_msg_over_h .3042/.3030`（比 C755 硬 cap `.3746/.3738` 更低；keys 238.8/238.6、熵 `.9874/.9872`、Δno-cross `+.0899/+.0627`、Δcross `+.1675/+.1467`）；G1 语义非劣（val centered `.6963`/raw `.6865`，eval centered `.6475`/raw `.6436`；对 g cos val `.9112/.9642`、eval `.9180/.9673`；PR val `46.4/45.9`、eval `47.1/50.9`）；G6 corrected ratio `.122/.103`（val）、`.114/.116`（eval），G2/G3 PASS。G4 中 source512 ΔCE 升至 `.5512/.4888`、natural top1 升至 `.180/.174`、Δother−own `.525/.547` 均过，但 **natural96 own CE 仍变差** train `5.170→5.277`（`+.107`，阈值 ≤5.220）、val `5.591→5.751`（`+.161`，阈值 ≤5.641），与 C755 硬 cap（`5.274/5.747`）几乎一致。结论：保序软饱和未避免 G4 own CE 代价；该代价对 cap 形状/幅度不敏感，并非硬平台压平独有，更像训练期持续收缩 cross-attn 消息幅度本身的权衡（相对 C753 `+.10/+.16`，但仍优于 C749 的 5.55/5.85）。**证明边界**：C756 单 seed/300 步/单域结果只证明该软饱和配方下 G5 恢复与 G4 CE 代价，不区分 cap 与额外 300 步续训本身，不证明新健康口径、其他机制、多 seed 或更大规模。
@@ -32362,3 +32370,182 @@ R_t=\rho r_h,\qquad s_t=\frac{R_t}{\sqrt{r_m^2+R_t^2+\varepsilon}},\qquad
 **问题与干预。** C753 step1800 seed44 权重只差 G5 `ca_msg_over_h .4569/.4605 > .40`；C755/C756 训练 cap 可恢复 G5 但 C757 证明 step1800→2100 续训本身使 natural96 own CE 变差 `+.10/+.16`。C758 固定 C753 权重（ckpt cfg cap=0 不改、不训练、不改生产代码），仅在探针进程通过 `sitecustomize.py` 临时把 `SourceCrossAttention.msg_ratio_cap=1.95`、`msg_cap_mode=hard` 后调用原 forward 再恢复；即推断时施加 §2.2.247 同一 pre-gate 硬径向限幅（Lean `postGate_capScale_ratio_le` 给出 `γρ=.398042<.40`）。预注册门与 C753/C755/C756 相同。
 
 **结果（见 [C758 README](../experiments/2026-12-20_c758-inference-cap-c753/README.md)）。** 裁决 **`inference_cap_health_restored_semantic_preserved_pass`**：G0/G1_semantic_centering/G1_semantic_improvement/G1_semantic_non_inferiority/G6/G2/G3/**G4/G5** 全 PASS。G5 `msg/h .3743/.3726`（C753 `.4569/.4605`；keys 238.1/238.8、熵 `.9869/.9874`、Δno-cross `+.1373/+.1234`、Δcross `+.2350/+.2260`）；G1 语义与 C753 完全一致（val centered `.7021`/raw `.7051`、eval `.6401`/`.6372`，对 g cos `.9085/.9578`/`.9155/.9612`，PR `45.3/46.7`/`45.9/51.9`）；G6/G2/G3 同 C753。G4 全过：source512 ΔCE `.4603/.4036`（较 C753 `.5289/.4669` 温和下降但 >`.25` 阈值）、natural96 own CE train `5.170→5.167`、val `5.591→5.585`（略改善，无续训 CE 漂移）、own top1 `.178/.158`、Δother−own `.453/.429`、source_absdiff `.852/.857`。**结论**：C753 的 G5 失败是可推断修复的相对幅度预算问题；固定 C753 权重 + 推断 hard cap 1.95 可在不续训、不付 CE 漂移的情况下通过全部 G0–G6。**证明边界**：单 ckpt/单域只读推断干预，不改写 C753 预注册裁决，不证训练期部署一致性、多 seed、更大规模、默认化或增量训练无遗忘；硬 cap 非光滑且超限区压平幅度（推断无梯度）。
+
+**续训数据流重启混杂（C766 本地只读审计，2026-12-20；`resume_stream_restart_confound_confirmed`）。** 代码审计确认：`training/train.py` 用 `seed=args.seed+rank` 确定性构造 `mixture_iterator`，训练循环从 `start_step+1` 开始直接消费 `real_batch_fn(gen,...)`，续训不恢复/跳过数据流游标（无 `islice/seek/next(gen)`，`global_micro_step` 不用于跳样本，`mixture_iterator` 无 resume/cursor 参数）。C753 s1200/s1800 与 C757 均用同一 `flickr_train28k_manifest.json`、`--seed 44`、`B=1,g=4` 从上一 ckpt resume：stage1（601→1200，600 步=2400 micro-samples）消费流位置 `0..2399`；stage2（1201→1800）重启后仍 `0..2399`（100% 重叠）；C757（1801→2100，300 步=1200）重启后 `0..1199`（与 stage1/stage2 100% 重叠）；6000 micro-samples 中唯一流位置仅 2400（unique fraction `0.40`），重复 3600。C757 `train/loss` `10.57→7.40` 而 natural96 own CE train `5.1697→5.2751`/val `5.5908→5.7654` 变差，与重复前缀过拟合/校准漂移一致但非因果。**含义**：C755/C756/C757 的共享 CE drift 混入续训数据流重复；后续 CE drift 归因与续训对照必须固定权重/优化器并只变「流是否推进」（加显式 stream offset/游标推进控制），再与 C760 decoder/温度结果合并；在此之前不据 C757 drift 决定 schedule/早停/权重平均。见 [C766 README](../experiments/2026-12-20_c766-resume-stream-restart-audit/README.md)、[raw/audit.json](../experiments/2026-12-20_c766-resume-stream-restart-audit/raw/audit.json)。边界：只读代码/归档审计，未查远端 manifest 内容；不证因果大小，不改既有裁决。
+
+<a id="sec-2.2.251"></a>
+#### 2.2.251 B=1 反塌缩的可估计性边界与「逃逸—成形—记忆」结构/EMA 机制（DEV；新命题 + Lean）
+
+**动机。** C742（固定 K 原型 + Sinkhorn 均匀边际）与 C751（无固定 K 动态原型）在冻结特征上均塌缩，C103/C134/C145 等谱/PR 项也没有给出 B=1 下可用的通用防塌缩机制。与其继续在旧原型/权重配方上扫参，这里先固定 B=1（microbatch `B=1`，梯度累积 `g`）下**什么统计量可估计、什么目标可达、什么机制能在精确塌缩点产生一阶逃逸**，给出可形式化的边界与一个三件套结构机制（`escape` + `shape` + `memory`）。
+
+**设置。** 每个模态每个样本有一个 token 块 `X = (x_1..x_n) ∈ R^{n×d}`（0.3b：图像 `n=1024, d=256`；文本有效长度 `L≈16–64 < d`）与一个 pooled 向量 `z ∈ R^d`。总体中心化协方差 `C = (1/n)Σ(x_i-μ)(x_i-μ)^T`（代码 `covMatrix` 口径）。B=1 时 pooled 块只有 1 个原子；token 块有 `n` 个原子但文本 `n-1<d`。
+
+**(A) 负边界：batch 级分布在 `B=1` 退化。**
+- pooled 单点协方差恒为 0（Lean `SingleSampleAnchors.singleton_covMatrix_eq_zero`），任何 centered 谱势在其上为常数、梯度为 0；
+- 原型经验边际在 `n=1` 是 one-hot，使用熵恒为 0、死原型恒为 `K-1`（Lean `PrototypeObjective.empiricalProb_singleton_entropy_zero`、`deadCount_singleton`），边际均衡约束不可估计；
+- **新命题（逐样本 MMD 奖励塌缩）**：对中心对称两点目标 `{-1,+1}`（均值 0、方差 1），单点经验分布 `δ_z` 的 Gaussian-kernel MMD² 为
+  `MMD²(δ_z,Y) = 1 + (1+e^{-2})/2 - (e^{-(z-1)²/2}+e^{-(z+1)²/2})`，
+  且 `e^{-(z-1)²/2}+e^{-(z+1)²/2} = 2 e^{-(z²+1)/2} cosh z < 2 e^{-1/2}` 对一切 `z≠0` 成立（等价于 `cosh z < e^{z²/2}`），故 `MMD²(δ_z,Y)` 在 `z=0` 取**严格极小**、随 `|z|` 严格增大（Lean `KernelFullDistribution.kernelMMD2_gaussKer_singleton_strict_min_at_origin`、`cosh_lt_exp_half_sq`）。对 `N(0,1)` 连续目标同样有 `E[k(z,Y)] = c·e^{-z²/4}` 在 0 严格极大（闭式代数，未在 Lean 做 Gaussian 积分）。**结论**：`B=1` 时把逐样本 `δ_z` 推向中心目标会奖励塌缩到原点，不能替代 batch 分布匹配。
+
+**(B) 逐样本 token 块：秩边界与紧框架可达性。**
+- 中心化 token 块 `rank C ≤ min(d, n-1)`（Lean `FiniteSampleGeometry.covariance_rank_le_min`）；`C=I_d` 要求 `n≥d+1`（`isotropic_requires_dim_add_one`）。图像 `n=1024≥257` 可行；文本 `L<d+1` 时逐样本 full-rank 各向同性**结构性不可达**。
+- full gauss 在支撑秩 `≤r` 时有秩亏地板 `1-r/d`（`fullGaussSpectralLoss_ge_one_sub_r_div_d`）；秩自适应 `L_r=(S-2T+r)/r` 的零点恰为「恰好 `r` 个非零特征值全为 1、其余为 0」的紧框架（`rankAdaptiveSpectralLoss_eq_zero_of_ones_on`、`rankAdaptive_eq_zero_iff_ones_on`），且与 full gauss 只差常数缩放（`rankAdaptiveSpectralLoss_eq_scaled_full_gauss`）。
+- **新命题（边界 sharp）**：`d=1,n=2` 的 `(-1,1)` 与 `d=2,n=3` 的等边三角形（外接圆半径 `√2`）都满足 `C=I_d`（Lean `FiniteSampleGeometry.isotropic_exists_d1_n2`、`isotropic_exists_d2_n3`、`gauss_cov_zero_at_boundary_d1`），即 `n=d+1` 时下界可达，`n≤d` 时不可达。**结论**：文本 token 块的逐样本正确目标是 `r=min(d,n-1)` 的秩自适应紧框架，而不是把 full gauss 的 `1-r/d` 地板当作失败信号；跨样本窗口只用于把秩补到 `d`。**注意（既有 §2.2.14.26 / §2.2.11.8 边界）**：固定 Σ 与固定 r 下 `L_r` 与 full gauss 只差常数缩放、梯度方向相同（`(d/r)∇L_full`），故秩自适应只是可达零集/尺度重标定，不是新的梯度方向或独立反塌缩机制；本节的「shape」只指零点可达与秩/尺度口径正确，不主张它单独带来收益。
+
+**(C) 精确塌缩处的一阶盲性。**
+对精确常数块 `X(t)=X₀+tV`（`center X₀=0`），`C(t)=t²C(V)`（Lean `AntiCollapseRedundancy.covMatrix_constant_add_smul_eq_sq`），因此任何光滑的 centered 矩损失在 `t=0` 的一阶导数都为 0（`covMatrix_constant_path_hasDerivAt_zero`；非中心化 raw Q 的显式 witness 见 `UncenteredSpectral.rawGauss_unit_rank_one_constant_path_deriv_zero`）。**结论**：`escape`（离开精确常数/共同均值塌缩）必须来自**非中心化、固定参考或非对称耦合**项（均值/score 锚、冻结 Gram/中心锚、跨模态配对差异），而 centered 谱/秩自适应项只负责 `shape`（塑造已经非恒定的 token 云）；把谱项当 escape 会在精确塌缩点给零梯度。
+
+**(D) 跨步记忆的滞后界（pooled 在 B=1 唯一可用的总体估计器）。**
+EMA 更新 `μ_{t+1}=(1-β)μ_t+β m_t`（`InstanceContentBinding.emaStepScalar`），若每步漂移 `|m_{t+1}-m_t|≤δ`、初值滞后 `≤B`，则 `|m_t-μ_t| ≤ (1-β)^t B + δ Σ_{i<t}(1-β)^i`（Lean `InstanceContentBinding.ema_lag_bound`）；稳态 `≤δ/β`，即窗口权重 `β=1/W` 时滞后 `≤Wδ`。这解释了 C750/C752 的快速瞬态（`δ` 大 ⇒ 滞后项主导）与 C746–C749 慢漂移下 EMA 近似可用的边界；pooled 协方差不能靠单步 batch 估计，只能用带滞后界的跨步统计，且漂移大时不能把它当硬目标。
+
+**(E) 结构机制提案（待机制门，不预设收益）。**
+1. `escape`：固定参考/非中心项（冻结 Gram/中心锚、均值锚）保证精确塌缩点有非零方向；2. `shape`：token 块用秩自适应紧框架势（图像 `r=min(d,1024-1)`；文本逐样本 `r=L-1` 或跨步窗口补秩），其零点可达且不依赖 batch 统计；3. `memory`：pooled/文本总体矩只通过带滞后界的窗口/EMA 进入，且漂移大时降权/旁路，不作硬目标。与旧原型路线的关系：原型/边际均衡属于 (A) 的不可估计类，不再作为 B=1 主机制。
+
+**证明边界与下一步。** 上述命题只覆盖有限样本代数、秩/可达性、一阶导数与 EMA 标量滞后界；**不证明**优化收敛、梯度方差、表征语义质量、跨域泛化或相对现有主线的经验收益，也不声称已有真实训练增益。机制门（只读本地诊断 + 后续预注册实验）需先在归档 C749 文本 token 云上核对：逐样本秩 `≤L-1<d`、full gauss 地板 `1-r/d` 与秩自适应势的数值行为、精确常数路径的一阶梯度为 0、逐样本 MMD 在原点取极小；只有本地边界证据与后续预注册机制门通过后才考虑改生产默认。
+
+**本地边界诊断（C761，2026-12-20；`boundary_confirmed_local`，G0–G6 全 PASS）。** 在冻结 C749 seed44 step600 val512 的 `text_z [512,64,256]` 上（`L∈[9,60]`、均值 `19.99`）：全部 512 样本逐样本数值秩 `≤ min(d,L-1)`（`rank_gt_r_count=0`）；`L≤d` 比例 1.0；`full_gauss` 均值/中位 `1.1071/1.1030`、地板 `1-r/d` 均值 `0.9258`、`full_gauss−floor` 最小 `+0.1098`，秩自适应 `L_r` 均值/中位 `2.5693/2.4691`；精确常数块 `(F(h)−F(−h))/(2h)=0.0`（h=1e-4，float32 下 `O(t²)` 项被舍入吞掉），float64 二次系数 `−1.84974904` vs 解析 `−1.84974921`（相对误差 `8.2e-8`）；两点/`N(0,1)` 目标 `MMD²(z)` 在 `z=0` 严格极小且 `z=0..2` 严格递增；EMA `β=.05,δ=.1` 合成漂移 `max_lag=.6774≤δ/β=2.0`、最大界比 `.3387`。见 [C761 README](../experiments/2026-12-20_c761-b1-estimability-boundary/README.md)、[raw/local_probe.json](../experiments/2026-12-20_c761-b1-estimability-boundary/raw/local_probe.json)。边界：单 ckpt/单 split、仅文本 token 云；不证训练增益或优化收敛。
+
+**机制门 C764/C765（2026-12-20；冻结 C749 val512 特征 + 残差适配器 `Y=X+X A^T+b`；均 `mechanism_gate_fail_or_mechanical_fail`）。** C764（Adam lr=1e-2）：G0/G1 PASS（collapse 点 shape-only 梯度 `0.0`/`3.46e-14`、全机制梯度 `15.8`/`15.4`、escape 方差比 `1.032`），但稠密 `A[256,256]` 上 Adam 首步 `||ΔA||_F≈2.56`、`|A|` 漂到 `16–18.8`，导致 loss `0.53→15.09`、EMA rel err `3.56`、retrieval top1 `.586`（G2/G3/G4 FAIL）。C765 仅修优化器尺度（escape Adam lr=3e-3/500 步；shape+memory Adam lr=5e-4/1152 步/wd=1e-3；数据/目标权重 `(1,0.02,0.5)`/阈值不变）：G0/G1/G3/G4 PASS（escape loss `9.31→1.14`、方差比 `.827`；EMA rel err `.616`、effrank `28.3`；retrieval top1 `.8594`/cos `.3521` 与 baseline 几乎一致；B=1 累积差 0）；**G2 FAIL**：`L_r` 均值 `2.647→1.958`（ratio `.7395≤.95` PASS）但 effrank/r `0.1687→0.1784`（`+0.0097 < +0.02` 子门）。结论：escape/memory/guards 机制按预测工作，shape 方向正确但幅度未达预注册阈值；按预注册判失败，不事后放宽阈值、不转端到端、不改默认。见 [C764 README](../experiments/2026-12-20_c764-b1-mechanism-gate/README.md)、[C765 README](../experiments/2026-12-20_c765-b1-mechanism-gate-stable/README.md)。边界：单 ckpt/单 split、冻结特征小适配器；不证优化收敛、端到端训练收益或默认化。
+
+
+<a id="sec-2.2.252"></a>
+#### 2.2.252 条件化初始调制与逐步递归：零条件恒等、gauge 等变与候选塌缩边界（DEV；Lean `ConditionedDynamics` 已过；未实现）
+
+**问题与非目标。** 把 §2.2.123 的冻结共享动力学从“单条观测轨迹的一致性”扩展为“候选条件化的未来 rollout”：全局条件调制初始 \(Z\)，逐步条件驱动递归转移。这里只给最小代数命题、前提与边界，不实现代码、不声称优化收敛或规划收益；不改变 §2.2.123 的冻结 gauge \(F_\theta\)，也不把 \(K\) 个候选未来当作 \(K\) 个独立样本。
+
+**对象与分解。** 设状态 \(z\in\mathbb R^d\)，候选 \(k=1,\dots,K\)，全局条件 \(c^k\in\mathbb R^q\)，逐步条件 \(c_h^k\in\mathbb R^p\)（\(h=1,\dots,H\)）；条件都是**非内容条件**，不进入 \(Z\) 内容，只调制状态或决定转移。沿用 §2.2.123 的冻结共享 gauge 转移
+$$
+F_\theta:\mathbb R^d\times\mathbb R^m\to\mathbb R^d,\qquad
+F_\theta(z,0)=z,\qquad
+R F_\theta(\cdot,a)=F_\theta(\cdot,a)R\quad(\forall a,\ R\in\mathcal G_F),
+$$
+其中 \(\mathcal G_F=\{R\in GL(d,\mathbb R):RF_\theta(\cdot,a)=F_\theta(\cdot,a)R,\ \forall a\}\) 是残余规范群。另设：
+
+- **任务预测器** \(P_\phi:\mathbb R^d\times\mathbb R^p\to\mathbb R^d\)，写成残差形式
+  $$
+  P_\phi(z,c)=z+\Delta_\phi(z,c),\qquad \Delta_\phi(z,0)=0;
+  $$
+- **全局条件调制** \(M_\chi:\mathbb R^d\times\mathbb R^q\to\mathbb R^d\)，写成
+  $$
+  M_\chi(z,c)=z+\gamma_\chi(c)\odot\psi_\chi(z),\qquad \gamma_\chi(0)=0;
+  $$
+  其中 \(\odot\) 为逐元素乘；最小安全版本取标量门 \(\gamma_\chi(c)=g_\chi(c)\mathbf 1\)（\(\mathbf 1=(1,\dots,1)^\top\)）。
+
+候选 \(k\) 的 rollout 定义为
+$$
+\bar z^k=M_\chi(z_t,c^k),\qquad
+\hat z_0^k=\bar z^k,\qquad
+\hat z_h^k=P_\phi(\hat z_{h-1}^k,c_h^k)\quad(h=1,\dots,H).
+$$
+\(M_\chi\) 是**初始状态变换**，不是转移 \(F_\theta\)；\(P_\phi\) 是可训练的任务预测器，不应与冻结 gauge \(F_\theta\) 混为一谈。
+
+**P1（零条件恒等 / 锚定）。** 若 \(c^k=0\) 且 \(c_h^k=0\) 对所有 \(h\) 成立，则由 \(\gamma_\chi(0)=0\) 与 \(\Delta_\phi(\cdot,0)=0\) 得
+$$
+\bar z^k=z_t,\qquad \hat z_h^k=z_t\quad(\forall h).
+$$
+证明：初始步由 \(M_\chi(z_t,0)=z_t\)；归纳步由 \(P_\phi(\hat z_{h-1}^k,0)=\hat z_{h-1}^k\)。注意：零条件恒等要求的是**零值** \(\gamma_\chi(0)=0\)，不要求权重为零；例如 \(\gamma_\chi(c)=Wc\) 无偏置时恒有 \(\gamma_\chi(0)=0\)，即使 \(W\neq0\)。反之若 \(\gamma_\chi(0)\neq0\)（例如未中心的 sigmoid 门），零条件仍会移动初始状态，P1 不成立。
+
+**P2（全局/逐步的分解与可辨识性）。**
+- 若 \(c_h^k=0\) 但 \(c^k\neq0\)，则 \(\hat z_h^k=M_\chi(z_t,c^k)\) 对所有 \(h\) 为常值：全局条件只移动初始状态，不产生逐步演化；
+- 若 \(c^k=0\) 但 \(c_h^k\neq0\)，则 rollout 从 \(z_t\) 出发，由 \(P_\phi\) 逐步演化；
+- 若 \(\gamma_\chi\equiv0\)，全局条件对 rollout 无影响，全局分支不可辨识；若 \(\Delta_\phi(\cdot,c)\equiv0\)，逐步条件无影响，逐步分支不可辨识。
+
+因此“无 / 仅全局 / 仅逐步 / 两者”构成一个 \(2\times2\) 消融；也说明全局条件与逐步条件不是同一路径的重复参数。
+
+**P3（gauge 等变保持）。** 若对一切 \(R\in\mathcal G_F\) 有
+$$
+M_\chi(Rz,c)=R M_\chi(z,c),\qquad
+P_\phi(Rz,c)=R P_\phi(z,c),
+$$
+则由归纳得
+$$
+\hat z_h^k(Rz,c)=R\,\hat z_h^k(z,c)\quad(\forall h).
+$$
+特别地，若观测帧为 \(z_t=R_k\varphi_t\)，则模态坐标中的条件化 rollout 等于 \(R_k\) 乘以共享坐标中的 rollout；候选间距离、范数（\(R\) 正交时）及任何 gauge 不变的读出/损失不依赖残余帧选择。充分条件：
+1. **全局调制**：取标量门 \(\gamma_\chi(c)=g_\chi(c)\mathbf 1\) 且 \(\psi_\chi\) 等变（\(\psi_\chi(Rz)=R\psi_\chi(z)\)），则
+   \(M_\chi(Rz,c)=Rz+g(c)R\psi_\chi(z)=R(z+g(c)\psi_\chi(z))=R M_\chi(z,c)\)；
+2. **逐步预测**：\(\Delta_\phi\) 等变（\(\Delta_\phi(Rz,c)=R\Delta_\phi(z,c)\)）时 \(P_\phi\) 等变；线性残差 \(\Delta(z,c)=Az+Bc\) 在 \(RA=AR\)、\(RBc=Bc\)（条件像被 \(\mathcal G_F\) 固定）时满足；标量门控的等变特征 MLP 也可满足。
+
+**反例（向量门不自动等变）。** 一般正交规范群下，逐元素乘的向量门 \(\gamma(c)\odot\psi(z)\) 不等变。取 \(d=2\)、\(R=\begin{pmatrix}0&-1\\1&0\end{pmatrix}\)、\(\gamma=(1,2)^\top\)、\(z=(1,0)^\top\)、\(\psi(z)=z\)：
+$$
+\gamma\odot(Rz)=(1,2)^\top\odot(0,1)^\top=(0,2)^\top,\qquad
+R(\gamma\odot z)=R(1,0)^\top=(0,1)^\top,
+$$
+二者不等。向量门只在 \(\mathcal G_F\) 为单项矩阵（对角/带符号置换）等特殊情形下才与逐元素乘交换；一般旋转规范下应使用标量门、加性不变量，或把调制限制在交换子代数内。另：任意 MLP 形式的 \(\Delta_\phi\) 不自动与 \(\mathcal G_F\) 交换；若 \(P_\phi\) 与 encoder 联合训练，它会选择偏好帧并可能吸收 \(R_k\)（与 §2.2.123 L5 同型）。因此要么约束 \(P_\phi\) 等变，要么把它明确作为任务级预测器、与冻结 gauge \(F_\theta\) 分离并用 gauge 不变的损失/读出；若它也要充当 gauge 参考，则继承 §2.2.123 的冻结/版本化要求。
+
+**P4（候选可分性与共享未来退化）。** 若对两个候选 \(k,l\) 有
+$$
+M_\chi(z,c^k)=M_\chi(z,c^l),\qquad
+P_\phi(z,c_h^k)=P_\phi(z,c_h^l)\quad(\forall h,\ \forall z),
+$$
+则归纳得 \(\hat z_h^k=\hat z_h^l\) 对所有 \(h\)；所有候选共享同一未来，候选分支退化为 shared future，选择头无法获得候选特异信息（只能回到 base score）。特别地，条件编码器输出相同、\(\gamma_\chi\equiv0\) 且 \(\Delta_\phi\) 对条件不敏感时都会落入此退化。反过来，局部充分条件：若在某点 \(\partial\hat z_h^k/\partial c\neq0\)（例如线性残差 \(P(z,c)=z+Bc\) 且 \(B\neq0\)，或 \(\gamma(c)=Wc\) 且 \(W\neq0\)、\(\psi(z)\neq0\)），则条件的局部扰动会产生不同的未来；全局可分性还需条件编码器在候选集上不恒定。**共享未来不是中性选择，而是候选条件未生效的退化解**；它对应 ActWorld-JEPA 消融中的 shared-future 下掉，也提示我们应把“候选未来可测分离”作为条件消费诊断。
+
+**P5（有界性与 Z 健康的最小约束）。** 设 \(\|\gamma_\chi(c)\|\le\rho\)、\(\|\psi_\chi(z)\|\le L_\psi\|z\|\)、\(\|\Delta_\phi(z,c)\|\le\eta\)，则
+$$
+\|M_\chi(z,c)-z\|\le\rho L_\psi\|z\|,\qquad
+\|M_\chi(z,c)\|\le(1+\rho L_\psi)\|z\|,
+$$
+且由三角不等式
+$$
+\|\hat z_h^k-z_t\|\le \|M_\chi(z_t,c^k)-z_t\|+h\eta.
+$$
+这是非爆炸的充分条件，不证明收敛或未来正确；它只保证在有限 \(H\) 内位移受控。乘性调制可能改变逐坐标尺度与均值（尤其向量门），与我们的均值/消息幅度健康口径（C746/C758）相互作用；最小安全版本应使用有界标量门或加性不变量，并在后续实现中把 \(\|M(z,c)-z\|/\|z\|\) 与均值漂移作为健康读数。零条件门要求 \(\gamma_\chi(0)=0\)；若用 sigmoid 类门，应取 \(\sigma(w^\top c+b)-\sigma(b)\) 或等价的中心化形式，而不是未中心化的 \(\sigma(w^\top c+b)\)。
+
+**P6（初始化与条件梯度可达性）。** 零条件恒等不等于条件梯度非零：
+- 若 \(\gamma_\chi(c)=Wc\) 且初始化 \(W=0\)，则 \(\gamma_\chi(0)=0\)（P1 成立），但 \(\partial M_\chi/\partial c|_{c=0}=0\)：全局条件编码器从 \(M_\chi\) 得到零一阶梯度；
+- 若 \(W\) 为小随机非零矩阵且无偏置，则 \(\gamma_\chi(0)=0\) 且 \(\partial M_\chi/\partial c=W\otimes\psi_\chi(z)\) 一般非零：零条件恒等与非零一阶条件梯度可以共存；
+- 若 \(\Delta_\phi\) 用末层零初始化（与 `ActionConditionedTransition` 的 MLP 初始化同型），则初始化时 \(\Delta_\phi(z,c)\equiv0\) 且 \(\partial\Delta_\phi/\partial c=0\)；末层可先从未来残差（目标 \(\neq z\) 时）获得梯度，但条件编码器在末层变为非零前得不到通过 \(P_\phi\) 的梯度。若 \(M_\chi\) 也取零值零导数初始化，则条件编码器在 step 0 可能完全无梯度；若目标恰好等于当前状态（静止/无激励数据），末层梯度也为零，条件路径会保持死亡。故“初始化恒等”与“条件可训练”需分别检查，不能用一个零初始化同时宣称二者。
+
+**P7（与 §2.2.123.1 一致性损失的关系）。** 对观测候选 \(k^+\) 定义
+$$
+\mathcal L_H^{\rm cond}(\phi,\chi)
+=\frac1H\sum_{h=1}^H\mathbb E_t
+\left\|M_{\rm proj}\left(\hat z_h^{k^+}-z_{t+h}\right)\right\|^2,
+$$
+其中 \(z_{t+h}\) 是观测未来（stop-grad 或 EMA 目标），\(M_{\rm proj}\) 是共享子空间行投影。若 \(M_\chi=\mathrm{id}\)、\(P_\phi=F_\theta\)、\(c_h^{k^+}=\mathrm{enc}(a_{t+h-1})\) 且只有一个候选，则 \(\mathcal L_H^{\rm cond}\) 逐项退化为 §2.2.123.1 的 \(\mathcal L_H\)；因此 L1（rollout 零集）、L2（残余规范群）、L3（常值塌缩守卫）、L4（掩码双边）、L5（\(F\) 冻结）作为特例全部保留，前提不变。新增部分只在 \(M_\chi\) 与可训练 \(P_\phi\)：其零集只约束观测候选的 rollout，不约束其余候选；若没有选择损失，其余候选可任意塌缩到观测候选或共享未来；若加入候选选择损失，由 P4，只有候选未来可分时它才产生候选特异梯度，否则退化为只训练 base score/选择头。生产门禁应把“所有候选条件相同/未来重合”标为退化，不把选择读数当作条件使用证据（与 L3 同型）。
+
+**P8（小 batch、代价与边界）。** 最小版本完全逐样本：\(B=1,g=1\) 与 \(g>1\) 均可运行，不依赖跨样本统计；\(K\) 个候选是同一观测的分支，**不是 \(K\) 个独立样本**，不能用于 PR/EMA/窗口统计的有效样本数（[AGENTS.md](../AGENTS.md) 小 batch 规则）。计算为 \(K\) 倍：线性 \(P_\phi\) 约 \(O(KHd^2)\)，小 MLP 同量级；若保存全部 rollout，显存 \(O(KHd)\)，只保留末状态则 \(O(Kd)\)；当前-未来 cross-attention 另需 \(O(KHd)\) 与 SDPA 路径。无新增离散瓶颈；同一模型定义通过配置 \(K,H\) 覆盖 tiny/small CPU 与 0.3B–7B GPU，无需分叉实现。最小版本无新增 buffer/队列；checkpoint 需保存 \(M_\chi\)、\(P_\phi\) 与条件编码器参数；若 \(F_\theta\) 或帧仍作为 gauge 参考，其版本/参考版本按 §2.2.123 保存。DDP 下按样本平均，不引入跨 rank 候选统计。
+
+**替代构造比较。**
+- **共享未来（无候选条件）**：最简单，退化为 §2.2.123.1；但 P4 表明候选分支无信息，不能用于候选选择。
+- **仅逐步条件 \(P_\phi(z,c_h)\)**：不引入乘性全局调制，规避 P3 的 gauge 与 P5 的尺度风险；候选意图只从转移进入，是更安全的**最小首试**。
+- **仅全局调制 \(M_\chi(z,c)\)**：只移动初始状态，rollout 常值（P2）；若后续转移收缩，候选差异可能衰减，表达力较弱。
+- **两者都用**：表达力最强，但需标量门/等变约束、零条件门、有界性与条件梯度检查（P1–P6）。
+- **加性 vs 乘性**：加性 \(\gamma(c)\) 若落在 gauge 不变子空间则等变且尺度风险较低；标量乘性门也等变；一般向量乘性门不等变（反例见 P3）。
+- **直接用冻结 \(F_\theta\) 作 \(P_\phi\)**：无新任务参数，退化为 §2.2.123.1；安全但无任务适应。若需要可训练 \(P_\phi\)，应保持与 gauge \(F_\theta\) 分离，并约束等变或仅用 gauge 不变损失。
+
+**Lean 门禁（已过）。** `lean-math/LeanMath/Encoder/ConditionedDynamics.lean` 已证明最小代数核心，单文件 `lake env lean` 通过、全量 `lake build` 通过，无 `sorry`/`axiom`：
+1. `rollout_zero_conditions_const`（P1）：零全局/逐步条件 ⇒ rollout 恒为 \(z_t\)（归纳）；
+2. `rollout_const_of_zero_steps`、`rollout_zero_global_start`（P2）：仅全局条件为常值、仅逐步条件从原状态出发；
+3. `rollout_equivariant`、`scalar_gate_modulation_equivariant`、`vector_gate_not_equivariant`（P3）：复合等变保持、标量门充分条件、2D 旋转向量门反例；
+4. `rollout_collapse_of_equal_conditions`、`affine_step_separates`（P4）：条件映射相同 ⇒ 共享未来退化；线性残差可分 witness；
+5. `modulation_norm_le`、`modulation_state_norm_le`、`rollout_displacement_le`（P5）：调制位移与 \(H\) 步累积位移的三角不等式上界；
+6. `affine_gate_zero_init_deriv`、`affine_gate_nonzero_init_deriv`、`affine_gate_nonzero_init_zero_value`（P6）：零初始化一阶条件导数为 0；非零无偏置 \(w\) 时零条件恒等与一阶条件梯度 \(w\) 共存（标量 witness）。
+
+**证明边界。** Lean 只覆盖抽象函数复合/归纳、线性等变、标量导数与范数三角不等式；不证明优化收敛、梯度方差、MLP 非线性、真实 autograd、候选选择收益或未来正确性；P6 是标量仿射 witness，不是一般 MLP 的完整导数定理。
+
+**CPU toy 核对（已过）。** `experiments/2026-12-20_dynamics-conditioned-toy/conditioned_dynamics_toy.py` 在 `.venv`（torch `2.14.1+cpu`，float64，`B=1, d=2, H=5`）上核对 P1–P6，15 项全部 PASS，原始结果在 `raw/conditioned_dynamics_toy_results.json`：P1 零条件误差 0、未中心化 sigmoid 门误差 0.7705；P2 全局/逐步分支误差 0；P3 标量门等变误差 2.15e-16、向量门反例差 1.0、一般残差反例差 0.7；P4 相同条件塌缩误差 0、线性残差最小对差 1.5；P5 调制位移 1.5686 ≤ 上界 1.5687、H 步位移 0.00491 ≤ 0.25；P6 标量门 `w=0` 梯度 0、`w=0.3` 梯度 -0.474，零初始化门控 MLP init 条件梯度 0、一步后 0.05185 且零条件仍恒等。toy 只覆盖代数/等变/范数/小 MLP 梯度，不证明训练收益或收敛。
+
+**状态与下一步。** 本节为 DEV 数学推导；Lean 与 CPU toy 已过；`model/dynamics.py` 的 `ActionConditionedTransition` 与 `dynamics_consistency_loss` 不变、默认关闭、训练入口未接；未改任何默认或生产路径。下一步才预注册是否把条件化 rollout 接入 `model/dynamics.py`（先明确条件编码器、冻结 gauge 与任务预测器的分工、候选监督数据与退化守卫）。
+
+<a id="sec-2.2.253"></a>
+#### 2.2.253 条件 Flow 线性插值泄漏：目标速度对 `(z_t,t,z1)` 可辨识而条件冗余（DEV；Lean `RegionConditionedTransport` 新命题已过；C763 本地只读诊断）
+
+**问题。** C744（5 指令）与 C740（8 指令）在冻结 C696 + 相对区域头 + 分离条件编码器下，PSCO 通过 seen 条件使用门（C744 cond-swap Δ `.00688`、C740 `.00556`），而 Flow 臂 G2 条件使用失败（C744 Δ `.00091`、C740 `.00133`），Flow 端点也仅 `.9817×` identity；同时两臂 heldout 条件交换均 ≈0/为负（C744 PSCO `+6.7e-6`、Flow `-1.07e-4`；C740 PSCO `-1.67e-3`、Flow `-1.46e-4`）。这里先把 Flow seen 失败拆到目标分布层，给出一个精确代数命题；heldout 失败另属条件编码 OOD，不混在同一命题里。
+
+**对象（与 `z_transform_rel.py` 一致）。** 线性插值 `z_t=(1-t)z1+t z2`，目标速度 `v*=z2-z1`，速度网络输入 `(z_t, t, z1, cond)`（`TransformFlow.velocity` 含 `z_t`、`start_proj(z1)` 与条件 token；`t~U(0,1)`）；Flow 条件对比 hinge 为
+`L_cond = relu(margin + alt_flow - flow_loss)`，其中 `alt_flow` 只把 `cond` 换成 `alt_cond`，`t,z_t` 不变。
+
+**命题 L1（条件泄漏恒等式；Lean 已证）。** 对任意 `t≠0`，
+`(z_t - z1)/t = z2 - z1 = v*`。即给定 `(z_t, t, z1)` 后，目标速度是确定性函数，**与条件 `cond` 无关**；条件无关的 shortcut 场 `v_s(z_t,t,z1)=(z_t-z1)/t` 在每个 `t≠0` 上逐点平方误差为 0（Lean `RegionConditionedTransport.linearPath_shortcut_eq_targetVelocity`、`linearPath_shortcut_sq_error_zero`、`linearPath_shortcut_eq_targetVelocity_vec`）。因此速度回归的 Bayes 最优在条件无关类中已达到；`L_cond` 在最优处没有可辨识优势，条件使用只能作为优化偏置（以及 `t→0` 处 shortcut 奇异时的有限容量偏差）出现，不能由该目标强制。**次级结构**：`TransformFlow.cond_film` 与 `start_proj` 均零初始化，而 PSCO 的 `RelativeTokenRegionHead` 直接有非零 `alpha(c)u(c)` 位移路径，这进一步放大了 Flow 条件学习的慢启动。
+
+**推论与修正方向（尚未实现/未验证）。**
+1. **非泄漏 Flow 目标**：速度网络只输入 `(z_t, t, cond)`（去掉 `z1` 的 `start_proj` 与 `target_valid` 条件；`z1` 只用于采样初值），使目标速度不能由输入解析复原，条件才可能被目标强制；或改用独立噪声/随机插值 `z_t`，使 `(z_t,t,z1)` 不决定 `v*`。
+2. **改用需要条件的残差/端点目标**：如 PSCO 式 `z1+Δ(c)` 或端点重建损失（给定 `z1,cond` 预测 `z2`，不把 `z_t` 泄漏给网络）。
+3. **heldout 条件编码 OOD 是独立问题**：heldout 指令在训练中未出现（command embedding 未训练 / 文本条件 OOD），两臂 heldout 交换 Δ≈0 说明 seen 条件使用也不自动迁移到未见条件；若继续该线，需新的因子化条件编码数学命题（如共享幅度单调读出 × 方向基 + 文本特征 transport）再预注册，不在本命题内。
+
+**补充命题 L2（查表条件编码 heldout 不可辨识；Lean 已证；C744 静态核对）。** 在 `cond_mode="command"` 下，`ZTransformModule.encode_cond/encode_flow_cond` 均为 `cond_proj(LayerNorm(E[c]))`（`nn.Embedding(num_commands, dim)`，`cond_isolation="separate"` 时另有独立 `flow_cmd_embed`）；训练流 `train_pool = cmd_ids_for(TRAIN_COMMANDS)`（C744：`identity, brighten, darken, brighten_small, darken_small` 5 条），heldout 流 `heldout_pool = cmd_ids_for(HELDOUT_COMMANDS)`（C744：`warmer, cooler`）不参与训练损失。若训练损失只依赖已见命令集合 `S` 的行，则任意未见命令 `h∉S` 的嵌入行取值不改变训练损失（Lean `RegionConditionedTransport.lookup_heldout_unidentifiable`：对任意仅依赖 `S` 行的 `L`，`L(update E h v) = L(update E h v')`）；因此 `E[h]` 停留在随机初始化、没有任何训练信号指定其响应。C744 归档 JSON 确认 `train_commands`/`heldout_commands` 划分；两臂 heldout 条件交换 Δ≈0/负（C744 PSCO `+6.7e-6`/Flow `-1.07e-4`；C740 PSCO `-1.67e-3`/Flow `-1.46e-4`）首先反映查表行未训练，不能作为 PSCO/Flow 架构泛化能力的证据。修正方向：改用文本特征条件编码（`cond_mode="text"`，如 C721–C729 路径）或共享的因子化幅度/方向条件映射，使 heldout 条件由特征而非查表行决定；需新预注册，不改 C744/C740 原裁决。
+
+**C763 本地只读诊断（2026-12-20；预注册裁决 `inconclusive_or_mechanical_fail`）。** 只读归档 C744/C740 训练 JSON + 静态源码核对，无训练、无权重改写。G0 机械 PASS（两 JSON 300 步、margin `.05`、`w_cond=.5`、源码四条静态断言全中）；G1 代数 shortcut PASS（`d=256`、`t∈{0.05..0.95}`、64 对随机向量：最大相对误差 `4.93e-12`、最大绝对误差 `1.07e-14`、shortcut MSE `2.46e-30`）；G2 C744 历史 PASS（`cond_psi/cond_flow` 全 >0；Δ_psi last50 `.00674` vs Δ_flow `.00213`，比 `3.17×`；Δ_flow last50/margin `.0425<.1`；eval seen 比 `7.56×`）；**G3 C740 复现 FAIL**：eval seen 比 `4.19×`、Δ_flow eval `.00133` 与 C744 同向，但 train last50 Δ_flow `.00577 > .005` 且 last50 比 `1.36× < 2×`（阈值未改，按预注册判 FAIL）。heldout 报告：C744 PSCO `+6.7e-6`/Flow `-1.07e-4`，C740 PSCO `-1.67e-3`/Flow `-1.46e-4`。**结论**：命题 L1 的代数泄漏恒等式精确成立（G0/G1 PASS），C744 历史与两实验 eval-seen 方向支持「Flow 条件使用被目标泄漏压制」，但 C740 train last50 子门未过，因此不声称历史复现门全过，也不改判 C740/C744 原裁决。见 [C763 README](../experiments/2026-12-20_c763-flow-condition-leak-diagnosis/README.md)、[raw/diagnosis.json](../experiments/2026-12-20_c763-flow-condition-leak-diagnosis/raw/diagnosis.json)。
+
+**证明边界。** Lean 只证标量/逐坐标线性插值恒等式与零误差 shortcut；不证明优化动力学、有限容量网络行为、`t→0` 数值奇异、梯度方差、条件编码器 OOD、任何修正方案的训练收益或默认化；C763 只读诊断单 seed/单模型规模（冻结 C696 + 300 步小模块）、无保存权重、无法前向重放训练后 Flow。

@@ -3,7 +3,7 @@
 > **关注问题**：编码器与主干结构：frontend/SigLIP 塔、core/trunk（hybrid/transformer/mamba/SSM）、attention、pooling/mean-last-max、token/patch、层/宽度/位置、adapter/bypass、层供给与架构组件消融。
 > **相关方向**：[反塌缩、表示几何与谱健康](anticollapse-geometry.md)、[读出、线性探针与检索/语义测量](readout-probe.md)、[损失目标、蒸馏与训练目标设计](loss-objective.md)、[训练、优化器、调度与恢复](training-optimizer.md)
 > 返回 [方向索引](README.md) · [实验文档索引](../../../Experiments.md)
-> 共 **167** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
+> 共 **156** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
 
 | 日期 | 实验 | 标题/简报 | 状态/裁决 | 其他方向 |
 |---|---|---|---|---|
@@ -22,13 +22,9 @@
 | 2026-12-18 | [C674](../../../experiments/2026-12-18_c674-p0-dense-spatial-probe/README.md) | C674 P0：逐层 dense 空间信息只读诊断（Push-T × 本架构 Z，5 taps，线性状态探针… | 完成（rc=0，elapsed 689s，只读不改模型） | [读出/探针][]、[反塌缩/几何][] |
 | 2026-12-18 | [C672](../../../experiments/2026-12-18_c672-patch-policy-pusht-repro/README.md) | C672 Patch Policy 官方 Push-T 配方兼容性 gate：冻结 dense Z… | 裁决：`compatibility_smoke_pass_short_followup` | [训练/优化][]、[数据/评测][] |
 | 2026-12-17 | [C649](../../../experiments/2026-12-17_c649-transformer-qk-norm-seed-variance/README.md) | C649 transformer × QK 归一化：两 seed 方差裁决（未复现 C645） | 裁决：不支持 QK 归一化提升 transformer（也不支持它会稳定地拖差，CI 都跨 0） | [反塌缩/几何][]、[归一化/尺度][]、[训练/优化][] |
-| 2026-12-17 | `2026-12-17_c648-transformer-qk-norm-seed-variance` | — | — | [归一化/尺度][]、[训练/优化][] |
 | 2026-12-17 | [C645](../../../experiments/2026-12-17_c645-transformer-qk-norm-lr-schedule/README.md) | C645 transformer × QK 归一化（三格） | — | [归一化/尺度][]、[训练/优化][] |
-| 2026-12-17 | `2026-12-17_c644-transformer-qk-norm-lr-schedule` | — | — | [归一化/尺度][]、[训练/优化][] |
 | 2026-12-17 | [C637](../../../experiments/2026-12-17_c637-core-norm-2x2-position/README.md) | C637 core × norm 2×2 与只读位置/顺序诊断 | 状态：四格完成 + 行为/位置探针完成 | [归一化/尺度][] |
-| 2026-12-17 | `2026-12-17_c636-core-norm-2x2-position` | — | — | [归一化/尺度][] |
 | 2026-12-17 | [C624](../../../experiments/2026-12-17_c624-core-norm-ab-wraw-m4/README.md) | C624 core/norm A/B——当前 W_raw+protect+M4 配方保留 hybrid +… | 状态：COMPLETED | [语义对齐][]、[Decoder 源消费][]、[归一化/尺度][] |
-| 2026-12-17 | `2026-12-17_c623-core-norm-ab-wraw-m4` | — | — | [语义对齐][]、[Decoder 源消费][]、[归一化/尺度][] |
 | 2026-12-17 | [C609](../../../experiments/2026-12-17_c609-cloze-mean-pr/README.md) | C609 全 encoder 共训 + 窗口总协方差 PR 守卫 + 图像序列均值 FIFO PR… | 状态：COMPLETED | [反塌缩/几何][]、[记忆/矩][] |
 | 2026-12-17 | [C608](../../../experiments/2026-12-17_c608-cloze-window-total-pr/README.md) | C608 全 encoder 共训 + 跨样本 FIFO 窗口总协方差 PR 守卫（C607 续） | 状态：COMPLETED | [反塌缩/几何][]、[记忆/矩][] |
 | 2026-12-17 | [C607](../../../experiments/2026-12-17_c607-cloze-fullencoder-prguard/README.md) | C607 全 encoder 共训 + token 最小参与比铰链保护（C606 续） | 状态：COMPLETED | [反塌缩/几何][] |
@@ -43,8 +39,6 @@
 | 2026-12-16 | [C583](../../../experiments/2026-12-16_c583-text-decoder-scope-ab/README.md) | C583 text_decoder-only scope：冻结 reader/encoder 后 C571… | 状态：COMPLETED / NEGATIVE / CLOSED | [Decoder 源消费][]、[Decoder 输出][]、[训练/优化][] |
 | 2026-12-16 | [C566](../../../experiments/2026-12-16_c566-pooled-frontend-skip-100/README.md) | C566 池化全宽 skip：把前端已有的对齐结构上保住（预注册，未实现） | 状态：已跑并否决（2026-12-16 16:2x） | [语义对齐][]、[Decoder 源消费][] |
 | 2026-12-16 | [C564](../../../experiments/2026-12-16_c564-pooler-distill-100/README.md) | C564 教师注意力池化蒸馏：用逐 token 稠密目标修"池化 −40%" | 状态：已实现、待跑（2026-12-16 14:0x） | [损失目标][] |
-| 2026-12-16 | `2026-12-16_c564-pooled-unmasked-nce` | — | — | [损失目标][] |
-| 2026-12-16 | `2026-12-16_c563-pooled-unmasked-nce` | — | — | [损失目标][] |
 | 2026-12-16 | [C562](../../../experiments/2026-12-16_c562-unmasked-pooled-tap-100/README.md) | C562 未掩码池化 tap（§2.2.172）：机制前提无效，clean-vs-clean 重复臂 | 状态：已完成并核验（EXIT=0、100 步；2026-12-16 13:28 生成确定性汇总） | [数据/评测][] |
 | 2026-12-16 | [C562](../../../experiments/2026-12-16_c562-direct-count-source/README.md) | C562 计数任务上的源 token 直连 decoder：固定权重反事实与顺序/主干审计 | 裁决：G0 ✓ | [Decoder 源消费][]、[数据/评测][] |
 | 2026-12-16 | [C561](../../../experiments/2026-12-16_c561-shared-head-nce-100/README.md) | C561 共享适配器 + 队列 InfoNCE：100 步未建立跨模态身份，G1/G2/G4 失败 | 裁决：不延长、不扫 τ/权重/步数 | [记忆/矩][]、[损失目标][]、[读出/探针][] |
@@ -52,7 +46,6 @@
 | 2026-12-16 | [C558](../../../experiments/2026-12-16_c558-text-pr-guard-200/README.md) | C558 文本侧池化 PR 守卫（200 步）：反塌缩单变量臂（standby） | 状态：已预注册、脚本就绪 | [反塌缩/几何][] |
 | 2026-12-16 | [C555](../../../experiments/2026-12-16_c555-semantic-anchor-block/README.md) | C555 语义锚定块（§2.2.171）：把定帧做成结构，读出侧单变量 | 状态：已完成（离线读数，2026-12-16 10:4x） | [读出/探针][]、[Gauge/故障][] |
 | 2026-12-16 | [C554](../../../experiments/2026-12-16_c554-reader-bypass/README.md) | C554 reader 尾部旁路 100 步 A/B：δ 大幅收窄但 G1 未过、β 近零（未被吸收为 0） | 状态：未过预注册 G1（negative 分支） | [Decoder 源消费][] |
-| 2026-12-16 | `2026-12-16_c553-reader-bypass` | — | — | [Decoder 源消费][] |
 | 2026-12-16 | [C553](../../../experiments/2026-12-16_c553-queue-nce-100/README.md) | C553 队列 InfoNCE + 共享适配器（§2.2.170）：单臂 × 100 步 | 状态：已预注册、脚本就绪、排在 C552 之后 | [记忆/矩][]、[损失目标][] |
 | 2026-12-16 | [C552](../../../experiments/2026-12-16_c552-shared-adapter-100/README.md) | C552 共享学习式适配器（§2.2.169）：单臂 × 100 步 | 状态：已预注册、脚本就绪、与 C550/C551 一起排队 | — |
 | 2026-12-16 | [C549](../../../experiments/2026-12-16_c549-closed-form-cap4096-200/README.md) | C549 闭式 adapter 的样本量臂（capacity 4096，200 步） | 状态：已预注册，仅在 C547 的 G0（含 G3 机制生效）通过后启动 | — |
@@ -70,20 +63,13 @@
 | 2026-12-15 | [2026-12-15_closed-form-distill-100](../../../experiments/2026-12-15_closed-form-distill-100/README.md) | CFD：闭式适配器蒸馏 200 步（DEV §2.2.119 (9k)） | 状态：200 步完成，EXIT=0 | [损失目标][] |
 | 2026-12-15 | [2026-12-15_centered-cfd-100](../../../experiments/2026-12-15_centered-cfd-100/README.md) | P1b：中心化闭式适配器蒸馏（ccfd，200 步） | 状态：200 步完成、EXIT=0 | [归一化/尺度][]、[损失目标][] |
 | 2026-12-15 | [C507](../../../experiments/2026-12-15_c507-synthetic-student-readout/README.md) | C507：p0h 学生在受控合成因子上的 pooled-Z 可读性门（只读） | 状态：COMPLETED_VALID_RUN = INCONCLUSIVE（2026-12-15… | [读出/探针][] |
-| 2026-12-15 | `2026-12-15_c476-core-unfreeze-fresh-confirm` | — | — | — |
-| 2026-12-15 | `2026-12-15_c475-core-unfreeze-fresh-confirm` | — | — | — |
 | 2026-12-15 | [C448](../../../experiments/2026-12-15_c448-freeze-proj-head-only/README.md) | C448：冻结 projection 的 head-only 100 步判别——prehead… | 状态：有效 100 步已完成（PREFLIGHT_EXIT=0、ARM EXIT=0） | [读出/探针][] |
-| 2026-12-15 | `2026-12-15_c441-dc-residual-shared-z` | — | — | — |
 | 2026-12-15 | [C440](../../../experiments/2026-12-15_c440-rdet-pool2048-400/README.md) | C440：2048 行 ridge + pool-detach 400 步——编码器健康恢复，但直接 Z… | 状态：完成，EXIT=0 | [语义对齐][]、[读出/探针][] |
-| 2026-12-15 | `2026-12-15_c439-rdet-pool2048-400` | — | — | — |
 | 2026-12-15 | [C438](../../../experiments/2026-12-15_c438-ridge-pool2048-400/README.md) | C438：2048 行 ridge 读出 400 步——检索随数据量改善，但健康与绝对精度仍未达标 | 状态：完成 | [读出/探针][]、[数据/评测][] |
-| 2026-12-15 | `2026-12-15_c437-ridge-pool2048-400` | — | — | [读出/探针][] |
 | 2026-12-15 | [C432](../../../experiments/2026-12-15_c432-cone-a1-same-host-control/README.md) | C432：cone α=1/t15 的同主机 w=0 对照 | 状态：100 步对照与双口径探针完成 | [语义对齐][] |
 | 2026-12-15 | [C431](../../../experiments/2026-12-15_c431-frontend-z-bypass/README.md) | C431：frontend→Z 零初始化残差 bypass——健康部分改善，直接 Z 对齐未恢复 | 状态：真实 0.3B 双臂 100 步完成，EXIT=0 | [语义对齐][] |
-| 2026-12-15 | `2026-12-15_c430-frontend-z-bypass` | — | — | — |
 | 2026-12-15 | [C427](../../../experiments/2026-12-15_c427-paired-teacher-target/README.md) | C427 共同配对教师目标：闭式检验不支持再换 pooled 回归目标 | 状态：完成，NO_GO | [语义对齐][] |
 | 2026-12-15 | [C423](../../../experiments/2026-12-15_c423-source-token-structure/README.md) | C423 源 token 的均值、残差与顺序：p0h 两窗口只读消融 | 状态：完成 | [Decoder 源消费][]、[损失目标][] |
-| 2026-12-15 | `2026-12-15_c422-source-token-structure` | — | — | [Decoder 源消费][] |
 | 2026-12-15 | [C421](../../../experiments/2026-12-15_c421-source-frame-calibration/README.md) | C421 源 token 坐标校准：pooled 帧修正能否改变 decoder 源特异性 | 状态：正式远程 GPU CE 未完成 | [语义对齐][]、[Decoder 源消费][] |
 | 2026-12-15 | [C419](../../../experiments/2026-12-15_c419-c404-core-unfreeze-nce100/README.md) | C419：C404 core-unfreeze 诊断预留（未训练、已被优先级修正取代） | 当前状态：DEFERRED_NOT_RUN | — |
 | 2026-12-15 | [C418](../../../experiments/2026-12-15_c418-c404-core-unfreeze-nce100/README.md) | C418：C431 同配方下解冻共享 core 的 100 步判别 | 状态：有效 100 步已完成（EXIT=0） | — |
@@ -127,7 +113,6 @@
 | 2026-12-13 | [C240](../../../experiments/2026-12-13_c240-predictor-output-pair-geometry/README.md) | C240 predictor 输出配对几何：共模强、中心化低秩，不支持直接再加 pooled InfoNCE | 裁决：不支持直接在这些 pooled predictor 输出上再增加普通 InfoNCE | [反塌缩/几何][]、[归一化/尺度][]、[损失目标][] |
 | 2026-12-12 | [C221](../../../experiments/2026-12-12_c221-image-mse-gradient-dose/README.md) | C221 图像 MSE 梯度剂量与路径尺度：不是单纯像素平均，也不是 core 单点截断 | 裁决：原始梯度不均衡存在，且沿 decoder backbone/reader/core 持续缩小 | [归一化/尺度][]、[训练/优化][] |
 | 2026-12-12 | [C219](../../../experiments/2026-12-12_c219-core-gradient-drift-d1b/README.md) | C219 / D1：shared-core 梯度与历史参数漂移小规模定位 | — | [训练/优化][] |
-| 2026-12-12 | `2026-12-12_c217-core-gradient-drift-d1` | — | — | [训练/优化][] |
 | 2026-12-12 | [C213](../../../experiments/2026-12-12_c213-z-width-from-scratch-equal-budget/README.md) | C213 从零初始化、等预算的 Z 宽度对照（256 vs 512） | 状态：s100 与追加的 s300 均完成 | [训练/优化][] |
 | 2026-12-12 | [C211](../../../experiments/2026-12-12_c211-core-semantic-gain/README.md) | C211 shared core 语义增益只读审计：静态 core、final LN 与线性读出都不是主因 | 裁决：H2（后置 LayerNorm 压缩）与 C1（线性读出失效）被否定 | [读出/探针][]、[数据/评测][] |
 | 2026-12-12 | [C210](../../../experiments/2026-12-12_c210-z-width512-warmstart/README.md) | C210 Z 宽度 256→512：热启动单变量探针 | 状态：训练、固定探针、事件与报告归档已完成 | [读出/探针][] |
@@ -137,8 +122,6 @@
 | 2026-12-11 | [2026-12-11_teacher-projection](../../../experiments/2026-12-11_teacher-projection/README.md) | 教师 pooler 投影方案基准（2026-12-11） | — | — |
 | 2026-12-11 | [C196](../../../experiments/2026-12-11_c196-polar-head-train/README.md) | C196 polar 文本 head：冻结与逐步回拉（2026-12-11） | — | [Decoder 输出][] |
 | 2026-12-11 | [C195](../../../experiments/2026-12-11_c195-text-head-compression/README.md) | C195 文本 head 宽度接口几何：只读探针与 100 步对照（2026-12-11） | — | [反塌缩/几何][]、[读出/探针][]、[Decoder 输出][] |
-| 2026-12-11 | `2026-12-11-layer-supply-audit` | — | — | [数据/评测][] |
-| 2026-12-11 | `2026-12-11-e21-crossview-layers` | — | — | — |
 | 2026-12-10 | [C189](../../../experiments/2026-12-10_c189-text-layer-oracle/README.md) | C189：文本答案信息的逐层恢复 oracle | — | [读出/探针][] |
 | 2026-12-10 | [C141](../../../experiments/2026-12-10_c141-reader-source-identity/README.md) | C141：reader pooled 消息的源身份与 query×source 交互——只读探针 | — | [Decoder 源消费][]、[读出/探针][] |
 | 2026-12-10 | [C140](../../../experiments/2026-12-10_c140-spatial-permutation/README.md) | C140：正确图像的 patch 空间置换——CE/rank 只读反事实 | — | [反塌缩/几何][]、[数据/评测][] |

@@ -3,23 +3,18 @@
 > **关注问题**：归一化与尺度：LayerNorm / scalar RMS / RMSNorm、QK norm、token/序列中心化与 position centered、标准化/温度/logit scaling、q-adapter 归一与 scale/normalize 结构。
 > **相关方向**：[Encoder、主干与池化/序列结构](encoder-trunk-pooling.md)、[反塌缩、表示几何与谱健康](anticollapse-geometry.md)、[Decoder 源消费、reader 与源条件通路](decoder-source.md)、[读出、线性探针与检索/语义测量](readout-probe.md)
 > 返回 [方向索引](README.md) · [实验文档索引](../../../Experiments.md)
-> 共 **54** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
+> 共 **49** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
 
 | 日期 | 实验 | 标题/简报 | 状态/裁决 | 其他方向 |
 |---|---|---|---|---|
-| 2026-12-17 | `2026-12-17_c654-cosine-linear-gain` | — | — | [Decoder 源消费][] |
 | 2026-12-17 | [C653](../../../experiments/2026-12-17_c653-linear-source-gain/README.md) | C653 固定线性 cross-attn 残差增益 g=ρ（无饱和）300 步 seed42 | 状态：COMPLETED（2026-12-17 21:03） | [Decoder 源消费][] |
 | 2026-12-17 | [C652](../../../experiments/2026-12-17_c652-cosine-source-attention/README.md) | C652 cross-attn 余弦归一化 Q/K（logits∈[-1,1]）300 步 seed42 | 状态：COMPLETED（2026-12-17 20:04） | [Decoder 源消费][] |
 | 2026-12-17 | [C649](../../../experiments/2026-12-17_c649-transformer-qk-norm-seed-variance/README.md) | C649 transformer × QK 归一化：两 seed 方差裁决（未复现 C645） | 裁决：不支持 QK 归一化提升 transformer（也不支持它会稳定地拖差，CI 都跨 0） | [反塌缩/几何][]、[Encoder/主干][]、[训练/优化][] |
-| 2026-12-17 | `2026-12-17_c648-transformer-qk-norm-seed-variance` | — | — | [Encoder/主干][]、[训练/优化][] |
 | 2026-12-17 | [C647](../../../experiments/2026-12-17_c647-cross-attn-softcap/README.md) | C647 cross-attn message 软饱和上界（ρ=1/√depth，soft）300 步… | 状态：COMPLETED（2026-12-17 17:12） | [Decoder 源消费][] |
 | 2026-12-17 | [C646](../../../experiments/2026-12-17_c646-cross-attn-msg-cap/README.md) | C646 cross-attn message RMS 上界（ρ=1/√depth）300 步… | 状态：COMPLETED | [Decoder 源消费][] |
 | 2026-12-17 | [C645](../../../experiments/2026-12-17_c645-transformer-qk-norm-lr-schedule/README.md) | C645 transformer × QK 归一化（三格） | — | [Encoder/主干][]、[训练/优化][] |
-| 2026-12-17 | `2026-12-17_c644-transformer-qk-norm-lr-schedule` | — | — | [Encoder/主干][]、[训练/优化][] |
 | 2026-12-17 | [C637](../../../experiments/2026-12-17_c637-core-norm-2x2-position/README.md) | C637 core × norm 2×2 与只读位置/顺序诊断 | 状态：四格完成 + 行为/位置探针完成 | [Encoder/主干][] |
-| 2026-12-17 | `2026-12-17_c636-core-norm-2x2-position` | — | — | [Encoder/主干][] |
 | 2026-12-17 | [C624](../../../experiments/2026-12-17_c624-core-norm-ab-wraw-m4/README.md) | C624 core/norm A/B——当前 W_raw+protect+M4 配方保留 hybrid +… | 状态：COMPLETED | [语义对齐][]、[Decoder 源消费][]、[Encoder/主干][] |
-| 2026-12-17 | `2026-12-17_c623-core-norm-ab-wraw-m4` | — | — | [语义对齐][]、[Decoder 源消费][]、[Encoder/主干][] |
 | 2026-12-17 | [C599](../../../experiments/2026-12-17_c599-cloze-head-rawridge/README.md) | C599 输出头标定的原空间中心化岭回归（C598 续）：去掉逐维标准化的 1/sd 放大 | 状态：COMPLETED | [读出/探针][]、[Decoder 输出][] |
 | 2026-12-17 | [C598](../../../experiments/2026-12-17_c598-cloze-head-holdtemp/README.md) | C598 输出头标定的真留出温度校准（C597 续）：在不交 train 留出集联合选 λ 与 τ | 状态：COMPLETED | [读出/探针][]、[Decoder 输出][] |
 | 2026-12-17 | [C596](../../../experiments/2026-12-17_c596-cloze-head-cv/README.md) | C596 输出头标定的真留出岭正则选择（C595 续）：取消温度、按留出 CE 选 λ | 状态：COMPLETED | [损失目标][]、[读出/探针][]、[Decoder 输出][] |

@@ -3,10 +3,13 @@
 > **关注问题**：反塌缩与表示几何：PR/参与比、谱势/能量、有效秩/rank、尾塌/共模/方差/高阶/健康、token 几何与 dead dims、各类 PR 守卫（token/window/between-mean/FIFO）与几何门禁诊断。
 > **相关方向**：[Encoder、主干与池化/序列结构](encoder-trunk-pooling.md)、[损失目标、蒸馏与训练目标设计](loss-objective.md)、[训练、优化器、调度与恢复](training-optimizer.md)、[读出、线性探针与检索/语义测量](readout-probe.md)
 > 返回 [方向索引](README.md) · [实验文档索引](../../../Experiments.md)
-> 共 **194** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
+> 共 **195** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
 
 | 日期 | 实验 | 标题/简报 | 状态/裁决 | 其他方向 |
 |---|---|---|---|---|
+| 2026-12-20 | [C761](../../../experiments/2026-12-20_c761-b1-estimability-boundary/README.md) | C761 B=1 反塌缩可估计性边界本地只读诊断（冻结 C749 val512 text_z） | `boundary_confirmed_local`：G0–G6 全 PASS；逐样本秩 `≤L−1<d`、`full_gauss` 均值 `1.1071` vs 地板 `0.9258`、`L_r` 均值 `2.5693`、一阶差分 `0.0`（float64 二次项相对误差 `8.2e-8`）、MMD² 原点严格极小、EMA `max_lag .6774≤2.0` | [读出/探针][]、[记忆/矩][] |
+| 2026-12-20 | [C765](../../../experiments/2026-12-20_c765-b1-mechanism-gate-stable/README.md) | C765 B=1 逃逸—成形—记忆机制门稳定化复跑（C764 优化器尺度修正；冻结特征适配器） | `mechanism_gate_fail_or_mechanical_fail`：G0/G1/G3/G4 PASS（escape 方差比 `.827`、EMA rel err `.616`、retrieval 不变、B=1 累积差 0）；G2 FAIL 仅 effrank `+0.0097 < +0.02`（`L_r` ratio `.7395≤.95`） | [读出/探针][]、[记忆/矩][] |
+| 2026-12-20 | [C764](../../../experiments/2026-12-20_c764-b1-mechanism-gate/README.md) | C764 B=1 逃逸—成形—记忆机制门（冻结 C749 特征残差适配器；Adam lr=1e-2） | `mechanism_gate_fail_or_mechanical_fail`：G0/G1 PASS（collapse 点 shape 梯度 0、escape grad `15.8`、方差比 `1.032`）；G2/G3/G4 FAIL（稠密 A 上 Adam 首步范数跳变 2.56、`\|A\|` 漂到 ~16、loss `0.53→15.09`） | [读出/探针][]、[记忆/矩][] |
 | 2026-12-20 | [C758](../../../experiments/2026-12-20_c758-inference-cap-c753/README.md) | C758 C753 step1800 权重推断硬 cap 1.95 | `inference_cap_health_restored_semantic_preserved_pass`：全门 PASS；G5 `.374`、语义同 C753、G4 own CE `5.167/5.585`、source ΔCE `.460/.404` | [语义对齐][]、[Decoder 源消费][] |
 | 2026-12-20 | [C757](../../../experiments/2026-12-20_c757-no-cap-continuation-control/README.md) | C757 C753→step2100 无 cap 续训对照 | `continuation_only_ce_drift`：G0/G1/G6/G2/G3 PASS；G4 natural own CE `5.275/5.765` 与 C755/C756 几乎一致 → CE 代价来自续训本身非 cap；G5 如预期 `.526` FAIL | [语义对齐][]、[Decoder 源消费][] |
 | 2026-12-20 | [C756](../../../experiments/2026-12-20_c756-soft-msg-cap-s2100/README.md) | C756 C753→step2100 保序软饱和消息 cap（rho=1.95 soft） | `soft_cap_health_fail`：G5 恢复 `.304`、语义非劣（val `.6963`/eval `.6475`）、G0/G1/G6/G2/G3 PASS；仅 G4 FAIL natural own CE `+.107/+.161`（与 C755 硬 cap 近似）；source ΔCE `.551/.489` | [语义对齐][]、[Decoder 源消费][] |
@@ -39,7 +42,6 @@
 | 2026-12-17 | [C649](../../../experiments/2026-12-17_c649-transformer-qk-norm-seed-variance/README.md) | C649 transformer × QK 归一化：两 seed 方差裁决（未复现 C645） | 裁决：不支持 QK 归一化提升 transformer（也不支持它会稳定地拖差，CI 都跨 0） | [归一化/尺度][]、[Encoder/主干][]、[训练/优化][] |
 | 2026-12-17 | [C639](../../../experiments/2026-12-17_c639-c638-ema-natural-multiseed/README.md) | C639 EMA 共训 PR 守卫：自然 caption、seed42/43 配对验证 | 状态：COMPLETED | [记忆/矩][]、[训练/优化][] |
 | 2026-12-17 | [C630](../../../experiments/2026-12-17_c630-c625-cotrain-adaptive-fifo/README.md) | C630 共训 PR 守卫：充分统计量 FIFO 与 EMA 有效样本 | 状态：6 个 200 步臂全部 COMPLETE | [记忆/矩][] |
-| 2026-12-17 | `2026-12-17_c629-c625-cotrain-adaptive-fifo` | — | — | [记忆/矩][] |
 | 2026-12-17 | [C622](../../../experiments/2026-12-17_c622-wraw-200step/README.md) | C622 固定 curriculum 200 步剂量检验——源消费 G1 512 显著增强（+.0399）… | 状态：COMPLETED | [语义对齐][]、[Decoder 源消费][]、[损失目标][] |
 | 2026-12-17 | [C611](../../../experiments/2026-12-17_c611-cloze-mean-pr-200b/README.md) | C611 C609 配方真 200 步 + pre/post-refit 双测（C610 修正） | 状态：COMPLETED | — |
 | 2026-12-17 | [C610](../../../experiments/2026-12-17_c610-cloze-mean-pr-200/README.md) | C610 C609 配方 200 步单 epoch 尝试（未达 200 步；暴露重标定依赖） | 状态：INCOMPLETE / INVALID（G0 FAIL：WARN only 188… | [读出/探针][] |
@@ -61,7 +63,6 @@
 | 2026-12-16 | [2026-12-16_dynamics-gauge-toy-v74](../../../experiments/2026-12-16_dynamics-gauge-toy-v74/README.md) | G2/v74：谱越陡，$\kappa$ 指数越高（幂律谱 $\approx0.75$，几何谱 $0.59$… | — | [Gauge/故障][] |
 | 2026-12-16 | [2026-12-16_dynamics-gauge-toy-v55](../../../experiments/2026-12-16_dynamics-gauge-toy-v55/README.md) | G4/v55：残差对正交漂移恒不变，真实特征上正交帧估计不可用（DEV §2.2.155 /… | — | [Gauge/故障][] |
 | 2026-12-16 | [C575](../../../experiments/2026-12-16_c575-trajectory-budget-geometry/README.md) | C575 轨迹预算与“黎曼优势”证伪：深度收敛，但 CE/几何选择无确认收益 | 裁决：在这个 Flow 训练来源未证实的 velocity 基线上，数值截断随步数下降… | [动力学/Flow][]、[训练/优化][] |
-| 2026-12-16 | `2026-12-16_c574-trajectory-budget-geometry` | — | — | [动力学/Flow][]、[训练/优化][] |
 | 2026-12-16 | [C558](../../../experiments/2026-12-16_c558-text-pr-guard-200/README.md) | C558 文本侧池化 PR 守卫（200 步）：反塌缩单变量臂（standby） | 状态：已预注册、脚本就绪 | [Encoder/主干][] |
 | 2026-12-16 | [C557](../../../experiments/2026-12-16_c557-text-mask-ratio-200/README.md) | C557 文本侧掩码剂量（200 步）：反塌缩单变量臂 | 状态：已预注册、脚本就绪、待空机 | — |
 | 2026-12-15 | [2026-12-15_zid-frame-audit](../../../experiments/2026-12-15_zid-frame-audit/README.md) | zid200 帧审计与力分解：identity 读出既没有定帧，也没有可辨识换帧；瓶颈是共模饱和 | 状态：完成 | [归一化/尺度][]、[读出/探针][]、[Gauge/故障][]、[数据/评测][] |
@@ -82,7 +83,6 @@
 | 2026-12-15 | [C488](../../../experiments/2026-12-15_c488-c464-ckpt-official-transfer/README.md) | C488：C464 同配方恢复 run——官方 eval512 几何弱迁移通过，reader/decoder… | — | [Decoder 源消费][]、[训练/优化][] |
 | 2026-12-15 | [C466](../../../experiments/2026-12-15_c466-caption-consensus-target/README.md) | C466：caption 共识中心性是共模信号，不是图像实例选择信号（只读） | 裁决：停止 reliability/consensus-weighted caption 训练方向 | [Gauge/故障][] |
 | 2026-12-15 | [C458](../../../experiments/2026-12-15_c458-multipositive-geometry/README.md) | C458：同 scene 多 caption 的集合几何与假负例前提审计（只读，未训练） | 裁决：当前 p0h 直接 Z 的多 caption 训练提案否定停止 | [数据/评测][] |
-| 2026-12-15 | `2026-12-15_c457-multipositive-geometry` | — | — | — |
 | 2026-12-15 | [C436](../../../experiments/2026-12-15_c436-ridge-independent-test/README.md) | C436：ridge400 独立行复现——实例迁移通过，反塌缩/语义/decoder 迁移未通过 | 状态：完成 | [Decoder 源消费][]、[读出/探针][] |
 | 2026-12-15 | [C403](../../../experiments/2026-12-15_c403-centered-pooled-target/README.md) | C403 池化目标去中心：把共模从优化问题里拿掉 | 状态：100 步完成并释放主机 | [归一化/尺度][]、[Encoder/主干][] |
 | 2026-12-14 | [2026-12-14_word35-replication-decoupled-geometry](../../../experiments/2026-12-14_word35-replication-decoupled-geometry/README.md) | 35 词复验：把已过门禁的解耦几何配方搬到 35 词 cloze（预注册，待跑） | 状态：已预注册并排队（watcher /tmp/c37xg_watch.sh… | — |
@@ -193,7 +193,6 @@
 | 2026-12-06 | [2026-12-06_centered-anchor-feasibility](../../../experiments/2026-12-06_centered-anchor-feasibility/README.md) | C7 居中冻结锚几何保持：数学门禁与可行性报告 | 结论：有限代数与表示空间方向导数的 Lean 门禁已通过 | [语义对齐][]、[归一化/尺度][] |
 | 2026-12-06 | [C9](../../../experiments/2026-12-06_c9-e1-spectral/README.md) | C9-E1：在 C7-N 能量恢复背景上增加 top-r 锚谱插值（预注册） | 状态：COMPLETED / 未通过联合验收，不转默认 | — |
 | 2026-12-06 | [C8](../../../experiments/2026-12-06_c8-g3-no-psivar/README.md) | G2/G3：PR 梯度检查与关闭 psi 方差项消融——仍未恢复序列内有效秩 | 结论：PR 梯度存在但较弱 | [损失目标][]、[动力学/Flow][]、[训练/优化][] |
-| 2026-12-06 | `2026-12-06_c8-g2-pr-gradient` | — | — | [训练/优化][] |
 | 2026-12-06 | [C8](../../../experiments/2026-12-06_c8-g1-gradient/README.md) | G1 逐损失梯度归因：C7-N 并非无梯度，主要反向目标是 psi 方差项 | — | [损失目标][]、[动力学/Flow][]、[训练/优化][] |
 | 2026-12-06 | [C8](../../../experiments/2026-12-06_c8-e1-c7n/README.md) | C8-E1：C7-N 单因子 30 步——局部能量恢复，但秩集中与能量尖峰未通过 | 状态：E1 已完成 | — |
 | 2026-12-06 | [C8](../../../experiments/2026-12-06_c8-e0-control/README.md) | C8-E0 同开关对照：C7-N 提高图像能量，但进一步集中方向；两臂均未通过联合验收 | — | — |

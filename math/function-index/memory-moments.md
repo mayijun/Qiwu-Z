@@ -5,7 +5,7 @@
 > **相关实验方向**：[记忆系统、M̄ 与矩统计](../../docs/experiments/experiment-index/memory-moments.md) · [反塌缩、表示几何与谱健康](../../docs/experiments/experiment-index/anticollapse-geometry.md)
 > **相关功能页**：[二阶反塌缩与逃逸损失](anticollapse-second-order.md) · [谱势反塌缩与谱健康](anticollapse-spectral.md) · [损失与跨模态诊断（§2.2.16 C 系列及证据）](loss-diagnostics.md)
 > 返回 [功能索引](README.md) · [math.md](../../math.md) · [全量章节路由](../section-index.md) · [现行契约](../current-contract.md)
-> 共 **53** 条（现行 15 / DEV 32 / 归档 5 / 混合 1）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
+> 共 **54** 条（现行 15 / DEV 33 / 归档 5 / 混合 1）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
 
 | 章节 | 功能 / 主题（检索关键词） | 状态 | Lean 证明（lean-math） |
 |---|---|---|---|
@@ -62,3 +62,4 @@
 | [§2.2.197](../dev.md#sec-2.2.197) | 图像序列均值 FIFO PR 守卫：等长下直接约束 between 分量 | DEV | [BetweenMeanGuard.lean](../../lean-math/LeanMath/AntiCollapse/SecondOrder/BetweenMeanGuard.lean) |
 | [§2.2.201](../dev.md#sec-2.2.201) | 共训 PR 守卫的充分统计量 FIFO 与 EMA 有效样本 | DEV | [CoTrainAdaptiveFIFO.lean](../../lean-math/LeanMath/AntiCollapse/SecondOrder/CoTrainAdaptiveFIFO.lean) |
 | [§2.2.240](../dev.md#sec-2.2.240) | 条件 Z 漂移场与队列 staleness：短 FIFO 负样本混合偏差公式、M-bar 白化/全局二阶几何、记忆只作训练侧队列不向 decoder 提供内容；C730 Stage A 已跑 fail，Stage B 未启动 | DEV | [DriftingField.lean](../../lean-math/LeanMath/Reasoning/DriftingField.lean) |
+| [§2.2.251](../dev.md#sec-2.2.251) | B=1 反塌缩可估计性边界与跨步记忆：EMA 标量滞后界 `(1-β)^t B + δΣ(1-β)^i`、稳态 ≤δ/β=Wδ；pooled 协方差在 B=1 只能靠带滞后界的窗口/EMA 估计 | DEV | [InstanceContentBinding.lean](../../lean-math/LeanMath/Encoder/InstanceContentBinding.lean) |

@@ -12,8 +12,10 @@
     python scripts/check_repo_hygiene.py --files a.py docs/experiments/findings.md
     python scripts/check_repo_hygiene.py --all           # 巡检现有 dev/tests 与文档索引（只报告）
     python scripts/check_repo_hygiene.py --docs          # 只巡检文档索引/默认入口
+    python scripts/check_repo_hygiene.py --docs --fix    # 自动压缩超长表格链接列（前 N 个 + 等N个）
 
 退出码：发现 error 时为 1（--all 下默认仍为 0，除非加 --strict）。
+--staged 审计的是 git 暂存区内容（而非工作区），避免暂存与工作区不一致时漏检。
 
 dev/ 新增规则
   D1 一次性实验绑定：模块 docstring 出现实验编号（C123 形式）
@@ -33,6 +35,8 @@ tests/ 新增规则
   I3 文件过大：索引/默认入口单文件字符数超过上限，防止再次膨胀
   I4 单次增长过大：一次提交给索引文件新增字符超过其容量 20%，应把详细读数写到
      实验 README 或新建 archive 页面，索引只留定位/压缩结论
+  I5 单元格过长：索引表单个单元格超过列上限（如 Lean 链接列堆叠过多链接），
+     从源头阻止单格膨胀拖垮整行；--docs --fix 可把超长链接列压成「前 N 个 + 等N个」
   容量 ≥80% 时打印 warn（不阻断提交），写文档前可用 --budget 查看全部预算
 """
 from __future__ import annotations
@@ -60,13 +64,16 @@ SEPARATOR_ROW = re.compile(r'^\|?[\s:|-]+\|?$')
 
 # 文档索引/默认入口的防膨胀阈值；archive/ 与 experiments/ 不在此列。
 DOC_RULES = [
-    {'glob': 'math/section-index.md', 'max_chars': 120_000, 'max_line': 300, 'cols': 3},
+    {'glob': 'math/section-index.md', 'max_chars': 120_000, 'max_line': 300,
+     'cols': 3, 'max_cell': [130, 180, 20]},
     {'glob': 'math/function-index/README.md', 'max_chars': 14_000, 'max_line': 550},
-    {'glob': 'math/function-index/*.md', 'max_chars': 20_000, 'max_line': 450, 'cols': 4},
+    {'glob': 'math/function-index/*.md', 'max_chars': 20_000, 'max_line': 450,
+     'cols': 4, 'max_cell': [80, 200, 30, 320]},
     {'glob': 'docs/experiments/experiment-index/README.md',
      'max_chars': 8_000, 'max_line': 400},
     {'glob': 'docs/experiments/experiment-index/*.md',
-     'max_chars': 55_000, 'max_line': 400, 'cols': 5},
+     'max_chars': 55_000, 'max_line': 400, 'cols': 5,
+     'max_cell': [20, 160, 140, 260, 180]},
     {'glob': 'docs/experiments/current-status.md', 'max_chars': 16_000, 'max_line': 1200},
     {'glob': 'docs/experiments/findings.md', 'max_chars': 30_000, 'max_line': 1000},
     {'glob': 'docs/experiments/closed-directions.md', 'max_chars': 10_000, 'max_line': 700},
@@ -128,6 +135,110 @@ def all_doc_files() -> list[Path]:
             if path.is_file() and path not in files:
                 files.append(path)
     return files
+
+
+LINK_ITEM = re.compile(r'\[[^\]]+\]\([^)]+\)')
+LINK_SUFFIX = re.compile(r'\s*等(\d+)个\s*$')
+LINK_SEP = re.compile(r'\s+·\s+|\s*、\s*|\s+/\s+')
+
+
+def staged_text(rel: str) -> str | None:
+    """取 git 暂存区（index）版本文本；不存在或 git 不可用时返回 None。"""
+    try:
+        out = subprocess.run(
+            ['git', 'show', f':{rel}'], cwd=ROOT,
+            capture_output=True, check=True).stdout
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        return None
+    return out.decode('utf-8', errors='replace')
+
+
+def cell_limits(rule: dict) -> list[int] | None:
+    """返回按列索引的单元格长度上限；未配置或配置不合法时返回 None。"""
+    limits, cols = rule.get('max_cell'), rule.get('cols')
+    if not limits or not cols:
+        return None
+    if isinstance(limits, int):
+        return [limits] * cols
+    if len(limits) != cols:
+        return None
+    return limits
+
+
+def parse_link_list(cell: str) -> tuple[list[str], int] | None:
+    """解析「链接 · 链接 · 等N个」单元格；不是纯链接列表时返回 None。"""
+    suffix = LINK_SUFFIX.search(cell)
+    total = int(suffix.group(1)) if suffix else None
+    body = cell[:suffix.start()].strip() if suffix else cell.strip()
+    if not body:
+        return None
+    parts = [p.strip() for p in LINK_SEP.split(body) if p.strip()]
+    if len(parts) < 2 or not all(LINK_ITEM.fullmatch(p) for p in parts):
+        return None
+    return parts, (total if total is not None else len(parts))
+
+
+def compact_overlong_links(text: str, rule: dict) -> tuple[str, list[str]]:
+    """把超长表格行中的纯链接列压成「前 N 个 + 等N个」（保持已有约定）。"""
+    limits = cell_limits(rule)
+    if not limits:
+        return text, []
+    max_line = rule['max_line']
+    out, changes = [], []
+    for lineno, line in enumerate(text.splitlines(), 1):
+        raw = line.strip()
+        if not raw.startswith('|') or not raw.endswith('|') or SEPARATOR_ROW.match(raw):
+            out.append(line)
+            continue
+        cells = [c.strip() for c in PIPE_SPLIT.split(raw.strip('|'))]
+        if len(cells) != len(limits):
+            out.append(line)
+            continue
+        if len(line) <= max_line and all(len(c) <= lim for c, lim in zip(cells, limits)):
+            out.append(line)
+            continue
+        new_cells = list(cells)
+        touched = False
+        for j in sorted(range(len(cells)), key=lambda x: -len(cells[x])):
+            parsed = parse_link_list(new_cells[j])
+            if not parsed:
+                continue
+            parts, total = parsed
+            if len(parts) <= 1:
+                continue
+            if len(new_cells[j]) <= limits[j] and len('| ' + ' | '.join(new_cells) + ' |') <= max_line:
+                continue
+            chosen = None
+            for k in range(min(3, len(parts) - 1), -1, -1):
+                cand = ' · '.join(parts[:k])
+                suffix = f' · 等{total}个' if k < len(parts) else ''
+                cand = (cand + suffix).lstrip(' ·')
+                trial = list(new_cells)
+                trial[j] = cand
+                if len(cand) <= limits[j] and len('| ' + ' | '.join(trial) + ' |') <= max_line:
+                    chosen = cand
+                    break
+            if chosen is None:
+                for k in range(min(3, len(parts) - 1), -1, -1):
+                    cand = ' · '.join(parts[:k])
+                    suffix = f' · 等{total}个' if k < len(parts) else ''
+                    cand = (cand + suffix).lstrip(' ·')
+                    if len(cand) <= limits[j]:
+                        chosen = cand
+                        break
+            if chosen is not None and chosen != new_cells[j]:
+                new_cells[j] = chosen
+                touched = True
+        if touched:
+            new_line = '| ' + ' | '.join(new_cells) + ' |'
+            out.append(new_line)
+            changes.append(f'L{lineno}: 压缩链接列（{len(line)} → {len(new_line)} 字符）')
+        else:
+            out.append(line)
+    new_text = '\n'.join(out)
+    if text.endswith('\n'):
+        new_text += '\n'
+    return new_text, changes
 
 
 def module_docstring(tree: ast.Module) -> str:
@@ -240,15 +351,14 @@ def audit(files: list[Path]) -> tuple[list[str], int]:
     return issues, checked
 
 
-def audit_docs(files: list[Path]) -> tuple[list[str], list[str], int]:
-    """检查受管文档索引/默认入口的行宽、表格列数与文件大小。
+def audit_docs(files: list[Path], use_index: bool = False) -> tuple[list[str], list[str], int]:
+    """检查受管文档索引/默认入口的行宽、单元格、表格列数与文件大小。
 
     返回 (issues, warnings, checked)；warnings 只提示不阻断提交。
+    use_index=True 时审计 git 暂存区内容（--staged），避免工作区已修但暂存未修漏检。
     """
     issues, warnings, checked = [], [], 0
     for path in files:
-        if not path.is_file():
-            continue
         try:
             rel = path.resolve().relative_to(ROOT).as_posix()
         except ValueError:
@@ -256,7 +366,14 @@ def audit_docs(files: list[Path]) -> tuple[list[str], list[str], int]:
         rule = doc_rule_for(rel)
         if not rule:
             continue
-        text = path.read_text(encoding='utf-8', errors='replace')
+        if use_index:
+            text = staged_text(rel)
+            if text is None:
+                continue
+        else:
+            if not path.is_file():
+                continue
+            text = path.read_text(encoding='utf-8', errors='replace')
         checked += 1
         size, limit = len(text), rule['max_chars']
         if size > limit:
@@ -267,18 +384,33 @@ def audit_docs(files: list[Path]) -> tuple[list[str], list[str], int]:
             warnings.append(
                 f'{rel}: 容量预警（{size}/{limit} = {size / limit * 100:.1f}%，'
                 f'剩余 {limit - size} 字符）；新增前先按维护规则拆分/归档')
+        limits = cell_limits(rule)
         for lineno, line in enumerate(text.splitlines(), 1):
-            if len(line) > rule['max_line']:
-                issues.append(
-                    f'{rel}:{lineno}: I1 单行过长（{len(line)} 字符 > {rule["max_line"]}）；'
-                    f'索引行应压缩为短定位信息，避免 grep/Read 一次吐出巨量 token')
             cols = rule.get('cols')
+            cells = None
             if cols and line.startswith('|') and not SEPARATOR_ROW.match(line.strip()):
-                cells = len(PIPE_SPLIT.split(line.strip().strip('|')))
-                if cells != cols:
+                cells = [c.strip() for c in PIPE_SPLIT.split(line.strip().strip('|'))]
+            if len(line) > rule['max_line']:
+                hint = ''
+                if cells:
+                    j = max(range(len(cells)), key=lambda x: len(cells[x]))
+                    hint = f'；最长单元格第 {j + 1} 列 {len(cells[j])} 字符'
+                issues.append(
+                    f'{rel}:{lineno}: I1 单行过长（{len(line)} 字符 > {rule["max_line"]}{hint}）；'
+                    f'索引行应压缩为短定位信息，避免 grep/Read 一次吐出巨量 token；'
+                    f'链接列可运行 --docs --fix')
+            if cells is not None:
+                if len(cells) != cols:
                     issues.append(
-                        f'{rel}:{lineno}: I2 表格列数不符（{cells} != {cols}）；'
+                        f'{rel}:{lineno}: I2 表格列数不符（{len(cells)} != {cols}）；'
                         f'检查是否含未转义的 | 或列结构漂移')
+                elif limits:
+                    for j, (cell, lim) in enumerate(zip(cells, limits), 1):
+                        if len(cell) > lim:
+                            issues.append(
+                                f'{rel}:{lineno}: I5 第 {j} 列单元格过长（{len(cell)} 字符 > {lim}）；'
+                                f'压缩为短摘要或代表链接 + 等N个，细节移入正文/archive'
+                                f'（链接列可用 --docs --fix）')
     return issues, warnings, checked
 
 
@@ -293,12 +425,10 @@ def git_head_text(rel: str) -> str | None:
     return out.decode('utf-8', errors='replace')
 
 
-def growth_issues(files: list[Path]) -> list[str]:
+def growth_issues(files: list[Path], use_index: bool = False) -> list[str]:
     """I4：限制单次提交对索引/默认入口的新增体量，逼出正确的分层写入。"""
     issues = []
     for path in files:
-        if not path.is_file():
-            continue
         try:
             rel = path.resolve().relative_to(ROOT).as_posix()
         except ValueError:
@@ -306,7 +436,14 @@ def growth_issues(files: list[Path]) -> list[str]:
         rule = doc_rule_for(rel)
         if not rule:
             continue
-        new_text = path.read_text(encoding='utf-8', errors='replace')
+        if use_index:
+            new_text = staged_text(rel)
+            if new_text is None:
+                continue
+        else:
+            if not path.is_file():
+                continue
+            new_text = path.read_text(encoding='utf-8', errors='replace')
         old_text = git_head_text(rel)
         added = len(new_text) - (len(old_text) if old_text is not None else 0)
         max_add = rule.get('max_add', int(rule['max_chars'] * GROWTH_RATIO))
@@ -352,6 +489,8 @@ def main(argv=None) -> int:
     parser.add_argument('--docs', action='store_true', help='只巡检文档索引/默认入口')
     parser.add_argument('--budget', action='store_true',
                         help='打印受管文档容量预算表（写文档前自查）')
+    parser.add_argument('--fix', action='store_true',
+                        help='自动压缩超长表格链接列（前 N 个 + 等N个）；--staged 下改工作区后需重新 git add')
     parser.add_argument('--strict', action='store_true', help='--all 下也以非零码退出')
     args = parser.parse_args(argv)
 
@@ -386,11 +525,32 @@ def main(argv=None) -> int:
         print('[hygiene] 没有需要检查的新增文件')
         return 0
 
+    if args.fix:
+        for path in doc_files:
+            if not path.is_file():
+                continue
+            try:
+                rel = path.resolve().relative_to(ROOT).as_posix()
+            except ValueError:
+                continue
+            rule = doc_rule_for(rel)
+            if not rule or not rule.get('cols'):
+                continue
+            text = path.read_text(encoding='utf-8', errors='replace')
+            new_text, changes = compact_overlong_links(text, rule)
+            if changes:
+                path.write_text(new_text, encoding='utf-8')
+                for item in changes:
+                    print(f'[hygiene][fix] {rel}: {item}')
+                if mode == 'staged':
+                    print(f'[hygiene][fix] {rel}: 已修改工作区，请重新 git add')
+
+    use_index = mode == 'staged' and not args.fix
     issues, checked = audit(files)
-    doc_issues, doc_warnings, doc_checked = audit_docs(doc_files)
+    doc_issues, doc_warnings, doc_checked = audit_docs(doc_files, use_index=use_index)
     issues += doc_issues
     if mode in ('staged', 'files'):
-        issues += growth_issues(doc_files)
+        issues += growth_issues(doc_files, use_index=use_index)
     checked += doc_checked
     for item in doc_warnings:
         print(f'[hygiene][warn] {item}')

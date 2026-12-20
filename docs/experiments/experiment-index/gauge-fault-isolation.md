@@ -3,7 +3,7 @@
 > **关注问题**：动力学/多模态定帧与动态故障可靠性：gauge/规范帧、数据支持图与树/森林、故障隔离与静默损坏、一致性/可靠性证书、参考多数票与阈值、门控/掩码决策、反馈闭环、fail-closed 与代价不对称阈值、退役重定帧。
 > **相关方向**：[反塌缩、表示几何与谱健康](anticollapse-geometry.md)、[数据、评测与实验协议审计](data-eval-protocol.md)、[读出、线性探针与检索/语义测量](readout-probe.md)、[Encoder、主干与池化/序列结构](encoder-trunk-pooling.md)
 > 返回 [方向索引](README.md) · [实验文档索引](../../../Experiments.md)
-> 共 **113** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
+> 共 **110** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
 
 | 日期 | 实验 | 标题/简报 | 状态/裁决 | 其他方向 |
 |---|---|---|---|---|
@@ -103,9 +103,7 @@
 | 2026-12-15 | [2026-12-15_dynamics-gauge-toy](../../../experiments/2026-12-15_dynamics-gauge-toy/README.md) | 动力学定帧的最小 CPU 验证（DEV §2.2.123） | 状态 $s\in\mathbb R^2$，真实动力学 $s'=As+Ba$ | — |
 | 2026-12-15 | [2026-12-15_dynamics-gauge-module](../../../experiments/2026-12-15_dynamics-gauge-module/README.md) | G1：ActionConditionedTransition 参考实现与冒烟（DEV §2.2.123） | — | [训练/优化][] |
 | 2026-12-15 | [C533](../../../experiments/2026-12-15_c533-content-word-head-v3-power/README.md) | C533 内容词辅助头 900 步功效补足：G1/G2 只读探针裁决 | 状态：预注册 underpowered（有效行 796 < 800 的密度子门，差 4 行 /… | [Decoder 源消费][]、[损失目标][]、[读出/探针][]、[Decoder 输出][] |
-| 2026-12-15 | `2026-12-15_c532-content-word-head-v3-power` | — | — | [Decoder 源消费][] |
 | 2026-12-15 | [C466](../../../experiments/2026-12-15_c466-caption-consensus-target/README.md) | C466：caption 共识中心性是共模信号，不是图像实例选择信号（只读） | 裁决：停止 reliability/consensus-weighted caption 训练方向 | [反塌缩/几何][] |
-| 2026-12-15 | `2026-12-15_c465-caption-consensus-target` | — | — | — |
 | 2026-12-15 | [C444](../../../experiments/2026-12-15_c444-raw-z-frame-transfer/README.md) | C444：raw-Z 固定帧迁移与 sharedPCA256 教师语义确认 | 状态：原始 confirmation216 已完成：P1/P2 通过（教师… | — |
 | 2026-12-14 | [2026-12-14_m3-teacher-readout-ceiling](../../../experiments/2026-12-14_m3-teacher-readout-ceiling/README.md) | 教师读出上限：共用教师适配器为何不能定帧（只读诊断，无训练、无 GPU） | — | [读出/探针][]、[Encoder/主干][] |
 | 2026-12-14 | [2026-12-14_gauge-synthetic-probe](../../../experiments/2026-12-14_gauge-synthetic-probe/README.md) | 定帧机制的合成探针：为什么 InfoNCE 不行、居中的强配对对齐才行 | — | [损失目标][]、[读出/探针][] |
@@ -113,7 +111,6 @@
 | 2026-12-14 | [2026-12-14_gauge-instance-ceiling](../../../experiments/2026-12-14_gauge-instance-ceiling/README.md) | 定帧的实例级天花板：正交 R 把词级 AP 拿走 92%，但实例 top1 仍 ≤0.68% | — | [反塌缩/几何][] |
 | 2026-12-14 | [2026-12-14_cpd-shared-teacher-frame-100](../../../experiments/2026-12-14_cpd-shared-teacher-frame-100/README.md) | 共用教师帧（CPD shared）：把两模态拉进同一坐标的语义版定帧（预注册，排队） | 状态：已预注册、排队（westb 由 GAUGE1/C393 链占用后接入；不抢他人租约） | [损失目标][] |
 | 2026-12-14 | [C403](../../../experiments/2026-12-14_c403-reliability-cka-audit/README.md) | C403 重复观测 CKA 可靠性审计：单 caption 显著低估，去共模后绝对对齐仍弱 | 裁决：测量层面部分 reopen | [语义对齐][]、[反塌缩/几何][]、[数据/评测][] |
-| 2026-12-14 | `2026-12-14_c402-reliability-cka-audit` | — | — | [数据/评测][] |
 | 2026-12-14 | [C379](../../../experiments/2026-12-14_c379-shape-certificate/README.md) | C379 词宽度证书（预注册 + opt-in 实现）：用逐词 κ 上限约束对齐形状，未训练 | 状态：Lean 已过 + opt-in 实现 + CPU 冒烟通过 | [语义对齐][]、[Encoder/主干][] |
 | 2026-12-12 | [C233](../../../experiments/2026-12-12_c233-dual-multicaption-agreement/README.md) | C233 五句均值目标下的双预测：语义自预测改善，共同配对仍弱 | 裁决：否定“C230 双预测只有 3–6% 主要是单句措辞噪声”的解释 | [语义对齐][]、[数据/评测][] |
 | 2026-12-12 | [C214](../../../experiments/2026-12-12_c214-scratch-default-anticollapse/README.md) | C214 从零恢复默认反塌缩包：部分幅度改善，秩与身份未恢复 | 状态：训练/事件/cfg/探针完成 | [反塌缩/几何][]、[读出/探针][] |

@@ -3,7 +3,7 @@
 > **关注问题**：跨模态共享坐标/语义对齐：W_raw/QR 坐标保护帧、CCA/Procrustes/规范帧、语义锚定块、教师锚点与 frame transfer/标定、共享坐标与跨模态语义/身份对齐。
 > **相关方向**：[读出、线性探针与检索/语义测量](readout-probe.md)、[Encoder、主干与池化/序列结构](encoder-trunk-pooling.md)、[反塌缩、表示几何与谱健康](anticollapse-geometry.md)、[损失目标、蒸馏与训练目标设计](loss-objective.md)
 > 返回 [方向索引](README.md) · [实验文档索引](../../../Experiments.md)
-> 共 **153** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
+> 共 **138** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
 
 | 日期 | 实验 | 标题/简报 | 状态/裁决 | 其他方向 |
 |---|---|---|---|---|
@@ -35,21 +35,15 @@
 | 2026-12-17 | [C657](../../../experiments/2026-12-17_c657-icb-protection-off/README.md) | C657 关闭坐标保护 + ICB 100 步（v1 守卫主导中止 / v2 守卫尖峰机械失败 / v3… | 状态：COMPLETED（2026-12-18 01:15） | [反塌缩/几何][]、[损失目标][]、[Decoder 源消费][] |
 | 2026-12-17 | [C656](../../../experiments/2026-12-17_c656-icb-gate0/README.md) | C656 ICB Gate 0：matched donor 表面控制、重复/假负例检查与… | 状态：COMPLETED（2026-12-17 23:10，本地 CPU） | [损失目标][] |
 | 2026-12-17 | [C651](../../../experiments/2026-12-17_c651-sync-readout-rotation/README.md) | C651：W_raw 保护读出与坐标同步旋转（ridge/CCA × sync_readout） | 裁决：按预注册 no_effect——“C632 崩坏不是同步缺失单独导致” | [读出/探针][] |
-| 2026-12-17 | `2026-12-17_c643-protected-subspace-update` | — | — | — |
-| 2026-12-17 | `2026-12-17_c642-protected-subspace-update` | — | — | — |
 | 2026-12-17 | [C640](../../../experiments/2026-12-17_c640-protected-head-freeze-300/README.md) | C640 冻结保护 head 行 + 固定 curriculum 300… | 状态：COMPLETED | [Decoder 源消费][]、[损失目标][] |
 | 2026-12-17 | [C635](../../../experiments/2026-12-17_c635-protected-head-freeze-pre-cross-attn/README.md) | C635 pre-decoder source… | 状态：COMPLETED | [Decoder 源消费][]、[Decoder 输出][] |
 | 2026-12-17 | [C632](../../../experiments/2026-12-17_c632-adaptive-frame-online/README.md) | C632：自适应坐标帧（在线统计 / 可学习 U / 对偶软保护） | — | — |
-| 2026-12-17 | `2026-12-17_c631-adaptive-frame-online` | — | — | — |
 | 2026-12-17 | [C629](../../../experiments/2026-12-17_c629-protected-head-freeze-200-seed43/README.md) | C629 冻结保护 head 行 + 固定 curriculum 200 步 seed43——G0–G6 全… | 状态：COMPLETED | [损失目标][] |
 | 2026-12-17 | [C628](../../../experiments/2026-12-17_c628-protected-head-freeze-200/README.md) | C628 冻结保护 head 行 + 固定 curriculum 200 步——G0–G6 全… | 状态：COMPLETED | [Decoder 源消费][]、[损失目标][] |
-| 2026-12-17 | `2026-12-17_c628-adaptive-coordinate-frame` | — | — | — |
 | 2026-12-17 | [C627](../../../experiments/2026-12-17_c627-protected-head-freeze-seed43/README.md) | C627 冻结保护 head 行 seed43 复现——G4 原始语义检索与 G6 种子不变性精确复现；G3… | 状态：COMPLETED | [读出/探针][] |
-| 2026-12-17 | `2026-12-17_c627-adaptive-coordinate-frame` | — | — | — |
 | 2026-12-17 | [C626](../../../experiments/2026-12-17_c626-c568-cross-objective/README.md) | C626：C568 冻结共享 CCA 头 self→cross 目标单变量实验 | — | [损失目标][] |
 | 2026-12-17 | [C624](../../../experiments/2026-12-17_c624-core-norm-ab-wraw-m4/README.md) | C624 core/norm A/B——当前 W_raw+protect+M4 配方保留 hybrid +… | 状态：COMPLETED | [Decoder 源消费][]、[归一化/尺度][]、[Encoder/主干][] |
 | 2026-12-17 | [C623](../../../experiments/2026-12-17_c623-protected-head-freeze/README.md) | C623 冻结保护 head 行/bias——G0–G5 全 PASS（保护坐标 raw 语义检索… | 状态：COMPLETED | [读出/探针][] |
-| 2026-12-17 | `2026-12-17_c623-core-norm-ab-wraw-m4` | — | — | [Decoder 源消费][]、[归一化/尺度][]、[Encoder/主干][] |
 | 2026-12-17 | [C622](../../../experiments/2026-12-17_c622-wraw-200step/README.md) | C622 固定 curriculum 200 步剂量检验——源消费 G1 512 显著增强（+.0399）… | 状态：COMPLETED | [Decoder 源消费][]、[反塌缩/几何][]、[损失目标][] |
 | 2026-12-17 | [C621](../../../experiments/2026-12-17_c621-coordinate-frame-seed43/README.md) | C621 坐标保持 W_raw 帧 seed43 复现——语义对齐 G4 复现，源消费 G1 256 样本… | 状态：COMPLETED | [Decoder 源消费][] |
 | 2026-12-17 | [C620](../../../experiments/2026-12-17_c620-coordinate-frame-alignment/README.md) | C620 坐标保持 W_raw 内容坐标帧——G0–G4 全 PASS（首次跨模态语义对齐 +… | 状态：COMPLETED | [Decoder 源消费][] |
@@ -82,36 +76,27 @@
 | 2026-12-15 | [2026-12-15_sc0-recipe-baseline-cone-300](../../../experiments/2026-12-15_sc0-recipe-baseline-cone-300/README.md) | SC0 预注册配方基线 + 锥 300 步 | 状态：待运行（等 PR 守卫链结束、主机空闲） | — |
 | 2026-12-15 | [2026-12-15_multi-positive-word-head-100](../../../experiments/2026-12-15_multi-positive-word-head-100/README.md) | 多正例词头（mp）实验 + 语义对齐线状态导读 | 状态：mp 臂已跑完（阴性） | — |
 | 2026-12-15 | [2026-12-15_frame-trunk-100](../../../experiments/2026-12-15_frame-trunk-100/README.md) | 帧在共享主干输入端：attention core + 标量 RMSNorm（DEV §2.2.119… | 状态：已完成（六臂，全部 EXIT=0）：B（attention-only +… | [归一化/尺度][]、[Encoder/主干][] |
-| 2026-12-15 | `2026-12-15_focus-support-phase0` | — | — | [读出/探针][] |
 | 2026-12-15 | [2026-12-15_cone-guard-300](../../../experiments/2026-12-15_cone-guard-300/README.md) | 锥 + 图像 PR 守卫 300 步 | 状态：待运行（等 ctrl300_prg50 结束、主机空闲） | [反塌缩/几何][] |
 | 2026-12-15 | [2026-12-15_cone-anchor-complement-300](../../../experiments/2026-12-15_cone-anchor-complement-300/README.md) | 锚正交补锥 300 步：把对齐力与冻结锚隔离 | 状态：已完成（A2/A3 fail，池化级对齐关闭），见 §5 | [反塌缩/几何][] |
-| 2026-12-15 | `2026-12-15_c501-synthetic-siglip-teacher-gate` | — | — | [读出/探针][] |
 | 2026-12-15 | [C480](../../../experiments/2026-12-15_c480-crossce-source-vjp-anchor/README.md) | C480：cross-CE 源 token VJP 对冻结锚空间的一阶耦合 | 状态：完成（p0h，两窗口 32/31 有效行）… | [Decoder 源消费][]、[损失目标][] |
 | 2026-12-15 | [C478](../../../experiments/2026-12-15_c478-native-z-paired-baseline/README.md) | C478：只让配对 InfoNCE 作用，并未把原生 Z 配对写得更好 | — | [损失目标][] |
-| 2026-12-15 | `2026-12-15_c477-native-z-paired-baseline` | — | — | — |
 | 2026-12-15 | [C472](../../../experiments/2026-12-15_c472-input-cdc-gate0/README.md) | C472 输入响应 CDC Gate 0：执行配置、运行手册与结果 | 状态：正式 32 图已完成 | [读出/探针][] |
-| 2026-12-15 | `2026-12-15_c471-input-cdc-gate0` | — | — | [读出/探针][] |
 | 2026-12-15 | [C443](../../../experiments/2026-12-15_c443-raw-z-frame-transfer/README.md) | C443：raw-Z frame transfer（预留，尚未形成训练方案） | 状态：只有编号预留与只读证据，未训练、未实现新目标 | — |
 | 2026-12-15 | [C440](../../../experiments/2026-12-15_c440-rdet-pool2048-400/README.md) | C440：2048 行 ridge + pool-detach 400 步——编码器健康恢复，但直接 Z… | 状态：完成，EXIT=0 | [读出/探针][]、[Encoder/主干][] |
 | 2026-12-15 | [C432](../../../experiments/2026-12-15_c432-cone-a1-same-host-control/README.md) | C432：cone α=1/t15 的同主机 w=0 对照 | 状态：100 步对照与双口径探针完成 | [Encoder/主干][] |
 | 2026-12-15 | [C431](../../../experiments/2026-12-15_c431-frontend-z-bypass/README.md) | C431：frontend→Z 零初始化残差 bypass——健康部分改善，直接 Z 对齐未恢复 | 状态：真实 0.3B 双臂 100 步完成，EXIT=0 | [Encoder/主干][] |
 | 2026-12-15 | [C427](../../../experiments/2026-12-15_c427-paired-teacher-target/README.md) | C427 共同配对教师目标：闭式检验不支持再换 pooled 回归目标 | 状态：完成，NO_GO | [Encoder/主干][] |
-| 2026-12-15 | `2026-12-15_c426-paired-teacher-target` | — | — | — |
 | 2026-12-15 | [C425](../../../experiments/2026-12-15_c425-shared-ridge-frame/README.md) | C425 独立双侧 ridge 与共享斜率：C404 的检索增益是不是共同标架？ | 状态：完成（只读，无训练） | [读出/探针][] |
-| 2026-12-15 | `2026-12-15_c424-shared-ridge-frame` | — | — | [读出/探针][] |
 | 2026-12-15 | [C421](../../../experiments/2026-12-15_c421-source-frame-calibration/README.md) | C421 源 token 坐标校准：pooled 帧修正能否改变 decoder 源特异性 | 状态：正式远程 GPU CE 未完成 | [Decoder 源消费][]、[Encoder/主干][] |
-| 2026-12-15 | `2026-12-15_c420-source-frame-calibration` | — | — | [Decoder 源消费][] |
 | 2026-12-15 | [2026-12-15_alignment-contradiction-synthesis](../../../experiments/2026-12-15_alignment-contradiction-synthesis/README.md) | 跨模态对齐的主要矛盾与推进方案（综合，2026-12-15） | 裁决：关闭中心化 CFD 线 | — |
 | 2026-12-14 | [2026-12-14_word-prototype-align-100](../../../experiments/2026-12-14_word-prototype-align-100/README.md) | 跨模态词原型对齐（WPA）：直接优化「文本词方向 = 图像词方向」这一被测量到的缺口 | 状态：已实现、默认关闭、CPU 冒烟全过（S1–S5） | — |
 | 2026-12-14 | [2026-12-14_cross-modal-mean-target](../../../experiments/2026-12-14_cross-modal-mean-target/README.md) | 跨模态均值目标：把图像 token 均值对齐到冻结文本塔的语义均值（预注册，待跑） | 状态：原 query 版设计已撤回（2026-12-14 17:15），不得按原定义运行 | [多模态接入][] |
 | 2026-12-14 | [2026-12-14_cone-text-frame-100](../../../experiments/2026-12-14_cone-text-frame-100/README.md) | 语义锥（文本帧）100 步：把「文本对应 Z 的一个区域」写成 hinge | 状态：2026-12-15 02:25 专用中心修复版 cone_fixedmean_s100… | [反塌缩/几何][]、[区域 Grounding][] |
 | 2026-12-14 | [2026-12-14_concept-cone-zeroshot](../../../experiments/2026-12-14_concept-cone-zeroshot/README.md) | 集合值词锥（零拟合）：文本词方向本身能不能读出图像里的这个词 | 状态：只读测量完成 | [读出/探针][] |
 | 2026-12-14 | [C409](../../../experiments/2026-12-14_c409-teacher-cca-topk-audit/README.md) | C409 教师 CCA top-k 共享子空间审计：top1 是真实配对轴，但不足以支撑身份目标 | 状态：只读完成 | [读出/探针][]、[数据/评测][] |
-| 2026-12-14 | `2026-12-14_c408-teacher-cca-topk-audit` | — | — | [数据/评测][] |
 | 2026-12-14 | [C403](../../../experiments/2026-12-14_c403-reliability-cka-audit/README.md) | C403 重复观测 CKA 可靠性审计：单 caption 显著低估，去共模后绝对对齐仍弱 | 裁决：测量层面部分 reopen | [反塌缩/几何][]、[Gauge/故障][]、[数据/评测][] |
 | 2026-12-14 | [C399](../../../experiments/2026-12-14_c399-frozen-feat-t2i/README.md) | C399 冻结语义场的文本→图像特征生成（臂 A） | 状态：A/B 双臂 100 步完成：均无源使用 | [Decoder 输出][] |
 | 2026-12-14 | [C396](../../../experiments/2026-12-14_c396-paired-ref-mean/README.md) | C396 固定参考的配对 caption 均值：让“只拟合共模”不再是最优（400 步完成… | 状态：有效 400 步已完成（2026-12-14 13:13Z，EXIT=0… | [反塌缩/几何][] |
-| 2026-12-14 | `2026-12-14_c395-paired-ref-mean` | — | — | — |
 | 2026-12-14 | [C393](../../../experiments/2026-12-14_c393-bilateral-anchor-ce-300/README.md) | C393 对称双侧锚 CE：让文本 CE 也塑形文本塔（预注册，等待主机） | 状态：300 步完成（seed43，EXIT=0） | [损失目标][] |
 | 2026-12-14 | [C392](../../../experiments/2026-12-14_c392-calibrated-concept-anchor/README.md) | C392 校准复合概念锚：V0 自读提升，但原锚迁移显著失败（SELF_READOUT_ONLY） | 裁决：SELF_READOUT_ONLY，停止该锚线，不延长、不扫 λ/权重 | [读出/探针][] |
 | 2026-12-14 | [C388](../../../experiments/2026-12-14_c388-bilateral-concept-anchor/README.md) | C388 双侧词锚假设：训练前发现 text_weight 是无效梯度开关，未开跑 | 状态：BLOCKED_BEFORE_TRAINING / 无 GPU 占用、无新… | [读出/探针][]、[训练/优化][] |
@@ -143,7 +128,6 @@
 | 2026-12-13 | [C242](../../../experiments/2026-12-13_c242-teacher-key-hard-neg/README.md) | C242 教师相似度硬负例：损失更低、内容几何不动，门禁失败 | 裁决：硬负例机制有效激活（loss 低于 uniform 子集下界、队列/选择正常）… | [反塌缩/几何][]、[损失目标][] |
 | 2026-12-13 | [C241](../../../experiments/2026-12-13_c241-teacher-key-gradient-dose/README.md) | C241 teacher-key 起点梯度剂量：raw core 梯度占绝对主导、跨样本方向不一致 | 裁决：在 p0h 起点、40 条真实样本构成的临时 FIFO、8 个测量样本上… | [Encoder/主干][]、[训练/优化][] |
 | 2026-12-12 | [2026-12-12_semantic-alignment](../../../experiments/2026-12-12_semantic-alignment/README.md) | 样本级语义对齐只读探针（2026-12-12） | — | [读出/探针][] |
-| 2026-12-12 | `2026-12-12_p0_crossmodal_cca` | — | — | [多模态接入][] |
 | 2026-12-12 | [C237](../../../experiments/2026-12-12_c237-asym-i2t-teacher-key/README.md) | C237 非对称 i2t 教师键控：方向机制激活，head i2t 翻倍，content direct… | 裁决：方向机制有效 | — |
 | 2026-12-12 | [C236](../../../experiments/2026-12-12_c236-bank-key-content-readout/README.md) | C236 强教师 bank key × 内容 token 读出：100 步仍在地板 | 裁决：否定“只要 key 足够强、query 换成内容 token 注意力读出，100… | [记忆/矩][]、[读出/探针][] |
 | 2026-12-12 | [C235](../../../experiments/2026-12-12_c235-c66-p0h-native-teacher-delta/README.md) | C235 c66→p0h 的同源 final-mean 对照：语义信号多为继承，共同配对缺口早已存在 | 裁决：c66 已有明显的图像跨措辞 ridge 信号，p0h 同源 mean-only 点估计略升 | — |

@@ -256,6 +256,7 @@ import LeanMath.Encoder.AbsoluteMarginPool
 import LeanMath.Encoder.SharedReadoutLeastSquares
 import LeanMath.Encoder.DynamicsGauge
 import LeanMath.Encoder.DynamicsLoss
+import LeanMath.Encoder.ConditionedDynamics
 import LeanMath.Encoder.ClosedLoopGate
 import LeanMath.Encoder.TokenAnchorResidual
 import LeanMath.Encoder.SoftTokenAnchor

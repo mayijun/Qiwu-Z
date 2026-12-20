@@ -18,6 +18,7 @@ Examples:
 from __future__ import annotations
 
 import argparse
+import ast
 import importlib.util
 import json
 import os
@@ -108,6 +109,31 @@ AUDIT_GROUPS = (
 )
 AUDIT_VOLUMES = (
     ("math_volume", ("math/active.md", "math/dev.md", "math/archive.md")),
+)
+CLAIM_COLUMNS = (
+    "claim_id",
+    "section",
+    "status",
+    "lean",
+    "code",
+    "tests",
+    "premises",
+)
+CLAIM_STATUS_DOCS = {
+    "verified": "active",
+    "partial": "active",
+    "measured": "active",
+    "assumed": "active",
+    "dev": "dev",
+    "archived": "archive",
+}
+CLAIM_SECTION_RE = re.compile(r"^(active|dev|archive)#sec-([A-Za-z0-9_.-]+)$")
+CLAIM_ID_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
+CLAIM_TAG_RE = re.compile(r"math-claim:\s*([A-Za-z0-9_.-]+)")
+LEAN_DECL_RE = re.compile(
+    r"^\s*(?:@\[[^\]]*\]\s*)*"
+    r"(?:(?:private|protected|noncomputable)\s+)*"
+    r"(?:theorem|lemma)\s+([A-Za-z0-9_'.]+)"
 )
 
 
@@ -1557,6 +1583,352 @@ def strip_lean_comments(text: str) -> str:
     return "".join(out)
 
 
+def parse_claims(path: Path) -> tuple[list[dict[str, str]], list[str]]:
+    lines = path.read_text(encoding="utf-8").splitlines()
+    rows: list[dict[str, str]] = []
+    errors: list[str] = []
+    start = None
+    for index, line in enumerate(lines):
+        if not line.strip().startswith("|"):
+            continue
+        cells = split_cells(line)
+        if tuple(cell.strip() for cell in cells) == CLAIM_COLUMNS:
+            start = index + 1
+            break
+    if start is None:
+        errors.append(
+            "claims.md: missing table header | "
+            + " | ".join(CLAIM_COLUMNS)
+            + " |"
+        )
+        return rows, errors
+    for index in range(start, len(lines)):
+        stripped = lines[index].strip()
+        if not stripped.startswith("|"):
+            break
+        if SEPARATOR_ROW_RE.match(stripped):
+            continue
+        cells = [cell.replace("\\|", "|") for cell in split_cells(lines[index])]
+        number = index + 1
+        if len(cells) != len(CLAIM_COLUMNS):
+            errors.append(
+                f"claims.md:{number}: expected {len(CLAIM_COLUMNS)} cells, "
+                f"got {len(cells)} (escape literal '|' as '\\|')"
+            )
+            continue
+        row = dict(zip(CLAIM_COLUMNS, cells))
+        row["line"] = str(number)
+        rows.append(row)
+    return rows, errors
+
+
+def resolve_inside(base: Path, relative: str) -> Path | None:
+    candidate = (base / relative).resolve()
+    try:
+        candidate.relative_to(base.resolve())
+    except ValueError:
+        return None
+    return candidate
+
+
+def lean_theorem_names(path: Path) -> set[str]:
+    code = strip_lean_comments(path.read_text(encoding="utf-8"))
+    names: set[str] = set()
+    scopes: list[tuple[str, str]] = []
+    for line in code.splitlines():
+        stripped = line.strip()
+        namespace = re.match(r"^namespace\s+([A-Za-z0-9_.]+)\b", stripped)
+        if namespace:
+            scopes.append(("namespace", namespace.group(1)))
+            continue
+        if re.match(r"^mutual(?:\s|$)", stripped):
+            # `mutual ... end` 也使用裸 `end`；不记录会让后面的裸 `end`
+            # 误弹掉外层 namespace/section，导致命名空间限定名漏检。
+            scopes.append(("mutual", ""))
+            continue
+        section = re.match(r"^section(?:\s+([A-Za-z0-9_.]+))?\s*$", stripped)
+        if section:
+            scopes.append(("section", section.group(1) or ""))
+            continue
+        end = re.match(r"^end(?:\s+([A-Za-z0-9_.]+))?\s*$", stripped)
+        if end:
+            if scopes:
+                end_name = end.group(1)
+                if end_name:
+                    for index in range(len(scopes) - 1, -1, -1):
+                        if scopes[index][1] == end_name:
+                            del scopes[index:]
+                            break
+                    else:
+                        scopes.pop()
+                else:
+                    scopes.pop()
+            continue
+        match = LEAN_DECL_RE.match(line)
+        if match:
+            name = match.group(1)
+            names.add(name)
+            prefix = ".".join(
+                scope for kind, scope in scopes if kind == "namespace" and scope
+            )
+            if prefix:
+                names.add(f"{prefix}.{name}")
+    return names
+
+
+def _find_python_symbol(body: list[ast.stmt], name: str) -> ast.AST | None:
+    for node in body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if node.name == name:
+                return node
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            if node.target.id == name:
+                return node
+        elif isinstance(node, ast.Assign):
+            if any(isinstance(target, ast.Name) and target.id == name for target in node.targets):
+                return node
+        elif isinstance(node, (ast.If, ast.Try)):
+            found = _find_python_symbol(node.body, name)
+            if found is not None:
+                return found
+    return None
+
+
+def python_symbol_exists(
+    path: Path, parts: list[str], cache: dict[Path, ast.AST | None]
+) -> bool:
+    if path not in cache:
+        try:
+            cache[path] = ast.parse(path.read_text(encoding="utf-8"))
+        except (OSError, SyntaxError, UnicodeDecodeError):
+            cache[path] = None
+    tree = cache[path]
+    if tree is None:
+        return False
+    body = tree.body
+    for index, part in enumerate(parts):
+        found = _find_python_symbol(body, part)
+        if found is None:
+            return False
+        if index < len(parts) - 1:
+            if not isinstance(found, ast.ClassDef):
+                return False
+            body = found.body
+    return True
+
+
+def validate_claims(
+    repo: Repo,
+    registered: set[str],
+    index_rows: list[Section],
+    *,
+    strict: bool,
+) -> tuple[int, list[str], list[str]]:
+    path = repo.math_dir / "claims.md"
+    if not path.is_file():
+        return 0, [], ["math/claims.md not found; claims registry check skipped"]
+    claim_rows, errors = parse_claims(path)
+    warnings: list[str] = []
+    indexed = {(row.doc, row.sec) for row in index_rows}
+    known_ids: set[str] = set()
+    lean_cache: dict[Path, set[str]] = {}
+    py_cache: dict[Path, ast.AST | None] = {}
+    lean_base = repo.lean_dir / "LeanMath"
+    for row in claim_rows:
+        number = row["line"]
+        claim_id = row["claim_id"].strip()
+        loc = f"claims.md:{number} ({claim_id or '?'})"
+        if not claim_id:
+            errors.append(f"{loc}: empty claim_id")
+        elif not CLAIM_ID_RE.match(claim_id):
+            errors.append(
+                f"{loc}: invalid claim_id {claim_id!r}; use letters, digits, _ . -"
+            )
+        elif claim_id in known_ids:
+            errors.append(f"{loc}: duplicate claim_id")
+        else:
+            known_ids.add(claim_id)
+        status = row["status"].strip()
+        if status not in CLAIM_STATUS_DOCS:
+            errors.append(
+                f"{loc}: invalid status {status!r}; expected one of "
+                + ", ".join(CLAIM_STATUS_DOCS)
+            )
+        section = row["section"].strip()
+        match = CLAIM_SECTION_RE.match(section)
+        if not match:
+            errors.append(
+                f"{loc}: section must be <doc>#sec-<num>, got {section!r}"
+            )
+        else:
+            doc, sec = match.group(1), match.group(2)
+            expected_doc = CLAIM_STATUS_DOCS.get(status)
+            if expected_doc and doc != expected_doc:
+                errors.append(
+                    f"{loc}: status {status} expects {expected_doc}#sec-*, "
+                    f"got {section}"
+                )
+            if (doc, sec) not in indexed:
+                errors.append(
+                    f"{loc}: section {section} not found in section-index.md"
+                )
+            if f"sec-{sec}" not in markdown_anchors(repo.math_dir / f"{doc}.md"):
+                errors.append(
+                    f"{loc}: anchor sec-{sec} missing in math/{doc}.md"
+                )
+        lean_value = row["lean"].strip()
+        if lean_value in ("", "-"):
+            if status in ("verified", "partial"):
+                errors.append(f"{loc}: status {status} requires a lean anchor")
+        else:
+            lean_anchors = [
+                item.strip() for item in lean_value.split(";") if item.strip()
+            ]
+            if not lean_anchors:
+                errors.append(f"{loc}: lean anchor lists no theorem name")
+            for lean_anchor in lean_anchors:
+                if ":" not in lean_anchor:
+                    errors.append(
+                        f"{loc}: lean anchor must be 'file : theorem1, theorem2', "
+                        f"got {lean_anchor!r}"
+                    )
+                    continue
+                lean_rel, names_part = lean_anchor.split(":", 1)
+                lean_rel = lean_rel.strip().strip("`")
+                if lean_rel.startswith("./"):
+                    lean_rel = lean_rel[2:]
+                for prefix in ("lean-math/LeanMath/", "LeanMath/", "lean-math/"):
+                    if lean_rel.startswith(prefix):
+                        lean_rel = lean_rel[len(prefix) :]
+                        break
+                names = [
+                    name.strip().strip("`")
+                    for name in re.split(r"[,/]", names_part)
+                    if name.strip().strip("`")
+                ]
+                if not names:
+                    errors.append(
+                        f"{loc}: lean anchor {lean_anchor!r} lists no theorem name"
+                    )
+                lean_path = resolve_inside(lean_base, lean_rel)
+                if lean_path is None:
+                    errors.append(
+                        f"{loc}: lean path escapes lean-math/LeanMath: {lean_rel}"
+                    )
+                elif not lean_path.is_file():
+                    errors.append(f"{loc}: lean file not found: {lean_rel}")
+                else:
+                    module = "LeanMath." + ".".join(
+                        lean_path.relative_to(lean_base.resolve())
+                        .with_suffix("")
+                        .parts
+                    )
+                    if module not in registered:
+                        errors.append(
+                            f"{loc}: lean file not imported by LeanMath.lean: {module}"
+                        )
+                    if lean_path not in lean_cache:
+                        lean_cache[lean_path] = lean_theorem_names(lean_path)
+                    for name in names:
+                        if name not in lean_cache[lean_path]:
+                            errors.append(
+                                f"{loc}: theorem {name} not declared in {lean_rel}"
+                            )
+        code_value = row["code"].strip()
+        if code_value in ("", "-"):
+            if status in ("verified", "partial", "measured"):
+                errors.append(f"{loc}: status {status} requires a code anchor")
+        else:
+            for anchor in [item.strip() for item in code_value.split(";") if item.strip()]:
+                if "::" not in anchor:
+                    errors.append(
+                        f"{loc}: code anchor must be path::symbol, got {anchor!r}"
+                    )
+                    continue
+                rel, symbol = anchor.split("::", 1)
+                parts = [part for part in re.split(r"\.|::", symbol) if part]
+                target = resolve_inside(repo.root, rel.strip())
+                if target is None:
+                    errors.append(f"{loc}: code path escapes repo: {rel}")
+                elif not target.is_file():
+                    errors.append(f"{loc}: code file not found: {rel}")
+                elif target.suffix != ".py":
+                    errors.append(f"{loc}: code anchor must target a .py file: {rel}")
+                elif not parts:
+                    errors.append(f"{loc}: empty code symbol in {anchor!r}")
+                elif not python_symbol_exists(target, parts, py_cache):
+                    errors.append(f"{loc}: code symbol {symbol} not found in {rel}")
+        tests_value = row["tests"].strip()
+        if tests_value in ("", "-"):
+            if status in ("verified", "partial"):
+                errors.append(f"{loc}: status {status} requires a test anchor")
+        else:
+            for anchor in [item.strip() for item in tests_value.split(";") if item.strip()]:
+                chunks = [chunk.strip() for chunk in anchor.split("::") if chunk.strip()]
+                if len(chunks) < 2:
+                    errors.append(
+                        f"{loc}: test anchor must be path::symbol, got {anchor!r}"
+                    )
+                    continue
+                rel, symbol_chunks = chunks[0], chunks[1:]
+                parts = [
+                    part
+                    for chunk in symbol_chunks
+                    for part in chunk.split(".")
+                    if part
+                ]
+                target = resolve_inside(repo.root, rel)
+                if target is None:
+                    errors.append(f"{loc}: test path escapes repo: {rel}")
+                elif not target.is_file():
+                    errors.append(f"{loc}: test file not found: {rel}")
+                elif not python_symbol_exists(target, parts, py_cache):
+                    errors.append(
+                        f"{loc}: test symbol {'::'.join(symbol_chunks)} "
+                        f"not found in {rel}"
+                    )
+        premises = row["premises"].strip()
+        if not premises or premises == "-":
+            errors.append(
+                f"{loc}: premises must be non-empty (use 'none' if unconditional)"
+            )
+    for base_name in ("model", "training"):
+        base = repo.root / base_name
+        if not base.is_dir():
+            continue
+        for source in sorted(base.rglob("*.py")):
+            try:
+                text = source.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                continue
+            rel = source.relative_to(repo.root).as_posix()
+            for match in CLAIM_TAG_RE.finditer(text):
+                if match.group(1) not in known_ids:
+                    errors.append(
+                        f"{rel}: math-claim tag {match.group(1)!r} not in math/claims.md"
+                    )
+    if strict:
+        known_sections = {section.sec for section in repo.sections()}
+        for base_name in ("model", "training"):
+            base = repo.root / base_name
+            if not base.is_dir():
+                continue
+            for source in sorted(base.rglob("*.py")):
+                try:
+                    lines = source.read_text(encoding="utf-8").splitlines()
+                except (OSError, UnicodeDecodeError):
+                    continue
+                rel = source.relative_to(repo.root).as_posix()
+                for line_number, line in enumerate(lines, 1):
+                    for match in SEC_TOKEN_RE.finditer(line):
+                        if match.group(1) not in known_sections:
+                            warnings.append(
+                                f"unresolved math §{match.group(1)} reference "
+                                f"in {rel}:{line_number}"
+                            )
+    return len(claim_rows), errors, warnings
+
+
 def cmd_math_check(repo: Repo, args: argparse.Namespace) -> int:
     errors: list[str] = []
     warnings: list[str] = []
@@ -1642,6 +2014,16 @@ def cmd_math_check(repo: Repo, args: argparse.Namespace) -> int:
         for item in unregistered:
             warnings.append(f"proof file not imported by LeanMath.lean: {item}")
 
+    claims_checked = 0
+    claims_errors = 0
+    if not selected:
+        claims_checked, claim_errors, claim_warnings = validate_claims(
+            repo, registered, rows, strict=args.strict
+        )
+        claims_errors = len(claim_errors)
+        errors.extend(claim_errors)
+        warnings.extend(claim_warnings)
+
     payload = {
         "ok": not errors,
         "errors": errors,
@@ -1649,12 +2031,16 @@ def cmd_math_check(repo: Repo, args: argparse.Namespace) -> int:
         "checked_index_rows": len(seen_targets),
         "document_anchors": 0 if selected else len(repo.sections()),
         "lean_files_scanned": 0 if selected else len(repo.lean_files()),
+        "claims_checked": claims_checked,
+        "claims_errors": claims_errors,
     }
     if args.json or args.jq:
         emit_json(payload, args)
     else:
         scope = f" §{selected}" if selected else " all math links and Lean sources"
         print(f"check scope:{scope}")
+        if claims_checked:
+            print(f"claims: {claims_checked} rows checked")
         print(f"errors: {len(errors)}; warnings: {len(warnings)}")
         for item in errors:
             print(f"ERROR: {item}")

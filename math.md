@@ -15,6 +15,7 @@
 | [archive 数学理论](math/archive.md) | **无继续使用依据或已明确否定**：反例、硬约束禁止、已排除方向、被替代结论及纯历史实现记录 |
 | [全量章节路由](math/section-index.md) | 按原 § 编号查找章节及其现行 / DEV / archive 状态；需要精确定位时再读 |
 | [Lean 形式化说明](lean-math/README.md) | 定理清单、构建方式、证明范围与已知缺口；全量对照见 [§1.0](math/active.md#sec-1.0) |
+| [数学契约/假设登记表](math/claims.md) | 现行执行路径上机制的 code ↔ § ↔ Lean ↔ test 四向登记；由 `python scripts/repo_tool.py math check` 校验 |
 
 ## 功能分类入口
 

@@ -3,7 +3,7 @@
 > **关注问题**：decoder 输出侧与文本生成：LM head/输出头方向与标定、logit 校准/温度/岭回归、cloze 标定、文本生成/重建/answer、decoder 隐状态压缩与输出健康；与 decoder-source 同时挂接。
 > **相关方向**：[读出、线性探针与检索/语义测量](readout-probe.md)、[Decoder 源消费、reader 与源条件通路](decoder-source.md)、[损失目标、蒸馏与训练目标设计](loss-objective.md)、[归一化、中心化与尺度/温度](normalization-scaling.md)
 > 返回 [方向索引](README.md) · [实验文档索引](../../../Experiments.md)
-> 共 **42** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
+> 共 **39** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
 
 | 日期 | 实验 | 标题/简报 | 状态/裁决 | 其他方向 |
 |---|---|---|---|---|
@@ -22,10 +22,8 @@
 | 2026-12-17 | [C592](../../../experiments/2026-12-17_c592-cloze-stage-probe/README.md) | C592 固定词表 cloze 分级线性探针：源类别信息在输出头处断崖 | 状态：COMPLETED（westb4090/L0719… | [读出/探针][] |
 | 2026-12-16 | [C583](../../../experiments/2026-12-16_c583-text-decoder-scope-ab/README.md) | C583 text_decoder-only scope：冻结 reader/encoder 后 C571… | 状态：COMPLETED / NEGATIVE / CLOSED | [Decoder 源消费][]、[Encoder/主干][]、[训练/优化][] |
 | 2026-12-16 | [C571](../../../experiments/2026-12-16_c571-source-answer-ce-100/README.md) | C571 源条件答案 CE：全词表 own/donor 命中提高，但 2→3 回退、控制尾部与梯度代价未过门 | 状态：COMPLETED /… | [Decoder 源消费][]、[训练/优化][] |
-| 2026-12-16 | `2026-12-16_c570-source-answer-ce-100` | — | — | [Decoder 源消费][] |
 | 2026-12-15 | [C533](../../../experiments/2026-12-15_c533-content-word-head-v3-power/README.md) | C533 内容词辅助头 900 步功效补足：G1/G2 只读探针裁决 | 状态：预注册 underpowered（有效行 796 < 800 的密度子门，差 4 行 /… | [Decoder 源消费][]、[损失目标][]、[读出/探针][]、[Gauge/故障][] |
 | 2026-12-15 | [C531](../../../experiments/2026-12-15_c531-itm-b1-100/README.md) | C531：Z-only 图文匹配判别头（ITM）100 步单臂 | — | — |
-| 2026-12-15 | `2026-12-15_c530-itm-b1-100` | — | — | — |
 | 2026-12-15 | [C528](../../../experiments/2026-12-15_c528-content-word-head-v2/README.md) | C528 内容词辅助头 300 步预算扩展：G1/G2 只读探针裁决 | 状态：预注册 underpowered（有效行 290 < 300 的密度子门） | [Decoder 源消费][]、[损失目标][]、[读出/探针][]、[训练/优化][] |
 | 2026-12-15 | [C525](../../../experiments/2026-12-15_c525-content-word-head/README.md) | C525 内容词辅助头 100 步 A/B：G1/G2 只读探针裁决 | 状态：否决（预注册 negative 分支） | [Decoder 源消费][]、[损失目标][]、[读出/探针][] |
 | 2026-12-15 | [C450](../../../experiments/2026-12-15_c450-region-text-prior-audit/README.md) | C450：C192 区域候选的纯文本充分性审计（待可用离线 LM） | 状态：仅预留与方法设计 | [数据/评测][]、[区域 Grounding][] |
@@ -44,7 +42,6 @@
 | 2026-12-12 | [C238](../../../experiments/2026-12-12_c238-asym-i2t-200/README.md) | C238 非对称 i2t 的 200 步延伸：head 信号未继续增长，content 指标不动，门禁失败 | 裁决：i2t-only 的头空间信号没有从 100 步的 4/103 继续增长（200 步为… | [损失目标][] |
 | 2026-12-11 | [C196](../../../experiments/2026-12-11_c196-polar-head-train/README.md) | C196 polar 文本 head：冻结与逐步回拉（2026-12-11） | — | [Encoder/主干][] |
 | 2026-12-11 | [C195](../../../experiments/2026-12-11_c195-text-head-compression/README.md) | C195 文本 head 宽度接口几何：只读探针与 100 步对照（2026-12-11） | — | [反塌缩/几何][]、[读出/探针][]、[Encoder/主干][] |
-| 2026-12-11 | `2026-12-11-text-head-audit` | — | — | [读出/探针][]、[数据/评测][] |
 | 2026-12-10 | [C181](../../../experiments/2026-12-10_c181-decoder-use/README.md) | C181：reader 增量使用、源身份选择性与 decoder 文本 Z 对照 | — | [Decoder 源消费][]、[读出/探针][] |
 | 2026-12-10 | [C174](../../../experiments/2026-12-10_c174-text-answer-oracle/README.md) | C174：逐 token 干净答案序列 oracle | — | — |
 | 2026-12-08 | [C73](../../../experiments/2026-12-08_c73-spectral-gradient/README.md) | C73 谱势/escape/higher 梯度审计：文本 head 梯度可达，方向并非一致对抗重建 | 结论：不能声称谱势梯度为零，也不能声称三项反塌缩损失一致对抗重建 | [反塌缩/几何][]、[损失目标][]、[数据/评测][]、[训练/优化][] |

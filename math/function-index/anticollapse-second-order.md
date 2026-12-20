@@ -5,7 +5,7 @@
 > **相关实验方向**：[反塌缩、表示几何与谱健康](../../docs/experiments/experiment-index/anticollapse-geometry.md) · [记忆系统、M̄ 与矩统计](../../docs/experiments/experiment-index/memory-moments.md)
 > **相关功能页**：[记忆系统、M̄ 与矩统计](memory-moments.md) · [谱势反塌缩与谱健康](anticollapse-spectral.md) · [读出塌缩、初始化退化与逃逸](anticollapse-readout.md) · [损失与跨模态诊断（§2.2.16 C 系列及证据）](loss-diagnostics.md)
 > 返回 [功能索引](README.md) · [math.md](../../math.md) · [全量章节路由](../section-index.md) · [现行契约](../current-contract.md)
-> 共 **11** 条（现行 3 / DEV 5 / 归档 2 / 混合 1）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
+> 共 **12** 条（现行 3 / DEV 6 / 归档 2 / 混合 1）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
 
 | 章节 | 功能 / 主题（检索关键词） | 状态 | Lean 证明（lean-math） |
 |---|---|---|---|
@@ -22,3 +22,4 @@
 | [§2.2.242](../dev.md#sec-2.2.242) | 训练期原型辅助目标在 B=1 下的塌缩与可估计性：均匀/one-hot 塌缩驻点、EMA 中心不足、B=1 批内中心化/边际退化、队列均衡/白化等结构防塌缩必要条件；Lean `PrototypeObjective`；C742 预注册未运行 | DEV | [PrototypeObjective.lean](../../lean-math/LeanMath/Encoder/PrototypeObjective.lean) |
 | [§2.2.243](../dev.md#sec-2.2.243) | semantic-pool 输出端因果去共模：因子化平移恒等式、RTA 梯度分离、残余均值能量占比上界与 C746 候选 | DEV | [InstanceContentBinding.lean](../../lean-math/LeanMath/Encoder/InstanceContentBinding.lean) |
 | [§2.2.244](../dev.md#sec-2.2.244) | 无固定 K 的动态原型集：分位数新奇度出生、对偶价格 margin 校正、one-hot 非驻点、近重复合并误差界；Lean `PrototypeObjective`；CPU 冒烟 | DEV | [PrototypeObjective.lean](../../lean-math/LeanMath/Encoder/PrototypeObjective.lean) |
+| [§2.2.251](../dev.md#sec-2.2.251) | B=1 反塌缩可估计性边界：batch 统计退化、逐样本 Gaussian MMD 奖励塌缩、token 块秩 ≤n−1 与 n=d+1 紧框架可达、精确塌缩一阶盲性、EMA 滞后界；逃逸—成形—记忆结构机制提案 | DEV | [FiniteSampleGeometry.lean](../../lean-math/LeanMath/AntiCollapse/SecondOrder/FiniteSampleGeometry.lean) · [AntiCollapseRedundancy.lean](../../lean-math/LeanMath/AntiCollapse/SecondOrder/AntiCollapseRedundancy.lean) · 等4个 |

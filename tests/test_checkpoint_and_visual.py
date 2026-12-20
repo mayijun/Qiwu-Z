@@ -122,6 +122,53 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual(explicit.decoder_cross_attn_qk_norm, 'none')
         self.assertEqual(explicit.decoder_cross_attn_gate_value, 1.0)
         self.assertFalse(explicit.decoder_cross_attn_bound_out_unit)
+    def test_inference_cap_default_migration_override_and_cli(self):
+        import os, tempfile
+        from inference.run import load_checkpoint, _build_arg_parser, _cfg_overrides_from_args
+        cfg = build_config('tiny')
+        self.assertEqual(cfg.decoder_cross_attn_msg_ratio_cap, 0.0)
+        self.assertEqual(cfg.decoder_cross_attn_msg_cap_mode, 'hard')
+        old = dataclasses.asdict(cfg)
+        old.pop('decoder_cross_attn_msg_ratio_cap', None)
+        old.pop('decoder_cross_attn_msg_cap_mode', None)
+        restored = config_from_checkpoint(old)
+        self.assertEqual(restored.decoder_cross_attn_msg_ratio_cap, 0.0)
+        self.assertEqual(restored.decoder_cross_attn_msg_cap_mode, 'hard')
+        cfg3 = build_config('0.3b_real', head_frame_init='frame.pt', pooled_protect_basis='protect.npz')
+        self.assertEqual(cfg3.decoder_cross_attn_msg_ratio_cap, 0.0)
+        self.assertEqual(cfg3.decoder_cross_attn_msg_cap_mode, 'hard')
+        parser = _build_arg_parser()
+        self.assertIsNone(_cfg_overrides_from_args(parser.parse_args(['--ckpt', 'x.pt'])))
+        a1 = parser.parse_args(['--ckpt', 'x.pt', '--decoder-cross-attn-msg-ratio-cap', '1.95',
+                                '--decoder-cross-attn-msg-cap-mode', 'hard'])
+        self.assertEqual(_cfg_overrides_from_args(a1),
+                         {'decoder_cross_attn_msg_ratio_cap': 1.95,
+                          'decoder_cross_attn_msg_cap_mode': 'hard'})
+        model = MultimodalJEPA(tiny_cfg(), 11)
+        blob = {'cfg': dataclasses.asdict(tiny_cfg()), 'model': model.state_dict_for_save(), 'vocab_size': 11}
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, 'ckpt.pt')
+            torch.save(blob, path)
+            m0, c0, _ = load_checkpoint(path, torch.device('cpu'))
+            self.assertEqual(m0.text_decoder.source_cross_attn.msg_ratio_cap, 0.0)
+            self.assertEqual(m0.text_decoder.source_cross_attn.msg_cap_mode, 'hard')
+            m1, c1, _ = load_checkpoint(
+                path, torch.device('cpu'),
+                cfg_overrides={'decoder_cross_attn_msg_ratio_cap': 1.95,
+                               'decoder_cross_attn_msg_cap_mode': 'hard'})
+            self.assertEqual(m1.text_decoder.source_cross_attn.msg_ratio_cap, 1.95)
+            self.assertEqual(m1.text_decoder.source_cross_attn.msg_cap_mode, 'hard')
+            self.assertEqual(c1.decoder_cross_attn_msg_ratio_cap, 1.95)
+            for bad in ({'decoder_cross_attn_msg_ratio_cap': -0.1},
+                        {'decoder_cross_attn_msg_ratio_cap': float('nan')},
+                        {'decoder_cross_attn_msg_cap_mode': 'bogus'},
+                        {'not_a_field': 1}):
+                with self.assertRaises(ValueError):
+                    load_checkpoint(path, torch.device('cpu'), cfg_overrides=bad)
+            with self.assertRaises(ValueError):
+                load_checkpoint(path, torch.device('cpu'),
+                                cfg_overrides={'decoder_source_cross_attn': False,
+                                               'decoder_cross_attn_msg_ratio_cap': 1.95})
     def test_0_3b_real_preset_pins_de_facto_recipe_and_requires_artifacts(self):
         with self.assertRaises(ValueError):
             build_config('0.3b_real')
