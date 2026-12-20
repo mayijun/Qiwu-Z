@@ -1678,9 +1678,9 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
         if bool(getattr(cfg, "decoder_cross_attn_bound_out_norm", False)):
             raise ValueError(
                 "decoder_cross_attn_bound_out_unit 与 bound_out_norm 不能同时开启")
-        if _ca_cap > 0.0:
-            raise ValueError(
-                "decoder_cross_attn_bound_out_unit 与 msg_ratio_cap>0 不能同时开启")
+        # C755 / DEV §2.2.247: bound_out_unit 与 msg_ratio_cap>0 可组合；
+        # unit out_proj 约束谱范数，msg_ratio_cap 约束逐 token 相对幅度
+        # （Lean DecoderSourceCrossAttnCap.postGate_capScale_ratio_le）。
     if bool(getattr(cfg, "decoder_source_content_line", False)):
         if not bool(getattr(cfg, "decoder_source_cross_attn", False)):
             raise ValueError(
@@ -2589,8 +2589,9 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
             raise ValueError("semantic_pool_token 需要冻结 siglip2 双塔（保证 raw hidden 协议稳定）")
         if _rtm_w <= 0.0 or not bool(getattr(cfg, "teacher_global_token", False)):
             raise ValueError("semantic_pool_token 需要 raw_teacher_mean_weight>0 且 teacher_global_token=True")
-        if bool(getattr(cfg, "z_output_center", False)):
-            raise ValueError("semantic_pool_token 与 z_output_center 不可同时开启")
+        # C746：允许 semantic_pool_token + z_output_center；此时仅 online 语义均值
+        # 通道做因果 running-mean 平移，target/anchor 保持 C696 旧残差行为
+        # （math/dev.md §2.2.243）。
         if int(getattr(cfg, "pooled_protect_rank", 0) or 0) > 0:
             raise ValueError("semantic_pool_token 与 pooled_protect_rank 不可同时开启")
         if str(getattr(cfg, "adaptive_frame", "off") or "off") != "off":

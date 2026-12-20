@@ -513,6 +513,11 @@
 | <a id="sec-2.2.237"></a>[§2.2.237](dev.md#sec-2.2.237) | 区域不动点框架：区域化文本目标、条件 PSCO 与条件 Flow 三块补齐（DEV；Lean `RegionConditionedTransport` 已过） | DEV |
 | <a id="sec-2.2.238"></a>[§2.2.238](dev.md#sec-2.2.238) | Z 轨迹方向、输入角色与闭环修正：任务角色四轴、前向 rollout/中间反馈、条件满足零位移与方向不可辨识（DEV；Lean `TrajectoryDirection` 已过） | DEV |
 | <a id="sec-2.2.239"></a>[§2.2.239](dev.md#sec-2.2.239) | 相对条件：相对位移区域 \(R(c;Z_1)=Z_1+D(c)\)、幅度控制与零位移特例、相对投影/Flow 端点、方向互斥判据（DEV；Lean `RelativeRegion` 已过） | DEV |
+| <a id="sec-2.2.240"></a>[§2.2.240](dev.md#sec-2.2.240) | 条件 Z 漂移场：反对称平衡、有限样本零场/两点塌缩反例、满秩核可辨识充分条件、队列 staleness 偏差与 C730 Stage A 已跑 fail（G1；DEV；Lean `DriftingField` 已过） | DEV |
+| <a id="sec-2.2.241"></a>[§2.2.241](dev.md#sec-2.2.241) | 连续条件参数 Z 变换：平滑光度变换、条件 PSCO/Flow transport、seen 插值 vs heldout 外推不可辨识边界、条件交换使用≠正确、可见+masked λ 与 B=1 小批量边界、C741 预注册（DEV；Lean `ContinuousConditionTransport` 已过） | DEV |
+| <a id="sec-2.2.242"></a>[§2.2.242](dev.md#sec-2.2.242) | 训练期原型辅助目标在 B=1 下的塌缩与可估计性：均匀/one-hot 塌缩驻点、EMA 中心不足、批内中心化/边际退化、结构防塌缩必要条件与 C742 预注册（DEV；Lean `PrototypeObjective` 已过） | DEV |
+| <a id="sec-2.2.243"></a>[§2.2.243](dev.md#sec-2.2.243) | semantic-pool 输出端因果去共模：因子化平移恒等式、RTA 梯度分离、残余均值能量占比上界 \(\eta^2/(1+\eta^2)\) 与 C746 候选预注册（DEV；Lean `InstanceContentBinding` §25 已过） | DEV |
+| <a id="sec-2.2.244"></a>[§2.2.244](dev.md#sec-2.2.244) | 无固定 K 的动态原型集：分位数新奇度出生、对偶价格边际校正、one-hot 非驻点与合并误差界；Lean `PrototypeObjective` 已补全；CPU 冒烟（DEV） | DEV |
 | <a id="sec-2.2.224"></a>[§2.2.224](dev.md#sec-2.2.224) | 样本间内容绑定（ICB）的全局中心化均值—残差双通道公式 | DEV |
 | <a id="sec-2.2.220"></a>[§2.2.220](dev.md#sec-2.2.220) | 显式子空间 / 全局 token 拆分 | DEV |
 | <a id="sec-2.2.221"></a>[§2.2.221](dev.md#sec-2.2.221) | Decoder message 源内容线：源 token max-pool 内容线与凸组合预算（DEV；Lean `InstanceContentBinding` §13 已过… | DEV |

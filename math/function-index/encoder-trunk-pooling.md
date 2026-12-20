@@ -40,3 +40,4 @@
 | [§2.14.4](../dev.md#sec-2.14.4) | 阻尼迭代的收缩边界 | DEV | — |
 | [§2.14.5](../dev.md#sec-2.14.5) | 非单射与梯度可达性边界 | DEV | — |
 | [§2.14.6](../dev.md#sec-2.14.6) | 复杂度、参数与 GPU 路径 | DEV | — |
+| [§2.2.243](../dev.md#sec-2.2.243) | semantic-pool 输出端因果去共模：因子化平移恒等式、RTA 梯度分离、残余均值能量占比上界与 C746 候选 | DEV | [InstanceContentBinding.lean](../../lean-math/LeanMath/Encoder/InstanceContentBinding.lean) |

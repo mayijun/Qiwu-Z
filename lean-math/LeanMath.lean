@@ -332,6 +332,7 @@ import LeanMath.Encoder.SharedSubspaceDistill
 import LeanMath.Encoder.TextConnectorAdapter
 import LeanMath.Encoder.PooledBypassDistill
 import LeanMath.Encoder.ReadoutAbsorption
+import LeanMath.Encoder.PrototypeObjective
 
 -- 阶段二·对齐与推理 / 算子谱系
 import LeanMath.Reasoning.CaptionBagObjective
@@ -363,6 +364,9 @@ import LeanMath.Reasoning.RegionConditionedTransport
 import LeanMath.Reasoning.TrajectoryDirection
 import LeanMath.Reasoning.RelativeRegion
 import LeanMath.Reasoning.ConditionIsolation
+import LeanMath.Reasoning.RelativeConditioning
+import LeanMath.Reasoning.DriftingField
+import LeanMath.Reasoning.ContinuousConditionTransport
 
 -- 阶段三·解码 / 生成
 import LeanMath.Decoder.ImageReconReduction

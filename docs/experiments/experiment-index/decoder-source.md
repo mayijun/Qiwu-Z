@@ -3,10 +3,15 @@
 > **关注问题**：decoder/reader 是否真正消费源内容：own/other/zero/donor 反事实、source-necessary/SNC、源残差与 skip、cross-attention（M4/M4b）、gate/cap/softcap/余弦覆盖/线性增益、reader 汇聚与源通路定位。
 > **相关方向**：[读出、线性探针与检索/语义测量](readout-probe.md)、[损失目标、蒸馏与训练目标设计](loss-objective.md)、[训练、优化器、调度与恢复](training-optimizer.md)、[数据、评测与实验协议审计](data-eval-protocol.md)
 > 返回 [方向索引](README.md) · [实验文档索引](../../../Experiments.md)
-> 共 **228** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
+> 共 **233** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
 
 | 日期 | 实验 | 标题/简报 | 状态/裁决 | 其他方向 |
 |---|---|---|---|---|
+| 2026-12-20 | [C758](../../../experiments/2026-12-20_c758-inference-cap-c753/README.md) | C758 C753 step1800 权重推断硬 cap 1.95 | `inference_cap_health_restored_semantic_preserved_pass`：全门 PASS；G5 `.374`、语义同 C753、G4 own CE `5.167/5.585`、source ΔCE `.460/.404` | [损失目标][]、[读出/探针][] |
+| 2026-12-20 | [C757](../../../experiments/2026-12-20_c757-no-cap-continuation-control/README.md) | C757 C753→step2100 无 cap 续训对照 | `continuation_only_ce_drift`：G0/G1/G6/G2/G3 PASS；G4 natural own CE `5.275/5.765` 与 C755/C756 几乎一致 → CE 代价来自续训本身非 cap；G5 如预期 `.526` FAIL | [损失目标][]、[读出/探针][] |
+| 2026-12-20 | [C756](../../../experiments/2026-12-20_c756-soft-msg-cap-s2100/README.md) | C756 C753→step2100 保序软饱和消息 cap（rho=1.95 soft） | `soft_cap_health_fail`：G5 恢复 `.304`、语义非劣（val `.6963`/eval `.6475`）、G0/G1/G6/G2/G3 PASS；仅 G4 FAIL natural own CE `+.107/+.161`（与 C755 硬 cap 近似）；source ΔCE `.551/.489` | [损失目标][]、[读出/探针][] |
+| 2026-12-20 | [C755](../../../experiments/2026-12-20_c755-relative-msg-cap-s2100/README.md) | C755 C753→step2100 相对消息 cap（rho=1.95 hard） | `relative_cap_health_fail`：G5 恢复 `.374`、语义非劣（val `.6973`/eval `.6470`）、G0/G1/G6/G2/G3 PASS；仅 G4 FAIL natural own CE `+.104/+.156`；source ΔCE 升至 `.570/.510` | [损失目标][]、[读出/探针][] |
+| 2026-12-20 | [C754](../../../experiments/2026-12-20_c754-g5-msg-scale-counterfactual/README.md) | C754 C753 ckpt 推断时 cross-attn 消息尺度反事实（只读） | `msg_scale_benign_at_040`：s=.87 `msg/h .4605→.4007`，own/natural CE 略降、`Δno-cross` +6.9%；s=0 natural CE +.12；66.4% >.40；不改 C753 裁决 | [读出/探针][]、[损失目标][] |
 | 2026-12-19 | [C713](../../../experiments/2026-12-19_c713-sap-defaultization-patch/README.md) | C713 SAP 三开关默认化与 patch-policy | COMPLETED — `defaultization_ready`；新默认 cosine/ρ/bound_out_unit=True；旧 ckpt/0.3b_real 兼容；CPU 19 passed；GPU 300 步 cfg_equal、late absΔ=.0197、G0–G5 PASS | [数据/评测协议][]、[语义对齐][] |
 | 2026-12-19 | [C711](../../../experiments/2026-12-19_c711-sap-heldout-fullgate-protocol/README.md) | C711 SAP step600 三 seed 独立 held-out 全门 | COMPLETED（只读）— `heldout_step600_fullgate_pass`；H0–H4 全 PASS；source512 ΔCE +.1183/+.1111/+.1025、natural96 CE 5.886/5.915/5.857、msg/h .2898/.3181/.2846、native centered .7227–.7461/.7422–.7969 | [语义对齐][]、[反塌缩/几何][]、[读出/探针][]、[数据/评测协议][] |
 | 2026-12-19 | [C707](../../../experiments/2026-12-19_c707-sap-bound-out-unit-s600-seed44/README.md) | C707 C698 seed44 step300→step600 长步续训 | 状态：COMPLETED —— `long_horizon_seed44_pass`（G0–G5 全 PASS；source512 ΔCE `+.1071` CI `[+.0889,+.1262]` std `.221`、natural96 CE/top1 `5.578/.1674`；msg/h `.2881`、Δno_cross `+.0307`、Δcross `+.1101`、keys `250.97`、熵 `.9964`） | [语义对齐][]、[反塌缩/几何][]、[读出/探针][] |

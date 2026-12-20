@@ -74,6 +74,25 @@ theorem capScale_mul_norm_le {E : Type*} [NormedAddCommGroup E]
       _ = c * ‖h‖ := by
             field_simp [hm]
 
+/-- Post-gate composition (C755 / DEV §2.2.247): fixed nonnegative gate γ times
+the capped message still satisfies the relative bound with constant γ·c. -/
+theorem postGate_capScale_norm_le {E : Type*} [NormedAddCommGroup E]
+    [NormedSpace ℝ E] {c gate : ℝ} (hc : 0 ≤ c) (hgate : 0 ≤ gate) (h m : E) :
+    ‖gate • (capScale c h m • m)‖ ≤ gate * (c * ‖h‖) := by
+  rw [norm_smul, Real.norm_eq_abs, abs_of_nonneg hgate]
+  exact mul_le_mul_of_nonneg_left (capScale_mul_norm_le hc h m) hgate
+
+/-- If γ·c ≤ ρ, the post-gate capped message satisfies ‖γ m̃‖ ≤ ρ‖h‖. -/
+theorem postGate_capScale_ratio_le {E : Type*} [NormedAddCommGroup E]
+    [NormedSpace ℝ E] {c gate rho : ℝ} (hc : 0 ≤ c) (hgate : 0 ≤ gate)
+    (hbound : gate * c ≤ rho) (h m : E) :
+    ‖gate • (capScale c h m • m)‖ ≤ rho * ‖h‖ := by
+  calc
+    ‖gate • (capScale c h m • m)‖
+        ≤ gate * (c * ‖h‖) := postGate_capScale_norm_le hc hgate h m
+    _ = (gate * c) * ‖h‖ := by ring
+    _ ≤ rho * ‖h‖ := mul_le_mul_of_nonneg_right hbound (norm_nonneg h)
+
 /-- 未超预算（‖m‖ ≤ c‖h‖）时限幅系数为 1。 -/
 theorem capScale_eq_one_of_le_norm {E : Type*} [NormedAddCommGroup E]
     (h m : E) {c : ℝ} (hle : ‖m‖ ≤ c * ‖h‖) : capScale c h m = 1 := by
@@ -91,6 +110,12 @@ theorem capScale_eq_one_of_le_norm {E : Type*} [NormedAddCommGroup E]
 theorem cap_below_threshold_old_path {E : Type*} [NormedAddCommGroup E]
     [NormedSpace ℝ E] (h m : E) {c : ℝ} (hle : ‖m‖ ≤ c * ‖h‖) :
     h + capScale c h m • m = h + m := by
+  rw [capScale_eq_one_of_le_norm h m hle, one_smul]
+
+/-- Below the cap threshold the post-gate path reduces to h + γ m. -/
+theorem postGate_below_threshold_old_path {E : Type*} [NormedAddCommGroup E]
+    [NormedSpace ℝ E] (h m : E) {c gate : ℝ} (hle : ‖m‖ ≤ c * ‖h‖) :
+    h + gate • (capScale c h m • m) = h + gate • m := by
   rw [capScale_eq_one_of_le_norm h m hle, one_smul]
 
 /-- message 为零时输出不变。 -/

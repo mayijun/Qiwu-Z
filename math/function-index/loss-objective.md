@@ -5,7 +5,7 @@
 > **相关实验方向**：[损失目标、蒸馏与训练目标设计](../../docs/experiments/experiment-index/loss-objective.md) · [训练、优化器、调度与恢复](../../docs/experiments/experiment-index/training-optimizer.md)
 > **相关功能页**：[损失与跨模态诊断（§2.2.16 C 系列及证据）](loss-diagnostics.md) · [Decoder、源消费、Flow Matching 与生成](decoder-flow.md) · [训练课程、优化器、数据与评测协议](training-protocol.md) · [语义对齐、坐标帧与源接口](alignment-coordinate.md)
 > 返回 [功能索引](README.md) · [math.md](../../math.md) · [全量章节路由](../section-index.md) · [现行契约](../current-contract.md)
-> 共 **40** 条（现行 4 / DEV 31 / 归档 5 / 混合 0）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
+> 共 **41** 条（现行 4 / DEV 32 / 归档 5 / 混合 0）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
 
 | 章节 | 功能 / 主题（检索关键词） | 状态 | Lean 证明（lean-math） |
 |---|---|---|---|
@@ -49,3 +49,5 @@
 | [§3.19.8.22](../dev.md#sec-3.19.8.22) | 受控 K 因子同 query 生成门 S27：颜色6/形状4/位置3、72 组合 mask query 唯一… | DEV | [SyntheticFactorCE.lean](../../lean-math/LeanMath/Encoder/SyntheticFactorCE.lean) |
 | [§3.19.9](../dev.md#sec-3.19.9) | 位置均值场捷径与源必要性残差任务：无源地板 = 残差能量、同一模型 eval 内 own/donor 反事实 Δ、与几何锚联合训练的 G1–G5 | DEV | — |
 | [§3.19.10](../dev.md#sec-3.19.10) | frontend→Z 零初始化线性残差旁路：P1 零值等价、P2 梯度通路、P3 秩边界… | DEV | — |
+| [§2.2.242](../dev.md#sec-2.2.242) | 训练期原型辅助目标在 B=1 下的塌缩与可估计性：均匀/one-hot 塌缩驻点、EMA 中心不足、批内中心化/边际退化、结构防塌缩必要条件；Lean `PrototypeObjective`；C742 预注册未运行 | DEV | [PrototypeObjective.lean](../../lean-math/LeanMath/Encoder/PrototypeObjective.lean) |
+| [§2.2.244](../dev.md#sec-2.2.244) | 无固定 K 的动态原型集：分位数新奇度出生、对偶价格 margin 校正、one-hot 非驻点、近重复合并误差界；Lean `PrototypeObjective`；CPU 冒烟 | DEV | [PrototypeObjective.lean](../../lean-math/LeanMath/Encoder/PrototypeObjective.lean) |

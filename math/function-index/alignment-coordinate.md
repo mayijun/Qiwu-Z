@@ -73,6 +73,7 @@
 | [§2.2.225](../dev.md#sec-2.2.225) | Head/core 输出接口的均值—残差因子化与配对内容门禁（草案，未实现/未训练） | DEV | [InstanceContentBinding.lean](../../lean-math/LeanMath/Encoder/InstanceContentBinding.lean) |
 | [§2.2.226](../dev.md#sec-2.2.226) | Raw token-mean teacher-anchor regression（RTA）：直接约束 raw mean 的教师 g 回归（C675 `negative_or_mechanical_fail`：ctrl RTA loss↓但主要拟合教师共模方向、G1–G4 FAIL） | DEV | [InstanceContentBinding.lean](../../lean-math/LeanMath/Encoder/InstanceContentBinding.lean) |
 | [§2.2.227](../dev.md#sec-2.2.227) | Semantic attention-pooled mean channel + mean–residual factorization（SAP）：冻结塔 hidden 可学习注意力池化语义 token 替换旧样本均值通道（C676 候选） | DEV | [InstanceContentBinding.lean](../../lean-math/LeanMath/Encoder/InstanceContentBinding.lean) |
+| [§2.2.243](../dev.md#sec-2.2.243) | semantic-pool 输出端因果去共模：因子化平移恒等式、RTA 梯度分离、残余均值能量占比上界与 C746 候选 | DEV | [InstanceContentBinding.lean](../../lean-math/LeanMath/Encoder/InstanceContentBinding.lean) |
 | [§2.2.228](../dev.md#sec-2.2.228) | 当前损失的对称性与不可辨识性：共模平移、逐模态正交/尺度、RTA 均值—中心化分解与 raw cos witness（只读理论边界） | DEV | [InstanceContentBinding.lean](../../lean-math/LeanMath/Encoder/InstanceContentBinding.lean) |
 | [§2.2.229](../dev.md#sec-2.2.229) | SAP 单查询池化的可辨识性边界：线性 head 等价 value projection、秩/非线性/query 约束、本地代理与端到端分离（只读理论边界） | DEV | [InstanceContentBinding.lean](../../lean-math/LeanMath/Encoder/InstanceContentBinding.lean) |
 | [§2.2.230](../dev.md#sec-2.2.230) | 语义通道的梯度稀释与污染：1/L、共同模梯度、共同平移不变条件与下一臂候选（只读理论边界） | DEV | [InstanceContentBinding.lean](../../lean-math/LeanMath/Encoder/InstanceContentBinding.lean) |

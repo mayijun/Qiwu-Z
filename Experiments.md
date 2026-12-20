@@ -42,7 +42,7 @@
 
 ## 维护规则（保持默认阅读路径短）
 
-- **实验结束时**：在对应 `experiments/<date>_cNN-.../README.md` 写完整协议/读数/边界与 `raw/` 证据；更新 [current-status.md](docs/experiments/current-status.md) 的当前状态/最大问题/下一步/最近更新；在 [findings.md](docs/experiments/findings.md) 只追加 1–3 句压缩条目（结论 + 证据链接 + 边界），不复制原始读数；在 [experiment-index/](docs/experiments/experiment-index/README.md) 中把该实验加入它涉及的**一个或多个**问题方向页（跨方向则各页都挂，并更新其他方向列；方向定义见 `experiment-index/README.md`）。
-- **`docs/experiments/archive/` 是 2026-12-17 的拆分快照**，不再追加；旧实验结果只回查，不再扩写旧表。
-- **长度约束**：本页与 `current-status.md` 只做导航/状态，默认阅读路径不堆数值细节；`findings.md` 按当前主线与稳定边界维护，历史长文留在 archive。
+- **实验结束时**：在对应 `experiments/<date>_cNN-.../README.md` 写完整协议/读数/边界与 `raw/` 证据；更新 [current-status.md](docs/experiments/current-status.md) 的当前状态/最大问题/下一步/最近更新（§4 只保留最近 5 条，旧条目移出）；在 [findings.md](docs/experiments/findings.md) 只追加 1–3 句压缩条目（结论 + 证据链接 + 边界），不复制原始读数；在 [experiment-index/](docs/experiments/experiment-index/README.md) 中把该实验加入它涉及的**一个或多个**问题方向页（跨方向则各页都挂，并更新其他方向列；方向定义见 `experiment-index/README.md`）。
+- **`docs/experiments/archive/`**：2026-12-17 的既有快照表（`findings-full.md`、`key-briefs.md`）不再回写；需要拆出的长文/详细表以**新建独立 archive 页面**归档（如 `archive/findings-a8-z-transform.md`），由 `current-status.md` / `findings.md` 链接，不并入旧快照表。
+- **长度约束与分层**：写文档前先运行 `python3 scripts/check_repo_hygiene.py --budget` 查看各索引剩余容量；单次更新不得超过该文件容量的 20%（pre-commit `I4`），达到 80% 会打印 warn（`I1`/`I2`/`I3` 仍硬阻断）。分层写入：完整协议/读数只进实验 `README.md` 与 `raw/`；`current-status.md` 只留当前状态/最大问题/下一步/最近 5 条更新；`findings.md` 每条只留结论 + 证据链接 + 边界（不复制协议与原始读数），旧条目/长表拆到独立 archive 页面；`experiment-index/` 每实验一行、单行 ≤ 400 字符。
 - **锚点约定**：`plan-2026-12-09` 在 [closed-directions.md](docs/experiments/closed-directions.md#plan-2026-12-09)；`arch-implementation-hypotheses` 等在 [hypotheses.md](docs/experiments/hypotheses.md#arch-implementation-hypotheses)。新增文档间链接请直接指向对应分册。

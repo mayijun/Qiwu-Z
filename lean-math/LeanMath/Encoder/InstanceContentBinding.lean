@@ -2189,6 +2189,93 @@ theorem windowDrop_partial (Δ T B W : ℝ) (hlo : B - W < T) (hhi : T ≤ B) :
   unfold windowDrop
   rw [if_neg h1, if_pos hhi]
 
+/-! ## 25. semantic-pool 输出端因果去共模（C746, `math/dev.md §2.2.243`）
+
+C745 诊断：semantic pool 因子化 `z_i = m + r_i` 的均值通道 `m` 有内容
+（`centered_pure ≈ .14`），但模态均值向量近正交且占能量 53–67%，raw 余弦被
+共模稀释。C746 候选：只对 online semantic-pool 输出做因果 running-mean
+`z'_i = z_i − μ`（target/anchor 保持 C696 行为，不随 online μ 偏移），RTA 仍
+从 raw `m` 取梯度。本节只给有限代数性质：
+
+1. 全局平移不改变 residual 通道与 token 间差；
+2. 平移后的 token 集均值恰为 `m − c`；
+3. 若中心化后残余均值能量占比 ≤ η²，则其能量占比 ≤ η²/(1+η²)
+   （均值估计误差的直接读数）；
+4. 不证明优化收敛、语义增益、decoder source 健康或 G1–G5 门。 -/
+
+/-- `sqNorm` 非负。 -/
+theorem sqNorm_nonneg {d : ℕ} (x : Fin d → ℝ) : 0 ≤ sqNorm x := by
+  unfold sqNorm dot
+  exact Finset.sum_nonneg (fun i _ => mul_self_nonneg (x i))
+
+/-- 全局平移后的 token 集均值 = 原均值 − c。 -/
+theorem tokenMean_sub_const {n d : ℕ} (hn : (0 : ℝ) < n)
+    (xs : Fin n → Fin d → ℝ) (c : Fin d → ℝ) :
+    tokenMean (fun i k => xs i k - c k) = fun k => tokenMean xs k - c k := by
+  funext k
+  unfold tokenMean
+  rw [Finset.sum_sub_distrib]
+  have hconst : (∑ _i : Fin n, c k) = (n : ℝ) * c k := by
+    simp [Finset.sum_const, Finset.card_univ, nsmul_eq_mul]
+  rw [hconst]
+  have hnR : (n : ℝ) ≠ 0 := ne_of_gt hn
+  field_simp [hnR]
+
+/-- 全局平移不改变 residual 通道（逐 token 差/样本内几何不变）。 -/
+theorem residualChannel_sub_const {n d : ℕ} (hn : (0 : ℝ) < n)
+    (xs : Fin n → Fin d → ℝ) (c : Fin d → ℝ) :
+    residualChannel (fun i k => xs i k - c k) = residualChannel xs := by
+  funext i k
+  unfold residualChannel zShift
+  rw [congrFun (tokenMean_sub_const hn xs c) k]
+  ring
+
+/-- semantic-pool 因子化后做全局平移：token 集均值恰为 `m − c`。 -/
+theorem factorized_tokenMean_sub_const {n d : ℕ} (hn : (0 : ℝ) < n)
+    (m : Fin d → ℝ) (xs : Fin n → Fin d → ℝ) (c : Fin d → ℝ) :
+    tokenMean (fun i k => factorizeWithSemantic m xs i k - c k)
+      = fun k => m k - c k := by
+  funext k
+  have h := congrFun (tokenMean_sub_const hn (factorizeWithSemantic m xs) c) k
+  rw [h, congrFun (factorized_mean_eq_semantic hn m xs) k]
+
+/-- **均值能量占比上界**：若均值能量 `n‖mean‖²` 不超过中心化能量的 `η²` 倍，
+则均值能量占总能量比例 ≤ `η²/(1+η²)`。对应 C745 的 mean energy fraction /
+mean-dominance ratio 读数（`η` 为残余均值 RMS 与中心化 RMS 之比）。 -/
+theorem mean_energy_share_le_of_centered_bound {n d : ℕ} (hn : (0 : ℝ) < n)
+    (z : Fin n → Fin d → ℝ) {η : ℝ}
+    (h : (n : ℝ) * sqNorm (tokenMean z)
+        ≤ η ^ 2 * ∑ i, sqNorm (fun k => z i k - tokenMean z k)) :
+    ((n : ℝ) * sqNorm (tokenMean z)) / (∑ i, sqNorm (z i))
+      ≤ η ^ 2 / (1 + η ^ 2) := by
+  have hcard : (0 : ℝ) < (Fintype.card (Fin n) : ℝ) := by simpa using hn
+  have havg : avg z = tokenMean z := by
+    funext k
+    unfold avg tokenMean
+    simp [Fintype.card_fin]
+  have hdecomp := sumSq_center_decomp (ι := Fin n) hcard z (0 : Fin d → ℝ)
+  have hT : (∑ i, sqNorm (z i))
+      = (n : ℝ) * sqNorm (tokenMean z)
+        + ∑ i, sqNorm (fun k => z i k - tokenMean z k) := by
+    simpa [havg, Fintype.card_fin, Pi.zero_apply, sub_zero] using hdecomp
+  set M : ℝ := (n : ℝ) * sqNorm (tokenMean z)
+  set C : ℝ := ∑ i, sqNorm (fun k => z i k - tokenMean z k)
+  have hM_nonneg : 0 ≤ M := mul_nonneg (le_of_lt hn) (sqNorm_nonneg _)
+  have hC_nonneg : 0 ≤ C := Finset.sum_nonneg (fun i _ => sqNorm_nonneg _)
+  have h1η : (0 : ℝ) < 1 + η ^ 2 := by nlinarith [sq_nonneg η]
+  have hT_nonneg : 0 ≤ ∑ i, sqNorm (z i) := by rw [hT]; linarith
+  by_cases hTzero : (∑ i, sqNorm (z i)) = 0
+  · have hM0 : M = 0 := by
+      rw [hTzero] at hT
+      linarith [hM_nonneg, hC_nonneg]
+    rw [hM0, hTzero]
+    simpa using div_nonneg (sq_nonneg η) (le_of_lt h1η)
+  · have hTpos : (0 : ℝ) < ∑ i, sqNorm (z i) :=
+      lt_of_le_of_ne hT_nonneg (Ne.symm hTzero)
+    rw [div_le_div_iff₀ hTpos h1η]
+    rw [hT]
+    nlinarith [h, hM_nonneg, hC_nonneg, sq_nonneg η]
+
 end
 
 end InstanceContentBinding

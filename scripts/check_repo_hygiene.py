@@ -31,6 +31,9 @@ tests/ 新增规则
   I1 单行过长：索引表行/默认入口行超过字符上限，避免 grep/Read 一次吐出巨量 token
   I2 表格列数不符：索引表行含未转义的 | 或列数与约定不符
   I3 文件过大：索引/默认入口单文件字符数超过上限，防止再次膨胀
+  I4 单次增长过大：一次提交给索引文件新增字符超过其容量 20%，应把详细读数写到
+     实验 README 或新建 archive 页面，索引只留定位/压缩结论
+  容量 ≥80% 时打印 warn（不阻断提交），写文档前可用 --budget 查看全部预算
 """
 from __future__ import annotations
 
@@ -72,6 +75,8 @@ DOC_RULES = [
     {'glob': 'math.md', 'max_chars': 10_000, 'max_line': 400},
 ]
 DOC_EXEMPT_PREFIXES = ('docs/experiments/archive/', 'experiments/')
+WARN_RATIO = 0.80
+GROWTH_RATIO = 0.20
 
 
 def staged_added() -> list[Path]:
@@ -235,9 +240,12 @@ def audit(files: list[Path]) -> tuple[list[str], int]:
     return issues, checked
 
 
-def audit_docs(files: list[Path]) -> tuple[list[str], int]:
-    """检查受管文档索引/默认入口的行宽、表格列数与文件大小。"""
-    issues, checked = [], 0
+def audit_docs(files: list[Path]) -> tuple[list[str], list[str], int]:
+    """检查受管文档索引/默认入口的行宽、表格列数与文件大小。
+
+    返回 (issues, warnings, checked)；warnings 只提示不阻断提交。
+    """
+    issues, warnings, checked = [], [], 0
     for path in files:
         if not path.is_file():
             continue
@@ -250,10 +258,15 @@ def audit_docs(files: list[Path]) -> tuple[list[str], int]:
             continue
         text = path.read_text(encoding='utf-8', errors='replace')
         checked += 1
-        if len(text) > rule['max_chars']:
+        size, limit = len(text), rule['max_chars']
+        if size > limit:
             issues.append(
-                f'{rel}: I3 文件过大（{len(text)} 字符 > {rule["max_chars"]}）；'
+                f'{rel}: I3 文件过大（{size} 字符 > {limit}）；'
                 f'索引只做定位，长文/读数移入分册正文或实验 README/raw')
+        elif size >= limit * WARN_RATIO:
+            warnings.append(
+                f'{rel}: 容量预警（{size}/{limit} = {size / limit * 100:.1f}%，'
+                f'剩余 {limit - size} 字符）；新增前先按维护规则拆分/归档')
         for lineno, line in enumerate(text.splitlines(), 1):
             if len(line) > rule['max_line']:
                 issues.append(
@@ -266,7 +279,66 @@ def audit_docs(files: list[Path]) -> tuple[list[str], int]:
                     issues.append(
                         f'{rel}:{lineno}: I2 表格列数不符（{cells} != {cols}）；'
                         f'检查是否含未转义的 | 或列结构漂移')
-    return issues, checked
+    return issues, warnings, checked
+
+
+def git_head_text(rel: str) -> str | None:
+    """取 HEAD 版本文件文本；不存在或 git 不可用时返回 None。"""
+    try:
+        out = subprocess.run(
+            ['git', 'show', f'HEAD:{rel}'], cwd=ROOT,
+            capture_output=True, check=True).stdout
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        return None
+    return out.decode('utf-8', errors='replace')
+
+
+def growth_issues(files: list[Path]) -> list[str]:
+    """I4：限制单次提交对索引/默认入口的新增体量，逼出正确的分层写入。"""
+    issues = []
+    for path in files:
+        if not path.is_file():
+            continue
+        try:
+            rel = path.resolve().relative_to(ROOT).as_posix()
+        except ValueError:
+            continue
+        rule = doc_rule_for(rel)
+        if not rule:
+            continue
+        new_text = path.read_text(encoding='utf-8', errors='replace')
+        old_text = git_head_text(rel)
+        added = len(new_text) - (len(old_text) if old_text is not None else 0)
+        max_add = rule.get('max_add', int(rule['max_chars'] * GROWTH_RATIO))
+        if added > max_add:
+            issues.append(
+                f'{rel}: I4 单次增长过大（+{added} 字符 > {max_add}）；'
+                f'详细读数写实验 README 或新建 archive 页面，索引只留定位/压缩结论')
+    return issues
+
+
+def budget_report() -> int:
+    """打印受管文档容量预算表；存在超限文件时返回 1。"""
+    rows = []
+    for rule in DOC_RULES:
+        for path in sorted(ROOT.glob(rule['glob'])):
+            if not path.is_file():
+                continue
+            rel = path.relative_to(ROOT).as_posix()
+            if doc_rule_for(rel) is not rule:
+                continue  # 先匹配先得，避免同一文件按多条规则重复统计
+            size, limit = len(path.read_text(encoding='utf-8', errors='replace')), rule['max_chars']
+            pct = size / limit * 100
+            state = 'OVER' if size > limit else ('WARN' if pct >= WARN_RATIO * 100 else 'OK')
+            rows.append((state, pct, size, limit, rel))
+    rows.sort(key=lambda item: (-item[1], item[4]))
+    over = 0
+    print(f"[hygiene] 文档容量预算（WARN>={WARN_RATIO:.0%}，OVER 不可提交）")
+    for state, pct, size, limit, rel in rows:
+        over += state == 'OVER'
+        print(f'  {state:4s} {pct:5.1f}% {size:7d}/{limit:7d} 剩 {limit - size:7d}  {rel}')
+    print(f'[hygiene] 文件 {len(rows)} 个，OVER {over} 个')
+    return 1 if over else 0
 
 
 def main(argv=None) -> int:
@@ -278,8 +350,13 @@ def main(argv=None) -> int:
     parser.add_argument('--all', action='store_true',
                         help='巡检现有 dev/tests 与文档索引（只报告）')
     parser.add_argument('--docs', action='store_true', help='只巡检文档索引/默认入口')
+    parser.add_argument('--budget', action='store_true',
+                        help='打印受管文档容量预算表（写文档前自查）')
     parser.add_argument('--strict', action='store_true', help='--all 下也以非零码退出')
     args = parser.parse_args(argv)
+
+    if args.budget:
+        return budget_report()
 
     doc_files: list[Path] = []
     if args.files is not None:
@@ -310,9 +387,13 @@ def main(argv=None) -> int:
         return 0
 
     issues, checked = audit(files)
-    doc_issues, doc_checked = audit_docs(doc_files)
+    doc_issues, doc_warnings, doc_checked = audit_docs(doc_files)
     issues += doc_issues
+    if mode in ('staged', 'files'):
+        issues += growth_issues(doc_files)
     checked += doc_checked
+    for item in doc_warnings:
+        print(f'[hygiene][warn] {item}')
     for item in issues:
         print(f'[hygiene] {item}')
     print(f'[hygiene] mode={mode} 检查 {checked} 个文件，问题 {len(issues)} 条')

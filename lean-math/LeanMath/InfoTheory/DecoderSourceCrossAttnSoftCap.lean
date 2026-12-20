@@ -73,6 +73,33 @@ theorem softFactor_mul_le {R r : ℝ} (hR : 0 ≤ R) (hr : 0 ≤ r) :
             exact div_le_div_of_nonneg_right hmul (le_of_lt hrootpos)
       _ = R := by field_simp [ne_of_gt hrootpos]
 
+/-- Post-gate composition (C756 / DEV §2.2.248): fixed nonnegative gate γ times
+the soft-capped message satisfies ‖γ • m̃‖ ≤ γ·R = γ·ρ‖h‖. -/
+theorem postGate_softFactor_mul_le {R r gate : ℝ} (hR : 0 ≤ R) (hr : 0 ≤ r)
+    (hgate : 0 ≤ gate) :
+    gate * (softFactor R r * r) ≤ gate * R := by
+  exact mul_le_mul_of_nonneg_left (softFactor_mul_le hR hr) hgate
+
+/-- If γ·ρ ≤ ρ_post, the post-gate soft-capped message satisfies
+‖γ • m̃‖ ≤ ρ_post‖h‖. -/
+theorem postGate_softFactor_ratio_le {E : Type*} [NormedAddCommGroup E]
+    [NormedSpace ℝ E] {rho gate rho_post : ℝ} (hrho : 0 ≤ rho)
+    (hgate : 0 ≤ gate) (hbound : gate * rho ≤ rho_post) (h m : E) :
+    ‖gate • (softFactor (rho * ‖h‖) ‖m‖ • m)‖ ≤ rho_post * ‖h‖ := by
+  have hR : 0 ≤ rho * ‖h‖ := mul_nonneg hrho (norm_nonneg h)
+  have hs : 0 ≤ softFactor (rho * ‖h‖) ‖m‖ := softFactor_nonneg hR
+  have hnorm : ‖gate • (softFactor (rho * ‖h‖) ‖m‖ • m)‖
+      = gate * (softFactor (rho * ‖h‖) ‖m‖ * ‖m‖) := by
+    rw [norm_smul, Real.norm_eq_abs, abs_of_nonneg hgate, norm_smul,
+      Real.norm_eq_abs, abs_of_nonneg hs]
+  rw [hnorm]
+  calc
+    gate * (softFactor (rho * ‖h‖) ‖m‖ * ‖m‖)
+        ≤ gate * (rho * ‖h‖) :=
+          mul_le_mul_of_nonneg_left (softFactor_mul_le hR (norm_nonneg m)) hgate
+    _ = (gate * rho) * ‖h‖ := by ring
+    _ ≤ rho_post * ‖h‖ := mul_le_mul_of_nonneg_right hbound (norm_nonneg h)
+
 /-- 平方范数比 `r²/(r²+R²)` 在 R>0 时关于 r 严格递增（保序，区别于硬 clamp 平台）。 -/
 theorem softNormSq_strictMono {R r1 r2 : ℝ} (hR : 0 < R)
     (hr1 : 0 ≤ r1) (hlt : r1 < r2) :

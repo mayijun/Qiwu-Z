@@ -2469,7 +2469,7 @@ def hygiene_doc_issues(repo: Repo, files: list[tuple[str, Path]]) -> list[str]:
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     module.ROOT = repo.root
-    issues, _ = module.audit_docs([path for _, path in files])
+    issues, _, _ = module.audit_docs([path for _, path in files])
     return issues
 
 

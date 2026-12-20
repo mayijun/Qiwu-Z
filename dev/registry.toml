@@ -65,6 +65,11 @@ family = "metrics"
 why = "任意 clean/perturbed 配对逐行指标 JSON（value/unit/key）的通用消费必要性审计：按显式 episode/序列/场景整组 bootstrap，校验行身份完全匹配，支持任意 remove/shuffle/zero/donor 条件；不连接模型、不绑定 ckpt、数据集、维度或特定实验 JSON，原始产物由一次性适配器展平"
 
 [[tool]]
+name = "probe:frozen_z_bench"
+family = "metrics"
+why = "任意 frozen-Z 特征导出的多 track 只读审计：语义检索/教师上限/caption 弱代理、几何与反塌缩、text_length 边界、元数据切片与对比、post-hoc 帧标定；输入/切片/对比/bootstrap/输出全部参数化，不绑定 ckpt、run、维度或数据集；模型级 source/decoder 证据通过 --external-json 挂接"
+
+[[tool]]
 name = "probe:psco_diag"
 family = "metrics"
 why = "任意兼容 JEPA ckpt 的 PSCO/Ψ_h 只读诊断：从 ckpt 读取 psi_layer 权重，在真实 Z 文件或合成 Z 分布上统计 a_h 谱夹层分布、g/b/h、首步位移、闭式与状态依赖迭代不动点残差、扫描-顺序数值误差和读出头/反塌缩指标；ckpt、Z 来源、分布、样本数、seed、dtype 均参数化，不绑定 run、维度或实验编号"

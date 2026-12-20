@@ -270,7 +270,8 @@ class MultimodalJEPA(nn.Module):
             pooled_protect_basis=str(getattr(cfg, "pooled_protect_basis", "") or ""),
             pooled_protect_mode=str(getattr(cfg, "pooled_protect_mode", "head") or "head"),
             adaptive_frame=_af_arg("image"),
-            z_output_center=bool(getattr(cfg, "z_output_center", False)),
+            z_output_center=(bool(getattr(cfg, "z_output_center", False))
+                             and not bool(getattr(cfg, "semantic_pool_token", False))),
             z_output_center_window=int(getattr(cfg, "z_output_center_window", 200)),
             **ssm_kw,
         )
@@ -306,7 +307,8 @@ class MultimodalJEPA(nn.Module):
             pooled_protect_basis=str(getattr(cfg, "pooled_protect_basis", "") or ""),
             pooled_protect_mode=str(getattr(cfg, "pooled_protect_mode", "head") or "head"),
             adaptive_frame=_af_arg("text"),
-            z_output_center=bool(getattr(cfg, "z_output_center", False)),
+            z_output_center=(bool(getattr(cfg, "z_output_center", False))
+                             and not bool(getattr(cfg, "semantic_pool_token", False))),
             z_output_center_window=int(getattr(cfg, "z_output_center_window", 200)),
             grad_checkpoint=cfg.grad_checkpoint, shared_encoder=self.shared_target,
             core_backbone=str(getattr(cfg, "trunk_backbone", "") or ""),
@@ -325,11 +327,17 @@ class MultimodalJEPA(nn.Module):
         if getattr(self.image_target, "semantic_pool", None) is None:
             _img_online_sd = {k: v for k, v in _img_online_sd.items()
                               if not k.startswith("semantic_pool.")}
+        if not getattr(self.image_target, "z_output_center", False):
+            _img_online_sd = {k: v for k, v in _img_online_sd.items()
+                              if k not in ("z_out_mean", "z_out_mean_count")}
         self.image_target.load_state_dict(normalize_state_dict_keys(_img_online_sd))
         _txt_online_sd = self.text_online.state_dict()
         if getattr(self.text_target, "semantic_pool", None) is None:
             _txt_online_sd = {k: v for k, v in _txt_online_sd.items()
                               if not k.startswith("semantic_pool.")}
+        if not getattr(self.text_target, "z_output_center", False):
+            _txt_online_sd = {k: v for k, v in _txt_online_sd.items()
+                              if k not in ("z_out_mean", "z_out_mean_count")}
         self.text_target.load_state_dict(normalize_state_dict_keys(_txt_online_sd))
         # §2.2.106 谱带地板：模型前向（eval 也生效），在线与 EMA target 同步；
         # 不新增参数/buffer，关闭时逐位旧行为。
@@ -481,15 +489,22 @@ class MultimodalJEPA(nn.Module):
             if cfg.share_trunk:
                 # deepcopy 会各自复制一份 trunk；文本锚点复用图像锚点的主干，避免重复两份。
                 self.anchor_text.core = self.anchor_image.core
+            _sem_pool_on = bool(getattr(cfg, "semantic_pool_token", False))
             for m in (self.anchor_image, self.anchor_text):
                 if getattr(m, "semantic_pool", None) is not None:
                     # §2.2.227：anchor 是旧残差几何锚，不携带在线 SAP 语义均值通道。
                     m.semantic_pool = None
+                if _sem_pool_on:
+                    # C746 §2.2.243：anchor 保持 C696 旧残差行为，不随 online 语义均值平移。
+                    m.z_output_center = False
+                    m.z_output_mean_self_update = False
+                    m._buffers.pop("z_out_mean", None)
+                    m._buffers.pop("z_out_mean_count", None)
                 for p in m.parameters():
                     p.requires_grad_(False)
                 # §2.2.217 B1：冻结 anchor 用自身 raw token 更新自己的 μ（不随 online 训练漂移）。
-                m.z_output_mean_self_update = bool(
-                    getattr(cfg, "z_output_center", False))
+                m.z_output_mean_self_update = (bool(getattr(cfg, "z_output_center", False))
+                                               and not _sem_pool_on)
         else:
             self.anchor_image = None
             self.anchor_text = None
@@ -3175,6 +3190,9 @@ class MultimodalJEPA(nn.Module):
         sd = online.state_dict()
         if getattr(dst, "semantic_pool", None) is None:
             sd = {k: v for k, v in sd.items() if not k.startswith("semantic_pool.")}
+        if not getattr(dst, "z_output_center", False):
+            sd = {k: v for k, v in sd.items()
+                  if k not in ("z_out_mean", "z_out_mean_count")}
         return normalize_state_dict_keys(sd)
 
     def reset_anchor_from_online(self):
