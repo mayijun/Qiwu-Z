@@ -420,4 +420,44 @@ theorem lookup_heldout_unidentifiable {K : ℕ} (S : Finset (Fin K)) (h : Fin K)
   have hih : i ≠ h := fun hEq => hh (hEq ▸ hi)
   simp [Function.update, hih]
 
+/-! ## 因子化条件编码的仿射迁移边界（DEV §2.2.253 补充 / 未来预注册前提）
+
+若条件位移写成 `Δ(c) = a(c) · u`（共享方向 `u` + 标量幅度读出 `a(c)=w·φ(c)+b`），
+且 heldout 条件特征 `φ_h` 位于 seen 条件特征的仿射包 `φ_h = Σ α_i φ_i`（`Σ α_i = 1`），
+则线性幅度读出在 heldout 上的预测等于 seen 幅度的同一仿射组合；且幅度读出对特征
+差满足 Lipschitz 界 `|a(c)-a(c')| ≤ |w|·|φ(c)-φ(c')|`。这只是线性可迁移的充分结构，
+不保证真实数据满足仿射/线性前提，也不替代预注册验证。
+-/
+
+theorem affine_feature_amplitude_transfer {ι : Type*} [Fintype ι]
+    (w b : ℝ) (φ : ι → ℝ) (α : ι → ℝ) (hα : ∑ i, α i = 1)
+    (φh : ℝ) (hφh : φh = ∑ i, α i * φ i)
+    (a : ι → ℝ) (ha : ∀ i, a i = w * φ i + b) :
+    w * φh + b = ∑ i, α i * a i := by
+  have hb : b = ∑ i, α i * b := by
+    rw [← Finset.sum_mul, hα, one_mul]
+  calc
+    w * φh + b = w * (∑ i, α i * φ i) + b := by rw [hφh]
+    _ = (∑ i, α i * (w * φ i)) + b := by
+      rw [Finset.mul_sum]
+      congr 1
+      apply Finset.sum_congr rfl
+      intro i _
+      ring
+    _ = (∑ i, α i * (w * φ i)) + ∑ i, α i * b := by
+      conv_lhs => rw [hb]
+    _ = ∑ i, α i * (w * φ i + b) := by
+      rw [← Finset.sum_add_distrib]
+      apply Finset.sum_congr rfl
+      intro i _
+      ring
+    _ = ∑ i, α i * a i := by
+      apply Finset.sum_congr rfl
+      intro i _
+      rw [ha i]
+
+theorem amplitude_readout_lipschitz (w φ φ' : ℝ) :
+    |w * φ - w * φ'| ≤ |w| * |φ - φ'| := by
+  rw [← mul_sub, abs_mul]
+
 end RegionConditionedTransport

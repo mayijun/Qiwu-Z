@@ -3319,6 +3319,8 @@ def main():
     parser.add_argument("--save-dtype", choices=["fp32", "bf16"], default=None)  # 落盘精度（DEFAULTS 默认 bf16；可用 fp32 覆盖）
     parser.add_argument("--save-every", type=int, default=None)  # 每 N 步原子落盘（默认 0=仅结束时）
     parser.add_argument("--resume", type=str, default=None)  # 从 checkpoint 续训：恢复 cfg/权重/优化器/步数/rng
+    parser.add_argument("--resume-data-skip", type=int, default=0,
+                        help="续训时先跳过训练数据流前 N 个样本（数据流偏移对照；默认 0 不跳过；需要 manifest train）")
     parser.add_argument("--init-from", type=str, default=None,
                         help="只加载模型权重作为新运行初始化；不恢复 optimizer/step/memory/RNG")
     parser.add_argument("--init-config-from", choices=["preset", "init"], default="preset",
@@ -4551,6 +4553,17 @@ def main():
             source = args.data_dir or args.dataset_name
         # manifest 路径的 eval_gen 是独立流，可安全预取；单生成器路径与评估共享，
         # 后台线程会改变评估取到的样本，因此保持同步。
+        _resume_data_skip = int(getattr(args, "resume_data_skip", 0) or 0)
+        if _resume_data_skip < 0:
+            raise ValueError("--resume-data-skip 必须 >= 0")
+        if _resume_data_skip > 0:
+            if not args.resume:
+                raise ValueError("--resume-data-skip 只用于续训对照，需要 --resume")
+            if not (data_cfg and data_cfg.get("train")):
+                raise ValueError("--resume-data-skip 需要 manifest train 配置（独立 eval 流）")
+            for _ in range(_resume_data_skip):
+                next(gen)
+            print(f"续训数据流跳过前 {_resume_data_skip} 个样本（--resume-data-skip）")
         if data_cfg and data_cfg.get("train") and args.prefetch > 0:
             gen = prefetch_iterator(gen, args.prefetch)
         batch_fn = real_batch_fn(
