@@ -21,6 +21,7 @@ import LeanMath.InfoTheory.PooledCone
 import LeanMath.InfoTheory.RelationDistill
 import LeanMath.InfoTheory.TeacherAnchor
 import LeanMath.InfoTheory.TeacherAnchorReadout
+import LeanMath.InfoTheory.PredictableSubspaceTarget
 import LeanMath.InfoTheory.ReferenceMajority
 import LeanMath.InfoTheory.DegradedTakeover
 import LeanMath.InfoTheory.SelectionRisk

@@ -32680,3 +32680,59 @@ G0–G4 全 PASS，裁决 `b1_rank_sensitive_mechanism_promising_local`。**边�
 **Lean 门禁（已过）。** 新文件 `lean-math/LeanMath/AntiCollapse/Spectral/RankSensitivePotential.lean`（已加入 `LeanMath.lean`，单文件 `lake env lean` 与全量 `lake build` 通过，无 `sorry`/`axiom`）形式化：与 \(PR/\Phi\) 的恒等式与保序（`lrank_eq_r_div_pr_sub_one`、`lrank_eq_phi_div_one_sub_phi`、`pr_div_r_eq_one_div_one_add_lrank`、`phi_transform_mono`）；非负/上界/零点集（`lrank_nonneg`、`lrank_le_r_sub_one`、`lrank_eq_zero_iff`、`lrank_const_eq_zero`）；尺度不变（`lrank_scale_invariant`）；导数与放大因子（`hasDerivAt_phiToLrank`、`hasDerivAt_lrankPath`、`lrank_path_deriv_eq_phi_deriv_mul`、`one_sub_phiPath_eq`）；\(\epsilon\) 正则边界（`lrankEps_nonneg`、`lrankEps_pos`、`lrankEps_le_r_sub_one`、`lrankEps_zero_eq`、`lrankEps_tendsto`、`lrankEps_ray_deriv_at_zero`）。
 
 **证明边界与下一步。** Lean 只覆盖有限谱向量代数、尺度不变性、零点集、一维实导数/放大恒等式与 \(\epsilon\) 边界；**不证明**优化收敛、梯度方差、语义/检索质量、端到端训练收益、数值稳定性或生产化。下一步只能做**新预注册的端到端/GPU 门禁**（固定 \(L_{\mathrm{rank}}^\epsilon\) 定义、\(\epsilon\)、权重与梯度裁剪，保留 trace/尺度护栏与语义/检索/反塌缩门，不扫权重/阈值；需先确认远程队列与租约规则）；预注册已写入 [C775 preregistration.json](../experiments/2026-12-20_c775-b1-rank-sensitive-end-to-end-gate/preregistration.json)（0.3b、C749 step600→900、fresh stream、A0/A1 两臂）；opt-in 的 `token_rank_sensitive_weight`（默认 0.0）已实现并通过本地 B=1 梯度累积检查（loss 差 `5.96e-8`、梯度差 `7.45e-9`），尚未排队/运行，未通过前不改 `math/current-contract.md` 或任何默认配置。
+
+<a id="sec-2.2.256"></a>
+#### 2.2.256 可预测子空间对齐（PSA）：语义对齐目标只约束教师跨模态可预测分量（DEV；新命题 + Lean；C784 诊断后的目标修正候选）
+
+**动机与证据（C784，2026-12-20）。** [C784](../experiments/2026-12-20_c784-semantic-target-consistency/README.md) 对当前 full-teacher 语义目标做了只读分解：教师帧 \(g=\mathrm{LN}(\mathrm{pool}\,R^\top)\) 的 top-\(k\) 线性共享子空间只占 text 能量 `.368`（val512）/`.399`（eval1024），private residual 占 `.632/.601`；private residual 的跨模态可预测性仅约 `2–4%`（PCA64 RBF）/`1.5%`（full 256d），而 shared 为 `22–33%`；RTA 的 MSE 有 `80–84%` 落在 teacher private residual，native Z 对 private residual 的 cos 为 `.77–.95`；C753→C769 中 full top1 `.7021→.6807`、`pr_txt 46.70→43.23`、`msg/h .461→.361` 变化，但 cross-fit shared top1 `.4834→.4814` 基本不变。判定为 `target_mostly_inconsistent_unpredictable_residual`：当前 full-\(g\) 语义目标把大量不可跨模态预测的私有细节纳入对齐，和“Z 只承载可预测语义、不可预测细节由 encoder 去除/decoder 补全”的架构目标不一致；G5/G4/G1 NI 的互相牵制至少部分来自这一目标错位（诊断性，不改变 C753/C769 旧裁决）。
+
+**与既有共享目标工作的区别。** §2.2.132（SSD）用闭式文本侧适配器拟合教师 CCA 共享坐标，未改善原生 Z；§2.2.173（CCA 共享帧）是标定/读出帧，不是训练目标；§2.2.179（规范坐标蒸馏）蒸馏前端共享坐标且受 head/tap 错位限制；§2.2.226（RTA）回归完整 \(g\)。本节不是新增适配器或读出帧，而是**把现有 RTA 的教师目标限制到固定的可预测子空间**，两侧原生 token-mean Z 仍在同一教师帧中，不引入跨模态共享 \(W\) 的 gauge 问题。
+
+**定义（PSA）。** 设教师帧 \(g_m\in\mathbb R^d\)（\(m\in\{i,t\}\)，\(d=256\)），在独立标定行上计算正则化教师 CCA，取前 \(k\) 个跨模态典型方向，在教师帧中张成共享子空间；用 QR 得到正交基 \(Q_m\in\mathbb R^{d\times k}\)（\(Q_m^\top Q_m=I_k\)），定义固定正交投影
+\[
+P_m=Q_mQ_m^\top,\qquad P_m^\top=P_m,\quad P_m^2=P_m,\quad \operatorname{rank}P_m=k.
+\]
+\(Q_i,Q_t\) 只依赖标定教师特征，训练时 detach、无梯度、推理期不需要教师。主候选 **PSA-proj** 为投影残差 RTA：
+\[
+\mathcal L_{\mathrm{PSA}}
+=\frac12\sum_{m\in\{i,t\}}\frac1B\sum_{b=1}^B
+\left\|P_m\bigl(z_{m,b}-g_{m,b}\bigr)\right\|_2^2 .
+\]
+它只惩罚共享子空间内的残差；private 残差 \((I-P_m)(z_m-g_m)\) 不进入损失与梯度。**PSA-remove**（后续独立臂，不是本节主候选）为 \(\frac12\sum_m\|z_m-P_mg_m\|_2^2\)，会额外把 \(z_m\) 的 private 分量压到零，对应“encoder 去除不可预测语义”的更强版本；在 decoder 补全机制未验证前不把它与 PSA-proj 混为一谈。更一般的固定 PSD 权重形式为 \(W_m=Q_m\operatorname{diag}(w)Q_m^\top\)，主候选取硬 top-\(k\) 权重 \(w_j=\mathbf 1[j\le k]\)。
+
+**P1（零点集与正交分解）。** 对任意 \(z_m,g_m\)：
+\[
+\|z_m-g_m\|^2
+=\|P_m(z_m-g_m)\|^2+\|(I-P_m)(z_m-g_m)\|^2
+\]
+（Lean `pythagoras_proj`）。因此 \(\mathcal L_{\mathrm{PSA}}=0\) 当且仅当每个有效样本满足 \(P_mz_m=P_mg_m\)（两侧同时；Lean `psa_zero_iff`）；完整残差的 MSE 分解为共享项与 private 项，C784 测得的 `80–84%` private MSE 在 PSA 中恰好是被移除的那一项。
+
+**P2（private 残差不变性与梯度支撑）。** 若 \(\delta z_m\in\ker P_m\)，则
+\[
+P_m(z_m+\delta z_m-g_m)=P_m(z_m-g_m),
+\]
+损失不变（Lean `psa_invariant_private_z`）；同理教师 private 扰动 \(\delta g_m\in\ker P_m\) 不改变目标（Lean `psa_invariant_private_g`）。对 \(z_m\) 的梯度
+\[
+\frac{\partial\mathcal L_{\mathrm{PSA}}}{\partial z_m}
+=\frac1B P_m(z_m-g_m)\in\operatorname{ran}P_m,
+\]
+private 方向上的 RTA 梯度恒为 0（Lean `psa_grad_in_shared`）。这给出与 C784 对应的机制解释：PSA 不再把 80–84% 的 RTA 梯度用于拟合不可预测的 private residual；但它**不**主动把 private 分量压零（那是 PSA-remove），也不保证其他损失（native pool distill、JEPA、decoder）不触碰 private。
+
+**P3（跨模态误差界）。** 若两侧共享投影匹配误差分别为 \(\varepsilon_i,\varepsilon_t\)，即 \(\|P_i(z_i-g_i)\|\le\varepsilon_i\)、\(\|P_t(z_t-g_t)\|\le\varepsilon_t\)，则对任意配对样本
+\[
+\|P_iz_i-P_tz_t\|
+\le \|P_ig_i-P_tg_t\|+\varepsilon_i+\varepsilon_t
+\]
+（Lean `psa_cross_modal_bound`）。因此 PSA 的共享误差以加性方式传递到跨模态共享坐标距离；它不改变教师共享目标自身的跨模态差异 \(\|P_ig_i-P_tg_t\|\)，后者由教师与 CCA 标定决定。该界是范数界，不直接给出 top-1 检索界（top-1 还依赖候选分布与 margin）。
+
+**P4（B=1 可估计性、连续性与无量化瓶颈）。** \(\mathcal L_{\mathrm{PSA}}\) 是逐样本平方范数之和，\(P_m\) 为固定线性投影，不含 batch 协方差、负样本队列或跨样本统计，故 \(B=1\) 下逐样本可估计；梯度为 \(P_m(z_m-g_m)\)，线性且随 \(z_m\) 连续；投影是连续线性映射，不引入离散量化瓶颈，\(Z\) 的连续性保持。GPU 上只需两次固定矩阵乘（\(d\times k\) 与 \(k\times d\)，\(k\ll d\)），可用 bf16/AMP；相对 full RTA 的额外代价是 \(O(Bdk)\)，可忽略。
+
+**P5（目标能量与尺度边界）。** 记共享目标能量占比 \(\eta_m=\mathbb E\|P_mg_m\|^2/\mathbb E\|g_m\|^2\)。C784 在 val512/eval1024 上测到 \(\eta_i,\eta_t\approx .37\!-\!.41\)（\(k=32\)）与 `.63–.64`（\(k=64\)，接近 PCA \(r=64\) 上限）；private 占比为 \(1-\eta_m\)。一般地 \(\mathbb E\|P_m(z-g)\|^2\le\mathbb E\|z-g\|^2\)，且在最坏情形可把损失尺度缩小到原来的 \(\eta_m\) 量级；因此若保持 `raw_teacher_mean_weight=1.0` 不变，PSA 的有效梯度量级会低于 full RTA。预注册必须固定权重口径（建议保持权重不变，同时报告共享/私有梯度范数与目标能量，不扫权重）；若未来需要按能量归一，应另行推导并预注册，不能事后调权。
+
+**P6（与架构目标的关系与边界）。** PSA-proj 对应“语义对齐只约束可预测语义”，但仍保留 Z 中的 private 容量，由 JEPA/重建/decoder 等既有项决定其去留；因此它只检验“**移除 private 对齐压力**是否足以缓解 G5/G4/G1 NI 冲突”，不检验“encoder 是否真的去除不可预测语义、decoder 是否补全”。后者需要 PSA-remove 或显式 private bottleneck + decoder 补全实验，另行预注册。边界：(i) CCA 只识别线性共享子空间，非线性可预测分量可能被漏掉；(ii) 教师 CCA 子空间是教师定义的，不是语义真值，\(k\) 是标定量（C784 主分析 \(k=32\)、敏感性 \(k=64\)），不得把某个 \(k\) 的结果当作绝对“可预测/不可预测”二分；(iii) private residual 仍有约 `2–4%` 线性/RBF 可预测性，PSA 会丢弃这部分弱可预测信息；(iv) 去掉 private 目标后 full top1/native retrieval 可能下降，这是目标改变的预期结果，主语义门必须改为 shared/predictable top1，full top1/`pr_txt` 只作诊断；(v) 不改变 C753/C769/C775 旧裁决，不改变生产默认。
+
+**下一步预注册（C785，仅设计，尚未运行）。** 从 C749 seed44 step600 起，0.3B、\(B=1/g=4\)、fresh stream、训练期 `decoder_cross_attn_msg_ratio_cap=1.95/hard`，跑 300 步到 s900；两臂均设 `native_pool_distill_weight=0`、`native_pool_residual_weight=0` 以隔离 RTA 目标（避免 native pool 的 full-teacher 目标继续施加 private 压力）：A0 = RTA-full（旧目标），A1 = PSA-proj（固定 \(k=32\) 教师共享投影；\(k=64\) 仅作离线敏感性，不另开训练臂）。主门：G5 `msg/h≤.40`、G4 own CE 与 source ΔCE 非劣、shared cross-fit top1（\(k=32\)，val512/eval1024）相对 A0 非劣、trace/尺度护栏；full top1、`pr_txt`、native retrieval 降为诊断，不作否决门；不扫 \(k\)/权重/阈值。若 A1 在 shared top1 非劣下缓解 G5/G4/G1 NI 冲突，再进入多 seed/第二域与 native pool 目标投影；若 shared top1 也退化，则按预注册停止 PSA-proj 的端到端路线，回到目标/架构分解。
+
+**C785 本地机制探针（2026-12-20；冻结 C749/C753 val512，train/eval 2-fold × seeds 123–125，教师 CCA \(k=32\)，残差 ridge adapter）。** 见 [local_probe.json](../experiments/2026-12-20_c785-psa-predictable-subspace-alignment/raw/local_probe.json)：C749 native `shared top1 .4297 / full .7240 / privE .523/.579 / privCos .785/.837`；PSA-proj `shared .4674 / full .7240 / privE .497/.557 / privCos .785/.837`（shared 对齐到与 full/remove 同一闭式最优，private MSE/cos 与 native 逐位相同）；full `shared .4674 / full .7402 / privMSE .0909/.1017 / privCos .799/.848`（额外拟合 private）；PSA-remove `shared .4674 / full .6712 / privE .244/.262`（private 被压掉，full top1 下降）。C753 同向：native shared .4642/full .7839，proj shared .4733/full .7780、private 不变，full full .7741、private MSE 下降，remove privE .284/.338/full .7422。探针只说明三种目标在冻结特征上的几何差异与 PSA-proj 的 private 不变性，不证明端到端训练收益。
+
+**Lean 门禁（已过）。** 新文件 `lean-math/LeanMath/InfoTheory/PredictableSubspaceTarget.lean`（已加入 `LeanMath.lean`，单文件 `lake env lean` 与全量 `lake build LeanMath` 通过，18998 jobs，无 `sorry`/`axiom`）形式化：`proj_orthogonal`/`pythagoras_proj`、`psaRes_le_full`、`psaRes_zero_iff`/`psaLoss_eq_zero_iff`、`psa_invariant_private_z`/`psa_invariant_private_z_smul`/`psa_invariant_private_g`、`psa_grad_orthogonal_private`/`psa_grad_in_shared`、`psa_cross_modal_bound`、`psaLoss_nonneg`。实现为 opt-in `raw_teacher_shared_proj`/`raw_teacher_shared_mode`（默认空/proj 保持旧 full-g 路径），本地 helper/loader/config 冒烟通过；尚未远程训练，未改生产默认或 `math/current-contract.md`。

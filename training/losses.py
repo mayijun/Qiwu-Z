@@ -4072,6 +4072,20 @@ def co_train_guard_terms(model, img_tokens, valid_i, cfg, device):
     return win_loss, win_info, mean_loss, mean_info, True
 
 
+def psa_project_residual(z, g, basis, mode="proj"):
+    """§2.2.256 PSA：在固定教师共享正交基上计算 RTA 残差。
+
+    proj: P(z-g)，只约束共享投影残差；remove: z-Pg，额外要求 z 的 private 分量为零。
+    """
+    z_s = (z @ basis) @ basis.t()
+    g_s = (g @ basis) @ basis.t()
+    if mode == "remove":
+        return z - g_s
+    if mode == "proj":
+        return z_s - g_s
+    raise ValueError(f"raw_teacher_shared_mode={mode} 不支持")
+
+
 def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None, drift=None,
                    mbar_delta=None, diagnostics=True, return_contrib=False,
                    return_weighted=False, global_micro_step=None, region_meta=None,
@@ -4376,17 +4390,53 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                 device=_rtm_zt.device, dtype=torch.float32)
             _rtm_zi_v = _rtm_zi[_rtm_va].float()
             _rtm_zt_v = _rtm_zt[_rtm_va].float()
-            _rtm_ei = _rtm_zi_v - _rtm_gi
-            _rtm_et = _rtm_zt_v - _rtm_gt
+            # §2.2.256 PSA：固定教师共享子空间投影。默认空基走原 full-g RTA。
+            _rtm_bi = getattr(model, "teacher_shared_basis_image", None)
+            _rtm_bt = getattr(model, "teacher_shared_basis_text", None)
+            _rtm_shared = (_rtm_bi is not None) or (_rtm_bt is not None)
+            if _rtm_shared:
+                if _rtm_bi is None or _rtm_bt is None:
+                    raise RuntimeError(
+                        "raw_teacher_shared_proj 需要同时注册 image/text 共享基")
+                _rtm_mode = str(getattr(cfg, "raw_teacher_shared_mode", "proj")
+                                or "proj").lower()
+                if _rtm_mode not in ("proj", "remove"):
+                    raise ValueError(f"raw_teacher_shared_mode={_rtm_mode} 不支持")
+                _rtm_bi = _rtm_bi.to(device=_rtm_zi_v.device, dtype=torch.float32)
+                _rtm_bt = _rtm_bt.to(device=_rtm_zt_v.device, dtype=torch.float32)
+                _rtm_zi_s = (_rtm_zi_v @ _rtm_bi) @ _rtm_bi.t()
+                _rtm_zt_s = (_rtm_zt_v @ _rtm_bt) @ _rtm_bt.t()
+                _rtm_gi_s = (_rtm_gi @ _rtm_bi) @ _rtm_bi.t()
+                _rtm_gt_s = (_rtm_gt @ _rtm_bt) @ _rtm_bt.t()
+                _rtm_ei = psa_project_residual(_rtm_zi_v, _rtm_gi, _rtm_bi, _rtm_mode)
+                _rtm_et = psa_project_residual(_rtm_zt_v, _rtm_gt, _rtm_bt, _rtm_mode)
+                _rtm_cos_i = F.cosine_similarity(
+                    _rtm_zi_s, _rtm_gi_s, dim=-1, eps=1e-12)
+                _rtm_cos_t = F.cosine_similarity(
+                    _rtm_zt_s, _rtm_gt_s, dim=-1, eps=1e-12)
+                _rtm_full_cos_i = F.cosine_similarity(
+                    _rtm_zi_v, _rtm_gi, dim=-1, eps=1e-12)
+                _rtm_full_cos_t = F.cosine_similarity(
+                    _rtm_zt_v, _rtm_gt, dim=-1, eps=1e-12)
+            else:
+                _rtm_ei = _rtm_zi_v - _rtm_gi
+                _rtm_et = _rtm_zt_v - _rtm_gt
+                _rtm_cos_i = F.cosine_similarity(
+                    _rtm_zi_v, _rtm_gi, dim=-1, eps=1e-12)
+                _rtm_cos_t = F.cosine_similarity(
+                    _rtm_zt_v, _rtm_gt, dim=-1, eps=1e-12)
+                _rtm_full_cos_i = _rtm_cos_i
+                _rtm_full_cos_t = _rtm_cos_t
             _rtm_mse_i = _rtm_ei.pow(2).mean(dim=-1)
             _rtm_mse_t = _rtm_et.pow(2).mean(dim=-1)
             raw_teacher_mean = 0.5 * (_rtm_mse_i.mean() + _rtm_mse_t.mean())
             rtm_info = {
                 "valid": True,
-                "image_cos": float(F.cosine_similarity(
-                    _rtm_zi_v, _rtm_gi, dim=-1, eps=1e-12).mean().detach()),
-                "text_cos": float(F.cosine_similarity(
-                    _rtm_zt_v, _rtm_gt, dim=-1, eps=1e-12).mean().detach()),
+                "shared_active": bool(_rtm_shared),
+                "image_cos": float(_rtm_cos_i.mean().detach()),
+                "text_cos": float(_rtm_cos_t.mean().detach()),
+                "image_full_cos": float(_rtm_full_cos_i.mean().detach()),
+                "text_full_cos": float(_rtm_full_cos_t.mean().detach()),
                 "image_mse": float(_rtm_mse_i.mean().detach()),
                 "text_mse": float(_rtm_mse_t.mean().detach()),
             }
@@ -7978,6 +8028,9 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
             "raw_teacher_mean_mse_image": float(rtm_info.get("image_mse") or 0.0),
             "raw_teacher_mean_mse_text": float(rtm_info.get("text_mse") or 0.0)}
            if _rtm_w > 0.0 else {}),
+        **({"raw_teacher_mean_full_cos_image": float(rtm_info.get("image_full_cos") or 0.0),
+            "raw_teacher_mean_full_cos_text": float(rtm_info.get("text_full_cos") or 0.0)}
+           if (_rtm_w > 0.0 and bool(rtm_info.get("shared_active"))) else {}),
         # DEV §2.2.179：CCD 的两侧 cos 必须可观测（无诊断就无法区分“头在拟合”与
         # “主干把 u 变得线性可读”）。
         **({"canonical_distill_cos_image": float(canonical_info.get("image_cos") or 0.0),

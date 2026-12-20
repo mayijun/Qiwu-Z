@@ -29,6 +29,32 @@ def _decoder_heads(dim, head_dim=64):
     return heads
 
 
+def load_teacher_shared_basis(path, dim):
+    """§2.2.256 PSA：加载并校验固定教师共享子空间正交基（d×k）。"""
+    from pathlib import Path
+    _proj_path = Path(path)
+    if not _proj_path.exists():
+        raise FileNotFoundError(f"raw_teacher_shared_proj 不存在: {path}")
+    _pb = torch.load(_proj_path, map_location="cpu", weights_only=False)
+    _qi = _pb.get("basis_image", _pb.get("Q_image"))
+    _qt = _pb.get("basis_text", _pb.get("Q_text"))
+    if _qi is None or _qt is None:
+        raise ValueError("raw_teacher_shared_proj 需要键 basis_image/basis_text")
+    _qi = _qi.float()
+    _qt = _qt.float()
+    for _bn, _bq in (("basis_image", _qi), ("basis_text", _qt)):
+        if _bq.ndim != 2 or _bq.size(0) != int(dim):
+            raise ValueError(
+                f"{_bn} 形状必须为 ({int(dim)}, k)，实际 {tuple(_bq.shape)}")
+        if _bq.size(1) < 1 or _bq.size(1) > int(dim):
+            raise ValueError(f"{_bn} 的 k 必须在 [1, {int(dim)}]")
+        _gram = _bq.t() @ _bq
+        if not torch.allclose(
+                _gram, torch.eye(_bq.size(1), dtype=_bq.dtype), atol=1e-4):
+            raise ValueError(f"{_bn} 列必须近似正交归一")
+    return _qi, _qt
+
+
 def normalize_state_dict_key(key):
     """去除 DDP / torch.compile 包装产生的模块前缀。"""
     if key.startswith("module."):
@@ -1336,6 +1362,15 @@ class MultimodalJEPA(nn.Module):
                     "teacher_global_proj",
                     gq.float().t() * (teacher_dim / int(cfg.dim)) ** 0.5,
                     persistent=True)
+            # §2.2.256 PSA：加载离线标定的教师共享子空间正交基（d×k）。
+            # 仅非空路径启用；默认空保持 full-g RTA 旧路径，不改变 state_dict。
+            _rtm_shared_proj = str(getattr(cfg, "raw_teacher_shared_proj", "") or "")
+            if _rtm_shared_proj:
+                _qi, _qt = load_teacher_shared_basis(_rtm_shared_proj, int(cfg.dim))
+                self.register_buffer(
+                    "teacher_shared_basis_image", _qi, persistent=False)
+                self.register_buffer(
+                    "teacher_shared_basis_text", _qt, persistent=False)
             if _tgp_w > 0.0:
                 # §2.2.32：共享 predictor，把内容池化映射到配对模态的教师 g。
                 _h = int(getattr(cfg, "teacher_global_pred_hidden", 512))

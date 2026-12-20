@@ -42,7 +42,15 @@ why = "任意 AutoDL 主机的实验产物配额审计、镜像一致性核验�
 [[tool]]
 name = "probe_semantic_alignment"
 family = "metrics"
-why = "任意兼容 JEPA ckpt + manifest/固定 eval 的只读跨模态检索、语义 overlap 与 PR/dead-dim 几何审计；保护基可由外部 npz 或 ckpt 内 adaptive_frame.U 提供，样本数/seed/tap/输出均参数化，不绑定某个 run、维度或实验编号"
+why = "任意兼容 JEPA ckpt + manifest/固定 eval 的只读跨模态检索、语义 overlap 与 PR/dead-dim 几何审计；保护基可由外部 npz 或 ckpt 内 adaptive_frame.U 提供，样本数/seed/tap/输出均参数化，不绑定某个 run、维度或实验编号；特征级统一入口见 probe:semantic_alignment（合并 sample-level 与最小对反事实对齐）"
+
+[[tool]]
+name = "probe:semantic_alignment"
+family = "metrics"
+mandatory_for_ckpt = true
+ckpt_check_id = "semantic_alignment"
+entrypoint = "dev/probe.py semantic_alignment"
+why = "每个 ckpt 必检（只读）：合并 sample-level 语义对齐（复用 frozen_z_bench semantic_alignment track 的检索/教师上限/caption 词重叠/几何）与受控最小对反事实对齐（按可预测性分级 P0 visual detail/era/exact year/situational/social/subjective/evidential/style/neutral，pair_change_cos、PCA-CCA shared/private 投影、margin_diff、hit、change_cos、cross-fit cluster bootstrap）；报告 ckpt_check.status/coverage_ok/missing_required_*，--strict-ckpt-check 可强制 incomplete 非零；features/pairs/keys/CCA 参数/种子/对比/输出全部参数化，不绑定 ckpt、run、维度或数据集"
 
 [[tool]]
 name = "probe:pooled_geometry"

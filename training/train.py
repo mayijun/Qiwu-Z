@@ -2528,6 +2528,10 @@ def main():
     parser.add_argument("--teacher-global-pred-anti-eps", type=float, default=None)
     parser.add_argument("--raw-teacher-mean-weight", type=float, default=None,
                         help="§2.2.226 raw token-mean teacher-anchor 权重（默认 0；需 teacher_global_token=1）")
+    parser.add_argument("--raw-teacher-shared-proj", type=str, default=None,
+                        help="§2.2.256 PSA 固定教师共享子空间基 .pt（键 basis_image/basis_text；默认空=full-g）")
+    parser.add_argument("--raw-teacher-shared-mode", choices=["proj", "remove"], default=None,
+                        help="§2.2.256 PSA 模式：proj=只约束共享投影残差；remove=目标压到共享投影（默认 proj）")
     parser.add_argument("--semantic-pool-token", type=int, default=None,
                         help="§2.2.227 SAP 语义注意力池化均值通道开关（0/1，默认 0）")
     parser.add_argument("--semantic-pool-stopgrad-non-rta", type=int, default=None,
@@ -4130,6 +4134,8 @@ def main():
         teacher_global_pred_anti_queue=args.teacher_global_pred_anti_queue,
         teacher_global_pred_anti_eps=args.teacher_global_pred_anti_eps,
         raw_teacher_mean_weight=args.raw_teacher_mean_weight,
+        raw_teacher_shared_proj=args.raw_teacher_shared_proj,
+        raw_teacher_shared_mode=args.raw_teacher_shared_mode,
         semantic_pool_token=(None if args.semantic_pool_token is None
                              else bool(args.semantic_pool_token)),
         semantic_pool_stopgrad_non_rta=(
@@ -4272,6 +4278,19 @@ def main():
         # 旧 ckpt 的未知字段过滤与 align_var_weight → escape_loss_weight 迁移
         # 统一由 config_from_checkpoint 完成，推理/诊断共用同一入口。
         cfg = config_from_checkpoint(resume_blob["cfg"])
+        # C785 §2.2.256：纯损失标量/目标投影（不改变权重形状）允许 resume 显式覆盖。
+        # 未显式传参时保持 None，不改变旧 resume 行为。
+        for _c785_field in (
+                "raw_teacher_mean_weight",
+                "raw_teacher_shared_proj",
+                "raw_teacher_shared_mode",
+                "native_pool_distill_weight",
+                "native_pool_residual_weight",
+                "decoder_cross_attn_msg_ratio_cap",
+                "decoder_cross_attn_msg_cap_mode"):
+            _c785_val = getattr(args, _c785_field, None)
+            if _c785_val is not None:
+                setattr(cfg, _c785_field, _c785_val)
         if args.instance_retention_ckpt is not None:
             # 允许制品迁移到新路径；SHA 仍取 ckpt，模型构造会校验内容一致。
             cfg.instance_retention_ckpt = args.instance_retention_ckpt

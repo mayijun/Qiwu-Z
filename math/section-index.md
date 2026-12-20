@@ -263,6 +263,7 @@
 | <a id="sec-2.2.253"></a>[§2.2.253](dev.md#sec-2.2.253) | 条件 Flow 线性插值泄漏与查表条件 heldout 不可辨识：`(z_t-z1)/t=z2-z1` 条件冗余；C763 只读诊断 | DEV |
 | <a id="sec-2.2.254"></a>[§2.2.254](dev.md#sec-2.2.254) | B=1 形状势尺度解耦：参与率势 `Φ=1−PR/r`、零点集尺度自由、特征值梯度有界 vs `L_r` 零特征值奇异、Robin Hood 平坦化；Lean `ParticipationRatioShape` 已过；未实现 | DEV |
 | <a id="sec-2.2.255"></a>[§2.2.255](dev.md#sec-2.2.255) | B=1 秩敏感势 `L_rank=r/effrank−1=Φ/(1−Φ)`：恒等式、尺度不变零点集、梯度放大 `(1−Φ)⁻²=(r/PR)²`、`eps` 正则边界与塌缩射线一阶盲性；Lean `RankSensitivePotential` 已过；C772 本地机制探针 G0–G4 PASS；未实现 | DEV |
+| <a id="sec-2.2.256"></a>[§2.2.256](dev.md#sec-2.2.256) | 可预测子空间对齐（PSA）：把 RTA 的教师目标限制到固定教师 CCA 共享投影 `P_m=Q_mQ_mᵀ`；零点集/private 残差不变性/梯度支撑/跨模态误差界/B=1；Lean 已过；C785 本地探针通过；opt-in 已实现未训练 | DEV |
 | <a id="sec-2.2.126"></a>[§2.2.126](dev.md#sec-2.2.126) | crop 诱导的选择算子：部分等距成立，但等变性在有跨 token 交互前是空约束 | DEV |
 | <a id="sec-2.2.127"></a>[§2.2.127](dev.md#sec-2.2.127) | 交叉协方差/相对标架目标：谱不变性、秩上界与小 batch 样本复杂度 | DEV |
 | <a id="sec-2.2.134"></a>[§2.2.134](dev.md#sec-2.2.134) | 多正例集合 InfoNCE：共模不可降、集合梯度与假负例前提 | DEV |

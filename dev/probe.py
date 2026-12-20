@@ -811,6 +811,54 @@ def _frozen_z_bench(argv=None):
     out = Path(args.output); out.parent.mkdir(parents=True, exist_ok=True); out.write_text(text + '\n', encoding='utf-8')
     summary = {'output': str(out), 'schema': report['schema'], 'baseline': report['summary']['baseline'], 'track_status': report['track_status'], 'arms': report['summary']['arms'], 'delta_vs_baseline': report['summary']['delta_vs_baseline'], 'warnings': report['warnings']}; print(json.dumps(summary, ensure_ascii=False, indent=1, allow_nan=False)); return 0
 _frozen_z_bench.__doc__ = '多 track frozen-Z bench：语义检索/教师上限/caption 弱代理、几何反塌缩、长度边界、元数据切片与对比、post-hoc 帧标定、外部证据挂接（只读）。\n\n    输入是 `dev/export_eval_pooled_features.py` 导出的特征（或任意含同 N 的\n    `image_final_mean`/`text_final_mean` 的 .pt/.npz）；所有口径由参数给出，\n    不绑定 ckpt/run/维度/数据集。只做有限样本描述统计：切片对比是独立组行\n    bootstrap，不是独立 seed 或总体泛化证据；caption 词重叠只是弱语义代理；\n    post-hoc 帧是读出不是原生 Z 对齐；PR/d 不是单独反塌缩门禁。模型级\n    source/decoder 消费不在这里重算，用 `--external-json` 挂接已有探针 JSON。\n    '
+@command('semantic_alignment')
+def _semantic_alignment(argv=None):
+    import json; from pathlib import Path; import torch; ap = argparse.ArgumentParser(prog='dev/probe.py semantic_alignment')
+    ap.add_argument('--features', action='append', default=[], help='sample-level 语义对齐：name=path（可重复；同 N 的 image/text 特征）')
+    ap.add_argument('--pairs', action='append', default=[], help='最小对反事实：name=path（可重复；row-level pair bundle .pt/.npz）')
+    ap.add_argument('--eval-pt', default='', help='sample-level 可选 eval .pt（取 captions 做词重叠弱代理）')
+    ap.add_argument('--image-key', default='image_final_mean'); ap.add_argument('--text-key', default='text_final_mean')
+    ap.add_argument('--teacher-image-key', default='image_pool'); ap.add_argument('--teacher-text-key', default='text_pool')
+    ap.add_argument('--text-length-key', default='text_length'); ap.add_argument('--text-tokens-key', default='text_z'); ap.add_argument('--text-valid-key', default='text_valid')
+    ap.add_argument('--csls-k', type=int, default=10); ap.add_argument('--max-rows', type=int, default=0)
+    ap.add_argument('--caption-min-df', type=int, default=12); ap.add_argument('--caption-max-df', type=float, default=0.5); ap.add_argument('--caption-top-words', type=int, default=40)
+    ap.add_argument('--seeds', default='123,124,125', help='最小对 CCA cross-fit split seeds，逗号分隔')
+    ap.add_argument('--cca-rank', type=int, default=64); ap.add_argument('--cca-lambda', type=float, default=1.0); ap.add_argument('--shared-k', type=int, default=32)
+    ap.add_argument('--teacher-jl-seed', type=int, default=20261211); ap.add_argument('--jl-dim', type=int, default=0, help='teacher JL 输出维度；0 跟随 native 维度或 256')
+    ap.add_argument('--text-len', type=int, default=64, help='剔除任一方 text_length>=该值的截断最小对；0 关闭')
+    ap.add_argument('--bootstrap', type=int, default=2000); ap.add_argument('--contrast', action='append', default=[], metavar='A:B', help='可选类别/子类型配对对比（A:B，按图像配对，可重复）')
+    ap.add_argument('--seed', type=int, default=0); ap.add_argument('--threads', type=int, default=4); ap.add_argument('--self-test', action='store_true'); ap.add_argument('--output', default='')
+    ap.add_argument('--strict-ckpt-check', action='store_true', help='必检模式：ckpt_check.status != pass（缺 sample-level/最小对必检类别）时返回非零')
+    args = ap.parse_args(argv)
+    if args.threads > 0: torch.set_num_threads(int(args.threads))
+    from dev.common import semantic_alignment_probe as sap
+    if args.self_test:
+        result = sap.self_test(int(args.seed)); text = json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False); print(text)
+        if args.output: out = Path(args.output); out.parent.mkdir(parents=True, exist_ok=True); out.write_text(text + '\n', encoding='utf-8')
+        return 0 if result.get('self_test') == 'PASS' else 1
+    if not args.features and not args.pairs: ap.error('至少需要 --features 或 --pairs（或用 --self-test）')
+    if not args.output: ap.error('--output 必填')
+    report = sap.run_probe(args); text = json.dumps(report, ensure_ascii=False, indent=1, allow_nan=False)
+    out = Path(args.output); out.parent.mkdir(parents=True, exist_ok=True); out.write_text(text + '\n', encoding='utf-8')
+    summary = {'output': str(out), 'schema': report['schema'], 'track_status': report['track_status'], 'ckpt_check': report.get('ckpt_check')}
+    sem = report.get('sample_level_semantic_alignment') or {}
+    if sem.get('arms'):
+        summary['sample_level_arms'] = {}
+        for arm, track in sem['arms'].items():
+            raw = (((track.get('variants') or {}).get('raw') or {}).get('retrieval') or {}); ceil = ((track.get('teacher_ceiling') or {}).get('retrieval') or {})
+            summary['sample_level_arms'][arm] = {'mean_top1_raw': raw.get('mean_top1'), 'mean_mrr_raw': raw.get('mean_mrr'), 'teacher_ceiling_mean_top1': ceil.get('mean_top1')}
+    cf = (report.get('counterfactual_alignment') or {}).get('arms') or {}
+    if cf:
+        summary['counterfactual_arms'] = {}
+        for arm, res in cf.items():
+            reps = {}
+            for rep_name, rep in (res.get('representations') or {}).items():
+                reps[rep_name] = {f"{row['category']}/{row['subtype']}": {k: row.get(k) for k in ('pair_change_cos', 'pair_shared_frac', 'margin_diff')} for row in (rep.get('by_subtype') or [])}
+            summary['counterfactual_arms'][arm] = {'status': res.get('status'), 'n_pairs': res.get('n_pairs'), 'representations': reps}
+    print(json.dumps(summary, ensure_ascii=False, indent=1, allow_nan=False))
+    strict_ok = (report.get('ckpt_check') or {}).get('status') == 'pass'
+    return 0 if (not getattr(args, 'strict_ckpt_check', False) or strict_ok) else 1
+_semantic_alignment.__doc__ = '固定模型语义对齐检测（只读；每个 ckpt 必检项，合并 sample-level 语义对齐与受控最小对反事实对齐）。\n\n    ``--features name=path``：复用 ``frozen_z_bench`` 的 semantic_alignment track\n    （raw/centered/CSLS 检索、教师上限、caption 词重叠弱代理、几何反塌缩）；\n    ``--pairs name=path``：最小对 row-level 特征包，计算 pair_change_cos、\n    PCA-CCA shared/private 投影、图像-文本 margin_diff、hit/hit_drop、相对 base 的\n    change_cos，按图像 cross-fit 并做 cluster bootstrap；默认比较 native_z 与\n    teacher_jl_ln，并给出 teacher_minus_native 配对差。两类输入可单用或同时给。\n    报告含 ``ckpt_check``（mandatory=true）：覆盖 P0 可见事实 / P1 背景时代情境 /\n    P2 主观评价 / P3 风格与 evidential；缺必检类别标 incomplete；\n    ``--strict-ckpt-check`` 时 incomplete 返回非零。所有口径由参数给出，不绑定\n    ckpt/run/数据集；不训练、不改权重。证据见 C782/C783 README。\n    '
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if not argv or argv[0] in ('-h', '--help'): print(__doc__); return 0 if argv else 2
