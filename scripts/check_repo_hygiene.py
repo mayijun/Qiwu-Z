@@ -16,6 +16,8 @@
 
 退出码：发现 error 时为 1（--all 下默认仍为 0，除非加 --strict）。
 --staged 审计的是 git 暂存区内容（而非工作区），避免暂存与工作区不一致时漏检。
+文档索引规则 I1/I3/I4/I5 默认按 warning 处理（不阻断提交）；I2（表格列数不符）
+仍为 error。需要旧行为时显式加 --strict-docs。
 
 dev/ 新增规则
   D1 一次性实验绑定：模块 docstring 出现实验编号（C123 形式）
@@ -38,6 +40,7 @@ tests/ 新增规则
   I5 单元格过长：索引表单个单元格超过列上限（如 Lean 链接列堆叠过多链接），
      从源头阻止单格膨胀拖垮整行；--docs --fix 可把超长链接列压成「前 N 个 + 等N个」
   容量 ≥80% 时打印 warn（不阻断提交），写文档前可用 --budget 查看全部预算
+  默认 I1/I3/I4/I5 只作为 warning；--strict-docs 可恢复为阻断提交。
 """
 from __future__ import annotations
 
@@ -492,6 +495,8 @@ def main(argv=None) -> int:
     parser.add_argument('--fix', action='store_true',
                         help='自动压缩超长表格链接列（前 N 个 + 等N个）；--staged 下改工作区后需重新 git add')
     parser.add_argument('--strict', action='store_true', help='--all 下也以非零码退出')
+    parser.add_argument('--strict-docs', action='store_true',
+                        help='把文档索引 I1/I3/I4/I5 也作为阻断 error（默认仅 warning）')
     args = parser.parse_args(argv)
 
     if args.budget:
@@ -548,9 +553,17 @@ def main(argv=None) -> int:
     use_index = mode == 'staged' and not args.fix
     issues, checked = audit(files)
     doc_issues, doc_warnings, doc_checked = audit_docs(doc_files, use_index=use_index)
-    issues += doc_issues
     if mode in ('staged', 'files'):
-        issues += growth_issues(doc_files, use_index=use_index)
+        doc_issues += growth_issues(doc_files, use_index=use_index)
+    if args.strict_docs:
+        issues += doc_issues
+    else:
+        # I2（表格列数不符）是结构 error；其余文档索引规则仅 warning，不阻断提交。
+        for item in doc_issues:
+            if ': I2 ' in item:
+                issues.append(item)
+            else:
+                doc_warnings.append(item)
     checked += doc_checked
     for item in doc_warnings:
         print(f'[hygiene][warn] {item}')

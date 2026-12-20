@@ -1138,6 +1138,85 @@ def token_variance_floor_loss(z, valid=None, gamma=0.1, eps=1e-6):
     return loss, info
 
 
+def rank_sensitive_token_loss(z, valid=None, eps=1e-8):
+    """§2.2.255 / C775：逐样本文本 token 中心化谱的秩敏感势 ``L_rank^eps``。
+
+    对每条有效 token 数 ``N>=2`` 的序列独立计算
+    ``C = Yc^T Yc / N``、``r = min(d, N-1)``、
+    ``L_rank^eps = r*(||C||_F^2 + eps)/(tr(C)^2 + eps) - 1``。
+    该目标尺度不变、零点集为任意正尺度等谱紧框架，与 ``Φ=1-PR/r`` 同零点集但
+    梯度放大 ``(r/PR)^2``；只使用序列内 token，不做 batch/DDP 统计（B=1 可估计）。
+    ``N<2`` 或空序列整条旁路；全部旁路时返回连接 ``z`` 的精确零。
+    """
+    if z.ndim != 3:
+        raise ValueError(f"token_rank_sensitive 需要 [B,L,d]，实际 {tuple(z.shape)}")
+    if not (math.isfinite(float(eps)) and float(eps) > 0.0):
+        raise ValueError("token_rank_sensitive_eps 必须是有限正数")
+    if valid is None:
+        valid = torch.ones(z.shape[:2], dtype=torch.bool, device=z.device)
+    else:
+        valid = valid.to(device=z.device, dtype=torch.bool)
+    if valid.shape != z.shape[:2]:
+        raise ValueError(
+            f"valid shape {tuple(valid.shape)} != {tuple(z.shape[:2])}")
+    zf = z.float()
+    d = int(zf.size(-1))
+    zero = z.sum() * 0.0
+    losses = []
+    lrank_values = []
+    effrank_over_r_values = []
+    r_values = []
+    trace_values = []
+    frob_values = []
+    tokens = 0
+    for b in range(zf.size(0)):
+        idx = valid[b].nonzero(as_tuple=False).squeeze(-1)
+        n = int(idx.numel())
+        if n < 2:
+            continue
+        r = min(d, n - 1)
+        if r <= 0:
+            continue
+        y = zf[b].index_select(0, idx)
+        with moment_autocast_disabled(zf.device):
+            yc = y - y.mean(dim=0, keepdim=True)
+            cov = moment_matmul(yc.t(), yc) / float(n)
+            trace = cov.diagonal().sum()
+            frob = cov.square().sum()
+            lrank = (float(r) * (frob + float(eps))
+                     / (trace.square() + float(eps)) - 1.0)
+        losses.append(lrank)
+        lrank_values.append(float(lrank.detach().cpu()))
+        tr = float(trace.detach().cpu())
+        fb = float(frob.detach().cpu())
+        trace_values.append(tr)
+        frob_values.append(fb)
+        r_values.append(r)
+        if tr > 0.0 and fb > 0.0:
+            effrank_over_r_values.append((tr * tr) / fb / float(r))
+        tokens += n
+    if not losses:
+        return zero, {
+            "valid": False, "sequences": 0, "tokens": 0,
+            "r_mean": None, "l_rank_mean": None, "trace_mean": None,
+            "frob_mean": None, "effrank_over_r_mean": None,
+        }
+    loss = torch.stack(losses).mean()
+    info = {
+        "valid": True,
+        "sequences": len(losses),
+        "tokens": tokens,
+        "r_mean": float(sum(r_values)) / float(len(r_values)),
+        "l_rank_mean": float(sum(lrank_values)) / float(len(lrank_values)),
+        "trace_mean": float(sum(trace_values)) / float(len(trace_values)),
+        "frob_mean": float(sum(frob_values)) / float(len(frob_values)),
+        "effrank_over_r_mean": (
+            float(sum(effrank_over_r_values)) / float(len(effrank_over_r_values))
+            if effrank_over_r_values else None),
+    }
+    return loss, info
+
+
 def whitened_anchor_projection_loss(z, anchor, valid=None, *, rho=0.01,
                                     r_cap=16, eps=1e-12):
     """C17：detach anchor 特征方向上的逐方向白化完整残差。
@@ -7059,6 +7138,19 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         token_var_t, token_var_info["txt"] = token_variance_floor_loss(
             txt_tokens, valid_t, gamma=_v_gamma_t, eps=_v_eps)
 
+    # —— §2.2.255 / C775 逐样本文本 token 秩敏感势（默认 0 关闭）——
+    _rank_sens_w_raw = getattr(cfg, "token_rank_sensitive_weight", 0.0)
+    _rank_sens_w = 0.0 if _rank_sens_w_raw is None else float(_rank_sens_w_raw)
+    if not (math.isfinite(_rank_sens_w) and _rank_sens_w >= 0.0):
+        raise ValueError("token_rank_sensitive_weight 必须是有限非负数")
+    rank_sensitive_t = torch.zeros((), device=device)
+    rank_sensitive_info = {}
+    if _rank_sens_w > 0.0:
+        _rs_eps_raw = getattr(cfg, "token_rank_sensitive_eps", 1e-8)
+        _rs_eps = 1e-8 if _rs_eps_raw is None else float(_rs_eps_raw)
+        rank_sensitive_t, rank_sensitive_info = rank_sensitive_token_loss(
+            txt_tokens, valid_t, eps=_rs_eps)
+
     c17_i = c17_t = torch.zeros((), device=device)
     c17_info = {"img": {}, "txt": {}}
     if _c17_w > 0.0 or _c17_img_w > 0.0:
@@ -7615,6 +7707,8 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         "token_anchor": _token_anchor_w * mscale(token_anchor_i, token_anchor_t),
         "token_center_anchor": _center_anchor_w * mscale(center_anchor_i, center_anchor_t),
         "token_var": _var_w * mscale(token_var_i, token_var_t),
+        **({"token_rank_sensitive": _rank_sens_w * rank_sensitive_t}
+           if _rank_sens_w > 0.0 else {}),
         "token_center_pr": _center_pr_w * mscale(center_pr_i, center_pr_t),
         "token_c9": _c9_w * mscale(c9_i, c9_t),
         "token_c10": _c10_w * mscale(c10_i, c10_t),
@@ -7763,6 +7857,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         + base["token_anchor"]
         + base["token_center_anchor"]  # 当前 microbatch rank-local，不乘 world
         + base["token_var"]            # §2.2.33 逐序列居中方差下限，rank-local
+        + (base["token_rank_sensitive"] if _rank_sens_w > 0.0 else 0.0)
         + base["token_center_pr"]      # 同上；DDP 只归并参数梯度
         + base["token_c9"]             # 逐序列 rank-local token 加权，不自动做 DDP 全局计数
         + base["token_c10"]            # 同为当前 microbatch 逐序列弱方向目标
@@ -8059,6 +8154,8 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         "token_anchor_txt": token_anchor_t.detach(),
         "token_center_anchor": center_anchor_i + center_anchor_t,
         "token_var": token_var_i + token_var_t,
+        **({"token_rank_sensitive": rank_sensitive_t}
+           if _rank_sens_w > 0.0 else {}),
         "token_center_anchor_img": center_anchor_i.detach(),
         "token_center_anchor_txt": center_anchor_t.detach(),
         "token_center_pr": center_pr_i + center_pr_t,
@@ -8199,6 +8296,13 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                 if info.get(key) is not None:
                     value = int(info[key]) if key in ("valid", "sequences", "tokens") else info[key]
                     parts[f"token_var_{key}_{mod}"] = value
+    if _rank_sens_w > 0.0:
+        info = rank_sensitive_info
+        for key in ("valid", "sequences", "tokens", "r_mean", "l_rank_mean",
+                    "trace_mean", "frob_mean", "effrank_over_r_mean"):
+            if info.get(key) is not None:
+                value = int(info[key]) if key in ("valid", "sequences", "tokens") else info[key]
+                parts[f"token_rank_sensitive_{key}_txt"] = value
     if _front_anchor_w > 0.0 or _front_anchor_img_w > 0.0:
         for mod in ("img", "txt"):
             info = front_anchor_info[mod]
@@ -8662,6 +8766,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
             "ssm_spec": 1.0, "gram_anchor": 1.0, "token_anchor": 1.0,
             "token_center_anchor": 1.0, "token_center_pr": 1.0,
             "token_var": 1.0,
+            "token_rank_sensitive": 1.0,
             "token_c9": 1.0,
             "token_c10": 1.0,
             "token_mid_cos": 1.0,
@@ -8733,6 +8838,8 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                 "higher": world * base["align_higher"],
                 "gram_anchor": base["gram_anchor"],
                 "token_anchor": base["token_anchor"],
+                **({"token_rank_sensitive": base["token_rank_sensitive"]}
+                   if _rank_sens_w > 0.0 else {}),
                 "token_within_pr": base["token_within_pr"],
                 "token_pos_pr": base["token_pos_pr"],
                 "token_within_energy": base["token_within_energy"],

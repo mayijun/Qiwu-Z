@@ -1142,6 +1142,11 @@ class MJEPAConfig:
     token_var_gamma_img: float = 0.2
     token_var_gamma_txt: float = 0.1
     token_var_eps: float = 1e-6
+    # §2.2.255 / C775：逐样本文本 token 中心化谱的秩敏感势
+    # L_rank^eps = r*(frob2+eps)/(trace^2+eps)-1，r=min(d,L-1)。
+    # 默认 0 关闭；仅 opt-in，开启时只作用于文本 token，不改旧路径。
+    token_rank_sensitive_weight: float = 0.0
+    token_rank_sensitive_eps: float = 1e-8
     token_center_pr_weight: float = 0.0
     token_center_pr_r_cap: int = 4
     token_center_pr_energy_low: float = 0.01

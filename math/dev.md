@@ -32551,3 +32551,132 @@ $$
 **C763 本地只读诊断（2026-12-20；预注册裁决 `inconclusive_or_mechanical_fail`）。** 只读归档 C744/C740 训练 JSON + 静态源码核对，无训练、无权重改写。G0 机械 PASS（两 JSON 300 步、margin `.05`、`w_cond=.5`、源码四条静态断言全中）；G1 代数 shortcut PASS（`d=256`、`t∈{0.05..0.95}`、64 对随机向量：最大相对误差 `4.93e-12`、最大绝对误差 `1.07e-14`、shortcut MSE `2.46e-30`）；G2 C744 历史 PASS（`cond_psi/cond_flow` 全 >0；Δ_psi last50 `.00674` vs Δ_flow `.00213`，比 `3.17×`；Δ_flow last50/margin `.0425<.1`；eval seen 比 `7.56×`）；**G3 C740 复现 FAIL**：eval seen 比 `4.19×`、Δ_flow eval `.00133` 与 C744 同向，但 train last50 Δ_flow `.00577 > .005` 且 last50 比 `1.36× < 2×`（阈值未改，按预注册判 FAIL）。heldout 报告：C744 PSCO `+6.7e-6`/Flow `-1.07e-4`，C740 PSCO `-1.67e-3`/Flow `-1.46e-4`。**结论**：命题 L1 的代数泄漏恒等式精确成立（G0/G1 PASS），C744 历史与两实验 eval-seen 方向支持「Flow 条件使用被目标泄漏压制」，但 C740 train last50 子门未过，因此不声称历史复现门全过，也不改判 C740/C744 原裁决。见 [C763 README](../experiments/2026-12-20_c763-flow-condition-leak-diagnosis/README.md)、[raw/diagnosis.json](../experiments/2026-12-20_c763-flow-condition-leak-diagnosis/raw/diagnosis.json)。
 
 **证明边界。** Lean 只证标量/逐坐标线性插值恒等式与零误差 shortcut；不证明优化动力学、有限容量网络行为、`t→0` 数值奇异、梯度方差、条件编码器 OOD、任何修正方案的训练收益或默认化；C763 只读诊断单 seed/单模型规模（冻结 C696 + 300 步小模块）、无保存权重、无法前向重放训练后 Flow。
+
+<a id="sec-2.2.254"></a>
+#### 2.2.254 B=1 形状势的尺度解耦：参与率势、有界梯度与与秩自适应谱势的零点差异（DEV；新命题 + Lean；未实现）
+
+**动机。** §2.2.251(B) 的秩自适应谱势 \(L_r=(1/r)\sum_i(\sqrt{\lambda_i}-1)^2\) 零点可达、且与 full gauss 只差常数缩放，但 C765 机制门（冻结 C749 文本 token 云、残差适配器、同目标权重）显示：shape+memory 运行使 \(L_r\) 均值 `2.647→1.958`（ratio `.7395≤.95` PASS），而 `effrank/r` 仅 `0.1687→0.1784`（`+0.0097 < +0.02` 子门 FAIL），同时 adapted trace `12.66→11.13`。原因在于 \(L_r\) 把**形状与尺度耦合**：其零点只在 \(\lambda_i=1\)（尺度 1 的紧框架），且特征值梯度 \(\partial L_r/\partial\lambda_i=(1/r)(1-1/\sqrt{\lambda_i})\) 在 \(\lambda_i\to0^+\) 无下界；优化会在「缩小整体迹」与「平坦化谱」之间分配步长，小特征值处梯度病态。
+
+**对象。** 对固定秩预算 \(r\ge1\)（图像 \(r=\min(d,1024-1)\)；文本逐样本 \(r=L-1\)），把中心化 token 协方差的特征值记为 \(\lambda=(\lambda_1,\dots,\lambda_r)\ge0\)，\(S=\operatorname{tr}C=\sum_i\lambda_i\)，\(Q=\operatorname{tr}(C^2)=\sum_i\lambda_i^2\)。定义参与率与归一化形状势
+\[
+\mathrm{PR}(C)=\frac{S^2}{Q},\qquad
+\Phi(C)=1-\frac{\mathrm{PR}(C)}{r}=1-\frac{S^2}{rQ}\in[0,\,1-1/r]\quad(Q>0).
+\]
+
+**P1（`PR≤r` 与等号/零点集）。** 恒等式
+\[
+rQ-S^2=\tfrac12\sum_{i=1}^r\sum_{j=1}^r(\lambda_i-\lambda_j)^2\ge0
+\]
+（Lean `sum_sq_pair`、`cs_identity`、`cs_le`），故 \(\mathrm{PR}\le r\)；等号当且仅当所有 \(\lambda_i\) 相等（`pr_eq_rank_iff`、`eq_of_cs_eq`）。若谱支撑 \(k\le r\)，则 \(\mathrm{PR}\le k\le r\)，等号当且仅当恰有 \(r\) 个非零且相等的特征值。因此 \(\Phi\ge0\)（`phi_nonneg`），且 \(\Phi=0\) 当且仅当 \(\lambda_i=a>0\) 对所有 \(i\) 成立（任意正尺度紧框架；`phi_eq_zero_iff`、`phi_const_eq_zero`）。
+
+**P2（尺度解耦与与 \(L_r\) 的零点差异）。** 对 \(c>0\)，\(\Phi(cC)=\Phi(C)\)（`phi_scale_invariant`）：\(\Phi\) 只约束谱形，不约束整体尺度。对比 \(L_r\)：对常数谱 \(a\mathbf 1\)，\(L_r(a\mathbf 1)=(\sqrt a-1)^2\)（`lr_const`），零点只在 \(a=1\)（`lr_const_zero_iff`）；故 \(L_r\) 把形状与尺度耦合（零点要求 trace \(=r\)），而 \(\Phi\) 的零点集是尺度自由的。
+
+**P3（特征值梯度有界 vs \(L_r\) 在零特征值处无下界）。** 在 \(\lambda_i\) 坐标，
+\[
+\frac{\partial\Phi}{\partial\lambda_i}
+=-\frac{2S}{rQ}\left(1-\frac{S\lambda_i}{Q}\right),
+\]
+（Lean `hasDerivAt_phiPath` 对 \(S(t)=S_0+t,\ Q(t)=Q_0+t^2\) 证明）。因 \(0\le\lambda_i\le S\) 且 \(0\le S\lambda_i/Q\le S^2/Q=\mathrm{PR}\le r\)，有
+\[
+\left|\frac{\partial\Phi}{\partial\lambda_i}\right|\le \frac{2S}{Q}
+\]
+（`phi_grad_bounded`）：\(\Phi\) 的梯度在 \(Q>0\) 上（包括 \(\lambda_i=0\) 处）有界且连续（零特征值处取值 \(-2S/(rQ)\)）。反之，\(L_r\) 的单坐标梯度为
+\[
+\frac{\partial L_r}{\partial\lambda_i}=\frac1r\left(1-\frac{1}{\sqrt{\lambda_i}}\right)
+\]
+（`hasDerivAt_lrCoord`），且对任意 \(M>0\)，取 \(\lambda_i=(2+rM)^{-2}\) 得 \(\partial L_r/\partial\lambda_i=-M-1/r<-M\)（`lr_deriv_unbounded`），即 \(L_r\) 在零特征值附近梯度无下界。**结论**：在 \(B=1\) token 块（文本 \(L<d\) 时谱支撑秩 \(r=L-1\)、大量零特征值）上，\(\Phi\) 比 \(L_r\) 数值条件更好，不会把小特征值方向的步长推向奇异。
+
+**P4（固定迹下的 Robin Hood 平坦化方向）。** 设 \(0\le b<a\)，把质量 \(\varepsilon\in(0,a-b)\) 从较大特征值 \(a\) 移到较小特征值 \(b\)，保持 \(S=a+b\) 不变：\(Q'=(a-\varepsilon)^2+(b+\varepsilon)^2<Q=a^2+b^2\)，故 \(\mathrm{PR}'=S^2/Q'>\mathrm{PR}\)、\(\Phi'<\Phi\)（Lean `pr_robin_hood_two`）。即 \(\Phi\) 的下降方向正是「大特征值降、小特征值升」的谱平坦化方向，与 effective rank 目标一致。
+
+**P5（与机制门 effrank 指标的精确对应）。** 由定义 \(\Phi=1-\mathrm{PR}/r=1-\mathrm{effrank}/r\)（`phi_eq_one_sub_pr_div`，其中 effrank 取 PR 口径 `trace²/frob²`）：\(\Phi\) 每下降 \(\Delta\)，`effrank/r` 精确上升 \(\Delta\)。C765 的 G2 子门 `effrank/r` 增益 \(\ge+0.02\) 等价于 \(\Phi\) 下降 \(\ge0.02\)。因此把 shape 项从 \(L_r\) 换成 \(\Phi\) 后可直接沿用同一门槛，不需放宽阈值。
+
+**P6（尺度由 escape/memory 承担）。** \(\Phi\) 的尺度不变性意味着它不推动 trace 变化；整体尺度由 `escape`（离开精确塌缩，§2.2.251(C)）与 `memory`（EMA pooled 协方差目标）承担，避免 C765 中 \(L_r\) 与 weight decay 共同造成 trace 收缩而形状收益被稀释。该解耦是假设/机制设计，**尚未证明**带来经验增益。
+
+**P7（迹锚定扩展，DEV；Lean `anchoredPhi_*`）。** 因 \(\Phi\) 对整体尺度无约束，C771 的 \(r^2\Phi\) 臂出现 trace 收缩伪影（见下），故引入参考迹 \(\tau>0\) 的锚定势
+\[
+\Psi_\tau(x)=r^2\left(\Phi(x)+\left(\frac{S(x)}{\tau}-1\right)^2\right).
+\]
+Lean 证明：\(\Psi_\tau\ge0\)（`anchoredPhi_nonneg`）；\(\Psi_\tau=0\iff S(x)=\tau\) 且所有 \(x_i\) 相等（唯一尺度固定紧框架 \(x_i=\tau/r\)；`anchoredPhi_eq_zero_iff`）；沿正缩放 \(x\mapsto cx\)，\(\Psi_\tau(cx)\ge r^2\Phi(x)\) 且等号 iff \(cS(x)=\tau\)（`anchoredPhi_scale_ge`、`anchoredPhi_scale_eq_iff`）——即缩放方向上唯一极小由锚点固定在 \(c=\tau/S(x)\)，而 \(\Phi\) 形状项不变。该扩展只固定尺度自由度，不改变形状零点/梯度界；不证明优化收敛、语义质量或经验收益。
+
+**矩阵形式与 GPU 路径（未实现到训练损失）。** 对中心化 token 矩阵 \(Y_c\in\mathbb R^{L\times d}\)，令 \(C_{\rm raw}=Y_c^\top Y_c\)，则 \(S=\operatorname{tr}C_{\rm raw}=\|Y_c\|_F^2\)、\(Q=\operatorname{tr}(C_{\rm raw}^2)=\|C_{\rm raw}\|_F^2\)，且 \(\mathrm{PR}=S^2/Q\) 对整体缩放不变（用 \(C_{\rm raw}\) 或 \(C=C_{\rm raw}/L\) 结果相同）。故 \(\Phi=1-S^2/(rQ)\) 只需一次 \(L\times d\) 的 Gram 矩阵乘（\(O(Ld^2)\)）与一次 \(d\times d\) 元素平方和（\(O(d^2)\)），无需特征分解，天然可走 GPU matmul / bf16（需在 float32 归约上计算标量以避免溢出）；锚定势 \(\Psi=r^2(\Phi+(S/S_{\rm ref}-1)^2)\) 同阶代价，\(S_{\rm ref}=\|X_c\|_F^2\) 由冻结输入给出、无额外参数。\(Q\to0\) 时以 \(Q+\epsilon\) 正则，精确塌缩点分子 \(S^2\) 一阶导为 0。该矩阵形式尚未接入 `model/` 训练损失，需先通过新预注册端到端/小训练探针。
+
+**证明边界与下一步。** Lean 文件 `lean-math/LeanMath/AntiCollapse/Spectral/ParticipationRatioShape.lean`（已加入 `LeanMath.lean`，全量 `lake build` 通过，无 `sorry`/`axiom`）只形式化有限谱向量代数、尺度不变性、零点集、一维实导数公式、梯度界与 Robin Hood 转移；**不证明**优化收敛、梯度方差、语义/检索质量、相对 \(L_r\) 的经验收益或端到端训练效果。下一步仅做预注册机制门（C770，本地 CPU、冻结 C749 val512 特征，adapter/optimizer/数据/权重/门槛与 C765 相同，只把 shape 项 \(L_r\) 替换为 \(\Phi\)；若 G2 仍失败则按预注册停止，不在旧配方上扫参），未通过前不实现到 `model/`、不改生产默认。
+
+**C770/C771 本地 CPU 机制门（2026-12-20；冻结 C749 val512 特征、单 seed、仅替换 shape 项）。** C770（同权重 `λ_shape=.02`）：G0/G1/G3/G4 PASS、**G2 FAIL**（`effrank/r .16867→.16929`、`+0.000615<+0.02`，Φ ratio `.99926`，`L_r` ratio `.99820`）；只读梯度诊断显示 identity 处未加权 `‖∇Φ‖=0.1298` vs `‖∇L_r‖=7.3554`（56.7×），加权 shape 梯度 `0.00260` vs memory `0.02922`（11.3×），且 `L_r` 大梯度主要来自尺度耦合项。C771 预声明两臂：`rΦ` G2 FAIL（`+0.009591`、Φ ratio `.98846`）；`r²Φ` G0–G4 全 PASS（`effrank/r .16867→.40362`、`+0.234951`，Φ ratio `.71738`，retrieval top1 `.84375`/cos `.34977` 过门），但 adapted trace `12.6605→3.1001`、sm total loss 末值 `5.0299`（C765 `.1704`），缩放破坏 escape/weight-decay 平衡。**C772（P7 迹锚定势 `Ψ=r²(Φ+(S/S_ref−1)²)`，`λ_shape=.02`，`S_ref` 每样本冻结 centered 迹）**：G0–G4 全 PASS，`effrank/r .16867→.28533`（`+0.11666≥+0.02`）、Φ ratio `.85968`、`L_r` ratio `.47930`、trace ratio `.95055`（预注册尺度护栏 `[0.75,1.25]`）、retrieval top1 `.859375` 不变/cos `.34845` 过门。**C773（三 split seed 0/1/2 复验）**：3/3 全 PASS，`effrank/r` 增益 `+0.116655/+0.110222/+0.110041`、trace ratio `.95055/.98013/.95791`、Φ ratio `.85968/.86775/.86834`、retrieval top1 `.859375/.851563/.835938`。**C774（跨 5 ckpt：C747/C748/C749 s600、C753 s1800、C767 s2100）**：裁决 `anchored_shape_cross_ckpt_partial`，G2 5/5 PASS（增益 `+.13759/+.11275/+.11666/+.13598/+.14378`、trace ratio `.9527/.9739/.9506/.9835/.9759`），C753/C767 仅 G3 FAIL（identity EMA rel err `.7235/.7018 > .70` 本身超门；adapted EMA effrank 仍过），非 Ψ 造成；不调阈值。**边界**：这些只说明 Φ 的代数性质不等于可优化性，当前配方下梯度量级/尺度平衡是主瓶颈；C772 仅冻结特征机制门，不证明端到端训练收益、语义泛化或生产化，不改变生产实现/默认，后续若继续需新预注册端到端/小训练探针（保留 trace guard 与语义/检索门），不在旧配方扫参。
+
+<a id="sec-2.2.255"></a>
+#### 2.2.255 秩敏感形状势 \(L_{\mathrm{rank}}=r/\mathrm{effrank}-1\)：与 \(\Phi\) 的恒等式、尺度不变零点、梯度放大与 \(\epsilon\) 正则边界（DEV；新命题 + Lean；C772 本地机制探针）
+
+**动机。** §2.2.254 把 B=1 token 块的形状目标从 \(L_r\) 解耦为尺度不变的参与率势 \(\Phi=1-\mathrm{PR}/r=1-\mathrm{effrank}/r\)；C770/C771 显示 \(\Phi\) 的代数性质不等于可优化性（梯度量级/尺度平衡是瓶颈），而 C769–C771 已确认 mean width 只是线/点塌缩与各向异性守卫、不是 rank 泛函。C772（rank-sensitive 机制探针）改用一个直接与 effrank 对齐的尺度不变目标
+\[
+L_{\mathrm{rank}}(x)=\frac{r\,(Q+\epsilon)}{S^2+\epsilon}-1,\qquad
+S=\operatorname{tr}C=\sum_{i=1}^r\lambda_i,\quad Q=\|C\|_F^2=\sum_{i=1}^r\lambda_i^2,
+\]
+其中 \(C=Y_c^\top Y_c/L\) 为中心化 token 协方差，\(r=\min(d,L-1)\)，C772 取 \(\epsilon=10^{-8}\)。本节在进入端到端/GPU 预注册前，先给出 \(L_{\mathrm{rank}}\) 的完整代数推导、零点/尺度/梯度刻画、\(\epsilon\) 正则边界与 B=1 可估计性边界。**编号说明**：本节 C772 指 [C772 rank-sensitive 探针](../experiments/2026-12-20_c772-b1-rank-sensitive-mechanism-probe/README.md)；§2.2.254 末尾另有一个同编号的迹锚定势 \(\Psi\) 探针目录（[c772-b1-anchored-participation-ratio-shape-gate](../experiments/2026-12-20_c772-b1-anchored-participation-ratio-shape-gate/README.md)），两者独立、结论互不覆盖。
+
+**对象与记号。** 设非负谱向量 \(\lambda=(\lambda_1,\dots,\lambda_r)\in\mathbb R_{\ge0}^r\)，\(S=\sum_i\lambda_i>0\)，\(Q=\sum_i\lambda_i^2>0\)，参与率（有效秩）\(\mathrm{PR}=S^2/Q\)，\(\Phi=1-\mathrm{PR}/r\in[0,1-1/r]\)（§2.2.254）。定义未正则化势
+\[
+L_{\mathrm{rank}}^0(x)=\frac{rQ}{S^2}-1=\frac{r}{\mathrm{PR}}-1,
+\]
+与 \(\epsilon\) 正则化势 \(L_{\mathrm{rank}}^\epsilon(x)=r(Q+\epsilon)/(S^2+\epsilon)-1\)。注意用 \(C\) 或 \(C_{\rm raw}=Y_c^\top Y_c\) 时 \(S,Q\) 分别缩放 \(1/L,1/L^2\)，\(Q/S^2\) 不变，故数值相同（§2.2.254 矩阵形式）。
+
+**P1（恒等式、值域与零点集）。** 对 \(x\ge0,S>0\)：
+1. 精确恒等式
+\[
+L_{\mathrm{rank}}^0=\frac{r}{\mathrm{PR}}-1=\frac{\Phi}{1-\Phi},\qquad
+\frac{\mathrm{PR}}{r}=\frac{\mathrm{effrank}}{r}=\frac{1}{1+L_{\mathrm{rank}}^0}.
+\]
+（Lean `lrank_eq_r_div_pr_sub_one`、`lrank_eq_phi_div_one_sub_phi`、`pr_div_r_eq_one_div_one_add_lrank`。）
+2. 由 Cauchy–Schwarz \(S^2\le rQ\) 与非负性 \(Q\le S^2\) 得 \(1\le\mathrm{PR}\le r\)，故
+\[
+0\le L_{\mathrm{rank}}^0\le r-1.
+\]
+等号 \(L_{\mathrm{rank}}^0=0\) 当且仅当全部 \(\lambda_i\) 相等（任意正尺度的紧框架，\(r\) 个非零特征值全等）；上界 \(L_{\mathrm{rank}}^0=r-1\) 当且仅当 \(\mathrm{PR}=1\)（秩 1 谱）。（Lean `lrank_nonneg`、`lrank_le_r_sub_one`、`lrank_eq_zero_iff`、`lrank_const_eq_zero`。）
+3. \(h(\Phi)=\Phi/(1-\Phi)\) 在 \([0,1)\) 上严格递增（\(h'(\Phi)=(1-\Phi)^{-2}>0\)；Lean `hasDerivAt_phiToLrank`、`phi_transform_mono`），故 \(L_{\mathrm{rank}}^0\) 与 \(\Phi\) **同零点集、同序**：\(L_{\mathrm{rank}}^0\) 不是新的不变量或新的零点集，而是 \(\Phi\) 的严格单调重参数化；其全部差别在梯度权重（P3）。因此不能把 C772 的收益解释为“新增了一个独立反塌缩方向”；它改变的是优化动力学/梯度分配。
+
+**P2（整体正尺度不变性）。** 对 \(c>0\)，\(L_{\mathrm{rank}}^0(cx)=L_{\mathrm{rank}}^0(x)\)（Lean `lrank_scale_invariant`）：\(S\mapsto cS\)、\(Q\mapsto c^2Q\)，比值不变。故 \(L_{\mathrm{rank}}\) 不推动整体 trace 变化；尺度必须由 `escape`（§2.2.251(C)）与 `memory`（§2.2.251(D)）或 weight decay 承担。这与 C772 B1 的观测一致：rank-only 臂 `trace` 从冻结 `12.6605` 到 `12.2427`（几乎保持），而 C765 的 \(L_r\) 臂把 `trace` 压到 `11.1275`。代价是：若只有 \(L_{\mathrm{rank}}\) 而无 escape/memory，精确塌缩点没有尺度恢复力（且一阶盲，见 P4）。
+
+**P3（导数与相对 \(\Phi\) 的梯度放大）。** 在特征值坐标下
+\[
+\frac{\partial L_{\mathrm{rank}}^0}{\partial\lambda_i}
+=\frac{2r(\lambda_i S-Q)}{S^3},
+\qquad
+\frac{\partial L_{\mathrm{rank}}^0}{\partial\lambda_i}
+=\left(\frac{r}{\mathrm{PR}}\right)^2\frac{\partial\Phi}{\partial\lambda_i}
+=\frac{1}{(1-\Phi)^2}\frac{\partial\Phi}{\partial\lambda_i}.
+\]
+沿单坐标路径 \(S(t)=S_0+t,\ Q(t)=Q_0+t^2\)，
+\[
+\frac{d}{dt}L_{\mathrm{rank}}^0=\frac{2r(S_0t-Q_0)}{(S_0+t)^3},
+\]
+且与 §2.2.254 的 \(\Phi\) 路径导数精确满足放大恒等式（Lean `hasDerivAt_lrankPath`、`lrank_path_deriv_eq_phi_deriv_mul`、`one_sub_phiPath_eq`）。**机制解释**：权重因子 \((r/\mathrm{PR})^2=(1-\Phi)^{-2}\) 在谱平坦（\(\mathrm{PR}\to r,\Phi\to0\)）时趋于 1，与 \(\Phi\) 相同；在低有效秩（\(\mathrm{PR}\ll r,\Phi\to1\)）时急剧放大。冻结 C749 上 \(\mathrm{effrank}/r\approx0.1687\)（\(\mathrm{PR}\approx43.2\)、\(r=256\)），放大因子约 \((256/43.2)^2\approx35.1\)；这解释了 C770 中 \(\lambda_\Phi=0.02\) 的加权梯度仅 `0.00260`（相对 memory `0.02922` 小 11.3×），而 C772 中 \(\lambda_{\mathrm{rank}}=0.03\) 时加权梯度 `0.128` 与 C765 的 \(L_r\) `0.147` 同量级——C772 的 rank 项实际上是以状态相关权重放大了 \(\Phi\) 在低 PR 区的梯度。该放大也是风险：\(\mathrm{PR}\to0\) 时因子无界，需要梯度裁剪与 escape 守卫；不证明优化收敛或梯度方差稳定。
+
+**P4（\(\epsilon\) 正则边界与精确塌缩一阶盲性）。** 代数恒等式
+\[
+L_{\mathrm{rank}}^\epsilon(x)=\frac{rQ-S^2+(r-1)\epsilon}{S^2+\epsilon},
+\qquad
+rQ-S^2=\tfrac12\sum_{i,j}(\lambda_i-\lambda_j)^2\ge0.
+\]
+对 \(x\ge0,\ \epsilon>0\)：
+1. \(L_{\mathrm{rank}}^\epsilon\ge0\)（Lean `lrankEps_nonneg`）；若 \(r\ge2\) 则严格正，且
+\[
+L_{\mathrm{rank}}^\epsilon(x)\ge\frac{(r-1)\epsilon}{S^2+\epsilon}>0
+\]
+（Lean `lrankEps_pos`）——即 \(\epsilon>0\) 时零点不再严格可达，正下界在典型尺度 \(S^2\approx160,\ r=256,\ \epsilon=10^{-8}\) 下约 \(1.6\times10^{-8}\)，相对 \(L_{\mathrm{rank}}^0\sim O(1)\) 可忽略，但形式上的“零点集”只属于 \(\epsilon\to0^+\) 的极限。
+2. 上界 \(L_{\mathrm{rank}}^\epsilon\le r-1\)（Lean `lrankEps_le_r_sub_one`），因为 \(Q\le S^2\)。
+3. 精确塌缩 \(x=0\)（\(S=Q=0\)）处 \(L_{\mathrm{rank}}^\epsilon=r-1\)（Lean `lrankEps_zero_eq`），即取最大值；\(\epsilon\) 只用于避免 \(0/0\)，使目标在塌缩点有限且平滑。
+4. 固定 \(S\ne0\)，\(\epsilon\to0^+\) 时 \(L_{\mathrm{rank}}^\epsilon\to L_{\mathrm{rank}}^0\)（Lean `lrankEps_tendsto`）；\(\epsilon\) 只在 \(S^2\lesssim\epsilon\) 的极近塌缩区改变目标形状。
+5. 沿塌缩射线 \(x(t)=t\,v\)（\(S(t)=tS_v,\ Q(t)=t^2Q_v\)），\(t\mapsto L_{\mathrm{rank}}^\epsilon\) 在 \(t=0\) 的一阶导数为 0（Lean `lrankEps_ray_deriv_at_zero`）：中心化谱势的一阶盲性（§2.2.251(C)）对 \(L_{\mathrm{rank}}^\epsilon\) 同样成立。因此 \(L_{\mathrm{rank}}\) 只能作 `shape`，精确塌缩的逃逸必须由非中心化/固定参考/非对称项提供（C772 中 `L_escape=1.0` 与残差适配器承担）。
+
+**P5（B=1 可估计性与秩边界）。** 逐样本中心化 token 块 \(Y_c\in\mathbb R^{L\times d}\) 的协方差秩 \(\le r=\min(d,L-1)\)（§2.2.251(B)），且 \(S=\|Y_c\|_F^2/L\)、\(Q=\|Y_c^\top Y_c\|_F^2/L^2\) 只需一次 \(L\times d\) Gram 矩阵乘与 \(d\times d\) 元素平方和（\(O(Ld^2+d^2)\)，无需特征分解，GPU matmul/bf16 可行，标量归约用 float32 防溢出）。因此 \(L_{\mathrm{rank}}\) 在 \(B=1\) 下逐样本可估计，不依赖 batch 统计；pooled 向量在 \(B=1\) 仍只有 1 个原子，其协方差恒 0，只能靠带滞后界的 EMA/窗口记忆（§2.2.251(D)）。文本 \(L<d\) 时 \(r=L-1\)，零点要求 \(r\) 个非零特征值全等（中心化子空间内的紧框架），与 §2.2.254 的 \(\Phi\) 零点一致；不存在跨样本“补秩”到 \(d\) 的必要。
+
+**P6（C772 本地机制探针证据，2026-12-20）。** 冻结 C749 seed44 step600 val512 文本 token 云，残差适配器 \(Y=X+XA^\top+b\)、train384/eval128、3 epochs=1152 步 \(B=1\)、Adam lr=5e-4/wd=1e-3/clip=1.0、`L_escape=1.0`、`L_memory=0.5`、EMA \(\beta=1/64\)；权重在 identity 处一次校准：`λ_shape=.02`（`‖∇L_shape‖=7.36`）、`λ_rank=.03`（`‖∇L_rank‖=4.28`），不扫参。三臂：B0=C765 spectral baseline（`λ_shape=.02, λ_rank=0`）、B1=rank-only（`0,.03`）、B2=combined（`.02,.03`）。eval128 均值：
+- B0 复现 C765：`L_r` ratio `.7395`、`effrank/r` `+.00973`；
+- B1：`effrank/r` `.16867→.18980`（`+.02113`）、`L_r` ratio `.8148`、`trace` `12.2427`（几乎保持）；
+- B2：`effrank/r` `.19571`（`+.02704`）、`L_r` ratio `.6546`、`trace` `11.0149`、retrieval top1 `.867188`/cos `.35138`（过 C765 guards）；
+- L-matched 子集（\(16\le L\le20\)，\(n=56\)）：B1 `effrank/r Δ +.02267`、B2 `+.02905`，`L_r` ratio `.8258/.6637`，与全 eval 方向一致。
+G0–G4 全 PASS，裁决 `b1_rank_sensitive_mechanism_promising_local`。**边界**：单 ckpt/单 split/单 seed、冻结特征小残差适配器，非端到端 encoder 训练；L-matched 子集仅诊断；不证明收敛、梯度方差、语义质量、规模化收益或相对锚定势 \(\Psi\)（§2.2.254 P7）的优劣；不改生产实现/默认，也不改 C765/C770/C771/C772-anchored 的既有裁决。
+
+**Lean 门禁（已过）。** 新文件 `lean-math/LeanMath/AntiCollapse/Spectral/RankSensitivePotential.lean`（已加入 `LeanMath.lean`，单文件 `lake env lean` 与全量 `lake build` 通过，无 `sorry`/`axiom`）形式化：与 \(PR/\Phi\) 的恒等式与保序（`lrank_eq_r_div_pr_sub_one`、`lrank_eq_phi_div_one_sub_phi`、`pr_div_r_eq_one_div_one_add_lrank`、`phi_transform_mono`）；非负/上界/零点集（`lrank_nonneg`、`lrank_le_r_sub_one`、`lrank_eq_zero_iff`、`lrank_const_eq_zero`）；尺度不变（`lrank_scale_invariant`）；导数与放大因子（`hasDerivAt_phiToLrank`、`hasDerivAt_lrankPath`、`lrank_path_deriv_eq_phi_deriv_mul`、`one_sub_phiPath_eq`）；\(\epsilon\) 正则边界（`lrankEps_nonneg`、`lrankEps_pos`、`lrankEps_le_r_sub_one`、`lrankEps_zero_eq`、`lrankEps_tendsto`、`lrankEps_ray_deriv_at_zero`）。
+
+**证明边界与下一步。** Lean 只覆盖有限谱向量代数、尺度不变性、零点集、一维实导数/放大恒等式与 \(\epsilon\) 边界；**不证明**优化收敛、梯度方差、语义/检索质量、端到端训练收益、数值稳定性或生产化。下一步只能做**新预注册的端到端/GPU 门禁**（固定 \(L_{\mathrm{rank}}^\epsilon\) 定义、\(\epsilon\)、权重与梯度裁剪，保留 trace/尺度护栏与语义/检索/反塌缩门，不扫权重/阈值；需先确认远程队列与租约规则）；预注册已写入 [C775 preregistration.json](../experiments/2026-12-20_c775-b1-rank-sensitive-end-to-end-gate/preregistration.json)（0.3b、C749 step600→900、fresh stream、A0/A1 两臂）；opt-in 的 `token_rank_sensitive_weight`（默认 0.0）已实现并通过本地 B=1 梯度累积检查（loss 差 `5.96e-8`、梯度差 `7.45e-9`），尚未排队/运行，未通过前不改 `math/current-contract.md` 或任何默认配置。

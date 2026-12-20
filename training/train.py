@@ -3130,6 +3130,10 @@ def main():
     parser.add_argument("--token-var-gamma-txt", type=float, default=None,
                         help="§2.2.33 文本 RMS 能量下限；默认 0.1")
     parser.add_argument("--token-var-eps", type=float, default=None)
+    parser.add_argument("--token-rank-sensitive-weight", type=float, default=None,
+                        help="§2.2.255 / C775 逐样本文本 token 秩敏感势 L_rank^eps 权重；默认 0（opt-in）")
+    parser.add_argument("--token-rank-sensitive-eps", type=float, default=None,
+                        help="§2.2.255 秩敏感势正则 eps；默认 1e-8")
     parser.add_argument("--token-center-pr-weight", type=float, default=None,
                         help="能量门控的当前 microbatch 序列内 PR；默认 0（DEV C8）")
     parser.add_argument("--token-center-pr-r-cap", type=int, default=None)
@@ -3916,6 +3920,8 @@ def main():
         token_var_gamma_img=args.token_var_gamma_img,
         token_var_gamma_txt=args.token_var_gamma_txt,
         token_var_eps=args.token_var_eps,
+        token_rank_sensitive_weight=args.token_rank_sensitive_weight,
+        token_rank_sensitive_eps=args.token_rank_sensitive_eps,
         token_center_pr_weight=args.token_center_pr_weight,
         token_center_pr_r_cap=args.token_center_pr_r_cap,
         token_center_pr_energy_low=args.token_center_pr_energy_low,
@@ -4330,6 +4336,10 @@ def main():
             cfg.score_valid_mask = bool(args.score_valid_mask)
         if args.token_spectral_weight is not None:
             cfg.token_spectral_weight = args.token_spectral_weight
+        if getattr(args, "token_rank_sensitive_weight", None) is not None:
+            cfg.token_rank_sensitive_weight = float(args.token_rank_sensitive_weight)
+        if getattr(args, "token_rank_sensitive_eps", None) is not None:
+            cfg.token_rank_sensitive_eps = float(args.token_rank_sensitive_eps)
         if args.token_spectral_pac_ungated is not None:
             cfg.token_spectral_pac_ungated = bool(args.token_spectral_pac_ungated)
         if args.spectral_smallbatch_mode is not None:

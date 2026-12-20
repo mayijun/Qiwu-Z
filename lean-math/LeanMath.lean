@@ -135,6 +135,8 @@ import LeanMath.AntiCollapse.Spectral.EmaSpectralGuard
 import LeanMath.AntiCollapse.Spectral.GroupedSpectralShape
 import LeanMath.AntiCollapse.Spectral.WeakDirectionFloor
 import LeanMath.AntiCollapse.Spectral.FrameBlindness
+import LeanMath.AntiCollapse.Spectral.ParticipationRatioShape
+import LeanMath.AntiCollapse.Spectral.RankSensitivePotential
 
 -- 反塌缩：核 / 全分布推广
 import LeanMath.AntiCollapse.Kernel.KernelFullDistribution
