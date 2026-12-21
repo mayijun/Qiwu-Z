@@ -24,6 +24,9 @@ import LeanMath.InfoTheory.TeacherAnchorReadout
 import LeanMath.InfoTheory.PredictableSubspaceTarget
 import LeanMath.InfoTheory.WeightedCanonicalTarget
 import LeanMath.InfoTheory.PredictabilityTarget
+import LeanMath.InfoTheory.PredictabilityGradedJoint
+import LeanMath.InfoTheory.FiberConditionalLikelihood
+import LeanMath.InfoTheory.ContextConditionalFiber
 import LeanMath.InfoTheory.ReferenceMajority
 import LeanMath.InfoTheory.DegradedTakeover
 import LeanMath.InfoTheory.SelectionRisk

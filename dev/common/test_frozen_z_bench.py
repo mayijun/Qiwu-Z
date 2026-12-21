@@ -60,6 +60,8 @@ class FrozenZBenchTest(unittest.TestCase):
         self.assertEqual(report['track_status']['frame_calibration'], 'skipped')
         sem = report['tracks']['semantic_alignment']['arms']['arm']
         self.assertEqual(sem['status'], 'ok')
+        self.assertIn('uncertainty', sem['variants']['raw'])
+        self.assertIsNotNone(sem['variants']['raw']['uncertainty']['mean_top1']['value'])
         self.assertFalse(sem['caption_overlap']['valid'])
         self.assertFalse(sem['teacher_ceiling']['valid'])
 

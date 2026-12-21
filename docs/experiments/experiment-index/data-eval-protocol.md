@@ -3,10 +3,11 @@
 > **关注问题**：数据与评测纪律：数据集/配对（Flickr/COCO/OCR）、eval 窗口/去重/泄漏审计、多 caption 假负例、teacher mask 协议、显著性/bootstrap/置换检验、仪器 tap 错配、manifest/读取容量与测量口径。
 > **相关方向**：[读出、线性探针与检索/语义测量](readout-probe.md)、[训练、优化器、调度与恢复](training-optimizer.md)、[Decoder 源消费、reader 与源条件通路](decoder-source.md)、[反塌缩、表示几何与谱健康](anticollapse-geometry.md)
 > 返回 [方向索引](README.md) · [实验文档索引](../../../Experiments.md)
-> 共 **154** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
+> 共 **155** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
 
 | 日期 | 实验 | 标题/简报 | 状态/裁决 | 其他方向 |
 |---|---|---|---|---|
+| 2026-12-21 | [C813](../../../experiments/2026-12-21_c813-pg-fiber-joint-probe/README.md) | C813 图像簇 bootstrap、Holm 校正、泄漏比、10 折残差/秩与共同模注入稳健性审计 | `pg_fiber_all_candidates_negative`：1929 pairs×5 seeds、512 图×5 seeds；统计信号不等于完整门通过；停止同构造重跑 | [损失目标][]、[读出/探针][] |
 | 2026-12-20 | [C769b](../../../experiments/2026-12-20_c769b-semantic-fail-decomposition/README.md) | C769b C769 semantic_fail 只读分解（fresh-stream text PR vs cap val top1） | `decomposition_confirmed`：G0/G1/G2 全 PASS；text PR 下降为 fresh-stream 共享（C769 `43.233/47.536` ≈ C767 `43.249/47.66`，C753 `46.697/51.87`）；val top1 下降 cap/step 特定（`.68066` vs `.7080/.7021`，eval `.6460≥.6401`）；教师对齐改善；不改变 C769 裁决/CG-C | [读出/探针][]、[对齐/坐标][] |
 | 2026-12-20 | [C769](../../../experiments/2026-12-20_c769-train-cap-long-horizon-initpatch-freshstream/README.md) | C769 训练期硬 cap 1.95 + init patch + fresh stream 长程（CG-C 检验） | `semantic_fail`：G0/G1 centering/improvement/G6/G2/G3/G4/G5 全 PASS（`msg/h .365656/.361177`、own CE `5.1043/5.4711`、source ΔCE `.4622/.3697`）；仅 G1 NI vs C753 FAIL（val top1 `.68066<.6821`、`pr_txt 43.233<43.7`；eval 仅 `pr_txt 47.536<48.9`）；fresh-stream text PR 缺口仍在 | [读出/探针][]、[decoder 源][]、[反塌缩/几何][] |
 | 2026-12-20 | [C767](../../../experiments/2026-12-20_c767-resume-stream-offset-control/README.md) | C767 续训数据流偏移对照（C753 step1800→2100 无 cap + fresh stream skip 2400） | `stream_offset_removes_ce_drift`（G0/G4 PASS）：own CE `5.1164/5.4698` 低于 C753 `5.1697/5.5908`，C757 drift 移除；G5 无 cap FAIL；G1 NI 仅 text PR FAIL | [Decoder 源消费][]、[Decoder 输出][]、[读出/探针][] |

@@ -341,16 +341,54 @@ def _caption_overlap(zi: torch.Tensor, zt: torch.Tensor, captions: list[str], ar
     }
 
 
+def _bootstrap_mean_ci(values: torch.Tensor, *, replicates: int, seed: int) -> dict:
+    x = values.double().flatten()
+    if x.numel() == 0:
+        return {'value': None, 'ci95': None, 'se': None, 'ci_width': None, 'n': 0, 'replicates': 0}
+    value = float(x.mean())
+    if int(replicates) <= 0:
+        return {'value': value, 'ci95': None, 'se': None, 'ci_width': None, 'n': int(x.numel()), 'replicates': 0}
+    g = torch.Generator(device='cpu').manual_seed(int(seed))
+    idx = torch.randint(0, int(x.numel()), (int(replicates), int(x.numel())), generator=g)
+    boot = x[idx].mean(dim=1)
+    lo, hi = torch.quantile(boot, torch.tensor([0.025, 0.975], dtype=boot.dtype))
+    return {
+        'value': value,
+        'ci95': [float(lo), float(hi)],
+        'se': float(boot.std(unbiased=True)) if boot.numel() > 1 else None,
+        'ci_width': float(hi - lo),
+        'n': int(x.numel()),
+        'replicates': int(replicates),
+    }
+
+
 def _semantic_track(blob: dict, row_tables: dict, args, captions: list[str] | None) -> dict:
     zi = _tensor(blob[args.image_key])
     zt = _tensor(blob[args.text_key])
+    variants = {}
+    for name, data in row_tables.items():
+        uncertainty = {}
+        for mi, metric in enumerate(ROW_METRICS):
+            uncertainty[metric] = _bootstrap_mean_ci(
+                _row_metric(data['rows'], metric),
+                replicates=int(getattr(args, 'bootstrap', 0) or 0),
+                seed=int(getattr(args, 'seed', 0) or 0) + mi,
+            )
+        variants[name] = {
+            'retrieval': data['metrics'],
+            'uncertainty': uncertainty,
+            **({'csls': data['csls']} if 'csls' in data else {}),
+        }
     out = {
         'status': 'ok',
         'n': int(zi.size(0)),
         'chance_top1': float(1.0 / int(zi.size(0))),
-        'variants': {
-            name: {'retrieval': data['metrics'], **({'csls': data['csls']} if 'csls' in data else {})}
-            for name, data in row_tables.items()
+        'variants': variants,
+        'uncertainty_method': {
+            'method': 'row_bootstrap',
+            'ci_level': 0.95,
+            'bootstrap_reps': int(getattr(args, 'bootstrap', 0) or 0),
+            'note': '独立行 bootstrap；不是按图像聚类，也不替代独立 seed/总体泛化证据。',
         },
     }
     ti_key, tt_key = str(args.teacher_image_key), str(args.teacher_text_key)

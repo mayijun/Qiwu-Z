@@ -53,6 +53,11 @@ entrypoint = "dev/probe.py semantic_alignment"
 why = "每个 ckpt 必检（只读）：合并 sample-level 语义对齐（复用 frozen_z_bench semantic_alignment track 的检索/教师上限/caption 词重叠/几何）与受控最小对反事实对齐（按可预测性分级 P0 visual detail/era/exact year/situational/social/subjective/evidential/style/neutral，pair_change_cos、PCA-CCA shared/private 投影、margin_diff、hit、change_cos、cross-fit cluster bootstrap）；报告 ckpt_check.status/coverage_ok/missing_required_*，--strict-ckpt-check 可强制 incomplete 非零；features/pairs/keys/CCA 参数/种子/对比/输出全部参数化，不绑定 ckpt、run、维度或数据集"
 
 [[tool]]
+name = "probe:edited_token_ce"
+family = "metrics"
+why = "任意兼容 JEPA ckpt + row-level 最小对特征包（text_ids/image_index/subtype/variant_id）的只读 token 级 decoder 审计：按编辑位置/共享位置/全部有效位置拆分 own Z 与 donor Z 的逐 token CE/top1，donor 支持 roll-by-1（复刻 same-modal bundle decoder_ce_base 口径）与同图同对 A/B 互斥；行过滤、子类型、bootstrap、seed、分块、device 全部参数化，不绑定 ckpt/run/维度/数据集；逻辑在 dev/common/edited_token_ce.py，含纯函数自检与 tiny decoder 协议冒烟"
+
+[[tool]]
 name = "probe:pooled_geometry"
 family = "geometry"
 why = "任意 export_eval_pooled_features npz/pt 的多臂逐模态 PR/top1/excitation/rank99/mean-share；反塌缩门禁共用，不绑定 run/ckpt/配方；与 ce_triple 的几何指标共用 stats.representation_geometry 口径"

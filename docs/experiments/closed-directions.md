@@ -27,3 +27,9 @@ C94–C106 后，所测配对、同图多 caption、文本 CE 相对尺度、oth
 
 - **停止 C676 预注册的精确单臂配方**：SAP（冻结 SigLIP2 hidden 单查询无 value-proj 注意力池化语义 token + 零和残差 `z=m+r`）+ C675 RTA（`raw_teacher_mean_weight=1.0`、`teacher_global_token=1`）+ M4 gate=1.0 unbounded decoder、`semantic_pool_lr_scale=10.0`、seed42/100 步/B=1/g=4。裁决 `semantic_fail`：G0/G2/G3 PASS（eval512 raw token own−matched/random margin `.31/.43` CI 正；mean-dominance ratio 从 C675 `.00377/.00712` 修到 `.0391/.0317` 过阈），但 G1（eval256 raw `.0469/.0273`、centered `.1875/.1563` 远低于 `.20/.35` 门）与 G4（source512 ΔCE `+.0605` CI 跨 0）FAIL。按预注册不扫 lr/λ/权重/seed/步数、不扩 B、不加长、不把 `semantic_pool_token` 转默认。
 - **不要扩大解释为「注意力池化/均值—残差因子化永久无效」**：G2/G3 的正向结构信号（token 绑定强、共模能量从 `.996/.987` 降到 `.614/.749`）说明该结构确实改变了均值通道；被关闭的是「在 400 样本/100 步内仅靠 RTA 均值回归 + 单查询池化即可获得 pooled 语义检索」这一具体假设。重开需要新的只读诊断（RTA train cos↔eval256 retrieval 分离、token binding↔pooled semantics 分离、source512 宽 CI 方差来源）、新数学命题与 Lean 证明、新预注册；不得换名重扫本轮已固定的超参网格。证据：[C676 README](../../experiments/2026-12-18_c676-sap-semantic-pool/README.md)、[verdict_c676.json](../../experiments/2026-12-18_c676-sap-semantic-pool/raw/verdict_c676.json)、[DEV §2.2.227](../../math/dev.md#sec-2.2.227)。
+
+### 2.4 2026-12-21 C813 PG-fiber 同构造目标调参停止项（不等于关闭条件扩充后的可预测性几何）
+
+- **停止在 C813 冻结数据与 fiber 构造上继续修补 PG-JS / PG-FCL / PG-DO**：不得仅通过调整温度、RFF 宽度、KRR/CCA 正则、bootstrap/seed、阈值、G 网格、候选权重或更换相似估计器来重跑同一假设；也不得把其中任一候选直接实现为训练损失。C813 预注册 M1–M6 全量探针裁决为 `pg_fiber_all_candidates_negative`：三候选均有 P0+P1 统计信号，但未同时通过泄漏削减、残差中立、稳健性/小样本与几何门。
+- **不要扩大解释为「所有 fiber / 分布几何 / 非线性可预测性目标永久无效」**：被关闭的是“仅使用同图多 caption 构造的 C749/C753 冻结特征，在当前 PG-JS/PG-FCL/PG-DO 候选与固定阈值内找到可训练联合目标”这一具体路线。若要重开，必须引入新的条件变量或统计单位（如编辑操作、mask/同模态上下文、未来真实动作数据、跨时间轨迹），形成新数学提案、Lean 核心命题、新冻结探针与新预注册；C812 的端到端 WC-RTA 联合门是独立证据线，不受本停止项改写。
+- 证据：[C813 README](../../experiments/2026-12-21_c813-pg-fiber-joint-probe/README.md)、[result.json](../../experiments/2026-12-21_c813-pg-fiber-joint-probe/raw/probe/result.json)、[DEV §2.2.262](../../math/dev.md#sec-2.2.262)。

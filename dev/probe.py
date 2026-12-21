@@ -816,6 +816,8 @@ def _semantic_alignment(argv=None):
     import json; from pathlib import Path; import torch; ap = argparse.ArgumentParser(prog='dev/probe.py semantic_alignment')
     ap.add_argument('--features', action='append', default=[], help='sample-level 语义对齐：name=path（可重复；同 N 的 image/text 特征）')
     ap.add_argument('--pairs', action='append', default=[], help='最小对反事实：name=path（可重复；row-level pair bundle .pt/.npz）')
+    ap.add_argument('--same-modal', action='append', default=[], help='同模态保留：name=path（可重复；context_final_mean/target_final_mean bundle，可选 base/decoder/可预测性分数）')
+    ap.add_argument('--modality-drop', action='append', default=[], help='模态缺失干预：name=path（可重复；context/target + condition/task/modality，含 full 与 drop/mask/shuffle/zero 条件）')
     ap.add_argument('--eval-pt', default='', help='sample-level 可选 eval .pt（取 captions 做词重叠弱代理）')
     ap.add_argument('--image-key', default='image_final_mean'); ap.add_argument('--text-key', default='text_final_mean')
     ap.add_argument('--teacher-image-key', default='image_pool'); ap.add_argument('--teacher-text-key', default='text_pool')
@@ -836,7 +838,7 @@ def _semantic_alignment(argv=None):
         result = sap.self_test(int(args.seed)); text = json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False); print(text)
         if args.output: out = Path(args.output); out.parent.mkdir(parents=True, exist_ok=True); out.write_text(text + '\n', encoding='utf-8')
         return 0 if result.get('self_test') == 'PASS' else 1
-    if not args.features and not args.pairs: ap.error('至少需要 --features 或 --pairs（或用 --self-test）')
+    if not args.features and not args.pairs and not args.same_modal and not args.modality_drop: ap.error('至少需要 --features、--pairs、--same-modal 或 --modality-drop（或用 --self-test）')
     if not args.output: ap.error('--output 必填')
     report = sap.run_probe(args); text = json.dumps(report, ensure_ascii=False, indent=1, allow_nan=False)
     out = Path(args.output); out.parent.mkdir(parents=True, exist_ok=True); out.write_text(text + '\n', encoding='utf-8')
@@ -855,10 +857,76 @@ def _semantic_alignment(argv=None):
             for rep_name, rep in (res.get('representations') or {}).items():
                 reps[rep_name] = {f"{row['category']}/{row['subtype']}": {k: row.get(k) for k in ('pair_change_cos', 'pair_shared_frac', 'margin_diff')} for row in (rep.get('by_subtype') or [])}
             summary['counterfactual_arms'][arm] = {'status': res.get('status'), 'n_pairs': res.get('n_pairs'), 'representations': reps}
+    sm = (report.get('same_modal_alignment') or {}).get('arms') or {}
+    if sm:
+        summary['same_modal_arms'] = {}
+        for arm, res in sm.items():
+            ov = res.get('overall') or {}
+            summary['same_modal_arms'][arm] = {
+                'status': res.get('status'), 'n_rows': res.get('n_rows'),
+                'predictability_scores_status': res.get('predictability_scores_status'),
+                'readout_cos': ov.get('readout_cos'), 'readout_r2': ov.get('readout_r2'),
+                'decoder_ce_delta': ov.get('decoder_ce_delta'),
+            }
+    if report.get('decoder_retention'):
+        dr = report['decoder_retention']
+        summary['decoder_retention'] = {
+            'status': dr.get('status'), 'gate_status': dr.get('gate_status'),
+            'direction_ok': dr.get('direction_ok'),
+            'direction_positive_rate': dr.get('direction_positive_rate'),
+            'missing_subtypes': dr.get('missing_subtypes'),
+        }
+    md = (report.get('modality_drop') or {}).get('arms') or {}
+    if md:
+        summary['modality_drop_arms'] = {}
+        for arm, res in md.items():
+            ov = res.get('overall') or {}
+            summary['modality_drop_arms'][arm] = {
+                'status': res.get('status'), 'gate_status': res.get('gate_status'),
+                'n_rows': res.get('n_rows'), 'conditions': res.get('conditions'),
+                'tasks': res.get('tasks'), 'n_contrasts': len(res.get('contrasts') or {}),
+                'readout_cos': ov.get('readout_cos'), 'readout_r2': ov.get('readout_r2'),
+            }
     print(json.dumps(summary, ensure_ascii=False, indent=1, allow_nan=False))
     strict_ok = (report.get('ckpt_check') or {}).get('status') == 'pass'
     return 0 if (not getattr(args, 'strict_ckpt_check', False) or strict_ok) else 1
-_semantic_alignment.__doc__ = '固定模型语义对齐检测（只读；每个 ckpt 必检项，合并 sample-level 语义对齐与受控最小对反事实对齐）。\n\n    ``--features name=path``：复用 ``frozen_z_bench`` 的 semantic_alignment track\n    （raw/centered/CSLS 检索、教师上限、caption 词重叠弱代理、几何反塌缩）；\n    ``--pairs name=path``：最小对 row-level 特征包，计算 pair_change_cos、\n    PCA-CCA shared/private 投影、图像-文本 margin_diff、hit/hit_drop、相对 base 的\n    change_cos，按图像 cross-fit 并做 cluster bootstrap；默认比较 native_z 与\n    teacher_jl_ln，并给出 teacher_minus_native 配对差。两类输入可单用或同时给。\n    报告含 ``ckpt_check``（mandatory=true）：覆盖 P0 可见事实 / P1 背景时代情境 /\n    P2 主观评价 / P3 风格与 evidential；缺必检类别标 incomplete；\n    ``--strict-ckpt-check`` 时 incomplete 返回非零。所有口径由参数给出，不绑定\n    ckpt/run/数据集；不训练、不改权重。证据见 C782/C783 README。\n    '
+_semantic_alignment.__doc__ = '固定模型语义对齐检测（只读；每个 ckpt 必检项，合并 sample-level 语义对齐与受控最小对反事实对齐）。\n\n    ``--features name=path``：复用 ``frozen_z_bench`` 的 semantic_alignment track\n    （raw/centered/CSLS 检索、教师上限、caption 词重叠弱代理、几何反塌缩）；\n    ``--pairs name=path``：最小对 row-level 特征包，计算 pair_change_cos、\n    PCA-CCA shared/private 投影、图像-文本 margin_diff、hit/hit_drop、相对 base 的\n    change_cos，按图像 cross-fit 并做 cluster bootstrap；默认比较 native_z 与\n    teacher_jl_ln，并给出 teacher_minus_native 配对差。\n    ``--same-modal name=path``：同模态 context/target 特征包，计算 context-target\n    cos、cross-fit 岭读出、change_cos、可选 decoder CE/top1 delta 与可预测性分数；\n    ``decoder_retention`` 按 modal-private subtype 分层汇总 decoder_ce_delta /\n    decoder_top1_delta 与 direction_ok。\n    ``--modality-drop name=path``：模态缺失干预 bundle（condition/task/modality），\n    比较 full 与 drop/mask/shuffle/zero 条件，输出 by_condition/by_task/\n    by_task_condition、按 image 配对的 contrasts 与 gate_status（要求同时覆盖\n    cross_modal 与 same_modal task）。\n    四类输入可单用或同时给。\n    报告含 ``ckpt_check``（mandatory=true）：required_tracks（sample-level /\n    counterfactual / same-modal / decoder_retention / modality_drop）全 ok、最小对\n    覆盖充分（每必检 subtype 达到最小 n_pairs/n_images）、且 required_axes\n    （same_modal_retention / predictability_inferability）均 measured 才为 pass；\n    缺任一即 incomplete；PASS 仅表示数据/覆盖/轴测量齐全，semantic_verdict 固定\n    not_evaluated_continuous_only。\n    ``--strict-ckpt-check`` 时 incomplete 返回非零。所有口径由参数给出，不绑定\n    ckpt/run/数据集；不训练、不改权重。证据见 C782/C783 README。\n    '
+@command('edited_token_ce')
+def _edited_token_ce(argv=None):
+    import json; from pathlib import Path
+    ap = argparse.ArgumentParser(prog='dev/probe.py edited_token_ce')
+    ap.add_argument('--ckpt', default='', help='任意兼容 JEPA checkpoint；--self-test 时可省略')
+    ap.add_argument('--pairs-feats', action='append', default=[], metavar='name=path', help='row-level 最小对特征包（含 text_ids/image_index/subtype/variant_id），可重复作为多臂')
+    ap.add_argument('--base-map-feats', action='append', default=[], metavar='[name=]path', help='可选 multicap 风格包：只保留 image 出现在 caption_index==0 的行；name=path 按臂匹配，裸路径作为默认')
+    ap.add_argument('--subtypes', default='', help='逗号分隔的 subtype 白名单；缺省使用包内全部 subtype')
+    ap.add_argument('--max-target-rows', type=int, default=0, help='每臂只取过滤后前 N 个目标行（0=全部；用于真实 ckpt 小样本冒烟）')
+    ap.add_argument('--donor', nargs='+', choices=('roll', 'pair'), default=['roll', 'pair'], help='donor 语义：roll=过滤后行序全局 roll-by-1（复刻 bundle decoder_ce_base）；pair=同图同对 A/B 互为 donor')
+    ap.add_argument('--text-len', type=int, default=64, help='text_length>=该值的行剔除；0 关闭')
+    ap.add_argument('--pad-id', type=int, default=-1, help='pad token id；缺省从 ckpt tokenizer 读取')
+    ap.add_argument('--batch-texts', type=int, default=64, help='text_online 编码批大小')
+    ap.add_argument('--row-batch', type=int, default=8, help='decoder 行微批（控制大词表 logits 内存峰值）')
+    ap.add_argument('--token-chunk', type=int, default=2048, help='decoder head 词表 logits 的 token 分块大小')
+    ap.add_argument('--bootstrap', type=int, default=2000, help='按 image 簇 cluster bootstrap 次数；0 只给均值')
+    ap.add_argument('--seed', type=int, default=0)
+    ap.add_argument('--threads', type=int, default=4)
+    ap.add_argument('--device', default='cpu')
+    ap.add_argument('--output', default='', help='JSON 报告输出路径')
+    ap.add_argument('--self-test', action='store_true', help='纯函数恒等/配对自检 + tiny 随机模型 decoder 协议冒烟，不需要 ckpt')
+    args = ap.parse_args(argv)
+    from dev.common import edited_token_ce as etc
+    report = etc.run_cli(args)
+    text = json.dumps(report, ensure_ascii=False, indent=1, allow_nan=False)
+    if args.output:
+        out = Path(args.output); out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(text + '\n', encoding='utf-8')
+    if args.self_test:
+        print(text)
+        return 0 if report.get('ok') else 1
+    print(json.dumps(etc.summarize_report(report), ensure_ascii=False, indent=1, allow_nan=False))
+    if args.output:
+        print(json.dumps({'output': str(Path(args.output))}, ensure_ascii=False))
+    return 0
+_edited_token_ce.__doc__ = '编辑位置 token 级 decoder CE/top1 审计：拆分 edited/common 位置，roll/pair 两种 donor，按 image cluster bootstrap。'
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if not argv or argv[0] in ('-h', '--help'): print(__doc__); return 0 if argv else 2
