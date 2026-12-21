@@ -55,6 +55,37 @@ def load_teacher_shared_basis(path, dim):
     return _qi, _qt
 
 
+def load_teacher_wc_basis(path, dim):
+    """§2.2.259 WC-RTA：加载并校验固定教师 CCA 方向与权重。"""
+    from pathlib import Path
+    _wc_path = Path(path)
+    if not _wc_path.exists():
+        raise FileNotFoundError(f"raw_teacher_wc_basis 不存在: {path}")
+    _wb = torch.load(_wc_path, map_location="cpu", weights_only=False)
+    _ui = _wb.get("canonical_image", _wb.get("U_image"))
+    _ut = _wb.get("canonical_text", _wb.get("U_text"))
+    _w = _wb.get("weights", _wb.get("w"))
+    if _ui is None or _ut is None or _w is None:
+        raise ValueError("raw_teacher_wc_basis 需要键 canonical_image/canonical_text/weights")
+    _ui = _ui.float()
+    _ut = _ut.float()
+    _w = _w.float().reshape(-1)
+    for _bn, _bu in (("canonical_image", _ui), ("canonical_text", _ut)):
+        if _bu.ndim != 2 or _bu.size(0) != int(dim):
+            raise ValueError(
+                f"{_bn} 形状必须为 ({int(dim)}, r)，实际 {tuple(_bu.shape)}")
+        if _bu.size(1) < 1 or _bu.size(1) > int(dim):
+            raise ValueError(f"{_bn} 的 r 必须在 [1, {int(dim)}]")
+    if _ui.size(1) != _ut.size(1):
+        raise ValueError("canonical_image 与 canonical_text 的 r 必须一致")
+    if _w.numel() != _ui.size(1):
+        raise ValueError(
+            f"weights 长度必须为 {_ui.size(1)}，实际 {_w.numel()}")
+    if not torch.isfinite(_w).all() or (_w < 0).any():
+        raise ValueError("weights 必须为有限非负数")
+    return _ui, _ut, _w
+
+
 def normalize_state_dict_key(key):
     """去除 DDP / torch.compile 包装产生的模块前缀。"""
     if key.startswith("module."):
@@ -1371,6 +1402,16 @@ class MultimodalJEPA(nn.Module):
                     "teacher_shared_basis_image", _qi, persistent=False)
                 self.register_buffer(
                     "teacher_shared_basis_text", _qt, persistent=False)
+            # §2.2.259 WC-RTA：加载固定教师 CCA 方向/权重（非持久 buffer）。
+            _wc_basis = str(getattr(cfg, "raw_teacher_wc_basis", "") or "")
+            if _wc_basis:
+                _ui, _ut, _w = load_teacher_wc_basis(_wc_basis, int(cfg.dim))
+                self.register_buffer(
+                    "teacher_wc_basis_image", _ui, persistent=False)
+                self.register_buffer(
+                    "teacher_wc_basis_text", _ut, persistent=False)
+                self.register_buffer(
+                    "teacher_wc_weights", _w, persistent=False)
             if _tgp_w > 0.0:
                 # §2.2.32：共享 predictor，把内容池化映射到配对模态的教师 g。
                 _h = int(getattr(cfg, "teacher_global_pred_hidden", 512))

@@ -589,6 +589,11 @@ class MJEPAConfig:
     # 形状 (d,k) 且列正交）。非空时 RTA 只约束共享投影；默认空保持 full-g 旧路径。
     raw_teacher_shared_proj: str = ""
     raw_teacher_shared_mode: str = "proj"
+    # §2.2.259 WC-RTA：固定教师 CCA 方向/权重文件（.pt，键 canonical_image/
+    # canonical_text/weights）；非空且 weight>0 时增加加权 canonical 对齐损失；
+    # 默认空/0 不改变旧路径。
+    raw_teacher_wc_basis: str = ""
+    raw_teacher_wc_weight: float = 0.0
     # §2.2.227 SAP：冻结塔原始 hidden token 上训练单查询注意力池化，得到语义
     # 池化 token m；用 z_i = m + (u_i - mean u) 替换旧样本均值通道（保留零和
     # 残差）。依赖冻结 SigLIP2 双塔、native_text_no_mask 与 RTA 监督；默认关。
@@ -2587,6 +2592,17 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
         raise ValueError("raw_teacher_shared_mode 只支持 proj|remove")
     if _rtm_shared_proj and _rtm_w <= 0.0:
         raise ValueError("raw_teacher_shared_proj 非空需要 raw_teacher_mean_weight>0")
+    _wc_w = float(getattr(cfg, "raw_teacher_wc_weight", 0.0) or 0.0)
+    if not math.isfinite(_wc_w) or _wc_w < 0.0:
+        raise ValueError("raw_teacher_wc_weight 必须为有限非负数")
+    _wc_basis = str(getattr(cfg, "raw_teacher_wc_basis", "") or "")
+    if _wc_w > 0.0:
+        if not bool(getattr(cfg, "teacher_global_token", False)):
+            raise ValueError("raw_teacher_wc_weight>0 需要 teacher_global_token=True")
+        if not _wc_basis:
+            raise ValueError("raw_teacher_wc_weight>0 需要 raw_teacher_wc_basis 非空")
+    if _wc_basis and _wc_w <= 0.0:
+        raise ValueError("raw_teacher_wc_basis 非空需要 raw_teacher_wc_weight>0")
     _sem_pool = bool(getattr(cfg, "semantic_pool_token", False))
     _sem_pool_lr = float(getattr(cfg, "semantic_pool_lr_scale", 1.0) or 1.0)
     if not math.isfinite(_sem_pool_lr) or _sem_pool_lr <= 0.0:
@@ -2602,8 +2618,8 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
         if (not bool(getattr(cfg, "freeze_vision", True))
                 or not bool(getattr(cfg, "freeze_text_tower", True))):
             raise ValueError("semantic_pool_token 需要冻结 siglip2 双塔（保证 raw hidden 协议稳定）")
-        if _rtm_w <= 0.0 or not bool(getattr(cfg, "teacher_global_token", False)):
-            raise ValueError("semantic_pool_token 需要 raw_teacher_mean_weight>0 且 teacher_global_token=True")
+        if (_rtm_w <= 0.0 and _wc_w <= 0.0) or not bool(getattr(cfg, "teacher_global_token", False)):
+            raise ValueError("semantic_pool_token 需要 raw_teacher_mean_weight>0 或 raw_teacher_wc_weight>0 且 teacher_global_token=True")
         # C746：允许 semantic_pool_token + z_output_center；此时仅 online 语义均值
         # 通道做因果 running-mean 平移，target/anchor 保持 C696 旧残差行为
         # （math/dev.md §2.2.243）。

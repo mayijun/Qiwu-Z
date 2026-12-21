@@ -32735,4 +32735,323 @@ private 方向上的 RTA 梯度恒为 0（Lean `psa_grad_in_shared`）。这给�
 
 **C785 本地机制探针（2026-12-20；冻结 C749/C753 val512，train/eval 2-fold × seeds 123–125，教师 CCA \(k=32\)，残差 ridge adapter）。** 见 [local_probe.json](../experiments/2026-12-20_c785-psa-predictable-subspace-alignment/raw/local_probe.json)：C749 native `shared top1 .4297 / full .7240 / privE .523/.579 / privCos .785/.837`；PSA-proj `shared .4674 / full .7240 / privE .497/.557 / privCos .785/.837`（shared 对齐到与 full/remove 同一闭式最优，private MSE/cos 与 native 逐位相同）；full `shared .4674 / full .7402 / privMSE .0909/.1017 / privCos .799/.848`（额外拟合 private）；PSA-remove `shared .4674 / full .6712 / privE .244/.262`（private 被压掉，full top1 下降）。C753 同向：native shared .4642/full .7839，proj shared .4733/full .7780、private 不变，full full .7741、private MSE 下降，remove privE .284/.338/full .7422。探针只说明三种目标在冻结特征上的几何差异与 PSA-proj 的 private 不变性，不证明端到端训练收益。
 
-**Lean 门禁（已过）。** 新文件 `lean-math/LeanMath/InfoTheory/PredictableSubspaceTarget.lean`（已加入 `LeanMath.lean`，单文件 `lake env lean` 与全量 `lake build LeanMath` 通过，18998 jobs，无 `sorry`/`axiom`）形式化：`proj_orthogonal`/`pythagoras_proj`、`psaRes_le_full`、`psaRes_zero_iff`/`psaLoss_eq_zero_iff`、`psa_invariant_private_z`/`psa_invariant_private_z_smul`/`psa_invariant_private_g`、`psa_grad_orthogonal_private`/`psa_grad_in_shared`、`psa_cross_modal_bound`、`psaLoss_nonneg`。实现为 opt-in `raw_teacher_shared_proj`/`raw_teacher_shared_mode`（默认空/proj 保持旧 full-g 路径），本地 helper/loader/config 冒烟通过；尚未远程训练，未改生产默认或 `math/current-contract.md`。
+**Lean 门禁（已过）。** 新文件 `lean-math/LeanMath/InfoTheory/PredictableSubspaceTarget.lean`（已加入 `LeanMath.lean`，单文件 `lake env lean` 与全量 `lake build LeanMath` 通过，18998 jobs，无 `sorry`/`axiom`）形式化：`proj_orthogonal`/`pythagoras_proj`、`psaRes_le_full`、`psaRes_zero_iff`/`psaLoss_eq_zero_iff`、`psa_invariant_private_z`/`psa_invariant_private_z_smul`/`psa_invariant_private_g`、`psa_grad_orthogonal_private`/`psa_grad_in_shared`、`psa_cross_modal_bound`、`psaLoss_nonneg`。实现为 opt-in `raw_teacher_shared_proj`/`raw_teacher_shared_mode`（默认空/proj 保持旧 full-g 路径），本地 helper/loader/config 冒烟通过。
+
+**C785 端到端结果（2026-12-20，已归档；不改本节公式）。** 按上述预注册跑 C749 s600→900 两臂（A0 full-g RTA vs A1 PSA-proj，k=32，NP distill/residual=0，cap 1.95/hard，fresh stream skip=2400，B=1/g=4）：G0 PASS；G1 shared 语义非劣 PASS（val512 shared top1 `.4681→.4691`、eval1024 `.4569→.4549`，shared cos `+.0027/+ .0037`）；G2 decoder/source 健康 PASS（msg/h `.3221/.3150` vs `.3236/.3175`，natural96 own CE `5.353/5.644` vs `5.353/5.639`，source ΔCE 正且非劣），但 geometry guard `pr_img` ratio `.897/.896 < .90` FAIL（`pr_txt` `.954/.952` PASS）；full top1 `.7487→.7158`/`.6862→.6590`、private 对齐下降为预期诊断。裁决 `psa_health_or_mechanical_fail`：本单 seed/300 步隔离条件下 PSA-proj 保留 shared 语义与 decoder/source 健康，但未过预注册几何护栏；不放松 `.90` 阈值、不扫 k/权重、不转默认，不改 `math/current-contract.md` 或旧裁决。证据 [C785 README](../experiments/2026-12-20_c785-psa-predictable-subspace-alignment/README.md)、[verdict](../experiments/2026-12-20_c785-psa-predictable-subspace-alignment/raw/verdict.json)。**门禁一致性推论（描述性，不是新定理）**：总 PR（`pr_img/pr_txt`）同时包含 shared 与 private 方差；若语义目标按架构只约束可预测 shared 分量，private 对齐压力移除后总 PR 可以下降而 shared PR 不降（C785 实测：img 总 PR `41.34→37.09`，shared PR `18.44→18.80`，private PR `57.91→53.74`；text 总 PR `37.64→35.92`，shared PR `21.64→21.55`）。因此用总 PR/full top1 作为 PSA 的主门会再次把 private 分量引入目标—门禁冲突；下一步若继续 PSA，必须另开预注册把主几何门改为 shared PR 非劣，并把总 PR/full top1 降为诊断，不能事后修改 C785 的 `.90` 总 PR 门。
+
+**C789 边界修正（本地只读，2026-12-20；不改 PSA 公式/旧裁决）**：C789 用 C783 最小对把 teacher private residual 按可预测层级分解（[C789 README](../experiments/2026-12-20_c789-residual-layer-and-native-self-sufficiency/README.md)）：teacher private 范数中 P0 可见 `.335`、P1 情境 `.304`、P2 主观+P3 表层 `.361`；P0 `margin_diff +.0334` CI `[+.0297,+.0369]`、P1 `+.0077` CI `[+.0056,+.0097]`。post-hoc shared/private 分解显示 teacher P0 margin_diff shared-only `+.0283`、private-only `+.0250` 同量级——**线性 CCA private residual 本身也承载可接地的 P0 语义，不是纯不可预测细节**；因此 §2.2.256 的线性共享投影 PSA-proj 只是“移除 private 对齐压力”的隔离测试，不是最终正确目标（C785 full top1 下降即其代价）。另外 C753 native−teacher 的 pair margin_diff `−.0018`、hit_A `+.0052`、hit_B `+.0124`、P0 margin_diff `−.0030`、base top1 `.7936 vs .8027` 达到 `native_self_sufficient`；C749 在 hit_A `−.0225`/P0 hit_A `−.0624` 为 `native_frame_dependent`。下一候选目标必须按可预测性分层/非线性保留 P0/P1 可接地成分、剔除 P2/P3，并同时报告 native-self 与 teacher-frame 两种 readout；仍需新数学+Lean+预注册，不转默认。
+
+<a id="sec-2.2.257"></a>
+#### 2.2.257 软秩势 \(D_\tau\)：Jensen 间隙、几何温度、有界梯度与信息预算（DEV；新命题 + Lean；未实现）
+
+**动机。** §2.2.254/255 已把 B=1 token 块的形状势解耦为参与率势 \(\Phi=1-\mathrm{PR}/r\) 与秩敏感势 \(L_{\mathrm{rank}}=r/\mathrm{PR}-1\)，并用迹锚定势 \(\Psi_\tau\) 固定尺度；C770/C771 暴露**梯度量级/尺度平衡**是当前配方的主瓶颈，§2.2.255 又指出 mean width 目前只是线/点塌缩与各向异性守卫、不是 rank 泛函。受 2026-12 算术张量几何（ATG）手稿中「软 log-rank 泛函、直和用 log-sum-exp、温度=mean width」与「局部—全局乘积公式」结构的启发，本节定义一个由有限谱向量、温度 \(\tau>0\) 与迹预算控制的**软秩 Jensen 间隙** \(D_\tau\)，并给出其非负性、零点集、尺度行为、梯度界、Robin Hood 单调性、迹锚定与信息预算的形式化。这里的「温度=mean width」只作为几何温度取法的动机；Lean 对任意 \(\tau>0\) 证明代数命题，不依赖 mean width 的具体定义或估计。
+
+**对象与记号。** 设 \(r\ge1\)，中心化 token 协方差的非负特征值 \(\lambda=(\lambda_1,\dots,\lambda_r)\in\mathbb R_{\ge0}^r\)，\(S=\sum_i\lambda_i=\operatorname{tr}C\)，温度 \(\tau>0\)。定义软秩计数与软秩 Jensen 间隙
+\[
+F_\tau(\lambda)=\sum_{i=1}^r\log\left(1+\frac{\lambda_i}{\tau}\right)
+=\log\det\left(I+\frac{C}{\tau}\right),
+\qquad
+D_\tau(\lambda)=r\log\left(1+\frac{S}{r\tau}\right)-F_\tau(\lambda)
+=\log\frac{\left(1+\frac{S}{r\tau}\right)^r}{\prod_{i=1}^r\left(1+\frac{\lambda_i}{\tau}\right)}.
+\]
+当 \(S>0\) 时，取 \(\tau=S/r\) 得尺度不变形状势
+\[
+D_{\mathrm{shape}}(\lambda)=r\log 2-\sum_{i=1}^r\log\left(1+\frac{r\lambda_i}{S}\right).
+\]
+当 \(\tau\to0^+\) 且 \(\lambda_i>0\) 时，\(D_\tau(\lambda)\to r\log(S/r)-\sum_i\log\lambda_i\)（硬极限，AM-GM 对数行列式过剩）。迹锚定版本为
+\[
+D_{\tau,\mathrm{anc}}(\lambda)=D_\tau(\lambda)+\left(\frac{S}{S_{\mathrm{ref}}}-1\right)^2,
+\qquad S_{\mathrm{ref}}>0.
+\]
+（Lean 定义：`softCount`、`softRank`、`softRankShape`、`anchoredSoftRank`。）
+
+**P1（非负性、零点集与塌缩零点）。** 对 \(r\ge1,\ \tau>0,\ \lambda_i\ge0\)：
+1. \(D_\tau(\lambda)\ge0\)，等号当且仅当 \(\lambda_1=\dots=\lambda_r\)（Lean `softRank_nonneg`、`softRank_eq_zero_iff`）。
+2. \(\lambda=0\) 也满足所有 \(\lambda_i\) 相等，故 \(D_\tau(0)=0\)（Lean `softRank_collapse_zero`）：**\(D_\tau\) 是纯形状势，不是塌缩检测器**；精确塌缩的逃逸必须由迹锚定项或非中心化/固定参考项承担。沿塌缩射线 \(\lambda(t)=t v\)，固定 \(\tau\) 的 \(D_\tau(t v)=O(t^2)\)（由 P3 梯度公式在 \(\lambda=0\) 处为 \(1/\tau-1/\tau=0\)），即一阶盲。
+3. 在正谱 \(S>0\) 上，\(D_{\mathrm{shape}}\) 与 \(\Phi\) 同零点集（等谱紧框架，任意正尺度）；但 \(D_{\mathrm{shape}}\) **不是 \(\Phi\) 的函数**：\(\Phi\) 只用 \(S,Q\) 两个矩，\(D_{\mathrm{shape}}\) 依赖完整谱 \(\sum_i\log(1+r\lambda_i/S)\)，两者不是单调重参数化关系（区别于 §2.2.255 的 \(L_{\mathrm{rank}}\)）。
+
+**P2（尺度等变与几何温度）。** 对 \(c>0\)，
+\[
+D_{c\tau}(c\lambda)=D_\tau(\lambda)
+\]
+（Lean `softRank_scale`）：\(D_\tau\) 对 \((\lambda,\tau)\) 联合 0 次齐次，只有温度按同一尺度缩放时形状势不变。取 \(\tau=S/r\) 得
+\[
+D_{\mathrm{shape}}(c\lambda)=D_{\mathrm{shape}}(\lambda)
+\]
+（Lean `softRank_div_trSum`、`softRankShape_scale_invariant`），即尺度不变；此时零点集（\(S>0\)）为任意正尺度的等谱紧框架。固定 \(\tau\) 时 \(D_\tau\) 有唯一长度尺度 \(\tau\)、尺度等变而非不变，且在 \(\lambda=0\) 处有定义；\(\tau=S/r\) 无量纲、尺度不变，但在 \(S=0\) 处为 \(0/0\) 无定义（与 \(\Phi\) 同型边界）。取 \(\tau=\text{mean width}\) 是把 token 云几何宽度直接作为温度，但本节不证明 mean width 的估计稳定性或经验收益。
+
+**P3（单坐标导数与梯度界）。** 固定 \(\tau>0\)，沿单坐标路径 \(\lambda_i(t)=t\)（其余固定，\(S(t)=S_0+t\)）：
+\[
+\frac{d}{dt}D_\tau=\frac{1}{\tau+S(t)/r}-\frac{1}{\tau+t}.
+\]
+在 \(t=\lambda_i\) 处
+\[
+\frac{\partial D_\tau}{\partial\lambda_i}
+=\frac{1}{\tau+S/r}-\frac{1}{\tau+\lambda_i},
+\qquad
+\left|\frac{\partial D_\tau}{\partial\lambda_i}\right|\le\frac{1}{\tau}
+\]
+（Lean `hasDerivAt_softRankCoordPath`、`softRank_grad_bound`）。两项均在 \((0,1/\tau]\)，故固定 \(\tau\) 下梯度一致有界，且在 \(\lambda_i=0\) 处仍有限（取值 \(1/(\tau+S/r)-1/\tau\)），不像 \(L_r\) 的 \(1/\sqrt{\lambda_i}\) 在零特征值发散；但固定 \(\tau\) 下 \(D_\tau\) 不固定整体迹。
+
+对尺度不变版本 \(\tau=S/r\)（\(S>0\)），单坐标路径导数为
+\[
+\frac{\partial D_{\mathrm{shape}}}{\partial\lambda_i}
+=\frac{r}{S}\left(\sum_{j=1}^r\frac{\lambda_j}{S+r\lambda_j}-\frac{S}{S+r\lambda_i}\right),
+\qquad
+\left|\frac{\partial D_{\mathrm{shape}}}{\partial\lambda_i}\right|\le\frac{r}{S}
+\]
+（Lean `hasDerivAt_softRankShapeCoordPath`、`softRankShape_grad_bound`）。界在零特征值处有限，但随 \(S\to0\) 按 \(r/S\) 发散（与 \(\Phi\) 的 \(2S/Q\) 同型）；因此 \(\tau=S/r\) 版本仍需迹锚定/escape 与梯度裁剪。
+
+**P4（固定迹 Robin Hood 平坦化）。** 对两坐标 \(0\le b<a\)，\(0<\varepsilon<a-b\)，把质量 \(\varepsilon\) 从较大特征值移到较小特征值：\(\lambda=(a,b)\mapsto\lambda'=(a-\varepsilon,b+\varepsilon)\)。固定 \(\tau>0\) 时
+\[
+D_\tau(\lambda')<D_\tau(\lambda)
+\]
+（Lean `softRank_robin_hood_two`）。因 \(S\) 不变，\(r\log(1+S/(r\tau))\) 不变；只需比较
+\[
+\log\left(1+\frac{b+\varepsilon}{\tau}\right)-\log\left(1+\frac{b}{\tau}\right)
+=\log\left(1+\frac{\varepsilon}{\tau+b}\right)
+>
+\log\left(1+\frac{\varepsilon}{\tau+a-\varepsilon}\right)
+=\log\left(1+\frac{a}{\tau}\right)-\log\left(1+\frac{a-\varepsilon}{\tau}\right),
+\]
+最后一步用 \(b<a-\varepsilon\) 与 \(\log\) 严格单调。故 \(D_\tau\) 的下降方向是谱平坦化，与 \(\Phi\)、\(L_{\mathrm{rank}}\) 同向；Lean 只证两坐标 witness，任意 \(r\) 下固定其余坐标的转移由同一比较给出（未在 Lean 中一般化）。
+
+**P5（迹锚定势与零点集）。** 对 \(r\ge1,\ \tau>0,\ S_{\mathrm{ref}}>0,\ \lambda_i\ge0\)：
+1. \(D_{\tau,\mathrm{anc}}(\lambda)\ge0\)（Lean `anchoredSoftRank_nonneg`）；
+2. \(D_{\tau,\mathrm{anc}}(\lambda)=0\iff S=S_{\mathrm{ref}}\) 且 \(\lambda_1=\dots=\lambda_r\)，即唯一紧框架 \(\lambda_i=S_{\mathrm{ref}}/r\)（Lean `anchoredSoftRank_eq_zero_iff`）。
+
+因此迹锚定软秩势与 §2.2.254 P7 的 \(\Psi_\tau\) 有相同零点集；差别只在形状项：\(\Psi\) 用二阶矩 \(S,Q\)，\(D_\tau\) 用完整谱 \(\sum_i\log(1+\lambda_i/\tau)\)。有限 \(\tau\) 下 \(D_\tau\) 的梯度有界；\(\tau\to0^+\) 的 log-det 极限对小特征值惩罚更强，但在零特征值处发散，不能直接用于 B=1 文本块（大量零特征值）。**未证明**哪种谱依赖在优化/语义上更好。
+
+**P6（信息预算 / 局部—全局形式）。** 这是提案中「局部要求由全局预算支付」的最小形式化：
+1. **硬阈值预算**：对任意 \(\lambda_i\ge0\)、\(m>0\)、迹上界 \(S\le S_{\mathrm{ref}}\)，
+\[
+\#\{i:\lambda_i\ge m\}\cdot m\le S\le S_{\mathrm{ref}}
+\quad\Longrightarrow\quad
+\#\{i:\lambda_i\ge m\}\le\frac{S_{\mathrm{ref}}}{m}
+\]
+（Lean `active_count_budget`、`active_count_le_of_trace_le`）。它只依赖非负性与迹和，是「每个活跃方向至少 \(m\) 由全局迹预算支付」的最简预算不等式；它**不**证明某个具体 private/shared 能量分配（如 C784 的 37–40% shared）是此不等式的必然结果。
+2. **硬对数行列式过剩（AM-GM / 乘积公式极限）**：对 \(\lambda_i>0\)，
+\[
+r\log\frac{S}{r}-\sum_{i=1}^r\log\lambda_i\ge0,
+\]
+等号当且仅当所有 \(\lambda_i\) 相等（Lean `logdet_excess_nonneg`、`logdet_excess_eq_zero_iff`）。等价于 \(\prod_i\lambda_i\le(S/r)^r\)，是 \(D_\tau\) 的 \(\tau\to0^+\) 极限，也是「局部 log 量之和 \(\le\) 全局 log 预算」的有限维形式。
+3. **软秩权重**：每个方向对 \(F_\tau\) 的对数导数贡献 \(\lambda_i/(\tau+\lambda_i)\in[0,1)\)（Lean `softRank_weight_mem`），即「软 log-rank」的严格含义：每个方向最多贡献 1 个软秩单位。本节没有形式化 ATG 的多「地方」（素数/archimedean）乘积公式，只提取了单尺度 log 预算与 Jensen 间隙的有限维代数结构。
+
+**P7（与 \(\Phi/L_{\mathrm{rank}}/\Psi\) 的关系）。** 
+- **零点**：\(D_{\mathrm{shape}}\) 与 \(\Phi\) 在正谱上同零点（等谱紧框架）；加迹锚定后与 \(\Psi\) 同零点（\(S=S_{\mathrm{ref}}\) 且等谱）。
+- **谱依赖**：\(\Phi/L_{\mathrm{rank}}\) 只依赖 \(S,Q\)；\(D_\tau\) 依赖全谱。因此两个同 \(S,Q\) 但不同尾部的谱可以有不同 \(D_\tau\)，\(D_\tau\) 不是 \(\Phi\) 的单调重参数化。
+- **梯度**：固定 \(\tau\) 的界 \(1/\tau\) 最干净但尺度不固定；\(\tau=S/r\) 的界 \(r/S\) 与 \(\Phi\) 同型且随 \(S\to0\) 发散；硬 log-det 在零特征值发散。三者都需与迹锚定/escape 和梯度裁剪配合。
+- **代价**：\(\Phi/L_{\mathrm{rank}}\) 只需一次 \(L\times d\) Gram 乘与 \(d\times d\) 元素平方和（\(O(Ld^2+d^2)\)，无特征分解）；\(D_\tau\) 需要 \(I+C/\tau\) 的 Cholesky/slogdet（\(d\times d\) 或文本侧 \(L\times L\)，\(O(\min(L,d)^3)\)）或特征值分解，比 \(\Phi\) 贵；且固定 \(\tau\) 的零点包含精确塌缩，不能单独作为反塌缩势。
+
+**P8（小 batch、数值与 GPU 边界）。** 逐样本可估计，不依赖 batch 统计；\(B=1\) 下 \(C=Y_c^\top Y_c/L\) 仍可构造，文本 \(L<d\) 时可用 Sylvester 恒等式在 \(L\times L\) 上计算 `slogdet`。数值上 \(I+C/\tau\) 正定，无需 \(\epsilon\) 正则；但 \(\tau\) 需下界 \(\tau_{\min}>0\) 避免 \(1/\tau\) 爆炸；\(\tau=S/r\) 在 \(S\to0\) 需 \(\epsilon\) 正则或改用固定 \(\tau\)；标量归约用 float32/float64 防溢出。与 \(\Phi\) 一样，精确塌缩点一阶盲（固定 \(\tau\) 下 \(D_\tau(0)=0\)，\(\tau=S/r\) 下无定义）。同一公式通过配置覆盖 tiny/small CPU 与 0.3B–7B GPU，无新增离散瓶颈、无新参数、无队列/buffer；尚未接入 `model/`，不改默认。
+
+**替代构造比较。**
+- **\(\Phi\) / \(L_{\mathrm{rank}}\)**：最便宜，只用二阶矩；对尾部小特征值不敏感（\(L_{\mathrm{rank}}\) 在零特征值梯度无界）。
+- **\(\Psi\)（迹锚定 \(\Phi\)）**：C772–C774 已过机制门；零点集与 \(D_{\tau,\mathrm{anc}}\) 相同，但只用 \(S,Q\)。
+- **固定 \(\tau\) 的 \(D_\tau\)**：Jensen 间隙、梯度界最干净（\(1/\tau\)），但尺度不固定、零点含塌缩；需与锚定/尺度项配合。
+- **\(\tau=S/r\) 的 \(D_{\mathrm{shape}}\)**：尺度不变、正谱零点与 \(\Phi\) 同；梯度界 \(r/S\)，对小特征值 log 型更硬；需 slogdet。
+- **硬 log-det 过剩**：\(\tau\to0^+\) 极限，AM-GM/乘积公式形式；零特征值处发散，只能作理论极限/预算分析工具，不能直接用于 B=1 文本块。
+- **温度=mean width**：ATG 的几何温度取法；本节只列为候选，不证明 mean width 估计的稳定性或经验优势，需单独预注册。
+
+**Lean 门禁（已过）。** 新文件 `lean-math/LeanMath/AntiCollapse/Spectral/SoftRankPotential.lean`（已加入 `LeanMath.lean`，单文件 `lake env lean` 与全量 `lake build` 通过，19000 jobs，无 `sorry`/`axiom`）形式化：Jensen 基础 `log_one_add_div_eq`/`sum_log_le_r_log_mean`/`sum_log_eq_r_log_mean_iff`；软秩 `softRank_eq_sum_log`/`softRank_nonneg`/`softRank_eq_zero_iff`/`softRank_collapse_zero`/`softRank_scale`/`softRank_div_trSum`/`softRankShape_scale_invariant`/`softRankShape_nonneg`/`softRankShape_eq_zero_iff`；锚定 `anchoredSoftRank_nonneg`/`anchoredSoftRank_eq_zero_iff`；梯度 `hasDerivAt_log_one_add_div`/`hasDerivAt_softRankCoordPath`/`softRank_grad_bound`/`hasDerivAt_softRankShapeCoordPath`/`softRankShape_grad_bound`/`softRank_weight_mem`；Robin Hood `softRank_robin_hood_two`；预算/硬极限 `active_count_budget`/`active_count_le_of_trace_le`/`logdet_excess_nonneg`/`logdet_excess_eq_zero_iff`。
+
+**证明边界。** Lean 只覆盖有限维实谱向量、Jensen/AM-GM 不等式、单坐标实导数与梯度界、两坐标 Robin Hood 与迹阈值计数；**不证明**优化收敛、梯度方差、端到端训练收益、语义/检索质量、mean width 的具体估计或与温度的耦合、private/shared 预算不等式对 C784 数据的必然性、slogdet 数值稳定性/GPU 性能、任何默认配置或生产实现。特别地，\(D_\tau\) 的零点包含精确塌缩，不能单独作为反塌缩势；必须与迹锚定/escape 组合。
+
+**状态与下一步。** 本节为 DEV 数学推导 + Lean 形式化；C786 只读诊断已跑（冻结 C749 seed44 step600 val512，G0–G6 全 PASS，见 `experiments/2026-12-20_c786-b1-soft-rank-potential-readonly-diagnostic/README.md`）：\(\tau_{\mathrm{med}}=12.9789\)，均值 \(D_{\mathrm{shape}}=6.240\)、\(D_{\tau,\mathrm{anc}}=6.550\)、\(\Psi=337.54\)；\(D_{\mathrm{shape}}/r\) 与 \(\Phi\) 高相关（全体 Pearson .988、L-matched .936），\(D_{\tau,\mathrm{anc}}/r\) 与 \(\Psi/r^2\) 较低（.869/.422）；固定 \(\tau\) 的 \(D_\tau\) 在秩截断上非单调（797 次上升，\(k=4\) 峰值），\(D_{\mathrm{shape}}\)/\(\Psi\) 单调；identity 梯度均值 \(\Psi=47.77\)、\(D_{\tau,\mathrm{anc}}=7.81\)、\(L_{\mathrm{rank}}=4.76\)、\(D_{\mathrm{shape}}=1.76\)、\(\Phi=.143\)，加权（参考 \(\lambda=.02\)）后为 \(.955/.156/.143/.035/.0029\)；\(D_{\mathrm{shape}}\) 方向更接近 \(\Phi/\Psi\)（cos .894），\(D_{\tau,\mathrm{anc}}\) 较偏（.641）；离开 identity 后 anchor 占 \(D_{\mathrm{shape,anc}}\) 梯度 59–67%、\(D_{\tau,\mathrm{anc}}\) 24–25%。未实现到 `model/`、未改默认；C787 本地 CPU 机制门已跑（冻结 C749 val512，G0 PASS，裁决 `no_dshape_advantage_at_matched_norm`）：目标尺度 \(T=1.0365\)（C772 `Ψ` \(\lambda=.02\) 的 train384 identity 加权形状梯度范数），匹配权重 \(\lambda_\Phi=7.0808\)、\(\lambda_D=.5604\)；两臂 `effrank/r` 增益 `+.242/.229` 但 trace ratio `.233/.208` 均低于 `[.75,1.25]`，均未过 G2；`D_shape` 另在 G1 escape 失败（`var_ratio .151<.25`，δ=0.1 未加权梯度 `18.45` vs `Φ` `1.26`，加权 `10.34` vs `8.91` 均超 clip=1），`Φ` G1 通过（`.288`）；两臂 G3/G4 PASS。结论：等范数下 `D_shape` 无优势且塌缩奇异性更差；不替换 `Ψ`/`Φ`、不优先 `D_shape`；若继续需新数学提案/预注册（先解决 `S→0` 与 trace 锚定），不在旧配方扫参。
+
+<a id="sec-2.2.258"></a>
+#### 2.2.258 迹锚定门控软秩势：S→0 正则化、尺度射线唯一极小与有界梯度（DEV；新命题 + Lean；未实现）
+
+**动机。** §2.2.257 的 \(D_{\mathrm{shape}}(\lambda)=r\log2-\sum_i\log(1+r\lambda_i/S)\)（\(S=\sum_i\lambda_i=\operatorname{tr}C\)）是齐次 0 次尺度不变势，在 \(S=0\) 处 \(0/0\) 无定义，且特征值梯度界 \(r/S\) 随 \(S\to0\) 发散；C786 只读诊断与 C787 本地机制门进一步暴露：(i) 固定 \(\tau\) 的 \(D_\tau\) 在秩截断上非单调（797 次上升），而 \(D_{\mathrm{shape}}\) 单调；(ii) 等初始加权形状梯度范数下，未锚定 \(D_{\mathrm{shape}}\) 与 \(\Phi\) 都造成 trace 收缩（trace ratio `.233/.208`），且 \(D_{\mathrm{shape}}\) 在 G1 escape 失败（`var_ratio .151<.25`，near-collapse 未加权梯度 `18.45` vs \(\Phi\) `1.26`）；(iii) 直接加迹锚定 \((S/S_{\mathrm{ref}}-1)^2\) 不能消除 \(D_{\mathrm{shape}}\) 在 \(S\to0\) 的奇异性（锚定梯度在塌缩点也趋于 0，无法抵消形状项的 \(1/S\) 增长）。本节提出一个**门控 + 迹锚定**的软秩势，在不引入温度 \(\tau\) 的前提下同时解决 \(S\to0\) 正则化与 trace 锚定，并给出 Lean 已验证的核心代数命题。
+
+**对象与记号。** 设 \(r\ge1\)，\(\lambda=(\lambda_1,\dots,\lambda_r)\in\mathbb R_{\ge0}^r\)，\(S=\sum_i\lambda_i\)，\(S_{\mathrm{ref}}>0\)。记归一化软秩形状
+\[
+\bar D(\lambda)=\frac{D_{\mathrm{shape}}(\lambda)}{r}
+=\log2-\frac1r\sum_{i=1}^r\log\left(1+\frac{r\lambda_i}{S}\right),\qquad S>0,
+\]
+由 §2.2.257 P1，\(0\le\bar D(\lambda)\le\log2\)，且 \(\bar D(\lambda)=0\iff\lambda_1=\dots=\lambda_r\)。定义光滑门控
+\[
+w(u)=
+\begin{cases}
+0,&u\le0,\\
+3u^2-2u^3,&0\le u\le1,\\
+1,&u\ge1,
+\end{cases}
+\]
+（\(w(0)=0,\ w(1)=1,\ w'(0)=w'(1)=0\)；在 \([0,1]\) 上 \(0\le w(u)\le1\) 且 \(w\) 单调）。对锚定权重 \(\lambda_{\mathrm{tr}}>0\)，定义**迹锚定门控软秩势**
+\[
+V_{\lambda_{\mathrm{tr}}}(\lambda)
+=w\!\left(\frac{S}{S_{\mathrm{ref}}}\right)\bar D(\lambda)
++\lambda_{\mathrm{tr}}\left(\frac{S}{S_{\mathrm{ref}}}-1\right)^2,
+\]
+并在 \(S=0\) 约定第一项为 0，故 \(V_{\lambda_{\mathrm{tr}}}(0)=\lambda_{\mathrm{tr}}\)。为与既有 \(\Psi=r^2(\Phi+(S/S_{\mathrm{ref}}-1)^2)\) 的参数量级对齐，可等价使用 \(\Psi_{\mathrm{gate}}=r^2 V_{\lambda_{\mathrm{tr}}}\)；任意正因子不改变下述零点、尺度射线极小与塌缩比较。Lean 定义：`gate`、`normSoftRankShape`、`gatedShape`、`traceAnchor`、`gatedAnchoredShape`。
+
+**P1（非负性与唯一零点）。** 对 \(r\ge1\)、\(\lambda_{\mathrm{tr}}>0\)、\(S_{\mathrm{ref}}>0\)、\(\lambda_i\ge0\)：
+1. \(V_{\lambda_{\mathrm{tr}}}(\lambda)\ge0\)（Lean `gatedAnchoredShape_nonneg`）。
+2. \(V_{\lambda_{\mathrm{tr}}}(\lambda)=0\iff S=S_{\mathrm{ref}}\) 且 \(\lambda_1=\dots=\lambda_r=S_{\mathrm{ref}}/r\)（Lean `gatedAnchoredShape_eq_zero_iff`）。
+3. 塌缩点 \(S=0\) 的值为 \(\lambda_{\mathrm{tr}}>0\)，不是零点（Lean `gatedAnchoredShape_zero`）。因此与纯 \(D_{\mathrm{shape}}\)（零点包含塌缩）不同，\(V_{\lambda_{\mathrm{tr}}}\) 的零点集唯一为参考迹上的等谱紧框架。
+
+**P2（\(S\to0\) 二次包络与无奇异梯度）。** 对任意 \(u\in\mathbb R\) 有 \(0\le w(u)\le1\)、\(w(u)\le3u^2\) 及 \(1-w(u)\le3(1-u)^2\)（Lean `gate_nonneg`、`gate_le_one`、`gate_le_three_u_sq`、`one_sub_gate_le`）。于是对 \(S>0\)
+\[
+0\le w\!\left(\frac{S}{S_{\mathrm{ref}}}\right)\bar D(\lambda)
+\le 3\left(\frac{S}{S_{\mathrm{ref}}}\right)^2\log2,
+\]
+即形状项随 \(S\to0\) 至少按 \(S^2\) 消失；\(S=0\) 时乘积定义为 0，无 \(0/0\)（Lean `gatedShape_le_quadratic`）。由 §2.2.257 的 Lean 梯度界 \(|\partial_{\lambda_i}D_{\mathrm{shape}}|\le r/S\) 得 \(|\partial_{\lambda_i}\bar D|\le1/S\)。对 \(u=S/S_{\mathrm{ref}}\)，\(w'(u)=6u(1-u)\)（\(0\le u\le1\)）或 \(0\)（\(u\ge1\)），故
+\[
+\frac{\partial}{\partial\lambda_i}\left[w\!\left(\frac{S}{S_{\mathrm{ref}}}\right)\bar D(\lambda)\right]
+=\frac{w'(u)}{S_{\mathrm{ref}}}\bar D(\lambda)+w(u)\frac{\partial\bar D}{\partial\lambda_i},
+\]
+\[
+\left|\frac{\partial}{\partial\lambda_i}\left[w\!\left(\frac{S}{S_{\mathrm{ref}}}\right)\bar D(\lambda)\right]\right|
+\le \frac{6u\log2}{S_{\mathrm{ref}}}\,\mathbf 1_{u\le1}+\frac{w(u)}{S}
+\le \frac{6\log2+3}{S_{\mathrm{ref}}},
+\]
+且 \(S\to0^+\) 时两项均趋于 0（\(w(u)/S=(3u-2u^2)/S_{\mathrm{ref}}\to0\)）。因此门控形状项在特征值坐标下梯度一致有界并在塌缩点趋于 0；锚定项梯度 \(2\lambda_{\mathrm{tr}}(S/S_{\mathrm{ref}}-1)/S_{\mathrm{ref}}\) 在 \(S=0\) 处取值 \(-2\lambda_{\mathrm{tr}}/S_{\mathrm{ref}}\)、连续且无奇异，高迹时按设计线性增长以拉回 \(S_{\mathrm{ref}}\)。映射回 token 坐标 \(Y\)，\(\partial V/\partial Y=2Y_c\,\partial V/\partial C\) 在 \(Y\to0\) 时趋于 0；与 \(D_{\mathrm{shape}}\) 的 \(1/S\) 奇异性不同，不再需要数值安全分支来屏蔽发散（只需在 \(S=0\) 直接跳过特征分解）。
+
+**P3（尺度射线唯一极小：迹锚定不被形状项偏移）。** 对任意 \(\lambda\ge0\)、\(S>0\)、\(t>0\)，令 \(t_0=S_{\mathrm{ref}}/S\)。若 \(\lambda_{\mathrm{tr}}>3\log2\)（约 \(2.079\)），则
+\[
+V_{\lambda_{\mathrm{tr}}}(t\lambda)>V_{\lambda_{\mathrm{tr}}}(t_0\lambda)
+\qquad(\forall t>0,\ t\ne t_0).
+\]
+等价地，若 \(S=S_{\mathrm{ref}}\)，则 \(V_{\lambda_{\mathrm{tr}}}(t\lambda)>V_{\lambda_{\mathrm{tr}}}(\lambda)\) 对所有 \(t\ne1\) 成立（Lean `gatedAnchoredShape_scale_ray_min`、`gatedAnchoredShape_scale_ray_min_of_trace_eq`）。证明：缩放不改变 \(\bar D\)（\(D_{\mathrm{shape}}\) 尺度不变）。当 \(t\ge t_0\) 时 \(u=tS/S_{\mathrm{ref}}\ge1\)，\(w(u)=1\)，故
+\[
+V(t\lambda)-V(t_0\lambda)=\lambda_{\mathrm{tr}}(u-1)^2>0.
+\]
+当 \(0<t<t_0\) 时 \(u\in(0,1)\)，\(w(u)=3u^2-2u^3\)，且
+\[
+1-w(u)=(1-u)^2(1+2u)\le3(1-u)^2,
+\]
+于是
+\[
+V(t\lambda)-V(t_0\lambda)
+=\lambda_{\mathrm{tr}}(1-u)^2-(1-w(u))\bar D(\lambda)
+\ge(1-u)^2\big[\lambda_{\mathrm{tr}}-(1+2u)\bar D(\lambda)\big]
+\ge(1-u)^2(\lambda_{\mathrm{tr}}-3\log2)>0.
+\]
+因此迹锚定精确决定每条缩放射线的最优尺度 \(S=S_{\mathrm{ref}}\)；形状项不再像未门控/各向同性平移版本那样把极小点拉向低迹。推荐取简单常数 \(\lambda_{\mathrm{tr}}=3\)（满足 \(3>3\log2\)），或任意预注册的 \(\lambda_{\mathrm{tr}}>3\log2\)。
+
+**P4（塌缩不是更低陷阱，且保留原 \(D_{\mathrm{shape}}\) 的高迹行为）。** 对 \(S=S_{\mathrm{ref}}\)，\(w(1)=1\)、锚定项为 0，故 \(V(\lambda)=\bar D(\lambda)\le\log2\)；而 \(V(0)=\lambda_{\mathrm{tr}}>3\log2>\log2\)，所以
+\[
+V_{\lambda_{\mathrm{tr}}}(\lambda)<V_{\lambda_{\mathrm{tr}}}(0)
+\]
+对所有 \(S=S_{\mathrm{ref}}\) 的 \(\lambda\) 成立（Lean `gatedAnchoredShape_trace_eq_le_log2`、`gatedAnchoredShape_collapse_gt_trace_eq`）。这排除了“降低迹以减少形状惩罚比锚定代价更划算”的病态：塌缩值高于任何参考迹上的配置。另一方面，当 \(S\ge S_{\mathrm{ref}}\) 时 \(w=1\)，形状项精确回到原 \(\bar D(\lambda)\)；在 \(S=S_{\mathrm{ref}}\) 附近 \(w'(1)=0\)，形状项对尺度的一阶导数为 0（门控为 \(C^1\)，二阶导数在 \(S=S_{\mathrm{ref}}\) 有跳变；若需 \(C^2\) 可换 quintic smoothstep 并重算常数）。因此高迹/参考迹附近保留 \(D_{\mathrm{shape}}\) 的完整谱敏感性，低迹区由门控二次衰减并交给锚定项。
+
+**P5（固定迹的 Robin Hood 平坦化方向不变）。** 固定 \(S>0\) 时，门控 \(w(S/S_{\mathrm{ref}})>0\) 与锚定项均为常数；由 §2.2.257 P4 的两坐标 Robin Hood 严格下降，\(V_{\lambda_{\mathrm{tr}}}\) 在固定迹下仍沿“从大特征值向小特征值转移质量”的方向严格下降。因此门控只改变尺度方向上的耦合，不改变固定迹的形状下降方向。Lean 未单独形式化门控版 Robin Hood，但由 `softRank_robin_hood_two` 与固定 \(S\) 时门控/锚定为常数直接得到。
+
+**P6（替代构造比较与取舍）。**
+- **朴素 \(S+\varepsilon\) 分母**：\(D_\varepsilon=r\log2-\sum_i\log(1+r\lambda_i/(S+\varepsilon))\)。在 \(C=0\) 处对 \(C\) 的导数约为 \(-(r/\varepsilon)I\)，并非 0；数值上随 \(\varepsilon\to0\) 爆炸，且破坏尺度不变性，不能从结构上解决奇异性。
+- **各向同性平移 \(\lambda_i+\delta/r\)**：\(\tilde D_\delta=\bar D(\lambda+\delta/r)\) 非负、零点为任意尺度均匀谱、梯度有界且在 \(0\) 处为 0；但对非均匀谱，\(\tilde D_\delta(t\lambda)\) 随 \(t\) 严格递增（从 0 增至 \(\bar D(\lambda)\)），在迹锚定点 \(t_0\) 处尺度导数 \(>0\)，会把总势的极小点拉向 \(S<S_{\mathrm{ref}}\)，无法给出精确迹锚定。
+- **齐次延拓 \(S\bar D\)**：在 \(C\) 中 1 次齐次（\(Y\) 中 2 次），\(S\to0\) 时连续且 \(\partial_Y\) 趋于 0；但 \(t\mapsto tS\bar D\) 线性增长，形状项强烈偏向低迹，锚定极小点同样偏移。
+- **固定 \(\tau\) 的 \(D_\tau\)**：\(S=0\) 有定义、梯度界 \(1/\tau\) 干净，但 \(\tau\) 是额外尺度超参数；C786 已测其秩截断非单调（797 次违反）且对 \(\tau\) 敏感；不能解决 trace 锚定，需另加尺度项。
+- **既有 \(\Psi=r^2(\Phi+\text{anchor})\)**：无特征分解、最便宜且已有 C772–C774 机制门证据；但形状项只用 \(S,Q\)。本节的 \(V_{\lambda_{\mathrm{tr}}}\) 是保留 \(\Psi\) 零点集/尺度射线锚定性质、同时引入完整谱依赖并修复 \(S\to0\) 奇异性的候选；代价是需要特征值分解且多一个受约束常数 \(\lambda_{\mathrm{tr}}\)（不是自由扫参，数学要求 \(>3\log2\)）。
+- **门控本身的取舍**：在 \(S<S_{\mathrm{ref}}\) 主动削弱形状项，是为了让锚定项在低迹区占优并消除塌缩奇异性；若 \(S\) 始终接近 \(S_{\mathrm{ref}}\)，行为近似“强锚定 + 完整 \(D_{\mathrm{shape}}\)”。门控在 \(S=S_{\mathrm{ref}}\) 二阶导数跳变，但一阶梯度连续，适合一阶优化。
+
+**P7（小 batch、数值与 GPU 边界）。** 逐样本可估计，不依赖 batch 统计；\(B=1\) 下仍构造 \(C_{\mathrm{raw}}=Y_c^\top Y_c\)，取 top-\(r\) 特征值（文本 \(L<d\) 时用 \(L\times L\) Gram/SVD），\(r=\min(d,L-1)\)。门控与锚定均为标量 \(O(1)\) 运算；\(S=0\) 时直接令形状项为 0，不需要 `eigvalsh`；由 P2 的二次包络，数值上可在 \(u<S_{\mathrm{floor}}\)（如 \(10^{-4}\)）时跳过形状项，误差 \(\le3u^2\log2\)。复杂度 \(O(\min(L,d)^3)\) 特征分解，贵于 \(\Phi\) 的 \(O(Ld^2+d^2)\)，但无新增参数/buffer/队列，可用 batched `eigvalsh`/`slogdet` 与 bf16/AMP 标量归约；近 \(S\to0\) 建议内部 float64 防特征值精度损失。与 \(\Phi\) 一样精确塌缩点梯度为 0，逃逸仍需 `L_escape` 启动；但离开塌缩后锚定项提供有限线性恢复力、门控形状项按 \(O(S^2)\) 介入，不再有 \(1/S\) 爆炸。尚未接入 `model/`，不改默认；同一公式可通过配置覆盖 tiny/small CPU 与 0.3B–7B GPU，无离散量化瓶颈。
+
+**Lean 门禁（已过）。** 新文件 `lean-math/LeanMath/AntiCollapse/Spectral/TraceAnchoredGatedSoftRank.lean`（已加入 `LeanMath.lean`，单文件 `lake env lean` 与全量 `lake build` 通过，19002 jobs，无 `sorry`/`axiom`）形式化：门控 `gate_zero`/`gate_one`/`gate_eq_smooth`/`gate_eq_one_of_one_le`/`gate_nonneg`/`gate_le_one`/`one_sub_gate_le`/`gate_le_three_u_sq`；迹和 `trSum_nonneg`/`trSum_mul`；归一化形状 `normSoftRankShape_nonneg`/`normSoftRankShape_le_log2`；门控势 `gatedShape_nonneg`/`gatedShape_le_quadratic`；锚定势 `gatedAnchoredShape_nonneg`/`gatedAnchoredShape_zero`/`gatedAnchoredShape_eq_zero_iff`/`gatedAnchoredShape_trace_eq_le_log2`/`gatedAnchoredShape_scale_ray_min_of_trace_eq`/`gatedAnchoredShape_scale_ray_min`/`gatedAnchoredShape_collapse_gt_trace_eq`。门控乘积的特征值梯度界在正文由已有 Lean `softRankShape_grad_bound` 与初等估计给出，尚未单独形式化；P5 的 Robin Hood 由已有 `softRank_robin_hood_two` 直接继承。
+
+**证明边界。** Lean 只覆盖有限维非负谱向量上的门控代数、二次包络、非负/唯一零点、尺度射线严格极小与塌缩值比较；**不证明**优化收敛、梯度方差、端到端训练/语义/检索收益、\(\lambda_{\mathrm{tr}}\) 的统计最优性、门控二阶导数跳变对优化器的影响、特征分解的数值稳定性或 GPU 性能、任何生产默认实现。特别地，\(\lambda_{\mathrm{tr}}>3\log2\) 是保证精确尺度射线极小的充分条件，不是经验最优值；若未来预注册训练探针，应在看到结果前固定 \(\lambda_{\mathrm{tr}}\)（建议 3 或 4），不得事后扫参。
+
+**状态与下一步。** 本节为 DEV 数学推导 + Lean 形式化；未实现到 `model/`、未改默认。C787 已说明未锚定 \(D_{\mathrm{shape}}\) 在等范数下无优势且 escape 失败；本提案针对其 \(S\to0\) 奇异性与 trace 锚定给出结构性修复。C788 本地 CPU 机制门已跑（冻结 C749 val512，G0 PASS，裁决 `cpu_validation_pass`）：固定 \(\lambda_{\mathrm{tr}}=3\)，train384 identity 将 \(\Psi_{\mathrm{gate}}\) 加权形状梯度范数匹配到 C772 \(\Psi\) \(\lambda=.02\) 的 \(T=1.0365\)（mean norm `37.817` vs `51.827`，\(\lambda_{\mathrm{gate}}=.027409\)）；两臂 G1–G4 全 PASS：\(\Psi_{\mathrm{gate}}\) G1 escape `var_ratio .9588`（ref `.9695`）、G2 `effrank/r` `+.1048`（ref `+.1167`）、trace ratio `.9798`（ref `.9506`）、G3 EMA rel `.6527`（ref `.6477`）、G4 top1 `.8516`/cos `.3480`（ref `.8594`/`.3485`）、B=1 差 `0`；final weighted grad `1.019` vs `1.0225`。结论：新势在 CPU 机制门可用，escape/锚定修复有效；未实现到 `model/`、未改默认。C794 三 split seed 本地复验（同 C788 配方，seeds 0/1/2 独立校准）裁决 `psi_gate_multisplit_pass`：3/3 seeds G0–G4 全 PASS，\(\Psi_{\mathrm{gate}}\) escape `.9588/.9828/.9724`、`effrank/r` 增益 `+.1048/+.1057/+.1016`、trace ratio `.9798/.9830/.9978`，参考 \(\Psi\) 臂 3/3 全 PASS；下一步若推进端到端需新预注册远程 B=1 训练探针（\(\Psi_{\mathrm{gate}}\) vs \(\Psi\)）或跨 ckpt 复验，不扫 \(\lambda_{\mathrm{tr}}\)/权重/阈值。
+
+<a id="sec-2.2.259"></a>
+#### 2.2.259 加权典型坐标对齐（WC-RTA）：按教师 CCA 相关性分级加权（DEV；新命题 + Lean；未实现）
+
+**动机。** §2.2.256 的 PSA 用固定教师 CCA top-\(k\) 正交投影 \(P_m=Q_mQ_m^\top\)，等价于硬截断 canonical 相关性谱。C789 显示 teacher private residual 含可接地的 P0/P1 语义（private-only P0 margin `+.0250`），线性硬 top-\(k\) 会丢弃这部分；C790 在 C783 最小对上进一步比较分级 readout：`soft32_rho2`（按 \(\rho_j^2\) 加权）在 C753/C749 × teacher/native 四组合全部满足预注册 `graded_win`，相对 `hard32_shared` 保持 P0 基本不变、提高 P1、压低 P2，而单纯加宽到 top-64 或只取尾部 `tail32_64` 均不满足；收益来自**按 canonical 相关性软加权**，不是简单加宽。因此本节定义候选目标 WC-RTA（weighted canonical RTA），作为下一阶段需先本地目标探针验证的 DEV 提案；**不实现、不转默认**。
+
+**定义（固定教师统计量）。** 在离线校准集（teacher 特征、base pairs）上做 PCA-reduced CCA，得到固定线性映射 \(U_m\in\mathbb{R}^{d\times r}\)（\(m\in\{i,t\}\)，\(r=64\)）与 canonical 相关性 \(\rho_j\in[0,1]\)；固定权重 \(w_j=\rho_j^p\)（\(p\in\{1,2\}\)，默认候选 \(p=2\)，与 C790 `soft32_rho2`/`soft64_rho2` 对应；\(w_j\ge0\) 且 \(\le1\)）。对样本 \(b\)、模态 \(m\)，令
+\[
+s_{m,b}=(g_{m,b}-\mu_m)U_m\in\mathbb{R}^r,\qquad
+t_{m,b}=(z_{m,b}-\mu_m)U_m\in\mathbb{R}^r,
+\]
+其中 \(\mu_m\) 为教师校准均值，\(g_m\) 为教师帧目标，\(z_m\) 为 native Z。定义
+\[
+L_{\mathrm{WC}}
+=\frac12\sum_{m\in\{i,t\}}\frac1B\sum_{b=1}^B\sum_{j=1}^r
+w_j\bigl(t_{m,b,j}-s_{m,b,j}\bigr)^2
+=\frac12\sum_{m}\frac1B\sum_b \bigl\|(z_{m,b}-g_{m,b})U_m\bigr\|_w^2,
+\]
+因为 \(\mu_m\) 在差中抵消。记 \(A_m:E_m\to\mathbb{R}^r,\ A_m(x)=xU_m\)，\(\|y\|_w^2=\sum_j w_j y_j^2\)。
+
+**P1（非负与零点集）。** 若 \(w_j\ge0\)，则 \(L_{\mathrm{WC}}\ge0\)；且
+\[
+L_{\mathrm{WC}}=0
+\iff \forall m,b,j,\quad w_j=0\ \text{或}\ \bigl((z_{m,b}-g_{m,b})U_m\bigr)_j=0.
+\]
+若所有权重严格为正，则零点等价于 \(z_mU_m=g_mU_m\)（两模态 canonical 坐标逐样本匹配）。Lean：`wSq_nonneg`、`wSq_eq_zero_iff`、`wcLoss_nonneg`、`wcLoss_eq_zero_iff`。
+
+**P2（private 核方向不变性）。** 固定 \(U_m\) 与 \(\mu_m\)，若扰动 \(\delta_m\) 满足 \(\delta_mU_m=0\)（即落在 canonical 映射的核/正交补方向），则
+\[
+L_{\mathrm{WC}}(z_m+\delta_m,g_m)=L_{\mathrm{WC}}(z_m,g_m).
+\]
+因此 WC-RTA 对不属于 canonical 子空间的方向不施加直接对齐压力（与 PSA 的 private 不变性同构，但权重谱替代硬投影）。Lean：`wcLoss_invariant_kernel`。
+
+**P3（零权重坐标不变性与分级解释）。** 若 \(w_j=0\)，则第 \(j\) 个 canonical 坐标不进入损失；更一般地，若一次扰动只改变零权重坐标（或 \(w_j\delta_j=0\) 对每个 \(j\)），则损失不变。若 \(0\le w_j\le1\)，则
+\[
+\|y\|_w^2\le\sum_j y_j^2,
+\]
+即分级加权不超过全 canonical 无权目标；当 \(\rho_j\to0\) 时该方向自动退出对齐压力，避免硬 top-\(k\) 的悬崖。Lean：`wSq_update_zero_weight`、`wcLoss_invariant_zero_weight_coord`、`wSq_le_sum_sq_of_le_one`。
+
+**P4（尺度与 B=1）。** \(L_{\mathrm{WC}}\) 是逐样本可加的二次损失，\(B=1\) 可直接计算，不依赖 batch 统计；联合缩放 \(z_m,g_m\mapsto c z_m,c g_m\) 时
+\[
+L_{\mathrm{WC}}(cz_m,cg_m)=c^2L_{\mathrm{WC}}(z_m,g_m).
+\]
+梯度为 \(U_m\,\mathrm{diag}(w)\,(t_m-s_m)^\top\)，落在 \(\mathrm{span}(U_m)\) 内，GPU 上为两个小矩阵乘（\(d\times r\)，\(r=64\)），无特征分解、无排序、无温度超参；训练时 \(U_m,w\) 为固定 buffer（不进入 state_dict/梯度）。Lean：`wcLoss_scale`。
+
+**P5（与 PSA/full RTA 的关系与边界）。**
+- 取 \(w_j=\mathbf 1_{j\le k}\) 且 \(U_m\) 为固定共享子空间时，WC-RTA 退化为 canonical 坐标版的硬 top-\(k\) 对齐；取 \(w_j\equiv1\) 且 \(r=d\) 时退化为全维 RTA（在 canonical 旋转坐标下）。
+- 与 PSA 的投影差：PSA 惩罚 \(\|P_m(z_m-g_m)\|^2\)，其中 \(P_m=Q_mQ_m^\top\)；WC-RTA 惩罚 \(\|(z_m-g_m)U_m\|_w^2\)。当 \(U_m\) 为 \(Q_m\) 的 canonical 坐标且 \(w\) 均匀时二者在子空间内等价；权重不均匀时 WC-RTA 对不同 canonical 方向施加不同压力，保留中高相关方向、弱化低相关/表层方向。
+- **边界**：\(\rho_j\) 是全局线性跨模态相关，不等于“可预测语义层级”；C790 的 P0/P1/P2/P3 分离是有限最小对上的 readout 证据，不是端到端训练保证。C790 的 `soft32_rho2`/`soft64_rho2` 均满足预注册规则，二者在本节中作为同一目标族的权重/截断变体；正式训练前必须固定 \(r\)、\(p\) 与截断（建议先以 C790 的 `soft32_rho2` 或 `soft64_rho2` 作为唯一候选，不扫参），并预注册 native-self 与 teacher-frame 双 readout、P0/P1 保留与 P2/P3 排除门、几何/检索/decoder 健康门。
+- **未证明**：不证明 \(\rho_j^2\) 是最优权重、不证明端到端收敛/反塌缩/语义收益、不证明 P2/P3 被完全剔除；Lean 只覆盖上述有限维代数命题。
+
+**Lean 门禁（已过）。** 新文件 `lean-math/LeanMath/InfoTheory/WeightedCanonicalTarget.lean` 已加入 `LeanMath.lean`，单文件 `lake env lean` 通过；核心定理：`wSq_nonneg`、`wSq_eq_zero_iff`、`wSq_update_zero_weight`、`wSq_le_sum_sq_of_le_one`、`wSq_smul`、`wcLoss_nonneg`、`wcLoss_eq_zero_iff`、`wcLoss_invariant_kernel`、`wcLoss_invariant_zero_weight_coord`、`wcLoss_scale`；无 `sorry`/`axiom`。
+
+**C791 本地目标探针（已跑，只读；`teacher_fixed_soft_pass`）**：每折只用 train 拟合 teacher CCA，teacher/native 均用同一固定 \(U_m,\mu_m\)；C753/C749 native 上 `soft32_rho2`、`soft64_rho2` 均通过预注册 `soft_win`（C753 另有 `soft64_rho`）。C753 native P0/P1/P2/P3：hard32 `.0262/.0072/.0057/−.0040` → soft32 `.0314/.0134/.0058/−.0029`；C749 native：hard32 `.0210/.0054/.0047/−.0035`（retain 失败）→ soft32 `.0256/.0097/.0036/−.0025`；native−teacher P0 差 C753 `−.0116→−.0066`、C749 `−.0167→−.0124`；soft32 P0 加权残差 text/image `.937/.851`、`1.090/1.012`，加权 cosine `.817/.786`，梯度范数 `.216/.212`、`.229/.235`。详见 [C791 README](../experiments/2026-12-20_c791-wc-rta-fixed-basis-probe/README.md)。
+
+**归一化推论（C797 预备，Lean `wSq_scale_weights`/`wSq_normalize_weights` 已过）。** 权重按 \(\tilde w_j=w_j/\sum_k w_k\) 归一化时，\(wSq(\tilde w,y)=wSq(w,y)/\sum_k w_k\)，即目标幅度按权重和缩放，零点集/核方向/private 不变性不变。C793 的 `wc_basis_r32.pt` 权重和为 \(4.195\)，A1 目标项 `0.5*(0.305+0.274)=0.2895`，约为 A0 full-g RTA `0.5*(0.108+0.096)=0.102` 的 \(2.84\times\)；归一化后目标项约 `0.0690`，为 A0 的 \(0.68\times\)。C797 以此作为唯一改动（`soft32_rho2` + 权重归一化，不换 r/不换目标方向）预注册测试是否缓解 C795/C796 的 private trace/检索过度收缩。**C797 结果**：G0 PASS、G1 PASS（val512 shared_top1 `0.4674→0.4759` +0.0085 / cos +0.0440；eval1024 `0.4557→0.4658` +0.0101 / cos +0.0372）；G2 FAIL：decoder/source PASS，shared_geometry PASS（shared PR ratio val512 `.9345/.9036`、eval1024 `.9420/.9011`），但 private_retrieval_guard FAIL（val512 private top1 `0.3633→0.2949` −.0684、full `0.6484→0.5410` −.1074；eval1024 private `0.2891→0.2295` −.0596、full `0.5674→0.4785` −.0889）。总 PR 较 C793 回升（val512 `41.38→25.03`、`37.70→31.37`），private trace frac `.451→.228`/`.541→.340`；裁决 `wc_norm_health_or_mechanical_fail`。结论：权重归一化缓解 shared 几何/private trace 收缩，但单纯降低 shared-only 目标幅度仍不能保留可预测 private 语义；问题不只是 loss scale，而是目标只约束线性 CCA shared 子空间、缺少对 P0/P1 可预测 private 成分的对齐或保护。下一步需构造显式保留可预测 private 成分的目标（二阶/残差 CCA、非线性跨模态可预测分量，或与目标一致的语义/几何保护项），同时不把不可预测 P2/P3 纳入 Z；需新数学+Lean+本地冻结特征探针+新预注册，不在 C797 上继续调权重/阈值。**C798 补充分解**：用每数据集 teacher CCA64 方向基把 private 补空间分为 tail33-64 与 rest>64；C797 A0→A1 的损失集中在 rest>64（val512 rest top1 `0.1289→0.0527` −.0762、eval1024 `0.1338→0.0664` −.0674），tail33-64 几乎不变（`.0039→.0098`、`.0039→.0029`），因此线性 canonical soft64/hard64 目标不能修复该损失。split-half RBF KRR（teacher 两半图像无重叠）显示 rest>64 含非线性跨模态可预测结构：R² 很低（`.0026/.0032`、`.0115/.0110`），但 predicted-private centered top1 为 `.2695/.2266`、`.7070/.6875`（teacher actual private top1 `.3984/.3457`）；裁决 `private_loss_beyond_linear_cca64_with_nonlinear_predictability`。结论：“可预测语义”不能等同于线性 CCA shared 子空间；当前 linear shared-only WC-RTA 与架构目标不一致，下一步需显式覆盖非线性可预测 private 成分（固定 teacher 非线性预测器/核特征可预测分量，或可证明保留 P0/P1 的对比/条件目标），先新数学+Lean+本地冻结特征探针+新预注册。**C799 候选否决**：三种朴素非线性形式在 C753/C749 单折本地 readout 均失败——确定性条件期望 CE 目标把 P0 pair margin 降到 teacher actual 的 `8.1%`（同图多 caption 兼容性被条件均值平均掉）；soft32 + 坐标级 KRR R² private 权重使 native P0/P1 下降（C753 `0.01676/0.00673→0.01556/0.00353`，C749 `0.01468/0.00417→0.01239/0.00216`）；RBF RFF kernel CCA native P0 仅为线性 soft32 的 `22.5%/47.2%`；裁决 `naive_nonlinear_targets_insufficient`。因此 next target 不能是单点回归 target 或坐标级权重，而需分布/对比式可预测性几何目标（保留 C783 式对比兼容 pair 语义并覆盖 rest>64 非线性可预测结构、排除 P2/P3）；仍需新数学+Lean+全折本地探针+新预注册。**C800 语义代价确认**：C753/C749 全折 CCA64 子空间分解显示 rest>64 携带正向 P0 视觉接地语义 margin（C753 native `0.0118` CI `[0.0103,0.0133]`、teacher `0.0314` CI `[0.0279,0.0348]`；C749 native `0.0090` CI `[0.0078,0.0103]`、teacher `0.0314`），teacher 显著高于 native；裁决 `rest64_carries_semantic_margin_with_teacher_gap`。因此 C797 丢失 rest>64 private 检索具有语义代价，不能把 rest>64 当作纯不可预测细节丢弃；下一步目标必须覆盖 rest>64 非线性可预测语义并排除 P2/P3。**C801 端到端确认**：复用 C793 A0 与 C797 A1 已有 ckpt，在 C783 最小对上（C793/C797 各自 repo 副本编码，base parity cos≈1.0）测得 A1 vs A0 的 rest>64 P0 margin `0.0107→0.0073`（Δ `−0.00342`）、total P0 `0.0128→0.0091`（Δ `−0.00376`）、top32 P0 `0.0253→0.0219`；预注册裁决 `c797_loses_pair_semantic_margin`。C797 的 private 检索损失确实转化为端到端 P0 视觉接地语义 margin 损失。
+
+**状态与下一步。** 本节为 DEV 数学推导 + Lean 形式化；C792 已完成 opt-in 实现与本地 B=1 合成冒烟（`raw_teacher_wc_basis/raw_teacher_wc_weight` 默认空/0；`load_teacher_wc_basis`；`wc_rta_residual/wc_rta_loss`；`build_wc_basis.py` r=32 w=ρ²；现有 67 项测试通过；未改默认/未运行 GPU）。C791 本地教师固定基目标探针已过。**C793 端到端单 seed 对照结果**：G0 PASS、G1 PASS（val512 shared_top1 `.4674→.4782`、cos `.5377→.5980`；eval1024 `.4557→.4663`、`.5846→.6330`），但 G2 FAIL：decoder/source health PASS，geometry_guard 严重失败（val512 pr_img `41.38→21.06` ratio `.509`、pr_txt `.678`；eval1024 `.512`/`.655`），full_top1 val512 `.7474→.6286`、eval1024 `.6846→.5739`；裁决 `wc_health_or_mechanical_fail`。**C795 几何分解（只读 post-hoc）**：以 `wc_basis_r32.pt` 的 canonical_image/text QR 定义 32d shared 与 224d private 补空间；A1 private trace fraction 降至 A0 的 `.331–.386`（val512 img `.451→.150`、txt `.541→.209`；eval1024 img `.455→.151`、txt `.534→.203`），shared trace fraction 升至 `.79–.85`；shared PR ratio `.871–.922`（未触发 ≤.75 塌缩门）；总 PR 下降由 private trace 收缩主导，裁决 `geometry_shift_to_shared_due_to_private_trace_shrink`。这说明 C793 的 total-PR vs full-g RTA 护栏与架构目标（Z 只保留可预测共享语义、不可预测在 encoder 去除）存在定义冲突；但 C795 不能区分 private 中可预测 P0/P1 与不可预测细节，也未验证 decoder 补全，且 A1 full/raw top1 明显下降，故 C793 裁决不变、不放松 `.90` 门、不重跑 C793、不转默认。下一步需新预注册分离 shared 几何健康、decoder 补全能力、可预测 private/P0-P1 保留，并评估 WC-RTA 损失尺度/权重归一化或几何保护；任何改动须先新数学推导 + Lean + 本地/小规模几何探针 + 新预注册，不在 C793 上事后调权重。**C796 检索诊断（只读 post-hoc）**：固定 `wc_basis_r32.pt` QR 基分解，centered cosine top1；val512 private top1 A0 `.3633→A1 .2715`（Δ `−.0918`）、eval1024 `.2891→.2227`（Δ `−.0664`），均超过预注册 `.03` 阈值；private norm ratio `.678/.738→.388/.451`、`.681/.734→.390/.445`；shared top1 `.1465→.1250`/`.0928→.0840`；full `.6484→.5059`/`.5674→.4521`；裁决 `predictable_private_retrieval_lost`。说明 weight=1.0 shared-only WC-RTA 不仅去除不可预测细节，还丢失 private 补空间跨模态可预测检索（C789：private 含 P0/P1 可接地语义），存在过度收缩；C793/C795 裁决不变。下一步目标需显式保留 P0/P1 可预测语义（含可预测 private）并去除 P2/P3，候选（损失尺度/权重归一化、二阶/非线性残差共享目标、几何/语义保护项）须先新数学+Lean+本地探针+新预注册；不改变 C784/C785/C789/C790/C791/C792/C793/C795/C796 旧裁决。
+
+<a id="sec-2.2.260"></a>
+#### 2.2.260 可预测语义目标的可辨识性边界：点对点目标无法区分同纤维观测（DEV；命题 + Lean；未实现）
+
+**问题。** C784/C793/C797/C798/C800 已显示：full-g RTA 会把不可预测残差写入 \(Z\)；linear shared-only WC-RTA 会漏掉 rest>64 的非线性可预测 private，并丢失带 P0 语义 margin 的 pair 语义；而 C799 显示条件期望（CE）等点对点回归目标会把同图多 caption 的 P0 pair margin 降到 teacher actual 的 8.1%。本小节给出这一失败的结构性原因，并明确下一步目标的必要条件。
+
+**定义。** 设另一模态特征为 \(x\in\mathcal X\)，目标模态表示为 \(g\in\mathbb R^d\)。点对点目标是一个只依赖另一模态特征的映射
+\[
+T:\mathcal X\to\mathbb R^d,\qquad t=T(x).
+\]
+逐点平方对齐损失为
+\[
+\ell(z,t)=\sum_{j=1}^d (z_j-t_j)^2,
+\]
+同图两观测 \(A,B\)（共享同一 \(x\)，例如同一图像的两个 caption）的 pair margin 为
+\[
+\Delta(z;t_A,t_B)=\ell(z,t_B)-\ell(z,t_A).
+\]
+
+**命题（点对点目标同纤维不可区分）。** 若目标只依赖 \(x\)，且 \(x_A=x_B=x\)，则 \(T(x_A)=T(x_B)\)，从而对所有 \(z\) 有 \(\ell(z,T(x_A))=\ell(z,T(x_B))\) 与 \(\Delta(z;T(x_A),T(x_B))=0\)。因此任何仅以 \(T(x_{\bar m})\) 为目标的逐点回归损失（包括条件期望 \(\mathbb E[g_m\mid x_{\bar m}]\)、单模态 KRR 预测、任意坐标权重版本）在同一 \(x\) 下的两个观测上给出完全相同的目标向量，不能产生区分 A/B 的 pair margin；它只能约束给定 \(x\) 的条件均值，不能保留同纤维内的兼容性差异。
+
+**推论（目标必须依赖联合信息）。** 要同时保留 C783 的 P0/P1 对比兼容语义并排除 P2/P3，目标必须依赖两个模态的联合信息 \(J:\mathcal X\times\mathcal Y\to\mathbb R^d\) 或等价的分布/对比几何（例如 pair 级 energy/ranking/conditional likelihood），而不能只是 \(T(x_{\bar m})\) 的单点回归；同时该联合目标仍需满足：覆盖 rest>64 的非线性可预测结构（C798）、保留 P0/P1 pair margin（C800）、压低 P2/P3（C791 口径）、不重开 closed-directions 中已关闭的 pooled CE/margin/教师蒸馏/Frobenius/nuclear 路线。
+
+**Lean 门禁（已过）。** 新文件 `lean-math/LeanMath/InfoTheory/PredictabilityTarget.lean` 已加入 `LeanMath.lean`，单文件 `lake env lean` 通过；核心定理：`sqLoss_same_target`、`pointwise_target_same_target`、`pointwise_target_pair_margin_zero`、`joint_target_pair_margin_nonzero`（d=1 构造证明联合目标可给出非零 pair margin）；无 `sorry`/`axiom`。
+
+**边界。** 本节只证明点对点目标的同纤维不可区分性，不证明任何具体联合/分布目标可行、不证明优化收敛或端到端语义收益；候选联合目标仍须新数学推导 + Lean + 全折本地冻结特征探针 + 新预注册。C799/C800 为只读本地诊断，不改变 C793/C797 旧裁决、不转默认。**C802 联合几何信号**：native/teacher pair cosine margin 在 P0 相关（C753 r=`0.709`、C749 r=`0.635`），但 P2/P3 也中等相关（`.39–.52`）且 teacher P2 margin 为负；裁决 `joint_cosine_has_P0_signal_but_layer_nonseparable`。说明联合 pair 几何携带 P0 可预测语义，但无差别标量目标会混杂语义层，候选联合/分布目标需显式层约束/排除 P2/P3 并覆盖 rest>64。
+
+<a id="sec-2.2.261"></a>
+### §2.2.261 可预测性目标与 pair margin 的度量边界
+
+**动机。** §2.2.260 证明点对点目标 `T(x_other)` 对同图多 caption 的 pair margin 恒为 0。但架构要求 Z 只承载“可从另一通道预测的语义”，不可预测语义在 encoder 阶段去除、decoder 阶段补充；因此同图不同 caption 之间的 pair-specific 变化若不可由图像预测，本来就不应进入 Z。把 C783 pair margin 当作“可预测语义保留”的门，会把架构要求移除的不可预测变化误判为语义损失。
+
+**定义。** 设图像 $x$ 固定，caption 变量 $y$ 取 $y_A,y_B$。对只依赖 $x$ 的目标 $T(x)$，有
+$$
+\mathrm{margin}(T) = \langle \phi(x), T(x)\rangle - \langle \phi(x), T(x)\rangle = 0.
+$$
+而任意联合目标 $J(x,y)$ 可以有非零 margin，但非零 margin 本身不说明该差异是“跨模态可预测的”；它只说明目标依赖 $y$。
+
+**度量边界。**
+1. **pair margin 非可预测性门**：pair margin 衡量同纤维内 $y$ 的变化，而不是 $y$ 中可由 $x$ 预测的分量；对可预测-only Z，pair margin 应为 0（或仅由 decoder/先验补充），不能作为保留语义的充要条件。
+2. **可预测性门应衡量条件可预测分量**：对 teacher 特征 $g_m$，可用跨模态条件期望 $\mu_{t|i}(g_i)=\mathbb{E}[g_t\mid g_i]$（非线性 KRR/核回归）及其 held-out 预测 $R^2$、或固定 teacher 预测器读出 top1，检验 Z/目标是否保留可由另一模态预测的语义；不可预测残差 $r_t=g_t-\mu_{t|i}(g_i)$ 的 pair margin 不应作为正向目标。
+3. **C799/C801 的重新解释**：C799 条件期望 CE 目标的 P0 pair margin 仅为 teacher 的 8.1% 是 §2.2.260 的必然结果，不构成目标失败；C801 显示 C797 A1 丢失 pair margin 只说明它移除了 pair-specific 变化，是否移除**可预测** rest>64 语义需用条件期望/可预测性探针判断。旧裁决按预注册保留，但不得再把 pair margin 下降单独当作可预测语义损失证据。
+
+**边界。** 本节是度量边界澄清，不证明条件期望目标本身能端到端保留 rest>64 可预测语义或避免塌缩；需要新预注册的跨模态可预测性探针（held-out KRR R²/条件期望读出）和端到端实验验证。C797/C801 旧裁决不修改；不转默认。**C803 探针**：以 teacher RBF KRR 条件期望 `mu` 与残差 `r=g_t−mu` 为目标，C793 A0 vs C797 A1 的 native image held-out R²：R²(mu) `.7323→.7858`（+0.0535），R²(r) `−.5290→−.2566`（+0.2724），R²(g_t) `−.4716→−.1780`；裁决 `predictable_component_preserved`。C797 未丢失可预测分量反而更强；C801 pair margin/private 检索下降主要是同纤维 pair-specific 变化移除，不能直接解释为可预测语义损失。C753/C749 teacher 特征相同、native 来自同一 val512 probes，不构成独立跨域复现。**C804 eval1024 复现**：teacher image/text pool parity cos=1.0；A0 vs A1 R²(mu) `.9027→.9008`（Δ `−.0019`），R²(r) `−.1838→−.0680`，R²(g_t) `−.0639→+.0492`；裁决 `predictable_component_preserved`。C797 目标在独立 eval1024 仍保留/改善可预测分量，pair margin/private 检索下降不等于可预测语义损失。**C805 多 split 稳健性**：5 split seeds 42–46，val512 A1 vs A0 mean R²(mu) `.7846 vs .7292`（Δ `+0.0554`，min `+0.0504`），eval1024 `.9039 vs .9057`（Δ `−0.0018`，min `−0.0035`）；残差 R² 两数据集均改善；裁决 `c797_predictable_component_robust_preserved`。**目标一致性综合**：full-g RTA 把不可预测残差写入 Z，不符合架构；C797 归一化 shared-only WC-RTA 在可预测分量门（C803–C805）稳定保留/改善，且 C797 G3 `msg_over_h` val256 `.3205 < .40`（C753 G5 失败值 `.4569`），shared G1/decoder/source/shared geometry PASS；其 full top1/pr_txt/private 检索下降主要是不可预测 pair-specific 变化移除，表面 NI 冲突源于旧门（teacher full top1/pr_txt/pair margin）与架构目标不一致，而非目标失败。下一步 NI 研究应使用可预测分量 R²/可预测读出 + 反塌缩 + decoder 健康联合门，重新预注册 C797 多 seed/长程；不改旧裁决、不转默认。**C806 门综合**：按可预测性门（去掉无效 private_retrieval_guard），C797 A1 G0–G4 全 PASS（G1 C805 多 split 稳健；G2 shared PASS；G3 decoder/source/shared geometry PASS；G4 msg_over_h `.3197/.3205 < .40`），裁决 `c797_predictability_gated_pass`；原 C797 预注册裁决保留。**C807 seed43 复现**：同配方 seed43 A0/A1 按可预测性门 G0–G4 全 PASS；val512 mean R²(mu) `.7330→.7860`（Δ `+0.0530`，min `+0.0482`），eval1024 `.9058→.9052`（Δ `−0.0006`，min `−0.0023`），残差 R² 均改善；shared_top1/cos 非劣；msg_over_h `.3084/.3119 < .40`；裁决 `c807_predictability_multiseed_pass`；原 C793/C797/C806 裁决保留。**C808 跨 seed 综合**：seed43/44 两 seed G0–G4 全 PASS；val512 mean ΔR²(mu) `+0.0542`（+0.0554/+0.0530），eval1024 `−0.0012`（−0.0018/−0.0006），残差 R² 均值 `+0.2770/+0.1125`；裁决 `c797_target_consistent_two_seeds`。

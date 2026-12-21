@@ -7,14 +7,14 @@
 > **维护**：新增/迁移 § 章节后在对应功能页补一行摘要；跨功能章节在各相关页挂接（多标签）；Lean 目录或文件变化时同步更新功能页顶部与行内 Lean 列；索引只放定位摘要，不复制完整推导。
 > 返回 [math.md](../../math.md) · [Lean 形式化说明](../../lean-math/README.md) · [实验方向索引](../../docs/experiments/experiment-index/README.md)
 
-当前覆盖：§ 章节 742 条；已纳入功能页 641 条（其余为容器/纯程序性小节或跨页引用）；功能页 18 个。快照：2026-12-19。
+当前覆盖：§ 章节 743 条；已纳入功能页 642 条（其余为容器/纯程序性小节或跨页引用）；功能页 18 个。快照：2026-12-20。
 
 | 功能方向（条目数） | 关注问题 / 检索关键词 | lean-math 对应 | 实验方向（experiment-index） |
 |---|---|---|---|
 | [**信息论、率失真与可辨识性**（29）](infotheory.md) | 信息论根基与信息边界 · 熵、互信息、DPI、率失真、有损性、信息瓶颈、CCA、ridge、GCCA、多视图 | [`InfoTheory/`](../../lean-math/LeanMath/InfoTheory) | [data-eval-protocol](../../docs/experiments/experiment-index/data-eval-protocol.md) · [alignment-coordinate](../../docs/experiments/experiment-index/alignment-coordinate.md) |
 | [**二阶反塌缩与逃逸损失**（11）](anticollapse-second-order.md) | 二阶矩反塌缩与有限样本几何 · psi_var、escape、hinge、方差、协方差、有限样本、初始化退化、B″ | [`SecondOrder/`](../../lean-math/LeanMath/AntiCollapse/SecondOrder) | [anticollapse-geometry](../../docs/experiments/experiment-index/anticollapse-geometry.md) · [memory-moments](../../docs/experiments/experiment-index/memory-moments.md) |
 | [**记忆系统、M̄ 与矩统计**（53）](memory-moments.md) | 持续记忆与统计矩 · M̄、M-bar、W/B、Chan、EMA、FIFO、窗口、记忆、Bank | [`SecondOrder/`](../../lean-math/LeanMath/AntiCollapse/SecondOrder) | [memory-moments](../../docs/experiments/experiment-index/memory-moments.md) · [anticollapse-geometry](../../docs/experiments/experiment-index/anticollapse-geometry.md) |
-| [**谱势反塌缩与谱健康**（24）](anticollapse-spectral.md) | 谱势族与谱几何 · 谱势、PR、参与比、GSP、特征值、迹归一化、单边、PR hinge、谱带、尾部 | [`Spectral/`](../../lean-math/LeanMath/AntiCollapse/Spectral) | [anticollapse-geometry](../../docs/experiments/experiment-index/anticollapse-geometry.md) |
+| [**谱势反塌缩与谱健康**（26）](anticollapse-spectral.md) | 谱势族与谱几何 · 谱势、PR、参与比、GSP、特征值、迹归一化、单边、PR hinge、谱带、尾部 | [`Spectral/`](../../lean-math/LeanMath/AntiCollapse/Spectral) | [anticollapse-geometry](../../docs/experiments/experiment-index/anticollapse-geometry.md) |
 | [**核方法与全分布反塌缩**（22）](anticollapse-kernel.md) | 从二阶到全分布 · 核、kernel、MMD、核均值、核Gram、全分布、score_anchor | [`Kernel/`](../../lean-math/LeanMath/AntiCollapse/Kernel) | [anticollapse-geometry](../../docs/experiments/experiment-index/anticollapse-geometry.md) |
 | [**读出塌缩、初始化退化与逃逸**（7）](anticollapse-readout.md) | 读出侧塌缩与修复 · 读出塌缩、attn_pool、mean-pool、共模、低秩、逃逸损失、有效秩 | [`ReadoutCollapse/`](../../lean-math/LeanMath/AntiCollapse/ReadoutCollapse) | [anticollapse-geometry](../../docs/experiments/experiment-index/anticollapse-geometry.md) · [readout-probe](../../docs/experiments/experiment-index/readout-probe.md) |
 | [**时间维反塌缩与 slow-feature collapse**（10）](anticollapse-temporal.md) | 时间维条件信息塌缩 · slow-feature、时间退化、time repulsion、时间维 | [`Temporal/`](../../lean-math/LeanMath/AntiCollapse/Temporal) | [anticollapse-geometry](../../docs/experiments/experiment-index/anticollapse-geometry.md) · [dynamics-flow-action](../../docs/experiments/experiment-index/dynamics-flow-action.md) |

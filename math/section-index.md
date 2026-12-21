@@ -263,7 +263,11 @@
 | <a id="sec-2.2.253"></a>[§2.2.253](dev.md#sec-2.2.253) | 条件 Flow 线性插值泄漏与查表条件 heldout 不可辨识：`(z_t-z1)/t=z2-z1` 条件冗余；C763 只读诊断 | DEV |
 | <a id="sec-2.2.254"></a>[§2.2.254](dev.md#sec-2.2.254) | B=1 形状势尺度解耦：参与率势 `Φ=1−PR/r`、零点集尺度自由、特征值梯度有界 vs `L_r` 零特征值奇异、Robin Hood 平坦化；Lean `ParticipationRatioShape` 已过；未实现 | DEV |
 | <a id="sec-2.2.255"></a>[§2.2.255](dev.md#sec-2.2.255) | B=1 秩敏感势 `L_rank=r/effrank−1=Φ/(1−Φ)`：恒等式、尺度不变零点集、梯度放大 `(1−Φ)⁻²=(r/PR)²`、`eps` 正则边界与塌缩射线一阶盲性；Lean `RankSensitivePotential` 已过；C772 本地机制探针 G0–G4 PASS；未实现 | DEV |
-| <a id="sec-2.2.256"></a>[§2.2.256](dev.md#sec-2.2.256) | 可预测子空间对齐（PSA）：把 RTA 的教师目标限制到固定教师 CCA 共享投影 `P_m=Q_mQ_mᵀ`；零点集/private 残差不变性/梯度支撑/跨模态误差界/B=1；Lean 已过；C785 本地探针通过；opt-in 已实现未训练 | DEV |
+| <a id="sec-2.2.256"></a>[§2.2.256](dev.md#sec-2.2.256) | 可预测子空间对齐（PSA）：把 RTA 的教师目标限制到固定教师 CCA 共享投影 `P_m=Q_mQ_mᵀ`；零点集/private 残差不变性/梯度支撑/跨模态误差界/B=1；Lean 已过；C785 端到端 G1 shared PASS、G2 `pr_img` 护栏 FAIL（`.897/.896<.90`），裁决 `psa_health_or_mechanical_fail` | DEV |
+| <a id="sec-2.2.257"></a>[§2.2.257](dev.md#sec-2.2.257) | 软秩势 `D_τ`：Jensen 间隙非负、零点含塌缩、尺度等变/`τ=S/r` 尺度不变、固定 τ 梯度 `≤1/τ`、`τ=S/r` 梯度 `≤r/S`、Robin Hood、迹锚定零点、迹阈值计数与 log-det 预算；Lean `SoftRankPotential` 已过；未实现 | DEV |
+| <a id="sec-2.2.258"></a>[§2.2.258](dev.md#sec-2.2.258) | 迹锚定门控软秩势 `V=w(S/S_ref)D_shape/r+λ_tr(S/S_ref−1)²`：smoothstep 门控修复 `S→0` 奇异性（二次包络、梯度有界趋于 0）、唯一零点（等谱+参考迹）、`λ_tr>3log2` 时尺度射线唯一极小在 `S=S_ref`、塌缩非更低陷阱；Lean `TraceAnchoredGatedSoftRank` 已过；未实现 | DEV |
+| <a id="sec-2.2.259"></a>[§2.2.259](dev.md#sec-2.2.259) | 加权典型坐标对齐（WC-RTA）：固定教师 CCA 方向 `U_m` 与权重 `w_j=ρ_j^p`，损失 `1/2 Σ_m mean_b ‖(z_m−g_m)U_m‖_w²`；零点逐坐标刻画、private 核不变性、零权重坐标不变性、`w≤1` 范数界、缩放二次性；Lean `WeightedCanonicalTarget` 已过；C791 教师固定基目标探针 `teacher_fixed_soft_pass`；C793 端到端 `wc_health_or_mechanical_fail`（G1 shared PASS、G2 geometry guard FAIL）；C795 几何分解 `geometry_shift_to_shared_due_to_private_trace_shrink`（private trace 收缩主导、shared PR 未塌缩）；C796 检索诊断 `predictable_private_retrieval_lost`；C797 归一化权重端到端 `wc_norm_health_or_mechanical_fail`（shared PASS、private retrieval FAIL）；C798 `private_loss_beyond_linear_cca64_with_nonlinear_predictability`；C799 `naive_nonlinear_targets_insufficient`；C800 `rest64_carries_semantic_margin_with_teacher_gap`；C801 `c797_loses_pair_semantic_margin`；未转默认 | DEV |
+| <a id="sec-2.2.260"></a>[§2.2.260](dev.md#sec-2.2.260) | 可预测语义目标的可辨识性边界：点对点目标只依赖另一模态特征，同纤维（同图多 caption）目标相同、pair margin 为 0；目标必须依赖联合/分布对比信息；C802 `joint_cosine_has_P0_signal_but_layer_nonseparable`；Lean `PredictabilityTarget` 已过；未实现 | DEV |
 | <a id="sec-2.2.126"></a>[§2.2.126](dev.md#sec-2.2.126) | crop 诱导的选择算子：部分等距成立，但等变性在有跨 token 交互前是空约束 | DEV |
 | <a id="sec-2.2.127"></a>[§2.2.127](dev.md#sec-2.2.127) | 交叉协方差/相对标架目标：谱不变性、秩上界与小 batch 样本复杂度 | DEV |
 | <a id="sec-2.2.134"></a>[§2.2.134](dev.md#sec-2.2.134) | 多正例集合 InfoNCE：共模不可降、集合梯度与假负例前提 | DEV |
@@ -805,3 +809,4 @@
 | <a id="math-L5670"></a><a id="sec-8.7"></a>[§8.7](archive.md#sec-8.7) | 规模缩减到底省在哪 | 归档 |
 | <a id="math-L5682"></a><a id="sec-8.8"></a>[§8.8](archive.md#sec-8.8) | 前提核对（对照 math.md 既有契约） | 归档 |
 | <a id="math-L5691"></a><a id="sec-8.9"></a>[§8.9](archive.md#sec-8.9) | 结论与落地判据 | 归档 |
+| <a id="sec-2.2.261"></a>[§2.2.261](dev.md#sec-2.2.261) | 可预测性目标与 pair margin 的度量边界：点对点目标同纤维 margin=0 与架构“不可预测语义去除”一致；pair margin 不是可预测-only Z 的有效门；需用条件期望/held-out KRR 可预测性探针；C799/C801 旧裁决保留但需重新解释；C803/C804 `predictable_component_preserved`；C805 `c797_predictable_component_robust_preserved`；C806 `c797_predictability_gated_pass`；C807 `c807_predictability_multiseed_pass`；C808 `c797_target_consistent_two_seeds`；未实现 | DEV |

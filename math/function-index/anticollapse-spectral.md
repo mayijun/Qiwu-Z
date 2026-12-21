@@ -5,7 +5,7 @@
 > **相关实验方向**：[反塌缩、表示几何与谱健康](../../docs/experiments/experiment-index/anticollapse-geometry.md)
 > **相关功能页**：[二阶反塌缩与逃逸损失](anticollapse-second-order.md) · [核方法与全分布反塌缩](anticollapse-kernel.md) · [读出塌缩、初始化退化与逃逸](anticollapse-readout.md) · [损失与跨模态诊断（§2.2.16 C 系列及证据）](loss-diagnostics.md)
 > 返回 [功能索引](README.md) · [math.md](../../math.md) · [全量章节路由](../section-index.md) · [现行契约](../current-contract.md)
-> 共 **24** 条（现行 7 / DEV 17 / 归档 0 / 混合 0）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
+> 共 **26** 条（现行 7 / DEV 19 / 归档 0 / 混合 0）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
 
 | 章节 | 功能 / 主题（检索关键词） | 状态 | Lean 证明（lean-math） |
 |---|---|---|---|
@@ -33,3 +33,5 @@
 | [§2.2.111](../dev.md#sec-2.2.111) | 池化谱带：迹保持收缩的闭式 PR、目标反解与干预预算 | DEV | — |
 | [§2.2.115](../active.md#sec-2.2.115) | 谱反塌缩族的标架盲区：正交共轭不变、零集不变、各向同性更强、配对可变 | 现行 | [FrameBlindness.lean](../../lean-math/LeanMath/AntiCollapse/Spectral/FrameBlindness.lean) |
 | [§2.2.195](../dev.md#sec-2.2.195) | shared_online 共训的 token 最小参与比铰链保护 | DEV | — |
+| [§2.2.257](../dev.md#sec-2.2.257) | 软秩势 `D_τ=r log(1+S/(rτ))−Σ log(1+λ_i/τ)`：软 log-rank 的 Jensen 间隙；非负/零点含塌缩、尺度等变、固定 τ 与 `τ=S/r` 梯度界、Robin Hood、迹锚定与信息预算；Lean 已过；未实现 | DEV | [SoftRankPotential.lean](../../lean-math/LeanMath/AntiCollapse/Spectral/SoftRankPotential.lean) |
+| [§2.2.258](../dev.md#sec-2.2.258) | 迹锚定门控软秩势 `V=w(S/S_ref)D_shape/r+λ_tr(S/S_ref−1)²`：smoothstep 门控修复 `S→0`（二次包络、梯度有界趋于 0）、唯一零点、`λ_tr>3log2` 时尺度射线唯一极小在 `S=S_ref`、塌缩非更低陷阱；Lean 已过；未实现 | DEV | [TraceAnchoredGatedSoftRank.lean](../../lean-math/LeanMath/AntiCollapse/Spectral/TraceAnchoredGatedSoftRank.lean) |

@@ -22,6 +22,8 @@ import LeanMath.InfoTheory.RelationDistill
 import LeanMath.InfoTheory.TeacherAnchor
 import LeanMath.InfoTheory.TeacherAnchorReadout
 import LeanMath.InfoTheory.PredictableSubspaceTarget
+import LeanMath.InfoTheory.WeightedCanonicalTarget
+import LeanMath.InfoTheory.PredictabilityTarget
 import LeanMath.InfoTheory.ReferenceMajority
 import LeanMath.InfoTheory.DegradedTakeover
 import LeanMath.InfoTheory.SelectionRisk
@@ -138,6 +140,8 @@ import LeanMath.AntiCollapse.Spectral.WeakDirectionFloor
 import LeanMath.AntiCollapse.Spectral.FrameBlindness
 import LeanMath.AntiCollapse.Spectral.ParticipationRatioShape
 import LeanMath.AntiCollapse.Spectral.RankSensitivePotential
+import LeanMath.AntiCollapse.Spectral.SoftRankPotential
+import LeanMath.AntiCollapse.Spectral.TraceAnchoredGatedSoftRank
 
 -- 反塌缩：核 / 全分布推广
 import LeanMath.AntiCollapse.Kernel.KernelFullDistribution

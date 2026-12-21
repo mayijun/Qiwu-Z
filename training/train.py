@@ -2532,6 +2532,10 @@ def main():
                         help="§2.2.256 PSA 固定教师共享子空间基 .pt（键 basis_image/basis_text；默认空=full-g）")
     parser.add_argument("--raw-teacher-shared-mode", choices=["proj", "remove"], default=None,
                         help="§2.2.256 PSA 模式：proj=只约束共享投影残差；remove=目标压到共享投影（默认 proj）")
+    parser.add_argument("--raw-teacher-wc-basis", type=str, default=None,
+                        help="§2.2.259 WC-RTA 固定教师 CCA 方向/权重 .pt（键 canonical_image/canonical_text/weights）")
+    parser.add_argument("--raw-teacher-wc-weight", type=float, default=None,
+                        help="§2.2.259 WC-RTA 损失权重（默认 0；需 teacher_global_token=1 且 basis 非空）")
     parser.add_argument("--semantic-pool-token", type=int, default=None,
                         help="§2.2.227 SAP 语义注意力池化均值通道开关（0/1，默认 0）")
     parser.add_argument("--semantic-pool-stopgrad-non-rta", type=int, default=None,
@@ -4136,6 +4140,8 @@ def main():
         raw_teacher_mean_weight=args.raw_teacher_mean_weight,
         raw_teacher_shared_proj=args.raw_teacher_shared_proj,
         raw_teacher_shared_mode=args.raw_teacher_shared_mode,
+        raw_teacher_wc_basis=args.raw_teacher_wc_basis,
+        raw_teacher_wc_weight=args.raw_teacher_wc_weight,
         semantic_pool_token=(None if args.semantic_pool_token is None
                              else bool(args.semantic_pool_token)),
         semantic_pool_stopgrad_non_rta=(
@@ -4284,6 +4290,8 @@ def main():
                 "raw_teacher_mean_weight",
                 "raw_teacher_shared_proj",
                 "raw_teacher_shared_mode",
+                "raw_teacher_wc_basis",
+                "raw_teacher_wc_weight",
                 "native_pool_distill_weight",
                 "native_pool_residual_weight",
                 "decoder_cross_attn_msg_ratio_cap",
