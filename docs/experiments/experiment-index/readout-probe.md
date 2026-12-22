@@ -3,10 +3,12 @@
 > **关注问题**：表示如何读出与测量：线性/岭回归/非线性探针、readout/head-only、检索（i2t/t2i/MRR/top1/候选 CE）、语义/属性/词义/颜色探针、CCA/身份可读性、探针协议与指标审计。
 > **相关方向**：[Decoder 源消费、reader 与源条件通路](decoder-source.md)、[Encoder、主干与池化/序列结构](encoder-trunk-pooling.md)、[语义对齐、坐标帧与跨模态对应](alignment-coordinate.md)、[数据、评测与实验协议审计](data-eval-protocol.md)
 > 返回 [方向索引](README.md) · [实验文档索引](../../../Experiments.md)
-> 共 **72** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
+> 共 **74** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
 
 | 日期 | 实验 | 标题/简报 | 状态/裁决 | 其他方向 |
 |---|---|---|---|---|
+| 2026-12-22 | [C849](../../../experiments/2026-12-22_c849-bltca-100-pilot/README.md) | §2.2.278 BL-TCA 冻结目标 val512 读出探针（固定 C841 中心/基/算子；共享 Q_k^T z + 私有 2 折 ridge） | `pilot_fail_stop_100`：shared fixed loss .614→.698、private ridge .555→.587（均变差）；shared head 漂移 4.34%/rank 109；private head 有效秩 18.9/18.0；训练 loss 降但 held-out 对齐降 | [语义对齐][]、[损失目标][] |
+| 2026-12-22 | [C849](../../../experiments/2026-12-22_c849-bltca-100-pilot/README.md) | §2.2.278 BL-TCA 冻结目标 val512 读出探针（固定 C841 中心/基/算子；共享 Q_k^T z + 私有 2 折 ridge） | `pilot_fail_stop_100`：shared fixed loss .614→.698、private ridge .555→.587（均变差）；shared head 漂移 4.34%/rank 109；private head 有效秩 18.9/18.0；训练 loss 降但 held-out 对齐降 | [语义对齐][]、[损失目标][] |
 | 2026-12-21 | [C812](../../../experiments/2026-12-21_c812-joint-gate-wcrta-longhorizon/README.md) | C812 四臂长程联合门：多 split R² 地板、edited-token 私有 CE、shared 非劣、decoder/source 与反塌缩全套探针 | 联合门 FAIL：G1 绝对 8/8 过（R²_mu val `.8338–.8354`/eval `.9157–.9161`，配对也过）、G2 四臂绝对过（s43 配对 roll 仅进 cap 裁决）、G3 全过；G4 图像 `pr_img` 绝对门两 cap-on 臂失败；G5 cap-on `.359–.365<.40` | [反塌缩/几何][]、[Decoder 源消费][]、[损失目标][] |
 | 2026-12-21 | [C819](../../../experiments/2026-12-21_c819-c812-predictable-residual-attribution/README.md) | C819 C812 两臂可预测-残差子空间归因（cross-fitted KRR μ/r、PR/effrank/trace） | 冻结 `mixed_partial_attribution`；8/8 可预测分量保留（PR `.88–.95×`、trace `1.10–1.26×`、R²(μ) `.8338/.9157`），残差 trace `.54–.57×`、private trace `.31–.46×`；edited-token/decoder PASS；G4 全空间门误伤残差收缩 | [反塌缩/几何][]、[损失目标][] |
 | 2026-12-21 | [C813](../../../experiments/2026-12-21_c813-pg-fiber-joint-probe/README.md) | C813 冻结特征 PG-fiber 联合探针：KRR-q、CCA 残差、JS/FCL/DO 候选、图像簇 bootstrap 与 M1–M6 门 | `pg_fiber_all_candidates_negative`：margin 信号存在但泄漏/残差/稳健性门失败；仅 PG-DO M5 Frobenius 绑定通过 | [损失目标][]、[数据/评测][] |

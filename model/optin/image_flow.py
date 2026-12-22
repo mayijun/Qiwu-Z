@@ -10,8 +10,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from .flow import SinusoidalTimeEmbedding
-from .image_recon import normalize_image_target
+from ..flow import SinusoidalTimeEmbedding
+from ..image_recon import normalize_image_target
 
 
 def image_to_patches(image: torch.Tensor, patch: int) -> torch.Tensor:

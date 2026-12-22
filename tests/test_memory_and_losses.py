@@ -636,7 +636,7 @@ class PGCTOperatorTests(unittest.TestCase):
     def test_fixed_fit_roundtrip_psd_and_stopgrad_loss(self):
         import os
         from types import SimpleNamespace
-        from model.pgct import (fit_pgct_operator, save_pgct_operator_file,
+        from model.optin.pgct import (fit_pgct_operator, save_pgct_operator_file,
                                 load_pgct_operator_file, PGCTOperator,
                                 pgct_loss_from_operator)
         gi, gt, ci, ct = self._toy(48, 8)
@@ -678,7 +678,7 @@ class PGCTOperatorTests(unittest.TestCase):
 
     def test_metric_trace_norm_invariants_and_isotropic_mse(self):
         from types import SimpleNamespace
-        from model.pgct import PGCTOperator, pgct_loss_from_operator
+        from model.optin.pgct import PGCTOperator, pgct_loss_from_operator
         cfg = SimpleNamespace(
             dim=8, raw_teacher_pgct_mode='online', raw_teacher_pgct_basis='',
             raw_teacher_pgct_private_weight=1.0, raw_teacher_pgct_ridge=1e-2,
@@ -738,7 +738,7 @@ class PGCTOperatorTests(unittest.TestCase):
         self.assertAlmostEqual(info_raw['image_W_trace'], 8.0, places=5)
 
     def test_stopgrad_switch_blocks_operator_parameter_gradient(self):
-        from model.pgct import pgct_loss_from_operator
+        from model.optin.pgct import pgct_loss_from_operator
         class DummyOp:
             def __init__(self, d):
                 self.ready = True
@@ -770,7 +770,7 @@ class PGCTOperatorTests(unittest.TestCase):
 
     def test_online_warmup_refit_and_state_roundtrip(self):
         from types import SimpleNamespace
-        from model.pgct import PGCTOperator, pgct_loss_from_operator
+        from model.optin.pgct import PGCTOperator, pgct_loss_from_operator
         gi, gt, ci, ct = self._toy(16, 8, seed=3)
         cfg = SimpleNamespace(
             dim=8, raw_teacher_pgct_mode='online', raw_teacher_pgct_basis='',
@@ -810,7 +810,7 @@ class PGCTOperatorTests(unittest.TestCase):
             torch.testing.assert_close(a.cpu(), b.cpu(), atol=1e-6, rtol=1e-6)
 
     def test_masked_view_helpers_deterministic_and_keep_content(self):
-        from model.pgct import masked_text_for_pgct, masked_image_for_pgct
+        from model.optin.pgct import masked_text_for_pgct, masked_image_for_pgct
         txt = torch.tensor([[1, 2, 3, 4, 5, 6, 0, 0], [7, 8, 0, 0, 0, 0, 0, 0]])
         a = masked_text_for_pgct(txt, 0, 0.5, 123)
         b = masked_text_for_pgct(txt, 0, 0.5, 123)
@@ -831,7 +831,7 @@ class PGCTOperatorTests(unittest.TestCase):
         from unittest.mock import patch
         from model.config import build_config
         from model.jepa import MultimodalJEPA
-        from model.pgct import fit_pgct_operator, save_pgct_operator_file
+        from model.optin.pgct import fit_pgct_operator, save_pgct_operator_file
 
         class DummyVision(torch.nn.Module):
             def __init__(self):
@@ -899,3 +899,382 @@ class PGCTOperatorTests(unittest.TestCase):
                 float(parts['raw_teacher_pgct'].detach()), places=5)
             loss.backward()
             self.assertTrue(all(not b.requires_grad for b in model.pgct.buffers()))
+
+
+class BLTCATests(unittest.TestCase):
+    def _toy(self, n=48, d=16, seed=0):
+        g = torch.Generator().manual_seed(seed)
+        z = torch.randn(n, d, generator=g)
+        gt = z * 0.5 + torch.randn(n, d, generator=g) * 0.1
+        gi = z[:, torch.randperm(d, generator=g)] * 0.4 + torch.randn(n, d, generator=g) * 0.1
+        ct = gt * 0.7 + torch.randn(n, d, generator=g) * 0.3
+        ci = gi * 0.7 + torch.randn(n, d, generator=g) * 0.3
+        return gi, gt, ci, ct
+
+    def _write_assets(self, td, d=16, k=4):
+        import os
+        from model.optin.pgct import fit_pgct_operator, save_pgct_operator_file
+        gi, gt, ci, ct = self._toy(48, d)
+        op_path = os.path.join(td, 'op.pt')
+        save_pgct_operator_file(op_path, fit_pgct_operator(gi, ci, gt, ct))
+        gen = torch.Generator().manual_seed(99)
+        Q, _ = torch.linalg.qr(torch.randn(d, d, generator=gen))
+        basis_path = os.path.join(td, 'basis.pt')
+        torch.save({'schema': 'jepa-bltca-basis/v1', 'dim': d,
+                    'k_star': k, 'Q': Q}, basis_path)
+        return basis_path, op_path, (gi, gt, ci, ct), Q
+
+    def _head(self, basis_path, op_path, k=4, d=16):
+        from types import SimpleNamespace
+        from model.optin.bltca import BLTCAHead
+        cfg = SimpleNamespace(
+            dim=d, raw_teacher_bltca_basis=basis_path,
+            raw_teacher_bltca_operator=op_path,
+            raw_teacher_bltca_private_weight=1.0,
+            raw_teacher_bltca_alpha_sh_image=0.25,
+            raw_teacher_bltca_alpha_sh_text=0.25,
+            raw_teacher_bltca_alpha_pr_image=0.25,
+            raw_teacher_bltca_alpha_pr_text=0.25)
+        return BLTCAHead(cfg)
+
+    def test_bltca_basis_readout_init_linearity_stopgrad_and_scale(self):
+        from model.optin.bltca import normalized_channel_mse, bltca_loss_from_head
+        with tempfile.TemporaryDirectory() as td:
+            bp, op_path, (gi, gt, ci, ct), Q = self._write_assets(td, 16, 4)
+            head = self._head(bp, op_path, 4, 16)
+            self.assertEqual(head.k_star, 4)
+            self.assertTrue(torch.allclose(head.basis_Q, Q[:, :4]))
+            # 共享读出头 Q_k^T 初始化：y = z @ Qk（公共坐标读出）；私有零初始化。
+            self.assertTrue(torch.allclose(
+                head.shared_readout.weight, Q[:, :4].t(), atol=1e-6))
+            with torch.no_grad():
+                self.assertEqual(
+                    float(head.private_readout_image.weight.abs().max()), 0.0)
+                self.assertEqual(
+                    float(head.private_readout_text.weight.abs().max()), 0.0)
+            # 固定基/算子/缓冲区无梯度；可学习参数只有独立读出头。
+            self.assertFalse(head.basis_Q.requires_grad)
+            self.assertTrue(all(not b.requires_grad for b in head.operator.buffers()))
+            self.assertFalse(any(p.requires_grad for p in head.operator.parameters()))
+            # 连续线性读出：无量化、线性叠加、微小扰动连续。
+            z1, z2 = torch.randn(5, 16), torch.randn(5, 16)
+            y1, y2 = head.readout_shared(z1), head.readout_shared(z2)
+            ya = head.readout_shared(0.3 * z1 + 0.7 * z2)
+            self.assertTrue(torch.allclose(ya, 0.3 * y1 + 0.7 * y2, atol=1e-5))
+            yp = head.readout_private('image', z1 + 1e-4 * torch.randn_like(z1))
+            self.assertTrue(torch.allclose(
+                yp, head.readout_private('image', z1), atol=1e-3))
+            # 单位迹校准：残差平方和按 D*alpha 归一，尺度不变。
+            e = torch.tensor([[1.0, -2.0, 0.5], [0.25, 0.0, -1.5]])
+            base = normalized_channel_mse(torch.zeros_like(e), e, 0.2)
+            scaled = normalized_channel_mse(
+                torch.zeros_like(e), 3.0 * e, 0.2 * 9.0)
+            self.assertAlmostEqual(float(base), float(scaled), places=6)
+            # 目标 stop-grad：对教师原始输入与 masked 特征无梯度；对 z 和读出头有梯度。
+            g_raw = gi[:6].clone().requires_grad_(True)
+            c_in = ci[:6].clone().requires_grad_(True)
+            cent_i = gi[:6] - gi.mean(0, keepdim=True)
+            cent_t = gt[:6] - gt.mean(0, keepdim=True)
+            z_i = torch.randn(6, 16, requires_grad=True)
+            z_t = torch.randn(6, 16, requires_grad=True)
+            loss, info = bltca_loss_from_head(
+                head, z_i, z_t, g_raw, gt[:6], cent_i, cent_t,
+                c_in, ct[:6], training=False)
+            self.assertTrue(info['active'])
+            self.assertEqual(info['valid_rows'], 6)
+            self.assertTrue(torch.isfinite(loss))
+            loss.backward()
+            self.assertIsNone(g_raw.grad)
+            self.assertIsNone(c_in.grad)
+            self.assertIsNotNone(z_i.grad)
+            self.assertIsNotNone(z_t.grad)
+            self.assertTrue(torch.isfinite(z_i.grad).all())
+            self.assertGreater(float(z_i.grad.abs().sum()), 0.0)
+            self.assertIsNotNone(head.shared_readout.weight.grad)
+            self.assertGreater(float(head.shared_readout.weight.grad.abs().sum()), 0.0)
+            self.assertIsNotNone(head.private_readout_image.weight.grad)
+            self.assertGreater(
+                float(head.private_readout_image.weight.grad.abs().sum()), 0.0)
+            self.assertEqual(int(head.private_mean_count.item()), 0)
+
+    def test_bltca_targets_orthogonal_projection_and_causal_private_mean(self):
+        from model.optin.bltca import bltca_loss_from_head
+        with tempfile.TemporaryDirectory() as td:
+            bp, op_path, (gi, gt, ci, ct), Q = self._write_assets(td, 16, 4)
+            head = self._head(bp, op_path, 4, 16)
+            Qk = Q[:, :4]
+            P = Qk @ Qk.t()
+            m = gi.mean(0, keepdim=True)
+            cent_i = gi - m
+            cent_t = gt - gt.mean(0, keepdim=True)
+            s_i, s_t, p_i, p_t, mu_i, mu_t = head.compute_targets(
+                gi, gt, ci, ct, cent_i, cent_t)
+            # s = Qk^T(g-centered)：等价于投影到公共子空间坐标，零填充补保持。
+            self.assertTrue(torch.allclose(s_i, cent_i @ Qk, atol=1e-6))
+            self.assertTrue(torch.allclose(s_t, cent_t @ Qk, atol=1e-6))
+            self.assertTrue(torch.allclose(
+                s_i.square().sum(1), (cent_i @ P).square().sum(1), atol=1e-4))
+            delta = torch.randn(48, 16)
+            delta = delta - (delta @ Qk) @ Qk.t()
+            s_pert = (cent_i + delta) @ Qk
+            self.assertTrue(torch.allclose(s_i, s_pert, atol=1e-5))
+            # 私有目标初始用零均值 buffer；训练推进因果一步后使用前一步均值。
+            self.assertTrue(torch.allclose(p_i, mu_i, atol=1e-6))
+            self.assertEqual(int(head.private_mean_count.item()), 0)
+            z_i, z_t = torch.randn(48, 16), torch.randn(48, 16, requires_grad=True)
+            loss, info = bltca_loss_from_head(
+                head, z_i, z_t, gi, gt, cent_i, cent_t, ci, ct,
+                training=True, center_window=200)
+            self.assertTrue(torch.isfinite(loss))
+            self.assertEqual(int(head.private_mean_count.item()), 1)
+            self.assertTrue(torch.allclose(
+                head.private_mean_image, mu_i.mean(0), atol=1e-5))
+            self.assertTrue(torch.allclose(
+                head.private_mean_text, mu_t.mean(0), atol=1e-5))
+            _, _, p_i2, p_t2, mu_i2, mu_t2 = head.compute_targets(
+                gi, gt, ci, ct, cent_i, cent_t)
+            self.assertTrue(torch.allclose(
+                p_i2, mu_i2 - mu_i.mean(0, keepdim=True), atol=1e-5))
+            self.assertTrue(torch.allclose(
+                p_t2, mu_t2 - mu_t.mean(0, keepdim=True), atol=1e-5))
+            # 默认 off 不建模块且不改变旧路径。
+            self.assertEqual(build_config('tiny', dim=16).raw_teacher_bltca_weight, 0.0)
+
+    def test_bltca_state_dict_resume_and_b1_microbatch(self):
+        with tempfile.TemporaryDirectory() as td:
+            bp, op_path, (gi, gt, ci, ct), Q = self._write_assets(td, 16, 4)
+            head = self._head(bp, op_path, 4, 16)
+            from model.optin.bltca import bltca_loss_from_head
+            cent_i = gi[:1] - gi.mean(0, keepdim=True)
+            cent_t = gt[:1] - gt.mean(0, keepdim=True)
+            loss, info = bltca_loss_from_head(
+                head, torch.randn(1, 16), torch.randn(1, 16),
+                gi[:1], gt[:1], cent_i, cent_t, ci[:1], ct[:1],
+                training=True)
+            self.assertTrue(torch.isfinite(loss))
+            self.assertEqual(info['valid_rows'], 1)
+            self.assertEqual(int(head.private_mean_count.item()), 1)
+            # state_dict 只含持久参数/私有均值；固定基与算子非持久。
+            sd = head.state_dict()
+            self.assertEqual(
+                set(sd), {'shared_readout.weight',
+                          'private_readout_image.weight',
+                          'private_readout_text.weight',
+                          'private_mean_image', 'private_mean_text',
+                          'private_mean_count'})
+            with torch.no_grad():
+                head.shared_readout.weight.mul_(0.5)
+                head.private_readout_image.weight.add_(0.01)
+            restored = self._head(bp, op_path, 4, 16)
+            res = restored.load_state_dict(sd, strict=True)
+            self.assertEqual(list(res.missing_keys), [])
+            self.assertTrue(torch.allclose(
+                restored.shared_readout.weight, head.shared_readout.weight))
+            self.assertEqual(int(restored.private_mean_count.item()), 1)
+            self.assertTrue(torch.allclose(
+                restored.private_mean_image, head.private_mean_image))
+            self.assertTrue(torch.allclose(
+                restored.private_mean_text, head.private_mean_text))
+
+    def test_bltca_fixed_model_forward_parts_contrib_and_backward(self):
+        import os
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from model.jepa import MultimodalJEPA
+
+        class DummyVision(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.config = SimpleNamespace(hidden_size=16, patch_size=16)
+                self.embeddings = SimpleNamespace(
+                    patch_embedding=torch.nn.Linear(3 * 16 * 16, 16))
+                self.scale = torch.nn.Parameter(torch.tensor(0.1))
+
+            def forward(self, pixel_values, **kwargs):
+                if pixel_values.ndim == 4:
+                    b, c, h, w = pixel_values.shape
+                    x = pixel_values.reshape(b, c, h // 16, 16, w // 16, 16)
+                    x = x.permute(0, 2, 4, 1, 3, 5).reshape(b, -1, 3 * 16 * 16)
+                else:
+                    x = pixel_values
+                out = self.embeddings.patch_embedding(x) * self.scale
+                return SimpleNamespace(last_hidden_state=out, pooler_output=out.mean(1))
+
+        class DummyText(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.config = SimpleNamespace(hidden_size=16, max_position_embeddings=8)
+                self.embed = torch.nn.Embedding(32, 16)
+                self.scale = torch.nn.Parameter(torch.tensor(0.1))
+
+            def forward(self, input_ids, attention_mask=None):
+                h = self.embed(input_ids) * self.scale + 0.01
+                return SimpleNamespace(last_hidden_state=h, pooler_output=h[:, -1])
+
+        with tempfile.TemporaryDirectory() as td:
+            bp, op_path, _, _ = self._write_assets(td, 16, 4)
+            cfg = build_config(
+                'tiny', image_size=32, patch_size=16, dim=16, hidden_dim=16,
+                depth=1, heads=4, flow_heads=2, flow_depth=1, text_max_len=4,
+                psi_enabled=False, anchor_frozen=True, cross_mask=False,
+                flow_enabled=False, score_enabled=False, gram_anchor_weight=0.0,
+                token_spectral_weight=0.0, escape_loss_weight=0.0,
+                higher_order_weight=0.0, curriculum_enabled=False,
+                pac_enabled=False, image_frontend='siglip2', freeze_vision=True,
+                text_frontend='siglip2_text', freeze_text_tower=True,
+                teacher_global_token=True, raw_teacher_mean_weight=0.0,
+                raw_teacher_pgct_weight=0.0,
+                raw_teacher_bltca_weight=1.0,
+                raw_teacher_bltca_basis=bp,
+                raw_teacher_bltca_operator=op_path)
+            with patch('transformers.AutoConfig.from_pretrained',
+                       return_value=SimpleNamespace(model_type='siglip')), \
+                 patch('transformers.SiglipVisionModel.from_pretrained',
+                       return_value=DummyVision()), \
+                 patch('transformers.AutoModel.from_pretrained',
+                       return_value=SimpleNamespace(text_model=DummyText())):
+                model = MultimodalJEPA(cfg, 32)
+            self.assertIsNotNone(model.bltca)
+            model.train()
+            img = torch.rand(1, 3, 32, 32)
+            txt = torch.tensor([[2, 7, 8, 3]])
+            loss, parts, stats, contrib = model(
+                img, txt, pad_id=0, mask_id=4, step=1, return_contrib=True)
+            self.assertTrue(torch.isfinite(loss))
+            self.assertTrue(torch.isfinite(parts['raw_teacher_bltca']))
+            self.assertEqual(parts['raw_teacher_bltca_active'], 1.0)
+            self.assertEqual(parts['raw_teacher_bltca_valid_rows'], 1.0)
+            self.assertEqual(parts['raw_teacher_bltca_private_mean_count'], 1.0)
+            self.assertIn('loss_contrib_raw_teacher_bltca', contrib)
+            self.assertAlmostEqual(
+                float(contrib['loss_contrib_raw_teacher_bltca']),
+                float(parts['raw_teacher_bltca'].detach()), places=5)
+            loss.backward()
+            self.assertTrue(all(not b.requires_grad for b in model.bltca.buffers()))
+            self.assertIsNotNone(model.bltca.shared_readout.weight.grad)
+            self.assertIsNotNone(model.bltca.private_readout_image.weight.grad)
+            self.assertIsNotNone(model.bltca.private_readout_text.weight.grad)
+            self.assertTrue(torch.isfinite(
+                model.bltca.shared_readout.weight.grad).all())
+            self.assertEqual(int(model.bltca.private_mean_count.item()), 1)
+            self.assertEqual(int(model.rta_target_mean_count.item()), 1)
+
+
+
+class BLTCAConfigCheckpointTests(unittest.TestCase):
+    def _assets(self, td, d=16, k=4):
+        import os
+        from model.optin.pgct import fit_pgct_operator, save_pgct_operator_file
+        g = torch.Generator().manual_seed(11)
+        z = torch.randn(48, d, generator=g)
+        gi = z[:, torch.randperm(d, generator=g)] * 0.4 + torch.randn(48, d, generator=g) * 0.1
+        gt = z * 0.5 + torch.randn(48, d, generator=g) * 0.1
+        ci = gi * 0.7 + torch.randn(48, d, generator=g) * 0.3
+        ct = gt * 0.7 + torch.randn(48, d, generator=g) * 0.3
+        op_path = os.path.join(td, 'op.pt')
+        save_pgct_operator_file(op_path, fit_pgct_operator(gi, ci, gt, ct))
+        Q, _ = torch.linalg.qr(torch.randn(
+            d, d, generator=torch.Generator().manual_seed(12)))
+        bp = os.path.join(td, 'basis.pt')
+        torch.save({'schema': 'jepa-bltca-basis/v1', 'dim': d,
+                    'k_star': k, 'Q': Q}, bp)
+        return bp, op_path, Q
+
+    def test_bltca_config_defaults_validation_and_old_ckpt_migration(self):
+        import dataclasses
+        from model.config import config_from_checkpoint
+        cfg = build_config('tiny')
+        self.assertEqual(cfg.raw_teacher_bltca_weight, 0.0)
+        self.assertEqual(cfg.raw_teacher_bltca_basis, '')
+        self.assertEqual(cfg.raw_teacher_bltca_operator, '')
+        self.assertEqual(cfg.raw_teacher_bltca_private_weight, 1.0)
+        self.assertAlmostEqual(cfg.raw_teacher_bltca_alpha_sh_image, 0.45070987939834595)
+        self.assertAlmostEqual(cfg.raw_teacher_bltca_alpha_sh_text, 0.4481216073036194)
+        self.assertAlmostEqual(cfg.raw_teacher_bltca_alpha_pr_image, 0.029894649982452393)
+        self.assertAlmostEqual(cfg.raw_teacher_bltca_alpha_pr_text, 0.014131796546280384)
+        old = dataclasses.asdict(cfg)
+        for key in list(old):
+            if key.startswith('raw_teacher_bltca_'):
+                del old[key]
+        migrated = config_from_checkpoint(old)
+        self.assertEqual(migrated.raw_teacher_bltca_weight, 0.0)
+        self.assertEqual(migrated.raw_teacher_bltca_basis, '')
+        with self.assertRaises(ValueError):
+            build_config('tiny', raw_teacher_bltca_weight=1.0)
+        with self.assertRaises(ValueError):
+            build_config('tiny', raw_teacher_bltca_weight=-0.1)
+        with self.assertRaises(ValueError):
+            build_config('tiny', raw_teacher_bltca_basis='b.pt',
+                         raw_teacher_bltca_operator='o.pt',
+                         raw_teacher_bltca_weight=0.0)
+        with self.assertRaises(ValueError):
+            build_config('tiny', raw_teacher_bltca_operator='o.pt',
+                         raw_teacher_bltca_weight=1.0,
+                         raw_teacher_bltca_basis='b.pt')
+        with self.assertRaises(ValueError):
+            build_config(
+                'tiny', raw_teacher_bltca_weight=1.0,
+                raw_teacher_bltca_basis='b.pt', raw_teacher_bltca_operator='o.pt',
+                teacher_global_token=True, raw_teacher_mean_target_center=False)
+        with self.assertRaises(ValueError):
+            build_config('tiny', raw_teacher_bltca_private_weight=0.0)
+        with self.assertRaises(ValueError):
+            build_config('tiny', raw_teacher_bltca_alpha_pr_text=0.0)
+        with self.assertRaises(ValueError):
+            build_config('tiny', raw_teacher_bltca_alpha_sh_image=float('nan'))
+        ok = build_config(
+            'tiny', raw_teacher_bltca_weight=1.0,
+            raw_teacher_bltca_basis='b.pt', raw_teacher_bltca_operator='o.pt',
+            teacher_global_token=True, raw_teacher_mean_target_center=True)
+        self.assertEqual(ok.raw_teacher_bltca_weight, 1.0)
+
+    def test_bltca_model_checkpoint_missing_allowed_and_drop_when_off(self):
+        from types import SimpleNamespace
+        from model.optin.bltca import BLTCAHead
+        with tempfile.TemporaryDirectory() as td:
+            bp, op_path, Q = self._assets(td, 16, 4)
+            cfg = build_config('tiny', dim=16)
+            model = MultimodalJEPA(cfg, 11)
+            self.assertIsNone(model.bltca)
+            head_cfg = SimpleNamespace(
+                dim=16, raw_teacher_bltca_basis=bp,
+                raw_teacher_bltca_operator=op_path,
+                raw_teacher_bltca_private_weight=1.0,
+                raw_teacher_bltca_alpha_sh_image=0.25,
+                raw_teacher_bltca_alpha_sh_text=0.25,
+                raw_teacher_bltca_alpha_pr_image=0.25,
+                raw_teacher_bltca_alpha_pr_text=0.25)
+            model.bltca = BLTCAHead(head_cfg)
+            model.cfg.raw_teacher_bltca_weight = 1.0
+            self.assertTrue(torch.allclose(model.bltca.shared_readout.weight, Q[:, :4].t()))
+            with torch.no_grad():
+                model.bltca.shared_readout.weight.mul_(0.25)
+                model.bltca.private_mean_image.fill_(0.3)
+                model.bltca.private_mean_text.fill_(-0.2)
+                model.bltca.private_mean_count.fill_(7)
+            saved = model.state_dict_for_save()
+            self.assertTrue(any(k.startswith('bltca.') for k in saved))
+            # 旧 ckpt 缺 bltca 键：允许缺失，新读出头保持初始化、均值从 0 开始。
+            old = {k: v for k, v in saved.items() if not k.startswith('bltca.')}
+            fresh = MultimodalJEPA(build_config('tiny', dim=16), 11)
+            fresh.bltca = BLTCAHead(head_cfg)
+            fresh.cfg.raw_teacher_bltca_weight = 1.0
+            result = fresh.load_state_dict_for_restore(old)
+            self.assertEqual(result.unexpected_keys, [])
+            self.assertTrue(torch.allclose(fresh.bltca.shared_readout.weight, Q[:, :4].t()))
+            self.assertEqual(int(fresh.bltca.private_mean_count.item()), 0)
+            # bltca ckpt 载入关闭 bltca 的模型：bltca.* 键被丢弃，不报 unexpected。
+            off = MultimodalJEPA(build_config('tiny', dim=16), 11)
+            self.assertIsNone(off.bltca)
+            result2 = off.load_state_dict_for_restore(saved)
+            self.assertEqual(result2.unexpected_keys, [])
+            # 形状/版本匹配时恢复私有均值与读出头。
+            same = MultimodalJEPA(build_config('tiny', dim=16), 11)
+            same.bltca = BLTCAHead(head_cfg)
+            same.cfg.raw_teacher_bltca_weight = 1.0
+            same.load_state_dict_for_restore(saved)
+            self.assertEqual(int(same.bltca.private_mean_count.item()), 7)
+            self.assertTrue(torch.allclose(same.bltca.shared_readout.weight,
+                                           model.bltca.shared_readout.weight))
+            self.assertTrue(torch.allclose(same.bltca.private_mean_image,
+                                           model.bltca.private_mean_image))

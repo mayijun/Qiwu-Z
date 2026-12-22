@@ -653,6 +653,223 @@ theorem traceNormWeight_zero_of_zero (n : ℕ) (w : Fin n → ℝ) (hn : 0 < n)
     traceNormWeight n w j = 0 :=
   (traceNormWeight_eq_zero_iff n w hn hS j).mpr hj
 
+/-! ## 自身可观投影与共享/私有双通道可解耦性（§2.2.277） -/
+
+/-- 学生自身模态条件期望对应的正交投影算子形式 `B`（抽象为任意正交投影，
+不形式化条件期望存在性）。自身可观隐目标 `B (Q x)` 对联合条件残差 `x - Q x`
+精确不变：`Q (x - Q x) = 0`，故 `B (Q (x - Q x)) = 0`。 -/
+theorem own_target_kills_residual (B Q : E →L[ℝ] E)
+    (hidemQ : ∀ x, Q (Q x) = Q x) (x : E) :
+    B (Q (x - Q x)) = 0 := by
+  have hQ : Q (x - Q x) = 0 := by
+    rw [map_sub, hidemQ x, sub_self]
+  rw [hQ, map_zero]
+
+/-- 加入纯残差扰动 `δ`（`Q δ = 0`）不改变自身可观隐目标：
+`B (Q (x + δ)) = B (Q x)`。这形式化“目标只经 `μ_tot = Q x` 依赖教师，
+不经 `r = x - Q x` 依赖”的算子代数边界。 -/
+theorem own_target_invariant_residual (B Q : E →L[ℝ] E) (x δ : E)
+    (hQδ : Q δ = 0) :
+    B (Q (x + δ)) = B (Q x) := by
+  rw [map_add, hQδ, add_zero]
+
+/-- 自身可观投影下的共享/私有目标相加恒等于总可预测目标：
+`B (P x) + B (Q x - P x) = B (Q x)`。两项目标在同一通道会冲突（`two_target_conflict`），
+拆成独立通道后则为恒等分解，不产生额外不可达误差。 -/
+theorem own_shared_private_split (B P Q : E →L[ℝ] E) (x : E) :
+    B (P x) + B (Q x - P x) = B (Q x) := by
+  have h : P x + (Q x - P x) = Q x := by abel
+  rw [← map_add, h]
+
+/-- 自身可观投影下纯残差扰动不改变共享与私有双目标（嵌套条件 `P Q = P`）：
+若 `Q δ = 0`，则 `P δ = P (Q δ) = 0`，从而 `P (x+δ)=P x`、`Q (x+δ)=Q x`。 -/
+theorem own_dual_channel_residual_neutral (B P Q : E →L[ℝ] E)
+    (hPQ : ∀ x, P (Q x) = P x) (x δ : E) (hQδ : Q δ = 0) :
+    B (P (x + δ)) = B (P x) ∧
+    B (Q (x + δ) - P (x + δ)) = B (Q x - P x) := by
+  have hPδ : P δ = 0 := by
+    have h : P δ = P (Q δ) := (hPQ δ).symm
+    rw [h, hQδ, map_zero]
+  have hPx : P (x + δ) = P x := by
+    rw [map_add, hPδ, add_zero]
+  have hQx : Q (x + δ) = Q x := by
+    rw [map_add, hQδ, add_zero]
+  constructor
+  · rw [hPx]
+  · rw [hPx, hQx]
+
+/-- 正交投影 `Q` 是压缩：`‖Q x‖ ≤ ‖x‖`（自身可观投影目标能量不超过教师全能量）。 -/
+theorem norm_proj_le (Q : E →L[ℝ] E)
+    (hidem : ∀ x, Q (Q x) = Q x)
+    (hsym : ∀ x y, ⟪Q x, y⟫_ℝ = ⟪x, Q y⟫_ℝ) (x : E) :
+    ‖Q x‖ ≤ ‖x‖ := by
+  have hx : ‖x‖ ^ 2 = ‖Q x‖ ^ 2 + ‖x - Q x‖ ^ 2 := by
+    have h := norm_add_sq_of_orthogonal (proj_orthogonal Q hidem hsym x)
+    calc
+      ‖x‖ ^ 2 = ‖Q x + (x - Q x)‖ ^ 2 := by rw [add_sub_cancel]
+      _ = ‖Q x‖ ^ 2 + ‖x - Q x‖ ^ 2 := h
+  have hle_sq : ‖Q x‖ ^ 2 ≤ ‖x‖ ^ 2 := by
+    have hnn : 0 ≤ ‖x - Q x‖ ^ 2 := sq_nonneg _
+    linarith
+  have h1 : 0 ≤ ‖Q x‖ := norm_nonneg _
+  have h2 : 0 ≤ ‖x‖ := norm_nonneg _
+  nlinarith [sq_nonneg (‖x‖ - ‖Q x‖)]
+
+/-- 双通道独立变量同时精确满足共享与私有目标（单通道 `two_target_conflict`
+的消解）：在两个独立通道变量上分别取目标值，总损失可达零。 -/
+theorem dual_channel_exact_solution (ws wp ms mp : ℝ) :
+    ∃ zs zp : ℝ, ws * (zs - ms) ^ 2 + wp * (zp - mp) ^ 2 = 0 := by
+  refine ⟨ms, mp, ?_⟩
+  ring
+
+/-- 若两模态共享可预测目标按同一标量因子 `c > 0` 衰减（canonical 权重/白化
+gauge 的共同缩放），则由内积定义的余弦方向不变：
+`⟨c u, c v⟩ / (‖c u‖‖c v‖) = ⟨u, v⟩ / (‖u‖‖v‖)`。这给出“同尺度衰减保持共享方向
+对齐、只改变幅度”的有限维代数命题；不证明跨模态样本检索顺序。 -/
+theorem common_scale_preserves_cos (u v : E) {c : ℝ} (hc : 0 < c)
+    (hu : ‖u‖ ≠ 0) (hv : ‖v‖ ≠ 0) :
+    ⟪c • u, c • v⟫_ℝ / (‖c • u‖ * ‖c • v‖)
+      = ⟪u, v⟫_ℝ / (‖u‖ * ‖v‖) := by
+  have hc0 : c ≠ 0 := ne_of_gt hc
+  simp only [real_inner_smul_left, real_inner_smul_right, norm_smul,
+    Real.norm_of_nonneg (le_of_lt hc)]
+  field_simp [hc0, hu, hv]
+
+/-! ### §2.2.278 BL-TCA：有界残差泄漏的教师对齐公共子空间锚 -/
+
+/-- 正交投影下共享锚的能量三分解：
+`‖P(μ+r)‖² = ‖Pμ‖² + ‖Pr‖² + 2⟪Pμ, Pr⟫`（信号/残差/交叉项分解恒等式）。 -/
+theorem proj_energy_decomp (P : E →L[ℝ] E) (μ r : E) :
+    ‖P (μ + r)‖ ^ 2 = ‖P μ‖ ^ 2 + ‖P r‖ ^ 2 + 2 * ⟪P μ, P r⟫_ℝ := by
+  rw [map_add]
+  have h := norm_add_sq_real (x := P μ) (y := P r)
+  linarith
+
+/-- 残差泄漏能量非负：`‖P r‖² ≥ 0`。 -/
+theorem proj_resid_leak_nonneg (P : E →L[ℝ] E) (r : E) :
+    0 ≤ ‖P r‖ ^ 2 := sq_nonneg _
+
+/-- 正交投影下残差泄漏比例不超过 1：`‖P r‖² ≤ ‖r‖²`。 -/
+theorem proj_resid_energy_le (P : E →L[ℝ] E)
+    (hidem : ∀ x, P (P x) = P x)
+    (hsym : ∀ x y, ⟪P x, y⟫_ℝ = ⟪x, P y⟫_ℝ) (r : E) :
+    ‖P r‖ ^ 2 ≤ ‖r‖ ^ 2 := by
+  have hx : ‖r‖ ^ 2 = ‖P r‖ ^ 2 + ‖r - P r‖ ^ 2 := by
+    have h := norm_add_sq_of_orthogonal (proj_orthogonal P hidem hsym r)
+    calc
+      ‖r‖ ^ 2 = ‖P r + (r - P r)‖ ^ 2 := by rw [add_sub_cancel]
+      _ = ‖P r‖ ^ 2 + ‖r - P r‖ ^ 2 := h
+  have hnn : 0 ≤ ‖r - P r‖ ^ 2 := sq_nonneg _
+  linarith
+
+/-- 核外残差严格中立：若 `P δ = 0`，则共享锚目标不变 `P(g+δ)=Pg`。 -/
+theorem proj_kernel_neutral (P : E →L[ℝ] E) (g δ : E)
+    (hδ : P δ = 0) :
+    P (g + δ) = P g := by
+  rw [map_add, hδ, add_zero]
+
+/-- 正交投影能量收缩与 Pythagoras 分解：
+`‖Pg‖² ≤ ‖g‖²` 且 `‖g‖² = ‖Pg‖² + ‖(I-P)g‖²`。 -/
+theorem proj_energy_contraction (P : E →L[ℝ] E)
+    (hidem : ∀ x, P (P x) = P x)
+    (hsym : ∀ x y, ⟪P x, y⟫_ℝ = ⟪x, P y⟫_ℝ) (g : E) :
+    ‖P g‖ ^ 2 ≤ ‖g‖ ^ 2 ∧ ‖g‖ ^ 2 = ‖P g‖ ^ 2 + ‖g - P g‖ ^ 2 := by
+  have hx : ‖g‖ ^ 2 = ‖P g‖ ^ 2 + ‖g - P g‖ ^ 2 := by
+    have h := norm_add_sq_of_orthogonal (proj_orthogonal P hidem hsym g)
+    calc
+      ‖g‖ ^ 2 = ‖P g + (g - P g)‖ ^ 2 := by rw [add_sub_cancel]
+      _ = ‖P g‖ ^ 2 + ‖g - P g‖ ^ 2 := h
+  have hnn : 0 ≤ ‖g - P g‖ ^ 2 := sq_nonneg _
+  exact ⟨by linarith, hx⟩
+
+/-- 正交投影自伴与公共坐标内积一致：
+`⟪Px, y⟫ = ⟪x, Py⟫` 且 `⟪Px, Py⟫ = ⟪Px, y⟫`。 -/
+theorem proj_self_adjoint_inner (P : E →L[ℝ] E)
+    (hidem : ∀ x, P (P x) = P x)
+    (hsym : ∀ x y, ⟪P x, y⟫_ℝ = ⟪x, P y⟫_ℝ) (x y : E) :
+    ⟪P x, y⟫_ℝ = ⟪x, P y⟫_ℝ ∧ ⟪P x, P y⟫_ℝ = ⟪P x, y⟫_ℝ := by
+  constructor
+  · exact hsym x y
+  · rw [← hsym (P x) y, hidem x]
+
+/-- 公共投影的跨模态误差传递（不声称 top-1）：
+若两模态投影误差分别 ≤ εᵢ、εₜ，则投影后跨模态距离误差 ≤ εᵢ+εₜ。 -/
+theorem proj_cross_modal_bound (P : E →L[ℝ] E) (x y zi zt : E) (εi εt : ℝ)
+    (hi : ‖P (zi - x)‖ ≤ εi) (ht : ‖P (zt - y)‖ ≤ εt) :
+    ‖P zi - P zt‖ ≤ ‖P x - P y‖ + εi + εt := by
+  have hsplit : P zi - P zt = (P x - P y) + (P (zi - x) - P (zt - y)) := by
+    rw [map_sub, map_sub]
+    abel
+  have htri : ‖P (zi - x) - P (zt - y)‖ ≤ ‖P (zi - x)‖ + ‖P (zt - y)‖ :=
+    norm_sub_le _ _
+  calc
+    ‖P zi - P zt‖ = ‖(P x - P y) + (P (zi - x) - P (zt - y))‖ := by rw [hsplit]
+    _ ≤ ‖P x - P y‖ + ‖P (zi - x) - P (zt - y)‖ := norm_add_le _ _
+    _ ≤ ‖P x - P y‖ + (‖P (zi - x)‖ + ‖P (zt - y)‖) := by linarith
+    _ ≤ ‖P x - P y‖ + (εi + εt) := by linarith
+    _ = ‖P x - P y‖ + εi + εt := by ring
+
+/-- TGC 目标中心化与线性投影可交换：`P(g-μ) = Pg - Pμ`。 -/
+theorem proj_centering_commute (P : E →L[ℝ] E) (g μ : E) :
+    P (g - μ) = P g - P μ := by
+  rw [map_sub]
+
+/-- 非零目标下投影能量占比落在 `[0,1]`。 -/
+theorem proj_energy_ratio_le_one (P : E →L[ℝ] E)
+    (hidem : ∀ x, P (P x) = P x)
+    (hsym : ∀ x y, ⟪P x, y⟫_ℝ = ⟪x, P y⟫_ℝ) (g : E) (hg : ‖g‖ ≠ 0) :
+    0 ≤ ‖P g‖ ^ 2 / ‖g‖ ^ 2 ∧ ‖P g‖ ^ 2 / ‖g‖ ^ 2 ≤ 1 := by
+  have hgpos : 0 < ‖g‖ := lt_of_le_of_ne (norm_nonneg g) (Ne.symm hg)
+  have hg2 : 0 < ‖g‖ ^ 2 := sq_pos_of_pos hgpos
+  constructor
+  · exact div_nonneg (sq_nonneg _) (le_of_lt hg2)
+  · exact (div_le_one hg2).mpr (proj_resid_energy_le P hidem hsym g)
+
+/-- BL-TCA 双通道归一化损失非负，且正权重下零当且仅当两通道均精确匹配。 -/
+theorem bltca_loss_nonneg_zero_iff (a b zs zp ms mp : ℝ)
+    (ha : 0 < a) (hb : 0 < b) :
+    0 ≤ a * (zs - ms) ^ 2 + b * (zp - mp) ^ 2 ∧
+    (a * (zs - ms) ^ 2 + b * (zp - mp) ^ 2 = 0 ↔ zs = ms ∧ zp = mp) := by
+  have h1 : 0 ≤ a * (zs - ms) ^ 2 := mul_nonneg (le_of_lt ha) (sq_nonneg _)
+  have h2 : 0 ≤ b * (zp - mp) ^ 2 := mul_nonneg (le_of_lt hb) (sq_nonneg _)
+  refine ⟨add_nonneg h1 h2, ?_⟩
+  constructor
+  · intro hz
+    have ha0 : a * (zs - ms) ^ 2 = 0 := by nlinarith
+    have hb0 : b * (zp - mp) ^ 2 = 0 := by nlinarith
+    have hsq1 : (zs - ms) ^ 2 = 0 := (mul_eq_zero.mp ha0).resolve_left (ne_of_gt ha)
+    have hsq2 : (zp - mp) ^ 2 = 0 := (mul_eq_zero.mp hb0).resolve_left (ne_of_gt hb)
+    have hz1 : zs - ms = 0 := sq_eq_zero_iff.mp hsq1
+    have hz2 : zp - mp = 0 := sq_eq_zero_iff.mp hsq2
+    exact ⟨sub_eq_zero.mp hz1, sub_eq_zero.mp hz2⟩
+  · intro h
+    rcases h with ⟨rfl, rfl⟩
+    simp
+
+/-- 双通道可分离：精确匹配对 `(ms,mp)` 是联合损失的全局最小值点，
+且通道间相互无关（消解同一变量 P2 双目标冲突）。 -/
+theorem bltca_dual_channel_separable (ws wp ms mp : ℝ)
+    (hws : 0 ≤ ws) (hwp : 0 ≤ wp) :
+    (∀ zs zp : ℝ, 0 ≤ ws * (zs - ms) ^ 2 + wp * (zp - mp) ^ 2) ∧
+    (∀ zs zp : ℝ,
+      ws * (ms - ms) ^ 2 + wp * (mp - mp) ^ 2
+        ≤ ws * (zs - ms) ^ 2 + wp * (zp - mp) ^ 2) := by
+  have hnn : ∀ zs zp : ℝ, 0 ≤ ws * (zs - ms) ^ 2 + wp * (zp - mp) ^ 2 := by
+    intro zs zp
+    exact add_nonneg (mul_nonneg hws (sq_nonneg _)) (mul_nonneg hwp (sq_nonneg _))
+  refine ⟨hnn, ?_⟩
+  intro zs zp
+  have h := hnn zs zp
+  norm_num
+  exact h
+
+/-- 单位迹尺度归一化对目标全局缩放不变：
+`(c·e)²/(c²·α) = e²/α`（吸收 §2.2.276 迹与目标能量比例歧义）。 -/
+theorem bltca_trace_metric_scale_invariance (e α c : ℝ) (hc : c ≠ 0) (hα : α ≠ 0) :
+    (c * e) ^ 2 / (c ^ 2 * α) = e ^ 2 / α := by
+  have hc2 : c ^ 2 ≠ 0 := pow_ne_zero 2 hc
+  field_simp [hc2, hα]
+
 end
 
 end PredictabilityDecomposedTarget

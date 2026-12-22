@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 'C313 G1：固定 p0h 文本锚 W 下比较 control/exp 两臂的图像概念 top-1。\n\n- 用 `--anchor-features-pt`（p0h）的文本侧 train split 拟合 W；\n- 两臂只提供图像 pooled 特征；同一 W、同一 captions、同一 split；\n- 主统计：val+test 有效行上的 per-row 正确率差 exp−control，paired bootstrap CI。\n\n不训练模型、不写 checkpoint；只读固定特征。\n'
 from __future__ import annotations
-import argparse; import json; import sys; from pathlib import Path; import torch; ROOT = Path(__file__).resolve().parents[1]; sys.path.insert(0, str(ROOT)); from dev.eval_concept_anchor_features import _fit_head, _load_lexicon, _tokenize; from model.shared_concept import concept_labels
+import argparse; import json; import sys; from pathlib import Path; import torch; ROOT = Path(__file__).resolve().parents[1]; sys.path.insert(0, str(ROOT)); from dev.eval_concept_anchor_features import _fit_head, _load_lexicon, _tokenize; from model.optin.shared_concept import concept_labels
 def _rows_pred(w, pool, present, gold, tau, bias=None, support=None):
     m = int(present.size(1)); gold_onehot = torch.nn.functional.one_hot(gold, num_classes=m).bool(); neg = present & ~gold_onehot; logits = torch.nn.functional.normalize(pool.float(), dim=-1) @ torch.nn.functional.normalize(w.float(), dim=-1).t() / float(tau)
     if bias is not None: logits = logits - bias.view(1, -1)

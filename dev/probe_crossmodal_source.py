@@ -1,5 +1,5 @@
 '配对测量图像 source 对文本条件 CE 的边际影响（通用只读诊断）。\n\n用法：\n  python dev/probe_crossmodal_source.py CKPT MANIFEST --samples 16 --output out.json\n\n对同一文本上下文与确定性 mask，比较 own / other / zero-attention：\n- other：另一条样本的图像 source；\n- zero-attention：仅把 reader 的 _attend 输出置零，保留 query 残差与 MLP。\nCE 用 fp32 logits 计算，避免 bf16 把微小差异量化为 0。\n\n边界：这不是检索、配对准确率或语义对齐证明；只覆盖指定 checkpoint、\n数据采样、mask 和样本数。不修改权重，不保存梯度或优化器状态。\n'
-import argparse, hashlib, json, statistics, sys; from pathlib import Path; from unittest import mock; import torch, torch.nn.functional as F; sys.path.insert(0, str(Path(__file__).resolve().parents[1])); from data_prepare.hf_datasets import mixture_iterator; from inference.run import load_checkpoint; from training.losses import text_reconstruction_loss; from dev.common.ckpt import text_content_mask; from dev.common.reader import scale_reader_query_residual; from model.source_word_readout import SourceWordReadout, source_word_scores
+import argparse, hashlib, json, statistics, sys; from pathlib import Path; from unittest import mock; import torch, torch.nn.functional as F; sys.path.insert(0, str(Path(__file__).resolve().parents[1])); from data_prepare.hf_datasets import mixture_iterator; from inference.run import load_checkpoint; from training.losses import text_reconstruction_loss; from dev.common.ckpt import text_content_mask; from dev.common.reader import scale_reader_query_residual; from model.optin.source_word_readout import SourceWordReadout, source_word_scores
 def apply_query_mask(ids, content_mask, pad_id, mask_id, mode, loss_mask=None):
     if mode not in ('content', 'all_valid', 'none'): raise ValueError(f'unknown query mask: {mode}')
     masked = ids.clone()
@@ -180,7 +180,7 @@ def main(argv=None):
         teacher_handle = model.image_online.patch_embed.vision.register_forward_hook(capture_image_pooler)
     semantic_anchor = None; semantic_ids = None; semantic_rows = []
     if args.semantic_oracle_anchor:
-        from model.shared_concept import concept_labels; _blob = torch.load(args.semantic_oracle_anchor, map_location='cpu', weights_only=False); semantic_anchor = (_blob['weight'] if isinstance(_blob, dict) else _blob).to(device=device, dtype=l); _sids = _blob.get('ids', []) if isinstance(_blob, dict) else []
+        from model.optin.shared_concept import concept_labels; _blob = torch.load(args.semantic_oracle_anchor, map_location='cpu', weights_only=False); semantic_anchor = (_blob['weight'] if isinstance(_blob, dict) else _blob).to(device=device, dtype=l); _sids = _blob.get('ids', []) if isinstance(_blob, dict) else []
         if not _sids: raise SystemExit('semantic oracle anchor needs ids')
         semantic_ids = torch.tensor([int(x) for x in _sids], dtype=torch.long, device=device)
         if semantic_anchor.shape != (len(_sids), int(cfg.dim)): raise SystemExit('semantic anchor shape mismatch')

@@ -3,10 +3,15 @@
 > **关注问题**：训练目标与损失设计：JEPA/重建/cross-pred/CE/margin/对比/InfoNCE/HSIC/蒸馏/辅助损失、损失权重/课程/PAC/正则项/多目标调度与目标形式诊断。
 > **相关方向**：[Decoder 源消费、reader 与源条件通路](decoder-source.md)、[反塌缩、表示几何与谱健康](anticollapse-geometry.md)、[训练、优化器、调度与恢复](training-optimizer.md)、[读出、线性探针与检索/语义测量](readout-probe.md)
 > 返回 [方向索引](README.md) · [实验文档索引](../../../Experiments.md)
-> 共 **45** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
+> 共 **50** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
 
 | 日期 | 实验 | 标题/简报 | 状态/裁决 | 其他方向 |
 |---|---|---|---|---|
+| 2026-12-22 | [C848](../../../experiments/2026-12-22_c848-bltca-optin-smoke/README.md) | §2.2.278 BL-TCA 双通道目标 opt-in 实现与 B=1 smoke | `smoke_pass`：固定 basis/算子非持久、共享 Q_k^T 初始化/私有零初始化读出头、私有均值 buffer、默认 weight=0；CPU 99 passed/11 subtests；GPU action all PASS | [读出/探针][] |
+| 2026-12-22 | [C849](../../../experiments/2026-12-22_c849-bltca-100-pilot/README.md) | §2.2.278 BL-TCA 100 步两臂 pilot（替换 TGC-RTA） | `pilot_fail_stop_100`：训练 loss -73.6% 但 G2/G3 FAIL；共享 Z 梯度耦合 + 去掉全 d 锚致语义/几何退化；按预注册停止 | [语义对齐][]、[读出/探针][] |
+| 2026-12-22 | [C848](../../../experiments/2026-12-22_c848-bltca-optin-smoke/README.md) | §2.2.278 BL-TCA 双通道目标 opt-in 实现与 B=1 smoke | `smoke_pass`：固定 basis/算子非持久、共享 Q_k^T 初始化/私有零初始化读出头、私有均值 buffer、默认 weight=0；CPU 99 passed/11 subtests；GPU action all PASS | [读出/探针][] |
+| 2026-12-22 | [C849](../../../experiments/2026-12-22_c849-bltca-100-pilot/README.md) | §2.2.278 BL-TCA 100 步两臂 pilot（替换 TGC-RTA） | `pilot_fail_stop_100`：训练 loss -73.6% 但 G2/G3 FAIL；共享 Z 梯度耦合 + 去掉全 d 锚致语义/几何退化；按预注册停止 | [语义对齐][]、[读出/探针][] |
+| 2026-12-22 | [C847](../../../experiments/2026-12-22_c847-bltca-shared-anchor-probe/README.md) | §2.2.278 BL-TCA 有界残差泄漏公共子空间锚+私有通道冻结探针 | `probe_pass_bltca_anchor`：G0–G3 PASS；语义 .537（相对 .809）、泄漏 .359、交叉项 .209/.147、nl 增益保留 .167/.122；未实现不改默认 | [语义对齐][] |
 | 2026-12-21 | [C821](../../../experiments/2026-12-21_c821-cgmce-m-token-scale-calibration/README.md) | C821 CG-MCE-M 独立 token 尺度校准（val1000 [768,1000) 只读冻结 ckpt） | `calibration_ready`：τ_T=0.5、α=0、w=0.02（`H_frac=.134/.239`、`D_sh=.984/.954`、`r=.544/.398`）；本地 B=1/g=1 结构验证 pass；默认仍关、无训练 | [数据/评测][]、[归一化/尺度][] |
 | 2026-12-22 | [C817](../../../experiments/2026-12-21_c817-context-conditional-fiber-probe/README.md) | C817 上下文条件 fiber 三候选离线探针（Stage B 全负；CG-MCE Stage B2 pending） | `context_conditional_fiber_all_negative`：Holm 显著（p_holm≈.001）但硬门失败——CG-RC G_C3/G_C4、CG-FCL-C G_C2/G_C3/G_C4；同一冻结包/ψ/估计量下停止修补换参重跑；CG-FCL-C/CG-RC 在线本就不可表达，CG-MCE 仅离线 token 门待 Stage B2（C821/C822 不替代）；不改生产代码/默认 | [读出/探针][]、[数据/评测][] |
 | 2026-12-21 | [C812](../../../experiments/2026-12-21_c812-joint-gate-wcrta-longhorizon/README.md) | C812 WC-RTA shared-only `soft32_rho2` 固定配方 × cap1.95/0 hard × seed44/43 长程配对联合门 | 联合门 FAIL（两 cap-on 臂 G4 图像 PR 绝对门）；G1/G2 绝对/G3/G5 与 decoder/source 全过；cap 裁决 `cap_seed_mixed_or_inconclusive`：cap-off 两臂图像秩同步收缩、s43 cap-off 另越 `msg/h`/G2 roll 界；不产生 cap 必需性结论、不改默认（WC-RTA 仍 opt-in） | [读出/探针][]、[反塌缩/几何][]、[Decoder 源消费][] |

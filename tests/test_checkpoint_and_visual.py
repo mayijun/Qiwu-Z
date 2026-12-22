@@ -354,7 +354,7 @@ class PGCTConfigCheckpointTests(unittest.TestCase):
 
     def test_pgct_online_buffers_save_resume_and_old_ckpt_missing_allowed(self):
         from types import SimpleNamespace
-        from model.pgct import PGCTOperator
+        from model.optin.pgct import PGCTOperator
         cfg = tiny_cfg()
         op_cfg = SimpleNamespace(
             dim=cfg.dim, raw_teacher_pgct_mode='online', raw_teacher_pgct_basis='',

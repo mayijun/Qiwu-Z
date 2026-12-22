@@ -18,11 +18,6 @@ from model.flow import (
 )
 from model.encoder import content_position_ids, masked_token_mean
 from model.config import text_mask_ratio_of
-from model.caption_bow import caption_bag_targets, caption_bow_loss
-from model.shared_concept import (
-    concept_labels, shared_concept_loss, token_set_mil_loss,
-)
-from model.source_margin import source_swap_margin
 from model.sample_contrast import (
     queue_vicreg,
     sample_level_losses,
@@ -32,27 +27,9 @@ from model.sample_contrast import (
     teacher_key_contrast_loss,
     sample_slot_contrast_loss,
 )
-from model.icb import (
-    ICB_EPS_DEFAULT,
-    ICB_TAU_DEFAULT,
-    ICBDonorBank,
-    compute_icb_loss,
-)
-from model.teacher_cross_gram import teacher_cross_gram_loss
-from model.teacher_memory_distill import teacher_memory_distill_loss
-from model.pgct import (
-    masked_image_for_pgct,
-    masked_text_for_pgct,
-    pgct_loss_from_operator,
-)
 from model.image_recon import (
     image_reconstruction_mse,
     normalize_image_target,
-)
-from model.stat_prediction import (
-    masked_stat_prediction_loss,
-    projected_covariance_stats,
-    sample_coordinate_mask,
 )
 from model.cumulative_memory import (
     var_from_moments,
@@ -255,7 +232,7 @@ def text_reconstruction_loss(decoder, tokens, target_ids, pad_id, source_is_text
     valid_h = h[ce_valid]
     logits = text_decoder_head_forward(decoder, valid_h, decoder_grad_block)
     if readout is not None and readout_weight != 0.0:
-        from model.source_word_readout import add_source_word_readout
+        from model.optin.source_word_readout import add_source_word_readout
         logits = add_source_word_readout(
             logits, ce_valid, readout, readout_weight)
     if valid_h.numel() == 0:
@@ -274,7 +251,7 @@ def source_word_readout_term(model, cfg, source_tokens, source_valid):
     if proj is None:
         raise RuntimeError(
             "source_word_readout_weight>0 但模型未创建 source_word_readout_proj")
-    from model.source_word_readout import source_word_scores
+    from model.optin.source_word_readout import source_word_scores
     head_weight = model.text_decoder.head.weight.detach()
     src = source_tokens
     if bool(getattr(cfg, "source_word_readout_detach_source", False)):
@@ -2423,7 +2400,7 @@ def _native_pool_closed_form_adapters(model):
 
     共享适配器（`native_pool_shared_adapter`）只出现一次，避免重复 fit。
     """
-    from model.closed_form_adapter import ClosedFormAdapter
+    from model.optin.closed_form_adapter import ClosedFormAdapter
     first = getattr(model, "native_pool_image", None)
     if not isinstance(first, ClosedFormAdapter):
         return None
@@ -4266,6 +4243,9 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     _rtm_tc_win = int(getattr(cfg, "raw_teacher_mean_target_center_window", 200))
     _wc_w = float(getattr(cfg, "raw_teacher_wc_weight", 0.0) or 0.0)
     _pgct_w = float(getattr(cfg, "raw_teacher_pgct_weight", 0.0) or 0.0)
+    _bltca_w = float(getattr(cfg, "raw_teacher_bltca_weight", 0.0) or 0.0)
+    _bltca_center_win = int(
+        getattr(cfg, "raw_teacher_mean_target_center_window", 200))
     raw_anchor_g_i = raw_anchor_g_t = None
     global_i = global_t = None
     _pgct_gi_raw = _pgct_gt_raw = None
@@ -4274,7 +4254,8 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     if (_np_w > 0.0 or _np_rw > 0.0 or _nt_w > 0.0
             or _tcg_w > 0.0 or _cpd_w > 0.0 or _tmd_w > 0.0 or _tgt_w > 0.0
             or _tk_w > 0.0 or _fb_w > 0.0 or _ssd_w > 0.0 or _ta_on
-            or _cd_w > 0.0 or _rtm_w > 0.0 or _wc_w > 0.0 or _pgct_w > 0.0):
+            or _cd_w > 0.0 or _rtm_w > 0.0 or _wc_w > 0.0 or _pgct_w > 0.0
+            or _bltca_w > 0.0):
         native_teachers = {}
         global_i = global_t = None
 
@@ -4294,7 +4275,8 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                 or _tta_w > 0.0 or _tgt_w > 0.0
                 or _tcg_w > 0.0 or _cpd_w > 0.0 or _tmd_w > 0.0
                 or _ssd_w > 0.0 or _ta_on or _rm_w > 0.0
-                or _cd_w > 0.0 or _rtm_w > 0.0 or _wc_w > 0.0 or _pgct_w > 0.0):
+                or _cd_w > 0.0 or _rtm_w > 0.0 or _wc_w > 0.0 or _pgct_w > 0.0
+                or _bltca_w > 0.0):
             h_i.remove()
             h_t.remove()
             required_teachers = (
@@ -4327,7 +4309,8 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                     global_t = F.layer_norm(
                         native_teachers["text"].detach().float() @ _R.float().t(),
                         (int(cfg.dim),))
-                    if _rtm_w > 0.0 or _wc_w > 0.0 or _pgct_w > 0.0:
+                    if (_rtm_w > 0.0 or _wc_w > 0.0 or _pgct_w > 0.0
+                            or _bltca_w > 0.0):
                         # §2.2.226：RTA 文本教师用 no-mask 协议，与 semantic probe
                         # 的 g_jl_ln 同口径；masked-valid pooler 已证语义退化。
                         _rtm_text_fe = getattr(
@@ -4335,14 +4318,17 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                         if _rtm_text_fe is None:
                             raise RuntimeError(
                                 "raw_teacher_mean_weight/raw_teacher_wc_weight/"
-                                "raw_teacher_pgct_weight>0 需要 SigLIP2 文本教师塔")
+                                "raw_teacher_pgct_weight/raw_teacher_bltca_weight>0 "
+                                "需要 SigLIP2 文本教师塔")
                         _rtm_text = _rtm_text_fe(
                             input_ids=txt, attention_mask=None).pooler_output.detach()
                         raw_anchor_g_i = global_i
                         raw_anchor_g_t = F.layer_norm(
                             _rtm_text.float() @ _R.float().t(), (int(cfg.dim),))
-                        if _pgct_w > 0.0:
-                            # §2.2.275 PGCT：full 教师 g 与同模态 masked-view 教师 c。
+                        if _pgct_w > 0.0 or _bltca_w > 0.0:
+                            from model.optin.pgct import (
+                                masked_image_for_pgct, masked_text_for_pgct)
+                            # §2.2.275/§2.2.278：full 教师 g 与同模态 masked-view 教师 c。
                             # image 用 raw-0 patch mask 与 C838 导出一致；text 用
                             # non-pad 50%->pad 且保留>=1 token，no-mask attention。
                             _pgct_gi_raw = raw_anchor_g_i.detach().float()
@@ -4352,7 +4338,8 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                                 "vision", None)
                             if _pgct_img_front is None:
                                 raise RuntimeError(
-                                    "raw_teacher_pgct_weight>0 需要 SigLIP2 视觉教师塔")
+                                    "raw_teacher_pgct_weight/raw_teacher_bltca_weight>0 "
+                                    "需要 SigLIP2 视觉教师塔")
                             _pgct_patch = int(getattr(
                                 getattr(_pgct_img_front, "config", None),
                                 "patch_size", 16))
@@ -4381,7 +4368,8 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                             _pgct_ct_raw = F.layer_norm(
                                 _pgct_ct_pool.float() @ _R.float().t(),
                                 (int(cfg.dim),))
-                        if _rtm_tc and (_rtm_w > 0.0 or _pgct_w > 0.0):
+                        if _rtm_tc and (_rtm_w > 0.0 or _pgct_w > 0.0
+                                        or _bltca_w > 0.0):
                             # §2.2.271 TGC-RTA：先以 prior 因果均值中心化目标
                             # （当前样本不参与自己的中心化），再用 raw 教师目标
                             # 更新窗口均值；buffer 随 ckpt 持久化以支持 resume。
@@ -4478,13 +4466,17 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                "image_mse": None, "text_mse": None}
     raw_teacher_pgct = torch.zeros((), device=device)
     pgct_info = {"active": False, "ready": False, "valid_rows": 0}
-    if _rtm_w > 0.0 or _wc_w > 0.0 or _pgct_w > 0.0:
+    raw_teacher_bltca = torch.zeros((), device=device)
+    bltca_info = {"active": False, "valid_rows": 0}
+    if _rtm_w > 0.0 or _wc_w > 0.0 or _pgct_w > 0.0 or _bltca_w > 0.0:
         if not bool(getattr(cfg, "teacher_global_token", False)):
             raise RuntimeError(
-                "raw_teacher_mean_weight/raw_teacher_pgct_weight>0 需要 teacher_global_token=True")
+                "raw_teacher_mean_weight/raw_teacher_pgct_weight/"
+                "raw_teacher_bltca_weight>0 需要 teacher_global_token=True")
         if raw_anchor_g_i is None or raw_anchor_g_t is None:
             raise RuntimeError(
-                "raw_teacher_mean_weight/raw_teacher_pgct_weight>0 缺少教师 g 目标")
+                "raw_teacher_mean_weight/raw_teacher_pgct_weight/"
+                "raw_teacher_bltca_weight>0 缺少教师 g 目标")
         if bool(getattr(cfg, "semantic_pool_stopgrad_non_rta", False)):
             if _sem_pool_i is None or _sem_pool_t is None:
                 raise RuntimeError(
@@ -4581,6 +4573,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                 }
             # §2.2.275 候选 K 单目标 PGCT：冻结教师条件均值算子 + stop-grad。
             if _pgct_w > 0.0:
+                from model.optin.pgct import pgct_loss_from_operator
                 _pgct_op = getattr(model, "pgct", None)
                 if _pgct_op is None:
                     raise RuntimeError(
@@ -4601,10 +4594,33 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                     training=bool(model.training),
                     stopgrad=bool(getattr(
                         cfg, "raw_teacher_pgct_stopgrad", True)))
+            # §2.2.278 BL-TCA：共享锚 Q_k^T(g-μ_g) + 私有 μ_pr 双通道目标。
+            if _bltca_w > 0.0:
+                from model.optin.bltca import bltca_loss_from_head
+                _bltca_head = getattr(model, "bltca", None)
+                if _bltca_head is None:
+                    raise RuntimeError(
+                        "raw_teacher_bltca_weight>0 但模型未创建 bltca 模块")
+                if (_pgct_gi_raw is None or _pgct_gt_raw is None
+                        or _pgct_ci_raw is None or _pgct_ct_raw is None):
+                    raise RuntimeError("BL-TCA 缺少 full/masked 教师特征")
+                _bltca_valid = torch.ones(
+                    (int(_rtm_va.sum()),), dtype=torch.bool,
+                    device=_rtm_zi_v.device)
+                raw_teacher_bltca, bltca_info = bltca_loss_from_head(
+                    _bltca_head,
+                    _rtm_zi_v, _rtm_zt_v,
+                    _pgct_gi_raw[_rtm_va], _pgct_gt_raw[_rtm_va],
+                    _rtm_gi, _rtm_gt,
+                    _pgct_ci_raw[_rtm_va], _pgct_ct_raw[_rtm_va],
+                    valid=_bltca_valid,
+                    training=bool(model.training),
+                    center_window=_bltca_center_win)
         else:
             raw_teacher_mean = _rtm_zi.sum() * 0.0 + _rtm_zt.sum() * 0.0
             raw_teacher_wc = _rtm_zi.sum() * 0.0 + _rtm_zt.sum() * 0.0
             raw_teacher_pgct = _rtm_zi.sum() * 0.0 + _rtm_zt.sum() * 0.0
+            raw_teacher_bltca = _rtm_zi.sum() * 0.0 + _rtm_zt.sum() * 0.0
 
     # —— good-view 目标（§3.18）：源视图为 crop/caption A，目标视图为
     # 完整图像/caption B；只服务 cross-pred，self-JEPA 与反塌缩仍用源视图。
@@ -4790,7 +4806,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     recon_img_self = image_reconstruction_mse(cfg, img_self, img)
     _image_flow_w = float(getattr(cfg, "image_flow_weight", 0.0) or 0.0)
     if _image_flow_w > 0.0:
-        from model.image_flow import image_flow_loss
+        from model.optin.image_flow import image_flow_loss
         image_flow_raw = image_flow_loss(model, img, img_tokens, valid_i)
     else:
         image_flow_raw = recon_img_self.sum() * 0.0
@@ -4859,7 +4875,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     # DEV §2.2.110 / C364：源视图（默认 off，与旧路径逐位相同）。
     _src_view = str(getattr(cfg, "cross_text_source_view", "off"))
     if _src_view in ("centered", "mean"):
-        from model.source_word_readout import source_view_tokens
+        from model.optin.source_word_readout import source_view_tokens
         _txt_cross_source_i, _txt_cross_source_valid = source_view_tokens(
             _txt_cross_source_i, _txt_cross_source_valid, _src_view)
     elif _src_view != "off":
@@ -5037,6 +5053,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                         "own_ce": None, "donor_ce": None}
     _ssm_w = float(getattr(cfg, "source_swap_margin_weight", 0.0) or 0.0)
     if _ssm_w > 0.0 and model.training:
+        from model.optin.source_margin import source_swap_margin
         _bank = getattr(model, "source_donor_bank", None)
         if _bank is None:
             raise RuntimeError(
@@ -5354,7 +5371,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
             current_k = int(current.size(0))
             history_limit = None
             if fifo.enabled:
-                from model.sequence_mean_bank import trailing_history
+                from model.optin.sequence_mean_bank import trailing_history
                 # G≤C whenever the connected current block K≤C.  If K>C we
                 # keep all current rows (never split/drop them) and record the
                 # resulting capacity overflow instead of pretending G≤C.
@@ -6043,7 +6060,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     # —— DEV §2.2.202 / C632：自适应坐标帧（默认 off，零张量不改变 total）——
     adaptive_frame_loss = torch.zeros((), device=device)
     if _af_mode != "off" and model.training:
-        from model.adaptive_frame import adaptive_learnable_loss
+        from model.optin.adaptive_frame import adaptive_learnable_loss
         _af_i = model.image_online.adaptive_frame
         _af_t = model.text_online.adaptive_frame
         _zpi = masked_token_mean(img_tokens, valid_i)
@@ -6111,8 +6128,11 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     _wp_w_i = float(getattr(cfg, "word_proto_weight_img", 0.0) or 0.0)
     _wp_w_t = float(getattr(cfg, "word_proto_weight_text", 0.0) or 0.0)
     if (_wp_w_i > 0.0 or _wp_w_t > 0.0) and model.training:
-        from model.word_prototype_align import (
+        from model.optin.word_prototype_align import (
             attach_word_prototype_bank, word_prototype_loss)
+        from model.optin.shared_concept import concept_labels
+        from model.optin.shared_concept import concept_labels
+        from model.optin.shared_concept import concept_labels
         _wp_bank = attach_word_prototype_bank(model, cfg)
         _wp_ids = getattr(model, "shared_concept_lexicon_ids", None)
         _wp_present, _, _wp_active = concept_labels(txt, valid_t, _wp_ids)
@@ -6152,6 +6172,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         "teacher_own_minus_other": None, "student_own_minus_other": None,
     }
     if _tcg_w > 0.0 and model.training:
+        from model.optin.teacher_cross_gram import teacher_cross_gram_loss
         teachers = getattr(model, "_native_pool_teachers", None) or {}
         if "image" not in teachers or "text" not in teachers:
             raise RuntimeError(
@@ -6200,6 +6221,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         "teacher_margin_image": None, "teacher_margin_text": None,
     }
     if _tmd_w > 0.0 and model.training:
+        from model.optin.teacher_memory_distill import teacher_memory_distill_loss
         teachers = getattr(model, "_native_pool_teachers", None) or {}
         if "image" not in teachers or "text" not in teachers:
             raise RuntimeError(
@@ -6235,6 +6257,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                 "image_skipped": 0, "text_skipped": 0}
     _bow_w = float(getattr(cfg, "caption_bow_weight", 0.0) or 0.0)
     if _bow_w > 0.0:
+        from model.optin.caption_bow import caption_bag_targets, caption_bow_loss
         _bow_head = getattr(model, "caption_bow_head", None)
         if _bow_head is None:
             raise RuntimeError("caption_bow_weight>0 但模型未创建 caption_bow_head")
@@ -6324,6 +6347,8 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     shared_concept_token_mil = torch.zeros((), device=device)
     _scon_w = float(getattr(cfg, "shared_concept_weight", 0.0) or 0.0)
     if _scon_w > 0.0:
+        from model.optin.shared_concept import (
+            concept_labels, shared_concept_loss)
         _scon_head = getattr(model, "shared_concept_head", None)
         _scon_ids = getattr(model, "shared_concept_lexicon_ids", None)
         if _scon_head is None or _scon_ids is None:
@@ -6378,8 +6403,11 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     instance_retention = torch.zeros((), device=device)
     _ir_w = float(getattr(cfg, "instance_retention_weight", 0.0) or 0.0)
     if _ir_w > 0.0:
-        from model.instance_retention import (
+        from model.optin.instance_retention import (
             caption_key, image_path_key, instance_retention_loss)
+        from model.optin.shared_concept import concept_labels
+        from model.optin.shared_concept import concept_labels
+        from model.optin.shared_concept import concept_labels
         _ir_bank = getattr(model, "instance_bank", None)
         _ir_ids = getattr(model, "instance_quotient_lexicon_ids", None)
         _ir_At = getattr(model, "instance_quotient_A_text", None)
@@ -6421,6 +6449,8 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     # logsumexp，梯度逐 token；锚恒 detach，文本路不参与。
     _sct_w = float(getattr(cfg, "shared_concept_token_weight", 0.0) or 0.0)
     if _sct_w > 0.0:
+        from model.optin.shared_concept import (
+            concept_labels, token_set_mil_loss)
         _sct_head = getattr(model, "shared_concept_head", None)
         _sct_ids = getattr(model, "shared_concept_lexicon_ids", None)
         if _sct_head is None or _sct_ids is None:
@@ -6454,6 +6484,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                        "mse": 0.0, "rsa_proxy": None, "mean_abs": 0.0}
     _cg_w = float(getattr(cfg, "class_gram_weight", 0.0) or 0.0)
     if _cg_w > 0.0 and model.training:
+        from model.optin.shared_concept import concept_labels
         _cg_mod = getattr(model, "class_gram", None)
         _cg_head = getattr(model, "shared_concept_head", None)
         _cg_ids = getattr(model, "shared_concept_lexicon_ids", None)
@@ -6476,6 +6507,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                 stats["class_gram_rsa_proxy"] = float(class_gram_info["rsa_proxy"])
     # —— DEV §2.2.101 / C351：把 pooled 图像 Z 与词典金标暂存给训练侧 word_readout_bank ——
     if bool(getattr(cfg, "word_readout_bank", False)) and model.training:
+        from model.optin.shared_concept import concept_labels
         _wb_ids = tuple(getattr(cfg, "shared_concept_lexicon_ids", ()) or ())
         if _wb_ids:
             _wb_pool = sample_pooled(model, img_tokens, valid_i)
@@ -6493,6 +6525,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     residual_queue_info = {"active_rows": 0, "queue_size": 0, "valid": False}
     _rq_w = float(getattr(cfg, "residual_queue_weight", 0.0) or 0.0)
     if _rq_w > 0.0 and model.training:
+        from model.optin.shared_concept import concept_labels
         _rq_module = getattr(model, "residual_queue", None)
         _rq_ids = (getattr(_rq_module, "lexicon_ids", None)
                    if _rq_module is not None else None)
@@ -6523,6 +6556,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     residual_vicreg_info = {"active_rows": 0, "queue_size": 0, "valid": False}
     _rv_w = float(getattr(cfg, "residual_vicreg_weight", 0.0) or 0.0)
     if _rv_w > 0.0 and model.training:
+        from model.optin.shared_concept import concept_labels
         _rv_module = getattr(model, "residual_vicreg", None)
         _rv_ids = (getattr(_rv_module, "lexicon_ids", None)
                    if _rv_module is not None else None)
@@ -7509,7 +7543,12 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     if _sp_w > 0.0 or _sp_iw > 0.0:
         if getattr(model, "stat_predictors", None) is None:
             raise ValueError("stat_pred_weight>0 requires initialized stat_predictors")
-        from model.stat_prediction import coordinate_indices
+        from model.optin.stat_prediction import (
+            coordinate_indices,
+            masked_stat_prediction_loss,
+            projected_covariance_stats,
+            sample_coordinate_mask,
+        )
         rank = int(cfg.stat_pred_rank)
         num_coords = rank * (rank + 1) // 2
         hidden_ratio = float(getattr(cfg, "stat_pred_hidden_ratio", 0.5))
@@ -7850,6 +7889,12 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     icb_loss = torch.zeros((), device=device)
     icb_stats = {}
     if _icb_w > 0.0:
+        from model.optin.icb import (
+            ICB_EPS_DEFAULT,
+            ICB_TAU_DEFAULT,
+            ICBDonorBank,
+            compute_icb_loss,
+        )
         if model.training:
             bank = getattr(model, "_icb_bank", None)
             if bank is None:
@@ -7923,6 +7968,8 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
            if _wc_w > 0.0 else {}),
         **({"raw_teacher_pgct": _pgct_w * raw_teacher_pgct}
            if _pgct_w > 0.0 else {}),
+        **({"raw_teacher_bltca": _bltca_w * raw_teacher_bltca}
+           if _bltca_w > 0.0 else {}),
         "native_pool_residual": _np_rw * native_pool_residual_loss,
         # DEV §2.2.159：weight=0 时不加键，旧日志与 contrib 集合逐字不变。
         **({"relational_metric": _rm_w * relational_loss}
@@ -8171,6 +8218,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         + base.get("raw_teacher_mean", 0.0)  # DEV §2.2.226：RTA 必须进入 total/backward
         + base.get("raw_teacher_wc", 0.0)  # DEV §2.2.259：WC-RTA 进入 total/backward
         + base.get("raw_teacher_pgct", 0.0)  # DEV §2.2.275：PGCT 进入 total/backward
+        + base.get("raw_teacher_bltca", 0.0)  # DEV §2.2.278：BL-TCA 进入 total/backward
         + base.get("cg_mce", 0.0)  # DEV §2.2.266：CG-MCE-M 默认关闭
         + base.get("relational_metric", 0.0)  # DEV §2.2.159：默认关闭
         + base.get("relational_metric_nce", 0.0)  # DEV §2.2.170：默认关闭
@@ -8276,6 +8324,26 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
             "raw_teacher_pgct_trace_image": float(pgct_info.get("image_W_trace") or 0.0),
             "raw_teacher_pgct_trace_text": float(pgct_info.get("text_W_trace") or 0.0)}
            if _pgct_w > 0.0 else {}),
+        **({"raw_teacher_bltca": raw_teacher_bltca,
+            "raw_teacher_bltca_active": float(bltca_info.get("active") or 0.0),
+            "raw_teacher_bltca_valid_rows": float(bltca_info.get("valid_rows") or 0),
+            "raw_teacher_bltca_loss_image": float(bltca_info.get("image_loss") or 0.0),
+            "raw_teacher_bltca_loss_text": float(bltca_info.get("text_loss") or 0.0),
+            "raw_teacher_bltca_shared_image": float(bltca_info.get("shared_image") or 0.0),
+            "raw_teacher_bltca_shared_text": float(bltca_info.get("shared_text") or 0.0),
+            "raw_teacher_bltca_private_image": float(bltca_info.get("private_image") or 0.0),
+            "raw_teacher_bltca_private_text": float(bltca_info.get("private_text") or 0.0),
+            "raw_teacher_bltca_cos_shared_image": float(
+                bltca_info.get("cos_shared_image") or 0.0),
+            "raw_teacher_bltca_cos_shared_text": float(
+                bltca_info.get("cos_shared_text") or 0.0),
+            "raw_teacher_bltca_cos_private_image": float(
+                bltca_info.get("cos_private_image") or 0.0),
+            "raw_teacher_bltca_cos_private_text": float(
+                bltca_info.get("cos_private_text") or 0.0),
+            "raw_teacher_bltca_private_mean_count": float(
+                bltca_info.get("private_mean_count") or 0)}
+           if _bltca_w > 0.0 else {}),
         # DEV §2.2.179：CCD 的两侧 cos 必须可观测（无诊断就无法区分“头在拟合”与
         # “主干把 u 变得线性可读”）。
         **({"canonical_distill_cos_image": float(canonical_info.get("image_cos") or 0.0),
@@ -9025,6 +9093,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
             "raw_teacher_mean": 1.0,
             "raw_teacher_wc": 1.0,
             "raw_teacher_pgct": 1.0,
+            "raw_teacher_bltca": 1.0,
             "shared_subspace": 1.0,
             "native_token": 1.0,
             "instance_retention": 1.0,

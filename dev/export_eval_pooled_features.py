@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 '从 checkpoint 导出固定 eval 流的 pooled 特征（通用只读导出工具）。\n\n只读：加载 ckpt、按 manifest 的 eval 流取 ``rows`` 条样本（``skip`` 可跳过前\n若干行；``shuffle_buffer=0`` + 固定 seed 使顺序确定），前向 ``image_online`` /\n``text_online``，保存 masked-mean pooled 特征：\n\n    image_final_mean [N,d], text_final_mean [N,d], text_length [N], meta\n\n所有分析对象由参数给出（ckpt、manifest、rows/skip/seed、out），不写死某个\nrun；不训练、不改 ckpt、不写训练状态。与 ``dev/eval_anchor_gate.py`` /\n``dev/compare_concept_anchor_arms.py`` 的输入契约一致。\n\n用法::\n\n  PYTHONPATH=. python dev/export_eval_pooled_features.py     --ckpt /path/to/arm.pt --data-config /path/to/manifest.json     --rows 1024 --skip 0 --seed 123 --out feats_arm.pt\n'
 from __future__ import annotations
-import argparse; import hashlib; import json; import sys; from pathlib import Path; import numpy as np; import torch; ROOT = Path(__file__).resolve().parents[1]; sys.path.insert(0, str(ROOT)); from dev.common.ckpt import build_model, load_blob; from data_prepare.hf_datasets import mixture_iterator; from model.encoder import _pooled_protect_matrix, _pooled_protect_split; from model.shared_concept import masked_mean
+import argparse; import hashlib; import json; import sys; from pathlib import Path; import numpy as np; import torch; ROOT = Path(__file__).resolve().parents[1]; sys.path.insert(0, str(ROOT)); from dev.common.ckpt import build_model, load_blob; from data_prepare.hf_datasets import mixture_iterator; from model.encoder import _pooled_protect_matrix, _pooled_protect_split; from model.optin.shared_concept import masked_mean
 def _sha256(path: str) -> str:
     h = hashlib.sha256()
     with open(path, 'rb') as f:

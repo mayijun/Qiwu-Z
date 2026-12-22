@@ -500,7 +500,7 @@ def adaptive_learnable_loss(q_i: torch.Tensor, q_t: torch.Tensor,
     var_t = qt.new_zeros(())
     n_i = n_t = 0
     if float(var_weight) > 0.0:
-        from .sample_contrast import queue_vicreg
+        from ..sample_contrast import queue_vicreg
         ri = torch.cat([qi, queue_i.snapshot().to(qi.device)], dim=0)
         rt = torch.cat([qt, queue_t.snapshot().to(qt.device)], dim=0)
         var_i, info_i = queue_vicreg(

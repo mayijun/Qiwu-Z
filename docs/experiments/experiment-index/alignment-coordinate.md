@@ -3,10 +3,13 @@
 > **关注问题**：跨模态共享坐标/语义对齐：W_raw/QR 坐标保护帧、CCA/Procrustes/规范帧、语义锚定块、教师锚点与 frame transfer/标定、共享坐标与跨模态语义/身份对齐。
 > **相关方向**：[读出、线性探针与检索/语义测量](readout-probe.md)、[Encoder、主干与池化/序列结构](encoder-trunk-pooling.md)、[反塌缩、表示几何与谱健康](anticollapse-geometry.md)、[损失目标、蒸馏与训练目标设计](loss-objective.md)
 > 返回 [方向索引](README.md) · [实验文档索引](../../../Experiments.md)
-> 共 **62** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
+> 共 **65** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
 
 | 日期 | 实验 | 标题/简报 | 状态/裁决 | 其他方向 |
 |---|---|---|---|---|
+| 2026-12-22 | [C849](../../../experiments/2026-12-22_c849-bltca-100-pilot/README.md) | §2.2.278 BL-TCA 预注册 100 步两臂 pilot（TGC-RTA ctrl vs BL-TCA 替换） | `pilot_fail_stop_100`：G0/G1 PASS；G2 FAIL（raw mean .441→.334、centered .449→.352）；G3 FAIL（shared .614→.698、private ridge .555→.587）；不调参不扩步 | [语义对齐][]、[读出/探针][] |
+| 2026-12-22 | [C849](../../../experiments/2026-12-22_c849-bltca-100-pilot/README.md) | §2.2.278 BL-TCA 预注册 100 步两臂 pilot（TGC-RTA ctrl vs BL-TCA 替换） | `pilot_fail_stop_100`：G0/G1 PASS；G2 FAIL（raw mean .441→.334、centered .449→.352）；G3 FAIL（shared .614→.698、private ridge .555→.587）；不调参不扩步 | [语义对齐][]、[读出/探针][] |
+| 2026-12-22 | [C847](../../../experiments/2026-12-22_c847-bltca-shared-anchor-probe/README.md) | §2.2.278 BL-TCA 公共子空间共享锚+私有通道独立冻结探针（rows[22000,22512) 512×5） | `probe_pass_bltca_anchor`：G0–G3 PASS；centered `.615/.459` mean .537（相对 .809）、泄漏 .369/.348、交叉项 .209/.147、nl 保留 .167/.122；未实现 | [损失目标][] |
 | 2026-12-22 | [C817](../../../experiments/2026-12-21_c817-context-conditional-fiber-probe/README.md) | C817 上下文条件 fiber 三候选离线探针（Stage B 全负；CG-MCE Stage B2 pending） | `context_conditional_fiber_all_negative`：CG-RC/CG-FCL-C 均未过 G_C3/G_C4（学生端配对改善不足、三估计量符号冲突），FCL 另败 G_C2 残差中立；在线可表达性审计示仅 CG-MCE 同 caption mask 可定义，其 token 门需独立 Stage B2 协议与另一次批准（C821/C822 不替代） | [损失目标][]、[数据/评测][] |
 | 2026-12-20 | [C769b](../../../experiments/2026-12-20_c769b-semantic-fail-decomposition/README.md) | C769b C769 semantic_fail 只读分解（fresh-stream text PR vs cap val top1） | `decomposition_confirmed`：G0/G1/G2 全 PASS；text PR 下降为 fresh-stream 共享（C769 `43.233/47.536` ≈ C767 `43.249/47.66`，C753 `46.697/51.87`）；val top1 下降 cap/step 特定（`.68066` vs `.7080/.7021`，eval `.6460≥.6401`）；教师对齐改善；不改变 C769 裁决/CG-C | [读出/探针][]、[数据/评测][] |
 | 2026-12-20 | [C769](../../../experiments/2026-12-20_c769-train-cap-long-horizon-initpatch-freshstream/README.md) | C769 训练期硬 cap 1.95 + init patch + fresh stream 长程（CG-C 检验） | `semantic_fail`：G0/G1 centering/improvement/G6/G2/G3/G4/G5 全 PASS（`msg/h .365656/.361177`、own CE `5.1043/5.4711` 比 C753 低 `−.0654/−.1198`、source ΔCE `.4622/.3697`）；仅 G1 NI vs C753 FAIL（val centered top1 `.68066<.6821`、raw `.67773<.6851`、`pr_txt 43.233<43.7`；eval 仅 `pr_txt 47.536<48.9`）；CG-C 仍未满足 | [读出/探针][]、[Decoder 源消费][]、[数据/评测][] |

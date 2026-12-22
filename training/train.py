@@ -745,7 +745,7 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
     # DEV §2.2.101 / C351：训练侧配对记忆读出头（默认关闭；不进入损失）
     word_bank = None
     if bool(getattr(cfg, "word_readout_bank", False)):
-        from model.word_readout_bank import WordReadoutBank
+        from model.optin.word_readout_bank import WordReadoutBank
         _wb_ids = tuple(getattr(cfg, "shared_concept_lexicon_ids", ()) or ())
         word_bank = WordReadoutBank(
             int(cfg.dim), len(_wb_ids),
@@ -1193,7 +1193,7 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
                     _af_t._rebuild_left_inv()
                     _af_t._advance_readout_reference()
             elif _af_mode == "dual":
-                from model.adaptive_frame import dual_project
+                from model.optin.adaptive_frame import dual_project
                 for _af in (_af_i, _af_t):
                     if _af.last_dual_drift is None:
                         continue
@@ -2577,6 +2577,22 @@ def main():
                         help="§2.2.275 PGCT 两阶段岭/KRR 的 ridge lambda（默认 0.01）")
     parser.add_argument("--raw-teacher-pgct-cov-ridge", type=float, default=None,
                         help="§2.2.275 PGCT 白化协方差 ridge floor（默认 1e-4）")
+    parser.add_argument("--raw-teacher-bltca-weight", type=float, default=None,
+                        help="§2.2.278 BL-TCA 双通道目标权重（默认 0，不建模块）")
+    parser.add_argument("--raw-teacher-bltca-basis", type=str, default=None,
+                        help="§2.2.278 BL-TCA 公共正交基 .pt（schema jepa-bltca-basis/v1）")
+    parser.add_argument("--raw-teacher-bltca-operator", type=str, default=None,
+                        help="§2.2.278 BL-TCA 固定 PGCT 算子 .pt（schema jepa-pgct-operator/v1）")
+    parser.add_argument("--raw-teacher-bltca-private-weight", type=float, default=None,
+                        help="§2.2.278 BL-TCA 私有通道权重 λ_p（默认 1.0）")
+    parser.add_argument("--raw-teacher-bltca-alpha-sh-image", type=float, default=None,
+                        help="§2.2.278 BL-TCA 共享通道 image 校准方差 α（默认 C841 校准常量）")
+    parser.add_argument("--raw-teacher-bltca-alpha-sh-text", type=float, default=None,
+                        help="§2.2.278 BL-TCA 共享通道 text 校准方差 α（默认 C841 校准常量）")
+    parser.add_argument("--raw-teacher-bltca-alpha-pr-image", type=float, default=None,
+                        help="§2.2.278 BL-TCA 私有通道 image 校准方差 α（默认 C841 校准常量）")
+    parser.add_argument("--raw-teacher-bltca-alpha-pr-text", type=float, default=None,
+                        help="§2.2.278 BL-TCA 私有通道 text 校准方差 α（默认 C841 校准常量）")
     parser.add_argument("--semantic-pool-token", type=int, default=None,
                         help="§2.2.227 SAP 语义注意力池化均值通道开关（0/1，默认 0）")
     parser.add_argument("--semantic-pool-stopgrad-non-rta", type=int, default=None,
@@ -4234,6 +4250,14 @@ def main():
         raw_teacher_pgct_online_refit_every=args.raw_teacher_pgct_online_refit_every,
         raw_teacher_pgct_ridge=args.raw_teacher_pgct_ridge,
         raw_teacher_pgct_cov_ridge=args.raw_teacher_pgct_cov_ridge,
+        raw_teacher_bltca_weight=args.raw_teacher_bltca_weight,
+        raw_teacher_bltca_basis=args.raw_teacher_bltca_basis,
+        raw_teacher_bltca_operator=args.raw_teacher_bltca_operator,
+        raw_teacher_bltca_private_weight=args.raw_teacher_bltca_private_weight,
+        raw_teacher_bltca_alpha_sh_image=args.raw_teacher_bltca_alpha_sh_image,
+        raw_teacher_bltca_alpha_sh_text=args.raw_teacher_bltca_alpha_sh_text,
+        raw_teacher_bltca_alpha_pr_image=args.raw_teacher_bltca_alpha_pr_image,
+        raw_teacher_bltca_alpha_pr_text=args.raw_teacher_bltca_alpha_pr_text,
         semantic_pool_token=(None if args.semantic_pool_token is None
                              else bool(args.semantic_pool_token)),
         semantic_pool_stopgrad_non_rta=(
@@ -4404,6 +4428,17 @@ def main():
                 "raw_teacher_pgct_cov_ridge"):
             if _pgct_field in cli_explicit_dests:
                 setattr(cfg, _pgct_field, getattr(args, _pgct_field))
+        # §2.2.278 BL-TCA 纯损失标量/校准参数允许 resume 显式覆盖；basis/operator
+        # 结构路径不在此处覆盖，避免与读出头维度/私有均值形状错配。
+        for _bltca_field in (
+                "raw_teacher_bltca_weight",
+                "raw_teacher_bltca_private_weight",
+                "raw_teacher_bltca_alpha_sh_image",
+                "raw_teacher_bltca_alpha_sh_text",
+                "raw_teacher_bltca_alpha_pr_image",
+                "raw_teacher_bltca_alpha_pr_text"):
+            if _bltca_field in cli_explicit_dests:
+                setattr(cfg, _bltca_field, getattr(args, _bltca_field))
         if args.instance_retention_ckpt is not None:
             # 允许制品迁移到新路径；SHA 仍取 ckpt，模型构造会校验内容一致。
             cfg.instance_retention_ckpt = args.instance_retention_ckpt
@@ -4627,7 +4662,7 @@ def main():
                     else args.siglip2_text_model if args.tokenizer == "siglip_text"
                     else args.tokenizer_name)
         if float(getattr(cfg, "instance_retention_weight", 0.0) or 0.0) > 0.0:
-            from model.instance_retention import read_instance_bank_identity
+            from model.optin.instance_retention import read_instance_bank_identity
             _ir_identity = read_instance_bank_identity(cfg.instance_retention_ckpt)
         if data_cfg and data_cfg.get("train"):
             # 中档 manifest：train 多数据集加权混合 + 独立 eval 集。
@@ -4840,7 +4875,7 @@ def main():
     # unexpected keys；旧 ckpt 缺这些键时由恢复过滤器允许从零开始。
     if (float(getattr(cfg, "word_proto_weight_img", 0.0) or 0.0) > 0.0
             or float(getattr(cfg, "word_proto_weight_text", 0.0) or 0.0) > 0.0):
-        from model.word_prototype_align import attach_word_prototype_bank
+        from model.optin.word_prototype_align import attach_word_prototype_bank
         attach_word_prototype_bank(raw, cfg).to(device)
     # C407：词对表是纯数据（无参数、无 buffer），放在模型上供 forward_losses 读取。
     raw.minimal_pair_map = minimal_pair_map
@@ -4927,7 +4962,7 @@ def main():
         if cfg.text_frontend == "siglip2_text":
             raise ValueError("text_embedding_init=llada_pca 与 siglip2_text 不兼容")
         # 只在全新训练且没有 init-from 时应用；resume 永远以 ckpt 权重为准。
-        from model.text_init import initialize_text_from_llada, sync_initialized_text_copies
+        from model.optin.text_init import initialize_text_from_llada, sync_initialized_text_copies
         init_info = initialize_text_from_llada(raw.text_online, cfg, vocab_size)
         sync_initialized_text_copies(raw)
         if rank == 0:

@@ -17,7 +17,6 @@ from .representation import (
 )
 from .sample_pool import build_sample_pool
 from .operator import PsiLayer
-from .pgct import PGCTOperator
 from .flow import VelocityField, conditional_flow_loss, flow_loss
 from .cumulative_memory import CumulativeMemoryBank
 
@@ -165,7 +164,7 @@ class MultimodalJEPA(nn.Module):
         self.adaptive_queue_image = None
         self.adaptive_queue_text = None
         if _af_on:
-            from .adaptive_frame import AdaptiveFrameEstimator, CoordinateFrameAdapter
+            from .optin.adaptive_frame import AdaptiveFrameEstimator, CoordinateFrameAdapter
             _af_kw = dict(
                 dim=int(cfg.dim), hidden_dim=int(cfg.hidden_dim or cfg.dim),
                 k=_af_k, mode=_af_mode,
@@ -645,7 +644,7 @@ class MultimodalJEPA(nn.Module):
         # 条件样本记忆（默认关闭）：fresh/hard/stats 三层；只有显式启用才创建。
         self.conditional_memory = None
         if bool(getattr(cfg, "conditional_memory_enable", False)):
-            from .conditional_memory import ConditionalSampleMemory
+            from .optin.conditional_memory import ConditionalSampleMemory
             self.conditional_memory = ConditionalSampleMemory(
                 cfg.dim,
                 fresh_size=int(getattr(cfg, "conditional_memory_fresh_size", 256)),
@@ -679,7 +678,7 @@ class MultimodalJEPA(nn.Module):
         # hard-pair token-level 路由：token 级 replay 只存源图像 Z，默认关闭。
         self.hard_pair_token_bank = None
         if bool(getattr(cfg, "hard_pair_token_enable", False)):
-            from .conditional_memory import HardPairTokenBank
+            from .optin.conditional_memory import HardPairTokenBank
             self.hard_pair_token_bank = HardPairTokenBank(
                 int(getattr(cfg, "hard_pair_token_capacity", 16)),
                 cfg.dim, int(cfg.n_patches))
@@ -688,7 +687,7 @@ class MultimodalJEPA(nn.Module):
         # 对称 image→text token 路由：token 级 replay 存源文本 Z，默认关闭。
         self.hard_pair_text_token_bank = None
         if bool(getattr(cfg, "hard_pair_text_token_enable", False)):
-            from .conditional_memory import HardPairTokenBank
+            from .optin.conditional_memory import HardPairTokenBank
             self.hard_pair_text_token_bank = HardPairTokenBank(
                 int(getattr(cfg, "hard_pair_text_token_capacity", 16)),
                 cfg.dim, int(cfg.text_max_len))
@@ -826,7 +825,7 @@ class MultimodalJEPA(nn.Module):
         self.instance_bank = None
         _ir_w = float(getattr(cfg, "instance_retention_weight", 0.0) or 0.0)
         if _ir_w > 0.0:
-            from model.instance_retention import FrozenInstanceBank
+            from model.optin.instance_retention import FrozenInstanceBank
             _ir_ckpt = str(getattr(cfg, "instance_retention_ckpt", "") or "")
             if not _ir_ckpt:
                 raise ValueError(
@@ -887,7 +886,7 @@ class MultimodalJEPA(nn.Module):
                 raise ValueError(
                     "class_gram_weight>0 需要 shared_concept_weight>0"
                     "（锚行来自冻结的 shared_concept_head）")
-            from model.class_gram_memory import ClassGramMemory
+            from model.optin.class_gram_memory import ClassGramMemory
             self.class_gram = ClassGramMemory(
                 len(_sc_ids), int(cfg.dim),
                 eta=float(getattr(cfg, "class_gram_eta", 0.05)),
@@ -901,7 +900,7 @@ class MultimodalJEPA(nn.Module):
         # 只在显式权重>0 时创建；恒等初始化、fork_rng 保持其余初始化流不变。
         self.source_word_readout_proj = None
         if float(getattr(cfg, "source_word_readout_weight", 0.0) or 0.0) > 0.0:
-            from .source_word_readout import SourceWordReadout
+            from .optin.source_word_readout import SourceWordReadout
             with torch.random.fork_rng():
                 self.source_word_readout_proj = SourceWordReadout(cfg.dim)
             _swr_init = str(getattr(cfg, "source_word_readout_init", "") or "")
@@ -928,7 +927,7 @@ class MultimodalJEPA(nn.Module):
                 raise ValueError(
                     "residual_queue_weight>0 需要 shared_concept_lexicon_ids"
                     " 提供 >=2 个 gold 词类")
-            from .residual_queue import ResidualQueueInfoNCE
+            from .optin.residual_queue import ResidualQueueInfoNCE
             self.residual_queue = ResidualQueueInfoNCE(
                 cfg.dim, len(_rq_ids),
                 capacity=int(getattr(cfg, "residual_queue_capacity", 256)),
@@ -943,7 +942,7 @@ class MultimodalJEPA(nn.Module):
         self.cross_spectrum = None
         _cs_w = float(getattr(cfg, "cross_spectrum_weight", 0.0) or 0.0)
         if _cs_w > 0.0:
-            from .cross_spectrum import CrossSpectrumMemory
+            from .optin.cross_spectrum import CrossSpectrumMemory
             self.cross_spectrum = CrossSpectrumMemory(
                 cfg.dim,
                 beta=float(getattr(cfg, "cross_spectrum_beta", 0.05)),
@@ -954,7 +953,7 @@ class MultimodalJEPA(nn.Module):
         # （mu/Sigma + 正交 R），无可训练参数、不消耗 RNG 流；B=1 可估。
         self.cross_modal_bridge = None
         if bool(getattr(cfg, "cross_modal_bridge_enabled", False)):
-            from .cross_modal_bridge import CrossModalBridge
+            from .optin.cross_modal_bridge import CrossModalBridge
             self.cross_modal_bridge = CrossModalBridge(
                 cfg.dim,
                 beta=float(getattr(cfg, "cross_modal_bridge_beta", 0.0)),
@@ -972,7 +971,7 @@ class MultimodalJEPA(nn.Module):
         # 只有 norm + 线性打分两个参数；reader 复用 txt_from_img，不新建 K/V 通路。
         self.itm_head = None
         if float(getattr(cfg, "itm_weight", 0.0) or 0.0) > 0.0:
-            from .itm_head import ITMHead
+            from .optin.itm_head import ITMHead
             self.itm_head = ITMHead(
                 cfg.dim,
                 temperature=float(getattr(cfg, "itm_temperature", 1.0)),
@@ -982,7 +981,7 @@ class MultimodalJEPA(nn.Module):
         # §2.2.111 池化谱带（默认关闭；target<=0 时不创建）。
         self.pooled_spectral_band = None
         if float(getattr(cfg, "pooled_spectral_band_target", 0.0) or 0.0) > 0.0:
-            from .pooled_spectral_band import PooledSpectralBand
+            from .optin.pooled_spectral_band import PooledSpectralBand
             self.pooled_spectral_band = PooledSpectralBand(
                 cfg.dim,
                 target_pr=float(cfg.pooled_spectral_band_target),
@@ -1002,7 +1001,7 @@ class MultimodalJEPA(nn.Module):
                 raise ValueError(
                     "residual_vicreg_weight>0 需要 shared_concept_lexicon_ids"
                     " 提供 >=2 个 gold 词类")
-            from .residual_queue import ResidualQueueVICReg
+            from .optin.residual_queue import ResidualQueueVICReg
             self.residual_vicreg = ResidualQueueVICReg(
                 cfg.dim, len(_rv_ids),
                 capacity=int(getattr(cfg, "residual_vicreg_capacity", 256)),
@@ -1022,7 +1021,7 @@ class MultimodalJEPA(nn.Module):
         self.source_donor_bank = None
         _sm_w = float(getattr(cfg, "source_swap_margin_weight", 0.0) or 0.0)
         if _sm_w > 0.0:
-            from .source_margin import SourceDonorBank
+            from .optin.source_margin import SourceDonorBank
             self.source_donor_bank = SourceDonorBank(
                 int(getattr(cfg, "source_swap_margin_capacity", 64)),
                 int(cfg.n_patches), int(cfg.dim))
@@ -1032,7 +1031,7 @@ class MultimodalJEPA(nn.Module):
         self.snc_donor_bank = None
         _snc_w_cfg = float(getattr(cfg, "snc_weight", 0.0) or 0.0)
         if _snc_w_cfg > 0.0:
-            from .source_margin import SncDonorBank
+            from .optin.source_margin import SncDonorBank
             self.snc_donor_bank = SncDonorBank(
                 int(getattr(cfg, "snc_donor_capacity", 64)),
                 int(cfg.n_patches), int(cfg.dim))
@@ -1150,7 +1149,7 @@ class MultimodalJEPA(nn.Module):
                     _p.requires_grad_(False)
         self.image_flow = None
         if float(getattr(cfg, "image_flow_weight", 0.0) or 0.0) > 0.0:
-            from model.image_flow import ImageFlowDecoder
+            from model.optin.image_flow import ImageFlowDecoder
             patch_dim = cfg.vision_patch ** 2 * cfg.image_channels
             self.image_flow = ImageFlowDecoder(self.image_decoder, cfg.dim, patch_dim)
 
@@ -1165,7 +1164,7 @@ class MultimodalJEPA(nn.Module):
         # —— 动作条件转移（DEV §2.2.123 / G1）：默认关闭；只构造，不参与前向/损失 ——
         self.dynamics_gauge = None
         if bool(getattr(cfg, "dynamics_gauge_enable", False)):
-            from model.dynamics import ActionConditionedTransition
+            from model.optin.dynamics import ActionConditionedTransition
             self.dynamics_gauge = ActionConditionedTransition(
                 cfg.dim,
                 int(getattr(cfg, "dynamics_gauge_action_dim", 0) or 0),
@@ -1211,7 +1210,7 @@ class MultimodalJEPA(nn.Module):
         # 不进 state_dict）。beta=0 时不建；beta=1 且 FIFO cap=G 时与窗口版逐位相同。
         if float(getattr(cfg, "pooled_mean_pr_ema_beta", 0.0) or 0.0) > 0.0:
             self._pmpr_ema = {"image": None, "text": None}
-        from model.sequence_mean_bank import SequenceMeanFIFO
+        from model.optin.sequence_mean_bank import SequenceMeanFIFO
         self.sequence_mean_memory = SequenceMeanFIFO(
             getattr(cfg, "pooled_mean_pr_memory_capacity", 0),
             getattr(cfg, "pooled_mean_pr_memory_max_age", 0),
@@ -1222,7 +1221,7 @@ class MultimodalJEPA(nn.Module):
         _sp_w = float(getattr(cfg, "stat_pred_weight", 0.0) or 0.0)
         _sp_iw = float(getattr(cfg, "stat_pred_img_weight", 0.0) or 0.0)
         if _sp_w > 0.0 or _sp_iw > 0.0:
-            from model.stat_prediction import StatBlockPredictor
+            from model.optin.stat_prediction import StatBlockPredictor
             rank = int(getattr(cfg, "stat_pred_rank", 8))
             seed = int(getattr(cfg, "stat_pred_seed", 7901))
             hidden_dim = int(getattr(cfg, "stat_pred_hidden_dim", 0) or 0) or None
@@ -1333,6 +1332,7 @@ class MultimodalJEPA(nn.Module):
             self.teacher_global_proj = None
         self.teacher_global_predictor = None
         self.teacher_global_pred_queue = None
+        self.bltca = None
         _tgp_w = float(getattr(cfg, "teacher_global_pred_weight", 0.0) or 0.0)
         _tgp_anti_w = float(
             getattr(cfg, "teacher_global_pred_anti_weight", 0.0) or 0.0)
@@ -1363,7 +1363,7 @@ class MultimodalJEPA(nn.Module):
                 if _np_init_seed > 0:
                     torch.manual_seed(_np_init_seed)
                 if _np_kind == "closed_form":
-                    from .closed_form_adapter import ClosedFormAdapter
+                    from .optin.closed_form_adapter import ClosedFormAdapter
                     _np_kw = dict(
                         capacity=int(getattr(cfg, "native_pool_adapter_capacity", 1024)),
                         ridge=float(getattr(cfg, "native_pool_adapter_ridge", 1e-3)),
@@ -1439,13 +1439,23 @@ class MultimodalJEPA(nn.Module):
             # §2.2.275 候选 K：固定/在线两阶段岭条件均值 PGCT 算子。
             _pgct_w = float(getattr(cfg, "raw_teacher_pgct_weight", 0.0) or 0.0)
             if _pgct_w > 0.0:
+                from .optin.pgct import PGCTOperator
+
                 self.pgct = PGCTOperator(cfg)
             else:
                 self.pgct = None
+            # §2.2.278 BL-TCA：固定公共基 + 双通道读出头 + 私有均值 buffer。
+            _bltca_w = float(getattr(cfg, "raw_teacher_bltca_weight", 0.0) or 0.0)
+            if _bltca_w > 0.0:
+                from .optin.bltca import BLTCAHead
+
+                self.bltca = BLTCAHead(cfg)
+            else:
+                self.bltca = None
             _rtm_center_active = bool(
                 getattr(cfg, "raw_teacher_mean_target_center", False)) and (
                 float(getattr(cfg, "raw_teacher_mean_weight", 0.0) or 0.0) > 0.0
-                or _pgct_w > 0.0)
+                or _pgct_w > 0.0 or _bltca_w > 0.0)
             if _rtm_center_active:
                 # §2.2.271 TGC-RTA / §2.2.275 PGCT：冻结教师目标共同均值
                 # （训练期因果统计，不带梯度）；RTA 或 PGCT 权重>0 时生效；
@@ -1494,7 +1504,7 @@ class MultimodalJEPA(nn.Module):
             if not cfg.freeze_vision or not cfg.freeze_text_tower:
                 raise ValueError(
                     "shared_subspace_distill 要求冻结 SigLIP 塔以共享教师")
-            from .shared_subspace_distill import TeacherSharedSubspace
+            from .optin.shared_subspace_distill import TeacherSharedSubspace
             self.shared_subspace_distill = TeacherSharedSubspace(
                 cfg.dim,
                 int(self.image_online.patch_embed.vision.config.hidden_size),
@@ -1535,7 +1545,7 @@ class MultimodalJEPA(nn.Module):
                 self.pooled_frame.weight.copy_(torch.eye(cfg.dim))
         elif bool(getattr(cfg, "pooled_stream_frame", False)):
             # §2.2.155：帧来自配对二阶矩的闭式读出（buffer，非参数），不参与优化。
-            from model.pooled_frame import StreamingPooledFrame
+            from model.optin.pooled_frame import StreamingPooledFrame
             self.pooled_frame = StreamingPooledFrame(
                 cfg.dim,
                 lam=float(getattr(cfg, "pooled_stream_frame_lam", 1e-3)),
@@ -1570,7 +1580,7 @@ class MultimodalJEPA(nn.Module):
         # 与 pooled_frame 相同：buffer 非参数；关闭时不建模块、不加 buffer。
         self.teacher_anchor = None
         if bool(getattr(cfg, "teacher_anchor_frame", False)):
-            from model.teacher_anchor import StreamingTeacherAnchor
+            from model.optin.teacher_anchor import StreamingTeacherAnchor
             _ta_dim = int(getattr(cfg, "teacher_anchor_dim", 0) or 0)
             if _ta_dim <= 0:
                 # 本仓库教师为 SigLIP2-base（768 维 pooler）；换主干时用
@@ -1589,7 +1599,7 @@ class MultimodalJEPA(nn.Module):
         # §2.2.170：只开 InfoNCE 时也需要队列（负例来自教师行），故一并建模块。
         _rm_nce = float(getattr(cfg, "relational_metric_nce_weight", 0.0) or 0.0)
         if _rm_w > 0.0 or _rm_nce > 0.0:
-            from model.relational_metric import RelationalMetricMemory
+            from model.optin.relational_metric import RelationalMetricMemory
             _rm_tdim = int(getattr(cfg, "teacher_anchor_dim", 0) or 0)
             if _rm_tdim <= 0:
                 _rm_tdim = 768      # 本仓库教师为 SigLIP2-base pooler；换主干时显式覆盖
@@ -1623,7 +1633,7 @@ class MultimodalJEPA(nn.Module):
                 self.image_online.patch_embed.vision.config.hidden_size)
             text_teacher_dim = int(
                 self.text_online.patch_embed.text.config.hidden_size)
-            from model.cross_pool_distill import CrossPoolDistill
+            from model.optin.cross_pool_distill import CrossPoolDistill
             self.cross_pool_distill = CrossPoolDistill(
                 cfg.dim, image_teacher_dim, text_teacher_dim,
                 shared=bool(getattr(cfg, "cross_pool_distill_shared", False)))
@@ -1654,7 +1664,7 @@ class MultimodalJEPA(nn.Module):
                 self.image_online.patch_embed.vision.config.hidden_size)
             text_teacher_dim = int(
                 self.text_online.patch_embed.text.config.hidden_size)
-            from model.teacher_memory_distill import TeacherFeatureMemory
+            from model.optin.teacher_memory_distill import TeacherFeatureMemory
             self.teacher_memory_distill = TeacherFeatureMemory(
                 capacity, cfg.dim, image_teacher_dim, text_teacher_dim)
         if getattr(cfg, "share_frontend_proj", False):
@@ -1686,7 +1696,7 @@ class MultimodalJEPA(nn.Module):
             out_dim = int(proj.out_features)
         else:
             out_dim = int(proj[-1].out_features)
-        from model.isometric_proj import make_isometric_linear
+        from model.optin.isometric_proj import make_isometric_linear
         front.proj = make_isometric_linear(in_dim, out_dim, seed)
 
     def _tie_shared_frontend_projs(self):
@@ -2882,6 +2892,21 @@ class MultimodalJEPA(nn.Module):
                 "anchor_image.patch_embed.proj.",
                 "anchor_text.patch_embed.proj.",
             ))
+        if getattr(self, "bltca", None) is None:
+            # §2.2.278 BL-TCA 关闭时，ckpt 中的 BL-TCA 读出头/私有均值键不属于当前模型。
+            _drop_prefixes.append("bltca.")
+        else:
+            _cur_bl = prefixed_module_keys(self.bltca, "bltca.")
+            _bl_shapes = {
+                k: tuple(v.shape) for k, v in self.bltca.state_dict().items()}
+            _bl_mismatch = any(
+                k.startswith("bltca.") and (
+                    k not in _cur_bl
+                    or k[len("bltca."):] not in _bl_shapes
+                    or tuple(v.shape) != _bl_shapes[k[len("bltca."):]])
+                for k, v in normalized.items())
+            if _bl_mismatch:
+                _drop_prefixes.append("bltca.")
         if _drop_prefixes:
             normalized = {
                 k: v for k, v in normalized.items()
@@ -3036,8 +3061,9 @@ class MultimodalJEPA(nn.Module):
                                 "anchor_text.head_norm.")
         if (bool(getattr(self.cfg, "raw_teacher_mean_target_center", False))
                 and (float(getattr(self.cfg, "raw_teacher_mean_weight", 0.0) or 0.0) > 0.0
-                     or float(getattr(self.cfg, "raw_teacher_pgct_weight", 0.0) or 0.0) > 0.0)):
-            # §2.2.271/§2.2.275：目标规范均值 buffer 为新运行统计，旧 ckpt 从 0 累积。
+                     or float(getattr(self.cfg, "raw_teacher_pgct_weight", 0.0) or 0.0) > 0.0
+                     or float(getattr(self.cfg, "raw_teacher_bltca_weight", 0.0) or 0.0) > 0.0)):
+            # §2.2.271/§2.2.275/§2.2.278：目标规范均值 buffer 为新运行统计，旧 ckpt 从 0 累积。
             allowed_missing += (
                 "rta_target_mean_image", "rta_target_mean_text",
                 "rta_target_mean_count")
@@ -3045,6 +3071,10 @@ class MultimodalJEPA(nn.Module):
             # §2.2.275 PGCT 固定算子为非持久 buffer（从 basis 重建）；在线
             # FIFO/算子统计为持久运行状态，init-from 旧 ckpt 允许缺失从空开始。
             allowed_missing += ("pgct.",)
+        if getattr(self, "bltca", None) is not None:
+            # §2.2.278 BL-TCA：固定 basis/算子为非持久 buffer；读出头与私有
+            # 均值 buffer 为新运行状态，init-from 旧 ckpt 允许缺失从当前初始化开始。
+            allowed_missing += ("bltca.",)
         if bool(getattr(self.cfg, "z_output_center", False)):
             # C664/B1：旧 ckpt 没有因果 running-mean buffer，从 0 开始累积（warmup）。
             allowed_missing += (
@@ -3124,7 +3154,7 @@ class MultimodalJEPA(nn.Module):
             # C43 运行均值从零初始化；旧 ckpt 没有这些 buffer 时允许缺失。
             allowed_missing += ("np_z_mean_", "np_proj_mean_",
                                 "np_teacher_mean_", "np_mean_initialized_")
-        from .closed_form_adapter import ClosedFormAdapter
+        from .optin.closed_form_adapter import ClosedFormAdapter
         for _np_name in ("native_pool_image", "native_pool_text"):
             _np_mod = getattr(self, _np_name, None)
             if isinstance(_np_mod, ClosedFormAdapter):
