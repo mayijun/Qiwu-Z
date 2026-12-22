@@ -325,6 +325,20 @@ class OptInConfig:
     raw_teacher_bltca_alpha_sh_text: float = 0.4481216073036194
     raw_teacher_bltca_alpha_pr_image: float = 0.029894649982452393
     raw_teacher_bltca_alpha_pr_text: float = 0.014131796546280384
+    # §2.2.279 OBDC：固定正交坐标分块双通道目标（P_s=Q_sQ_s^T、P_p=I-P_s，
+    # 无共享/私有可学习读出头；共享目标 P_s g、私有目标 P_p μ_pr，C850 独立
+    # 冻结探针 PASS）。默认 weight=0 不建模块、不改变旧路径；alpha 默认值为
+    # C841 校准 pack（rows[26832,27344)）每坐标目标方差，pr 为 P_p 投影后互补
+    # 坐标方差，换基/算子时需显式重标定。
+    raw_teacher_obdc_weight: float = 0.0
+    raw_teacher_obdc_loss_mode: str = "trace"
+    raw_teacher_obdc_basis: str = ""
+    raw_teacher_obdc_operator: str = ""
+    raw_teacher_obdc_private_weight: float = 1.0
+    raw_teacher_obdc_alpha_sh_image: float = 0.45053377747535706
+    raw_teacher_obdc_alpha_sh_text: float = 0.44794657826423645
+    raw_teacher_obdc_alpha_pr_image: float = 0.02336377277970314
+    raw_teacher_obdc_alpha_pr_text: float = 0.01773877441883087
     # §2.2.227 SAP：冻结塔原始 hidden token 上训练单查询注意力池化，得到语义
     # 池化 token m；用 z_i = m + (u_i - mean u) 替换旧样本均值通道（保留零和
     # 残差）。依赖冻结 SigLIP2 双塔、native_text_no_mask 与 RTA 监督；默认关。

@@ -207,7 +207,7 @@
 | <a id="sec-2.2.83"></a>[§2.2.83](dev.md#sec-2.2.83) | Caption 多词监督：软目标、梯度均值与目标熵 | DEV |
 | <a id="sec-2.2.84"></a>[§2.2.84](dev.md#sec-2.2.84) | Instance 残差审计与 residual queue InfoNCE：残差不是被共模掩盖的 instance 通道 | DEV |
 | <a id="sec-2.2.85"></a>[§2.2.85](dev.md#sec-2.2.85) | 残差 VICReg：去负例的类内方差保底与协方差去相关 | DEV |
-| <a id="sec-2.2.86"></a>[§2.2.86](dev.md#sec-2.2.86) | 源交换重建 margin：让 decoder 必须使用源模态 | DEV |
+| <a id="sec-2.2.86"></a>[§2.2.86](archive.md#sec-2.2.86) | 源交换重建 margin：让 decoder 必须使用源模态 | 归档 |
 | <a id="sec-2.2.87"></a>[§2.2.87](dev.md#sec-2.2.87) | token-level cloze 读出：投影对齐、token softmax 与置换不变 | DEV |
 | <a id="sec-2.2.99"></a>[§2.2.99](dev.md#sec-2.2.99) | 共享 logits 的词袋下限：位置无关读出为什么不能做逐位置身份 | DEV |
 | <a id="sec-2.2.100"></a>[§2.2.100](dev.md#sec-2.2.100) | 读出分层与锚 CE 的表征代价：零样本 < 拟合 token < 拟合 pooled，训练只买先验 | DEV |
@@ -217,9 +217,9 @@
 | <a id="sec-2.2.95"></a>[§2.2.95](dev.md#sec-2.2.95) | 源词读出加性 logits 路径：容量见证、有界性与"生成压力→对齐"的边界 | DEV |
 | <a id="sec-2.2.97"></a>[§2.2.97](dev.md#sec-2.2.97) | token 方差下界：软反塌缩与"允许漂移"的边界 | DEV |
 | <a id="sec-2.2.98"></a>[§2.2.98](dev.md#sec-2.2.98) | 跨图 token FIFO 上的方差下界 + 非对角相关惩罚：秩证书、单图不可达与 C349 候选 | DEV |
-| <a id="sec-2.2.112"></a>[§2.2.112](dev.md#sec-2.2.112) | 固定正交读出蒸馏：不可被读出吸收的稠密梯度、闭式最优、球内可达降幅与去中心秩 1 捷径 | DEV |
+| <a id="sec-2.2.112"></a>[§2.2.112](archive.md#sec-2.2.112) | 固定正交读出蒸馏：不可被读出吸收的稠密梯度、闭式最优、球内可达降幅与去中心秩 1 捷径 | 归档 |
 | <a id="sec-2.2.113"></a>[§2.2.113](archive.md#sec-2.2.113) | 词宽度证书：κ 的坐标不变性、κ 上界⇔R 上界与形状约束候选 | 归档 |
-| <a id="sec-2.2.114"></a>[§2.2.114](dev.md#sec-2.2.114) | 集合值文本锚 MIL：每图 token 去均值、logsumexp 界与共模塌缩排除 | DEV |
+| <a id="sec-2.2.114"></a>[§2.2.114](archive.md#sec-2.2.114) | 集合值文本锚 MIL：每图 token 去均值、logsumexp 界与共模塌缩排除 | 归档 |
 | <a id="sec-2.2.104"></a>[§2.2.104](dev.md#sec-2.2.104) | 软 token 锚 + 图像前端投影解冻：位移界、读出传播与 C360 候选 | DEV |
 | <a id="sec-2.2.105"></a>[§2.2.105](dev.md#sec-2.2.105) | 桥的矩记忆对陈旧失明：混合代价、证书解耦与"逐 ckpt 重估"协议 | DEV |
 | <a id="sec-2.2.106"></a>[§2.2.106](dev.md#sec-2.2.106) | 谱带证书：位移球在增益尺度上是空证书，PR 下界应由条件数给 | DEV |
@@ -229,7 +229,7 @@
 | <a id="sec-2.2.115"></a>[§2.2.115](active.md#sec-2.2.115) | 谱反塌缩族的标架盲区：正交共轭不变与配对可变（诊断边界） | 现行 |
 | <a id="sec-2.2.116"></a>[§2.2.116](dev.md#sec-2.2.116) | 逐 token 跨模态对应的测量口径：教师锚定软对应 + 区域弱真值校准 | DEV |
 | <a id="sec-2.2.118"></a>[§2.2.118](archive.md#sec-2.2.118) | 校准复合概念锚：把配对线性接口折回冻结读出 | 归档 |
-| <a id="sec-2.2.119"></a>[§2.2.119](dev.md#sec-2.2.119) | 模态帧的规范自由度：现有损失为何不能把两模态拉进同一坐标 | DEV |
+| <a id="sec-2.2.119"></a>[§2.2.119](archive.md#sec-2.2.119) | 模态帧的规范自由度：现有损失为何不能把两模态拉进同一坐标 | 归档 |
 | <a id="sec-2.2.120"></a>[§2.2.120](archive.md#sec-2.2.120) | memory-bank 距离矩阵匹配：二阶关系目标的可证边界 | 归档 |
 | <a id="sec-2.2.121"></a>[§2.2.121](dev.md#sec-2.2.121) | reader 带宽/接口：均匀汇聚的差模抵消、top-k 锐化与实测阴性 | DEV |
 | <a id="sec-2.2.122"></a>[§2.2.122](dev.md#sec-2.2.122) | extra readout slots：reader 行数扩容的接口与 G0 边界 | DEV |
@@ -242,45 +242,45 @@
 | <a id="sec-2.2.130"></a>[§2.2.130](dev.md#sec-2.2.130) | 重复观测下线性 CKA 的可靠性分解：单观测衰减可测，但不迁移到检索 | DEV |
 | <a id="sec-2.2.131"></a>[§2.2.131](dev.md#sec-2.2.131) | 检索侧的单观测衰减：cosine 的分母膨胀、排序翻转，以及为什么 `CKA*` 不是检索上限 | DEV |
 | <a id="sec-2.2.140.2"></a>[§2.2.140.2](dev.md#sec-2.2.140.2) | 同 caption 反事实验证（SCCV）：先验不可满足的源使用目标 | DEV |
-| <a id="sec-multimodal-gauge"></a>[§2.2.141](dev.md#sec-multimodal-gauge) | 多模态规范：数据支持图、树/森林与学习拓扑 | DEV |
-| <a id="sec-2.2.141.1"></a>[§2.2.141.1](dev.md#sec-2.2.141.1) | 尺度不匹配强制出的帧残差下界 | DEV |
-| <a id="sec-2.2.141.2"></a>[§2.2.141.2](dev.md#sec-2.2.141.2) | 语义新模态的对应型接入证据 | DEV |
-| <a id="sec-2.2.141.3"></a>[§2.2.141.3](dev.md#sec-2.2.141.3) | 从对应到帧：语义节点的提升路径 | DEV |
-| <a id="sec-2.2.141.4"></a>[§2.2.141.4](dev.md#sec-2.2.141.4) | 生命周期组合契约：接入 → 提升 → 切换 → 退役 | DEV |
-| <a id="sec-2.2.141.5"></a>[§2.2.141.5](dev.md#sec-2.2.141.5) | 读出作用域必须可执行：`private_until_frame` 不是标签 | DEV |
-| <a id="sec-2.2.141.6"></a>[§2.2.141.6](dev.md#sec-2.2.141.6) | 提升证据：线性映射能读到对应，但不是共享帧 | DEV |
-| <a id="sec-2.2.141.7"></a>[§2.2.141.7](dev.md#sec-2.2.141.7) | 证据重签：证书必须绑定**节点版本** | DEV |
-| <a id="sec-2.2.141.8"></a>[§2.2.141.8](dev.md#sec-2.2.141.8) | 批量计划的顺序预演：单个合法 ≠ 连在一起合法 | DEV |
-| <a id="sec-2.2.141.9"></a>[§2.2.141.9](dev.md#sec-2.2.141.9) | 读出的跨 ckpt 可移植性：失配几乎全在均值 | DEV |
+| <a id="sec-multimodal-gauge"></a>[§2.2.141](archive.md#sec-multimodal-gauge) | 多模态规范：数据支持图、树/森林与学习拓扑 | 归档 |
+| <a id="sec-2.2.141.1"></a>[§2.2.141.1](archive.md#sec-2.2.141.1) | 尺度不匹配强制出的帧残差下界 | 归档 |
+| <a id="sec-2.2.141.2"></a>[§2.2.141.2](archive.md#sec-2.2.141.2) | 语义新模态的对应型接入证据 | 归档 |
+| <a id="sec-2.2.141.3"></a>[§2.2.141.3](archive.md#sec-2.2.141.3) | 从对应到帧：语义节点的提升路径 | 归档 |
+| <a id="sec-2.2.141.4"></a>[§2.2.141.4](archive.md#sec-2.2.141.4) | 生命周期组合契约：接入 → 提升 → 切换 → 退役 | 归档 |
+| <a id="sec-2.2.141.5"></a>[§2.2.141.5](archive.md#sec-2.2.141.5) | 读出作用域必须可执行：`private_until_frame` 不是标签 | 归档 |
+| <a id="sec-2.2.141.6"></a>[§2.2.141.6](archive.md#sec-2.2.141.6) | 提升证据：线性映射能读到对应，但不是共享帧 | 归档 |
+| <a id="sec-2.2.141.7"></a>[§2.2.141.7](archive.md#sec-2.2.141.7) | 证据重签：证书必须绑定**节点版本** | 归档 |
+| <a id="sec-2.2.141.8"></a>[§2.2.141.8](archive.md#sec-2.2.141.8) | 批量计划的顺序预演：单个合法 ≠ 连在一起合法 | 归档 |
+| <a id="sec-2.2.141.9"></a>[§2.2.141.9](archive.md#sec-2.2.141.9) | 读出的跨 ckpt 可移植性：失配几乎全在均值 | 归档 |
 | <a id="sec-text-connector-adapter"></a>[§2.2.142](archive.md#sec-2.2.142) | 冻结文本连接器的低秩旁路适配（TCA）：定义、容量与门禁 | 归档 |
 | <a id="sec-2.2.143"></a>[§2.2.143](dev.md#sec-2.2.143) | 源内容增益的接口门禁：整体增益不改排序，加性内容必须先超过偏置差 | DEV |
 | <a id="sec-2.2.144"></a>[§2.2.144](dev.md#sec-2.2.144) | 加性内容路径：值域上界、β 门槛与“绕过而非修复”的边界 | DEV |
 | <a id="sec-2.2.145"></a>[§2.2.145](dev.md#sec-2.2.145) | 注意力集中度：池化不会放大差分，增益上界是 token 数 | DEV |
-| <a id="sec-2.2.123"></a>[§2.2.123](dev.md#sec-2.2.123) | 动力学定帧：冻结共享动力学作为无配对参考 | DEV |
-| <a id="sec-2.2.123.1"></a>[§2.2.123.1](dev.md#sec-2.2.123.1) | 一致性损失：零集、rollout、塌缩排除与掩码边界 | DEV |
+| <a id="sec-2.2.123"></a>[§2.2.123](archive.md#sec-2.2.123) | 动力学定帧：冻结共享动力学作为无配对参考 | 归档 |
+| <a id="sec-2.2.123.1"></a>[§2.2.123.1](archive.md#sec-2.2.123.1) | 一致性损失：零集、rollout、塌缩排除与掩码边界 | 归档 |
 | <a id="sec-2.2.251"></a>[§2.2.251](dev.md#sec-2.2.251) | B=1 反塌缩的可估计性边界与「逃逸—成形—记忆」结构/EMA 机制 | DEV |
 | <a id="sec-2.2.252"></a>[§2.2.252](dev.md#sec-2.2.252) | 条件化初始调制与逐步递归：零条件恒等、gauge 等变与候选塌缩边界 | DEV |
 | <a id="sec-2.2.253"></a>[§2.2.253](dev.md#sec-2.2.253) | 条件 Flow 线性插值泄漏与查表条件 heldout 不可辨识：`(z_t-z1)/t=z2-z1` 条件冗余；C763 只读诊断 | DEV |
 | <a id="sec-2.2.254"></a>[§2.2.254](dev.md#sec-2.2.254) | B=1 形状势尺度解耦：参与率势 `Φ=1−PR/r`、零点集尺度自由、特征值梯度有界 vs `L_r` 零特征值奇异、Robin Hood 平坦化；Lean `ParticipationRatioShape` 已过；未实现 | DEV |
 | <a id="sec-2.2.255"></a>[§2.2.255](dev.md#sec-2.2.255) | B=1 秩敏感势 `L_rank=r/effrank−1=Φ/(1−Φ)`：恒等式、尺度不变零点集、梯度放大 `(1−Φ)⁻²=(r/PR)²`、`eps` 正则边界与塌缩射线一阶盲性；Lean `RankSensitivePotential` 已过；C772 本地机制探针 G0–G4 PASS；未实现 | DEV |
-| <a id="sec-2.2.256"></a>[§2.2.256](dev.md#sec-2.2.256) | 可预测子空间对齐（PSA）：把 RTA 的教师目标限制到固定教师 CCA 共享投影 `P_m=Q_mQ_mᵀ`；零点集/private 残差不变性/梯度支撑/跨模态误差界/B=1；Lean 已过；C785 端到端 G1 shared PASS、G2 `pr_img` 护栏 FAIL（`.897/.896<.90`），裁决 `psa_health_or_mechanical_fail` | DEV |
+| <a id="sec-2.2.256"></a>[§2.2.256](archive.md#sec-2.2.256) | 可预测子空间对齐（PSA）：把 RTA 的教师目标限制到固定教师 CCA 共享投影 `P_m=Q_mQ_mᵀ`；零点集/private 残差不变性/梯度支撑/跨模态误差界/B=1；Lean 已过；C785 端到端 G1 shared PASS、G2 `pr_img` 护栏 FAIL（`.897/.896<.90`），裁决 `psa_health_or_mechanical_fail` | 归档 |
 | <a id="sec-2.2.257"></a>[§2.2.257](dev.md#sec-2.2.257) | 软秩势 `D_τ`：Jensen 间隙非负、零点含塌缩、尺度等变/`τ=S/r` 尺度不变、固定 τ 梯度 `≤1/τ`、`τ=S/r` 梯度 `≤r/S`、Robin Hood、迹锚定零点、迹阈值计数与 log-det 预算；Lean `SoftRankPotential` 已过；未实现 | DEV |
 | <a id="sec-2.2.258"></a>[§2.2.258](dev.md#sec-2.2.258) | 迹锚定门控软秩势 `V=w(S/S_ref)D_shape/r+λ_tr(S/S_ref−1)²`：smoothstep 门控修复 `S→0` 奇异性（二次包络、梯度有界趋于 0）、唯一零点（等谱+参考迹）、`λ_tr>3log2` 时尺度射线唯一极小在 `S=S_ref`、塌缩非更低陷阱；Lean `TraceAnchoredGatedSoftRank` 已过；未实现 | DEV |
 | <a id="sec-2.2.259"></a>[§2.2.259](dev.md#sec-2.2.259) | 加权典型坐标对齐（WC-RTA）：固定教师 CCA 方向 `U_m` 与权重 `w_j=ρ_j^p`，损失 `1/2 Σ_m mean_b ‖(z_m−g_m)U_m‖_w²`；零点逐坐标刻画、private 核不变性、零权重坐标不变性、`w≤1` 范数界、缩放二次性；Lean `WeightedCanonicalTarget` 已过；C791 教师固定基目标探针 `teacher_fixed_soft_pass`；C793 端到端 `wc_health_or_mechanical_fail`（G1 shared PASS、G2 geometry guard FAIL）；C795 几何分解 `geometry_shift_to_shared_due_to_private_trace_shrink`（private trace 收缩主导、shared PR 未塌缩）；C796 检索诊断 `predictable_private_retrieval_lost`；C797 归一化权重端到端 `wc_norm_health_or_mechanical_fail`（shared PASS、private retrieval FAIL）；C798 `private_loss_beyond_linear_cca64_with_nonlinear_predictability`；C799 `naive_nonlinear_targets_insufficient`；C800 `rest64_carries_semantic_margin_with_teacher_gap`；C801 `c797_loses_pair_semantic_margin`；未转默认 | DEV |
 | <a id="sec-2.2.260"></a>[§2.2.260](dev.md#sec-2.2.260) | 可预测语义目标的可辨识性边界：点对点目标只依赖另一模态特征，同纤维（同图多 caption）目标相同、pair margin 为 0；目标必须依赖联合/分布对比信息；C802 `joint_cosine_has_P0_signal_but_layer_nonseparable`；Lean `PredictabilityTarget` 已过；未实现 | DEV |
 | <a id="sec-2.2.126"></a>[§2.2.126](dev.md#sec-2.2.126) | crop 诱导的选择算子：部分等距成立，但等变性在有跨 token 交互前是空约束 | DEV |
 | <a id="sec-2.2.127"></a>[§2.2.127](dev.md#sec-2.2.127) | 交叉协方差/相对标架目标：谱不变性、秩上界与小 batch 样本复杂度 | DEV |
-| <a id="sec-2.2.134"></a>[§2.2.134](dev.md#sec-2.2.134) | 多正例集合 InfoNCE：共模不可降、集合梯度与假负例前提 | DEV |
-| <a id="sec-2.2.133"></a>[§2.2.133](dev.md#sec-2.2.133) | slot 专用 K/V 与 decoder 独立通路：源选择、汇聚核与梯度连通的分界 | DEV |
+| <a id="sec-2.2.134"></a>[§2.2.134](archive.md#sec-2.2.134) | 多正例集合 InfoNCE：共模不可降、集合梯度与假负例前提 | 归档 |
+| <a id="sec-2.2.133"></a>[§2.2.133](archive.md#sec-2.2.133) | slot 专用 K/V 与 decoder 独立通路：源选择、汇聚核与梯度连通的分界 | 归档 |
 | <a id="sec-2.2.132"></a>[§2.2.132](archive.md#sec-2.2.132) | 教师共享子空间的非对称蒸馏（SSD）：文本分支是共享内容的瓶颈 | 归档 |
 | <a id="sec-2.2.128"></a>[§2.2.128](dev.md#sec-2.2.128) | 目标侧最小编辑反事实：换目标而非换源，以及先验/差分的可分离性 | DEV |
 | <a id="sec-2.2.129"></a>[§2.2.129](dev.md#sec-2.2.129) | own−donor 对比的精确抵消：Δ 只由两个词坐标的源效应决定 | DEV |
-| <a id="sec-2.2.148"></a>[§2.2.148](dev.md#sec-2.2.148) | 词身份在 reader 输出处丢失，以及内容词辅助头 | DEV |
+| <a id="sec-2.2.148"></a>[§2.2.148](archive.md#sec-2.2.148) | 词身份在 reader 输出处丢失，以及内容词辅助头 | 归档 |
 | <a id="sec-2.2.150"></a>[§2.2.150](archive.md#sec-2.2.150) | 联合臂：池化侧塔旁路 + 教师共享目标 | 归档 |
 | <a id="sec-2.2.151"></a>[§2.2.151](dev.md#sec-2.2.151) | 线性互协方差的秩上限：`effect_rank=1` 能说明什么、不能说明什么 | DEV |
 | <a id="sec-2.2.152"></a>[§2.2.152](dev.md#sec-2.2.152) | 文本塔协议不一致会定向衰减跨模态方向 | DEV |
 | <a id="sec-2.2.165"></a>[§2.2.165](dev.md#sec-2.2.165) | 联合 Gram 的权重分配：配对项在均匀平均里只占 \(1/n\) | DEV |
-| <a id="sec-2.2.156"></a>[§2.2.156](dev.md#sec-2.2.156) | 教师锚定流式帧：目标替换、帧分分解与在线 buffer | DEV |
+| <a id="sec-2.2.156"></a>[§2.2.156](archive.md#sec-2.2.156) | 教师锚定流式帧：目标替换、帧分分解与在线 buffer | 归档 |
 | <a id="sec-2.2.153"></a>[§2.2.153](dev.md#sec-2.2.153) | 跨模态定帧：线性可解码上限、帧不变与 raw cosine 的非不变性（诊断/标定，无模型改动） | DEV |
 | <a id="sec-2.2.157"></a>[§2.2.157](dev.md#sec-2.2.157) | pooled Z 的锥几何：均值把余弦动态范围压掉 σ²/(a²+σ²) | DEV |
 | <a id="sec-2.2.158"></a>[§2.2.158](dev.md#sec-2.2.158) | 身份在 head+core 里丢，不在 frontend：教师度量下的逐层归因 | DEV |
@@ -288,7 +288,7 @@
 | <a id="sec-2.2.175"></a>[§2.2.175](dev.md#sec-2.2.175) | 岭白化帧的正则化与教师锚定：λ 是一阶旋钮 | DEV |
 | <a id="sec-2.2.180"></a>[§2.2.180](archive.md#sec-2.2.180) | 源条件答案 CE：SNC 二候选零集不约束第三词 | 归档 |
 | <a id="sec-2.2.179"></a>[§2.2.179](dev.md#sec-2.2.179) | 规范坐标蒸馏：把 16k 行标定的共享坐标蒸馏进 z | DEV |
-| <a id="sec-2.2.178"></a>[§2.2.178](dev.md#sec-2.2.178) | 池化全宽 skip：把"前端已有的对齐"结构上保住 | DEV |
+| <a id="sec-2.2.178"></a>[§2.2.178](archive.md#sec-2.2.178) | 池化全宽 skip：把"前端已有的对齐"结构上保住 | 归档 |
 | <a id="sec-2.2.177"></a>[§2.2.177](dev.md#sec-2.2.177) | O2LaF 式转移 IDM–FDM：信息暴露、条件必要性与动作语义的分离 | DEV |
 | <a id="sec-2.2.176"></a>[§2.2.176](dev.md#sec-2.2.176) | 教师 token 级内容目标：字符跨度对齐、凸池化误差与反事实差分 | DEV |
 | <a id="sec-2.2.174"></a>[§2.2.174](dev.md#sec-2.2.174) | 池化蒸馏：用**逐 token 稠密**目标学"定帧" | DEV |
@@ -305,31 +305,31 @@
 | <a id="sec-2.2.162"></a>[§2.2.162](dev.md#sec-2.2.162) | 为什么 Gram 匹配对准的是"读出天花板"：归一化 Gram 的最优解 = 教师 top-\(d\) 子空间 | DEV |
 | <a id="sec-2.2.163"></a>[§2.2.163](dev.md#sec-2.2.163) | 池化侧坐标分配：加性旁路是 gauge，只有降秩投影是约束 | DEV |
 | <a id="sec-2.2.154"></a>[§2.2.154](dev.md#sec-2.2.154) | 学习式 pooled 帧：最小二乘最优、严格改进与塌缩次优 | DEV |
-| <a id="sec-2.2.149"></a>[§2.2.149](dev.md#sec-2.2.149) | 源必要内容对比项（SNC）：把 C529 的双差测量写成损失 | DEV |
-| <a id="sec-2.2.125"></a>[§2.2.125](dev.md#sec-2.2.125) | 源必要生成与交替定帧：实例身份的信息论判据 | DEV |
-| <a id="sec-2.2.124"></a>[§2.2.124](dev.md#sec-2.2.124) | 故障隔离与动态输入输出：隔离可证、补偿有界 | DEV |
-| <a id="sec-2.2.124.1"></a>[§2.2.124.1](dev.md#sec-fault-evidence-summary) | v1–v136 证据汇总与实现门禁 | DEV |
-| <a id="sec-2.2.124.2"></a>[§2.2.124.2](dev.md#sec-2.2.124.2) | 参考注册表、多数阈值与 fail-closed | DEV |
-| <a id="sec-2.2.124.3"></a>[§2.2.124.3](dev.md#sec-2.2.124.3) | 门控闭环：偏置稳态、每步判据与失帧塌缩 | DEV |
-| <a id="sec-2.2.124.4"></a>[§2.2.124.4](dev.md#sec-2.2.124.4) | 组级掩码决策：κ 阈值、端点支配与整组×每层不变量 | DEV |
-| <a id="sec-2.2.124.5"></a>[§2.2.124.5](dev.md#sec-2.2.124.5) | 退役/接入的重定帧：旧模态丢的是帧而不是信息 | DEV |
-| <a id="sec-2.2.124.6"></a>[§2.2.124.6](dev.md#sec-2.2.124.6) | 行级残差门控在真实特征上：检出、代价与阈值标定 | DEV |
-| <a id="sec-2.2.124.7"></a>[§2.2.124.7](dev.md#sec-2.2.124.7) | 帧故障的行级门控：检出、分诊与补救阶梯 | DEV |
-| <a id="sec-2.2.124.8"></a>[§2.2.124.8](dev.md#sec-2.2.124.8) | 帧故障的分诊：一次全局仿射校正能否解释坏行 | DEV |
-| <a id="sec-2.2.124.9"></a>[§2.2.124.9](dev.md#sec-2.2.124.9) | 分诊统计的工作特性：收缩/插值混淆、归位比与功效边界 | DEV |
-| <a id="sec-2.2.124.10"></a>[§2.2.124.10](dev.md#sec-2.2.124.10) | 有帧库时的逐行帧识别与读出路由 | DEV |
-| <a id="sec-2.2.124.11"></a>[§2.2.124.11](dev.md#sec-2.2.124.11) | 帧识别的二段验证：路由后是否归位 | DEV |
-| <a id="sec-2.2.124.12"></a>[§2.2.124.12](dev.md#sec-2.2.124.12) | 二段阈值的无标签自校准：批次内 GMM-2 近似复现真值最优点 | DEV |
-| <a id="sec-2.2.124.13"></a>[§2.2.124.13](dev.md#sec-2.2.124.13) | 三档门控：批级 flag 率识别全局帧故障，二段只用于混合批 | DEV |
-| <a id="sec-2.2.124.14"></a>[§2.2.124.14](dev.md#sec-2.2.124.14) | θ_high 的漂移标定：半程漂移处触发，盲区本身无害 | DEV |
-| <a id="sec-2.2.124.15"></a>[§2.2.124.15](dev.md#sec-2.2.124.15) | 双侧漂移的帧识别：四读出判「哪一侧陈旧」 | DEV |
-| <a id="sec-2.2.124.16"></a>[§2.2.124.16](dev.md#sec-2.2.124.16) | 真实小漂移对上的门控：不误触发、代价有限，但 $f_1$ 不只由残差决定 | DEV |
-| <a id="sec-2.2.124.17"></a>[§2.2.124.17](dev.md#sec-2.2.124.17) | 路由收益的方向对称性：i2t 与 t2i | DEV |
-| <a id="sec-2.2.124.18"></a>[§2.2.124.18](dev.md#sec-2.2.124.18) | 帧库外的帧：argmin 静默误判，拒识只到一半 | DEV |
-| <a id="sec-2.2.124.19"></a>[§2.2.124.19](dev.md#sec-2.2.124.19) | 声明帧正确但预处理协议不同：代价同级、闭集验证只识破一半 | DEV |
-| <a id="sec-2.2.124.20"></a>[§2.2.124.20](dev.md#sec-2.2.124.20) | 协议落地：声明式身份的三元组与 fail-closed 路由 | DEV |
-| <a id="sec-2.2.124.21"></a>[§2.2.124.21](dev.md#sec-2.2.124.21) | 生产侧声明：导出 meta 的 frame_id / preprocessing_id / taps（实现，v135；未改前向） | DEV |
-| <a id="sec-2.2.124.22"></a>[§2.2.124.22](dev.md#sec-2.2.124.22) | `auto` 协议不再留空：能从模型读出就记录，读不出写 `unrecorded`（实现，v136） | DEV |
+| <a id="sec-2.2.149"></a>[§2.2.149](archive.md#sec-2.2.149) | 源必要内容对比项（SNC）：把 C529 的双差测量写成损失 | 归档 |
+| <a id="sec-2.2.125"></a>[§2.2.125](archive.md#sec-2.2.125) | 源必要生成与交替定帧：实例身份的信息论判据 | 归档 |
+| <a id="sec-2.2.124"></a>[§2.2.124](archive.md#sec-2.2.124) | 故障隔离与动态输入输出：隔离可证、补偿有界 | 归档 |
+| <a id="sec-2.2.124.1"></a>[§2.2.124.1](archive.md#sec-fault-evidence-summary) | v1–v136 证据汇总与实现门禁 | 归档 |
+| <a id="sec-2.2.124.2"></a>[§2.2.124.2](archive.md#sec-2.2.124.2) | 参考注册表、多数阈值与 fail-closed | 归档 |
+| <a id="sec-2.2.124.3"></a>[§2.2.124.3](archive.md#sec-2.2.124.3) | 门控闭环：偏置稳态、每步判据与失帧塌缩 | 归档 |
+| <a id="sec-2.2.124.4"></a>[§2.2.124.4](archive.md#sec-2.2.124.4) | 组级掩码决策：κ 阈值、端点支配与整组×每层不变量 | 归档 |
+| <a id="sec-2.2.124.5"></a>[§2.2.124.5](archive.md#sec-2.2.124.5) | 退役/接入的重定帧：旧模态丢的是帧而不是信息 | 归档 |
+| <a id="sec-2.2.124.6"></a>[§2.2.124.6](archive.md#sec-2.2.124.6) | 行级残差门控在真实特征上：检出、代价与阈值标定 | 归档 |
+| <a id="sec-2.2.124.7"></a>[§2.2.124.7](archive.md#sec-2.2.124.7) | 帧故障的行级门控：检出、分诊与补救阶梯 | 归档 |
+| <a id="sec-2.2.124.8"></a>[§2.2.124.8](archive.md#sec-2.2.124.8) | 帧故障的分诊：一次全局仿射校正能否解释坏行 | 归档 |
+| <a id="sec-2.2.124.9"></a>[§2.2.124.9](archive.md#sec-2.2.124.9) | 分诊统计的工作特性：收缩/插值混淆、归位比与功效边界 | 归档 |
+| <a id="sec-2.2.124.10"></a>[§2.2.124.10](archive.md#sec-2.2.124.10) | 有帧库时的逐行帧识别与读出路由 | 归档 |
+| <a id="sec-2.2.124.11"></a>[§2.2.124.11](archive.md#sec-2.2.124.11) | 帧识别的二段验证：路由后是否归位 | 归档 |
+| <a id="sec-2.2.124.12"></a>[§2.2.124.12](archive.md#sec-2.2.124.12) | 二段阈值的无标签自校准：批次内 GMM-2 近似复现真值最优点 | 归档 |
+| <a id="sec-2.2.124.13"></a>[§2.2.124.13](archive.md#sec-2.2.124.13) | 三档门控：批级 flag 率识别全局帧故障，二段只用于混合批 | 归档 |
+| <a id="sec-2.2.124.14"></a>[§2.2.124.14](archive.md#sec-2.2.124.14) | θ_high 的漂移标定：半程漂移处触发，盲区本身无害 | 归档 |
+| <a id="sec-2.2.124.15"></a>[§2.2.124.15](archive.md#sec-2.2.124.15) | 双侧漂移的帧识别：四读出判「哪一侧陈旧」 | 归档 |
+| <a id="sec-2.2.124.16"></a>[§2.2.124.16](archive.md#sec-2.2.124.16) | 真实小漂移对上的门控：不误触发、代价有限，但 $f_1$ 不只由残差决定 | 归档 |
+| <a id="sec-2.2.124.17"></a>[§2.2.124.17](archive.md#sec-2.2.124.17) | 路由收益的方向对称性：i2t 与 t2i | 归档 |
+| <a id="sec-2.2.124.18"></a>[§2.2.124.18](archive.md#sec-2.2.124.18) | 帧库外的帧：argmin 静默误判，拒识只到一半 | 归档 |
+| <a id="sec-2.2.124.19"></a>[§2.2.124.19](archive.md#sec-2.2.124.19) | 声明帧正确但预处理协议不同：代价同级、闭集验证只识破一半 | 归档 |
+| <a id="sec-2.2.124.20"></a>[§2.2.124.20](archive.md#sec-2.2.124.20) | 协议落地：声明式身份的三元组与 fail-closed 路由 | 归档 |
+| <a id="sec-2.2.124.21"></a>[§2.2.124.21](archive.md#sec-2.2.124.21) | 生产侧声明：导出 meta 的 frame_id / preprocessing_id / taps（实现，v135；未改前向） | 归档 |
+| <a id="sec-2.2.124.22"></a>[§2.2.124.22](archive.md#sec-2.2.124.22) | `auto` 协议不再留空：能从模型读出就记录，读不出写 `unrecorded`（实现，v136） | 归档 |
 | <a id="sec-2.2.117"></a>[§2.2.117](dev.md#sec-2.2.117) | 对称双侧锚 CE：共同帧下的共同边际固定点与共享子空间的可测目标 | DEV |
 | <a id="sec-2.2.110"></a>[§2.2.110](dev.md#sec-2.2.110) | 源通道是实例盲的通用通道：full≈mean、centered 只在被解蔽后有用、换图只值 0.001 nat | DEV |
 | <a id="sec-2.2.111"></a>[§2.2.111](dev.md#sec-2.2.111) | 池化谱带：迹保持收缩的闭式 PR、目标反解与干预预算 | DEV |
@@ -338,7 +338,7 @@
 | <a id="sec-2.2.94"></a>[§2.2.94](dev.md#sec-2.2.94) | 读出教师蒸馏：用已工作的 token 线性读出给弱信号提供稠密监督 | DEV |
 | <a id="sec-2.2.92"></a>[§2.2.92](dev.md#sec-2.2.92) | 语义对齐的度量纪律与"无标签配对映射"证书：微平均＝先验加权、恒等坐标零迁移 | DEV |
 | <a id="sec-2.2.91"></a>[§2.2.91](dev.md#sec-2.2.91) | 分组投影记忆（MoP）：按候选组选择 P_g 的 token 读出 | DEV |
-| <a id="sec-2.2.90"></a>[§2.2.90](dev.md#sec-2.2.90) | 源 token 直连 decoder：汇聚核、逐 token 梯度秩与 C332/C562 | DEV |
+| <a id="sec-2.2.90"></a>[§2.2.90](archive.md#sec-2.2.90) | 源 token 直连 decoder：汇聚核、逐 token 梯度秩与 C332/C562 | 归档 |
 | <a id="math-L2579"></a><a id="sec-2.2.15"></a>[§2.2.15](dev.md#sec-2.2.15) | 盲区审计：slow-feature collapse 与时间维条件信息塌缩（借鉴 H-JEPA 附录 L / Sobal 2022） | DEV |
 | <a id="math-L2583"></a><a id="sec-2.2.15.1"></a>[§2.2.15.1](dev.md#sec-2.2.15.1) | 问题来源：H-JEPA 揭示的 JEPA 固有归纳偏置 | DEV |
 | <a id="math-L2592"></a><a id="sec-2.2.15.2"></a>[§2.2.15.2](dev.md#sec-2.2.15.2) | 盲区精确定位：现有体系全部作用在边缘统计 | DEV |
@@ -537,7 +537,7 @@
 | <a id="sec-2.2.218"></a>[§2.2.218](dev.md#sec-2.2.218) | 全局均值能量势垒损失（DEV；Lean `InstanceContentBinding` §10 已过；B2 已预注册/实现；C666 100 步… | DEV |
 | <a id="sec-2.2.217"></a>[§2.2.217](dev.md#sec-2.2.217) | Z 输出端结构性因果 running-mean 去共模 | DEV |
 | <a id="sec-2.2.216"></a>[§2.2.216](dev.md#sec-2.2.216) | 有界线性 cross-attn 残差：RMSNorm(V)+Frobenius 归一化 out_proj 的输出预算 | DEV |
-| <a id="sec-2.2.215"></a>[§2.2.215](dev.md#sec-2.2.215) | 实例内容对照绑定（ICB）：无坐标帧的实例级 token 内容监督（DEV；Lean `InstanceContentBinding` 已通过；C656 Gate 0 v2… | DEV |
+| <a id="sec-2.2.215"></a>[§2.2.215](archive.md#sec-2.2.215) | 实例内容对照绑定（ICB）：无坐标帧的实例级 token 内容监督（DEV；Lean `InstanceContentBinding` 已通过；C656 Gate 0 v2… | 归档 |
 | <a id="math-L2703"></a><a id="sec-2.3"></a>[§2.3](dev.md#sec-2.3) | 纤维几何与数据处理不等式（验证有损性） | DEV |
 | <a id="math-L2750"></a><a id="sec-2.4"></a>[§2.4](dev.md#sec-2.4) | 率失真地板与模态不对称 | DEV |
 | <a id="math-L2785"></a><a id="sec-2.5"></a>[§2.5](dev.md#sec-2.5) | 确定性信息瓶颈——为什么是"摘要"而非随机丢弃 | DEV |
@@ -811,19 +811,22 @@
 | <a id="math-L5691"></a><a id="sec-8.9"></a>[§8.9](archive.md#sec-8.9) | 结论与落地判据 | 归档 |
 | <a id="sec-2.2.261"></a>[§2.2.261](dev.md#sec-2.2.261) | 可预测性目标与 pair margin 的度量边界：点对点目标同纤维 margin=0 与架构“不可预测语义去除”一致；pair margin 不是可预测-only Z 的有效门；需用条件期望/held-out KRR 可预测性探针；C799/C801 旧裁决保留但需重新解释；C803/C804 `predictable_component_preserved`；C805 `c797_predictable_component_robust_preserved`；C806 `c797_predictability_gated_pass`；C807 `c807_predictability_multiseed_pass`；C808 `c797_target_consistent_two_seeds`；C809 `same_modal_edited_signal_robust_across_all_ckpts`（4 ckpt edited-token 基线，pair 编辑位 ΔCE −.105…−.174）；未实现 | DEV |
 | <a id="sec-2.2.262"></a>[§2.2.262](archive.md#sec-2.2.262) | 可预测性分级 fiber 联合/分布几何目标**推导大纲**：三候选 PG-JS（q 加权联合分数回归）/PG-FCL（同图多 caption fiber 内教师条件分布蒸馏，K=2 单 microbatch 非平凡）/PG-DO（q 滤波非线性互依赖算子匹配）；针对 rest>64 非线性可预测成分、§2.2.260 点对点零 margin 边界与旧 PC1/2、HSIC、矩 Bank 阴性；候选专属推导/Lean/训练实现停止；2026-12-21 C813 训练前预注册的全折冻结特征探针（C749/C753、1929 valid pairs×5 seeds、512 图×5 seeds、10 折）裁决 `pg_fiber_all_candidates_negative`、`selected_candidate=null`：三候选 P0+P1 图像簇 bootstrap 信号均为正（Holm `p=.001499`、`M1_holm=true`），但 `passes_applicable_gates=false`（M1/M3 全失败；JS 另倒 M5，FCL 另倒 M4/M5，DO 另倒 M2/M4；泄漏 L：JS .565/.694、FCL .391/.391、DO .423/.423；M6 seed/跨 ckpt 一致性通过但不救回主门）。同一冻结数据与同一 fiber 构造上停止调参/加 seed/换阈值/重跑；重启大方向须引入新条件变量（编辑操作、mask/同模态上下文、未来真实动作数据）并重新数学提案、Lean、全折探针与训练前预注册；Roll-JEPA 仅方法论类比（无动作条件，不移植 rollout）；候选无关 P1/P2/P3 加权脊柱见 §2.2.263（已 Lean），PG-FCL 有限代数见 §2.2.264（已 Lean），均不构成候选目标晋级；本节保留为推导大纲与阴性停止记录 | 归档 |
-| <a id="sec-2.2.263"></a>[§2.2.263](dev.md#sec-2.2.263) | 可预测性权重脊柱有限代数：q 加权联合分数对 q 线性、单坐标敏感性、q=0 时分数与平方损失对任意坐标扰动精确不变（残差中立强形式）、软权重一阶泄漏界、fiber margin 的 q 加权分解与非零见证；固定帧/对角权重/估计量在证明外/小 batch/梯度可达性边界；Lean `PredictabilityGradedJoint`（9 定理，`lake build` 过）；仅给定 q 后代数，不证 H-PG1/收敛/泛化，未实现 | DEV |
-| <a id="sec-2.2.264"></a>[§2.2.264](dev.md#sec-2.2.264) | PG-FCL fiber 条件蒸馏有限代数：KL=CE−教师熵且 KL≥0、softmax 正/≤1 与共同模平移不可辨识、K=1 平凡 CE=0（B=1 单 caption 必须旁路）、K=2 软目标闭式 CE=`log(1+e⁻ˣ)+(1−π)x`、梯度=`σ(x)−π`、匹配/均匀驻点、均匀教师梯度符号、内点软标签梯度严格有界不饱和；Lean `FiberConditionalLikelihood`（15 定理，`lake build` 过）；教师 π 与 q 构造/H-PG1/温度/聚合未证，未实现 | DEV |
-| <a id="sec-2.2.265"></a>[§2.2.265](dev.md#sec-2.2.265) | 上下文条件化 fiber 几何 DEV 提案（C813 后 Q5 第一路线，用户选定）：把无条件 p(t\|i) 改为 p(t\|i,c)，c=同模态兄弟 caption/masked 上下文；Stage-0 在 C780 两包测得图像外增量 R²：上下文对图像残差 +.122/.098（单兄弟 +.093/.072）、双向为正、加性核联合 .268/.225，朴素拼接核有尺度陷阱；候选 CG-RC/CG-FCL-C(K=2 平凡)/CG-MCE；P1–P6 候选无关 Lean 脊柱 10 定理已 build 通过；**2026-12-22 C817 权威全折探针裁决 `context_conditional_fiber_all_negative`（CG-RC/CG-FCL-C 未过 G-C2/G-C3/G-C4，Holm p_holm≈.001 不替代硬门；见 closed-directions §2.6），CG-MCE 仅 Stage B2 pending（独立协议+另批，C821/C822 不替代）**；未实现生产代码 | DEV |
+| <a id="sec-2.2.263"></a>[§2.2.263](archive.md#sec-2.2.263) | 可预测性权重脊柱有限代数：q 加权联合分数对 q 线性、单坐标敏感性、q=0 时分数与平方损失对任意坐标扰动精确不变（残差中立强形式）、软权重一阶泄漏界、fiber margin 的 q 加权分解与非零见证；固定帧/对角权重/估计量在证明外/小 batch/梯度可达性边界；Lean `PredictabilityGradedJoint`（9 定理，`lake build` 过）；仅给定 q 后代数，不证 H-PG1/收敛/泛化，未实现 | 归档 |
+| <a id="sec-2.2.264"></a>[§2.2.264](archive.md#sec-2.2.264) | PG-FCL fiber 条件蒸馏有限代数：KL=CE−教师熵且 KL≥0、softmax 正/≤1 与共同模平移不可辨识、K=1 平凡 CE=0（B=1 单 caption 必须旁路）、K=2 软目标闭式 CE=`log(1+e⁻ˣ)+(1−π)x`、梯度=`σ(x)−π`、匹配/均匀驻点、均匀教师梯度符号、内点软标签梯度严格有界不饱和；Lean `FiberConditionalLikelihood`（15 定理，`lake build` 过）；教师 π 与 q 构造/H-PG1/温度/聚合未证，未实现 | 归档 |
+| <a id="sec-2.2.265"></a>[§2.2.265](archive.md#sec-2.2.265) | 上下文条件化 fiber 几何 DEV 提案（C813 后 Q5 第一路线，用户选定）：把无条件 p(t\|i) 改为 p(t\|i,c)，c=同模态兄弟 caption/masked 上下文；Stage-0 在 C780 两包测得图像外增量 R²：上下文对图像残差 +.122/.098（单兄弟 +.093/.072）、双向为正、加性核联合 .268/.225，朴素拼接核有尺度陷阱；候选 CG-RC/CG-FCL-C(K=2 平凡)/CG-MCE；P1–P6 候选无关 Lean 脊柱 10 定理已 build 通过；**2026-12-22 C817 权威全折探针裁决 `context_conditional_fiber_all_negative`（CG-RC/CG-FCL-C 未过 G-C2/G-C3/G-C4，Holm p_holm≈.001 不替代硬门；见 closed-directions §2.6），CG-MCE 仅 Stage B2 pending（独立协议+另批，C821/C822 不替代）**；未实现生产代码 | 归档 |
 | <a id="sec-2.2.266"></a>[§2.2.266](dev.md#sec-2.2.266) | CG-MCE-M 候选专属推导：同 caption 嵌套掩码上下文条件 token 软分布蒸馏（C817 Stage A 后补齐；仅同 caption mask 分支）：学生掩码 M_S、目标 E⊆M_S、教师掩码 M_T=E（无泄漏且教师多看到 A=M_S\\E 同 caption 上下文）；复用 EMA `text_target`/`image_target` 并新增仅启用时创建的 `txt_from_img_target`/`text_decoder_target` 冻结拷贝；温度 τ_T/τ_Z 词表软 CE；M1 KL=CE−H_T 与非负匹配点、M2 逐 logit 梯度 (1/τ_Z)(p_Z−p_T) 与驻点等价 p_Z=p_T、M3 公共模平移不变、M4 B=1/g=1 定义/非零梯度条件/嵌套掩码初始化视图不对称（对称同视图 EMA 初值梯度为零）、M5 软硬梯度差 (e_y−p_T)/τ_Z 与 G-C5 退化判据、M6 嵌套条件熵仅概念动机、M7 位置聚合/空集旁路/编辑位分支推迟、M8 stop-grad/EMA/ckpt scope 不变量；Lean `MaskedTokenConditionalCE` 有限代数已 build；opt-in 默认关闭实现 + 本地 CPU B=1/g=1 冒烟；未授权权威探针/远程训练/默认开关 | DEV |
 | <a id="sec-2.2.267"></a>[§2.2.267](dev.md#sec-2.2.267) | 可预测性分级条件期望目标（PGCT）：跨模态共享/同模态私有增量/不可预测残差三分量正交分解（嵌套条件期望 P⊂Q，塔性质）、连续可预测性分级权重 `q^sh/q^pr/q^r` 与白化 PSD 权重矩阵、完整目标 `Σ_m [W_sh(z−μ_sh)²+λ_p W_pr(z−μ_pr)²]`、残差中立精确零权重+软泄漏界、非线性可预测类残差单调（覆盖 rest>64）、同模态私有增量非负与退化边界（无上下文退 shared-only、全上下文退化 full-g）、与 full-g RTA/WC-RTA/C799/C813/CG-MCE 对比；候选估计器 K（冻结核/RFF 算子）/H（在线条件均值头+EMA）/T（CG-MCE-M 组合）；Lean `PredictabilityDecomposedTarget` 27 定理已 build（19022 jobs；含可靠性衰减有限维示意 + §2.2.273 线性/非线性/私有/残差 3 条）；未实现、未预注册、无默认变更 | DEV |
 | <a id="sec-2.2.268"></a>[§2.2.268](dev.md#sec-2.2.268) | NFM-Z 特征维归一化 token 均值通道 + 零和残差分解 DEV 结构提案：原生 tokens \(z_i=N_d(\bar u)+(u_i-\bar u)\)，逐样本特征 LayerNorm 型均值通道（零特征均值/RMS=1；无外部帧/冻结保护/stop-grad/running buffer）；P1 特征均值·正尺度·平移不变与范数界、P2 token 均值/残差精确分解、B=1/g=1 逐样本同算子；Lean `NormalizedMeanResidual` 14 定理/引理已 build（19018 jobs）；C825 100步 G0/G1 PASS、G2 FAIL（raw semantic 近随机、G2停止）；不证优化/语义方向学习/decoder-source 收益/反塌缩/seed/GPU；未预注册新步、无默认变更 | DEV |
-| <a id="sec-2.2.269"></a>[§2.2.269](dev.md#sec-2.2.269) | QCD-S 中心化 decoder 查询路径 + 原始源 Z 通路 DEV 结构提案：encoder mean–residual `z_i=m+r_i`（m 语义均值通道、∑r=0），query/self 输入 `C(z)=r` 对共同平移不变且 query 路径不看 m，source cross-attn 仍接收原始 `m+r`；P1 `tokenMean_add_const`/`tokenResidual_add_const`、P2 `tokenMean/tokenResidual_attachMean`、P3 `queryOutput_add_const/attachMean`；Lean 6 定理已 build；边界不证共享参数间接梯度/源消费平衡/pooling学习收益/反塌缩/seed；已 opt-in 实现（默认 False）+ tiny 冒烟；C827 100步 G0/G1 几何 PASS、G2 FAIL/证据不足（centered t2i +0.0156 但 raw 混合、natural/source CE 变差；ckpt 级不变性复测缺失）；停 100 步、无默认变更。C829 保留 zoc 隔离 stopgrad 移除混杂（100→200→300 预注册） | DEV |
-| <a id="sec-2.2.270"></a>[§2.2.270](dev.md#sec-2.2.270) | zoc 跨样本坐标平移与 QCD-S 复合边界：`tokenMean_sub_const`（均值平移 m→m-μ）、`queryOutput_sub_const`（query 路径不变）、`queryOutput_attachMean_gauge`（source 仍看 m-μ）；Lean 新增 3 条（共 9）；C829 保 zoc 去 stopgrad 100→200→300 递进实测 G2 FAIL（raw/centered 语义远低、natural/source CE 恶化；stop-grad 必要，QCD-S 不替代 source 路径隔离）；未转默认 | DEV |
+| <a id="sec-2.2.269"></a>[§2.2.269](archive.md#sec-2.2.269) | QCD-S 中心化 decoder 查询路径 + 原始源 Z 通路 DEV 结构提案：encoder mean–residual `z_i=m+r_i`（m 语义均值通道、∑r=0），query/self 输入 `C(z)=r` 对共同平移不变且 query 路径不看 m，source cross-attn 仍接收原始 `m+r`；P1 `tokenMean_add_const`/`tokenResidual_add_const`、P2 `tokenMean/tokenResidual_attachMean`、P3 `queryOutput_add_const/attachMean`；Lean 6 定理已 build；边界不证共享参数间接梯度/源消费平衡/pooling学习收益/反塌缩/seed；已 opt-in 实现（默认 False）+ tiny 冒烟；C827 100步 G0/G1 几何 PASS、G2 FAIL/证据不足（centered t2i +0.0156 但 raw 混合、natural/source CE 变差；ckpt 级不变性复测缺失）；停 100 步、无默认变更。C829 保留 zoc 隔离 stopgrad 移除混杂（100→200→300 预注册） | 归档 |
+| <a id="sec-2.2.270"></a>[§2.2.270](archive.md#sec-2.2.270) | zoc 跨样本坐标平移与 QCD-S 复合边界：`tokenMean_sub_const`（均值平移 m→m-μ）、`queryOutput_sub_const`（query 路径不变）、`queryOutput_attachMean_gauge`（source 仍看 m-μ）；Lean 新增 3 条（共 9）；C829 保 zoc 去 stopgrad 100→200→300 递进实测 G2 FAIL（raw/centered 语义远低、natural/source CE 恶化；stop-grad 必要，QCD-S 不替代 source 路径隔离）；未转默认 | 归档 |
 | <a id="sec-2.2.271"></a>[§2.2.271](dev.md#sec-2.2.271) | TGC-RTA 目标规范中心化：冻结教师目标 `g→g-μ_g`（训练期因果窗口均值，推理无输出 zoc buffer），模型权重学零跨样本均值 raw 语义坐标；Lean `centerTarget_shift_invariant`/`centerTarget_mean_zero`/`exact_fit_mean_zero`/`mseToTarget_shift_invariant` 4 条；边界不证在线均值收敛/拟合精度/反坍缩/source 健康/seed；C832 G2 FAIL 查明为 resume 漏 `--resume-data-skip` 重复数据流混淆（作废），C833 seed42 连续流（skip 0/400/800）G0/G1 PASS、G2 PASS（raw `.660/.695`、centered `.676/.703`、gap `.0117`、natural CE `5.828`、source delta `+.0727`、mean energy `.044/.031`、A1 vs A0 raw mean `+.2422`）；C834 seed44 连续流 G2 PASS（raw `.656/.707`、centered `.676/.727`、gap `.0195`、natural CE `5.818`、source delta `+.0622`）与 G3 seed 稳健性 PASS（raw mean +.0039、centered mean +.0117）；2026-12-22 起 `raw_teacher_mean_target_center` 默认 True（仅 weight>0 生效，旧 ckpt 缺字段迁移 False，生效时与 zoc 互斥，显式 0 回退 full-g）；C835 100 步消融确认 TGC 不替代 SAP 分支/stop-grad（native 与 sap_nosg 均 G2_100 FAIL） | DEV → 默认 |
-| <a id="sec-2.2.272"></a>[§2.2.272](dev.md#sec-2.2.272) | PGCT 候选 K 冻结核条件均值估计器探针（C836）：两阶段跨折 RBF-KRR（共享 O + 私有 sibling context C 残差）+ D 折 q 谱；独立 cal256（脚本 SHA 冻结，与 Stage-0 val512 图像交集 0）确认 R²_sh `.0706`、R²_gain `.0724`、R²_tot `.1429`、share `.037/.049/.857`、cross `.017/.017/.023`、sum=1、q_r `.885` 均 PASS；但非线性 rest64 门 FAIL（KRR `.0718` vs linear `.0786`，差 `−.0067<+.01`）与 q_sum 容差 `.99848`（diff `.00152>.001`）FAIL；裁决 `probe_fail_nonlinear_rest64_and_qsum_floor`，按预注册停止，不进在线实现/训练、不重跑/调阈值；边界：rest>64 可预测未证非线性超出线性 ridge，sibling context 仅离线上界代理；复用 §2.2.267 Lean 24 条总体代数，无新增 Lean/生产代码/默认变更 | DEV（未过门） |
+| <a id="sec-2.2.272"></a>[§2.2.272](archive.md#sec-2.2.272) | PGCT 候选 K 冻结核条件均值估计器探针（C836）：两阶段跨折 RBF-KRR（共享 O + 私有 sibling context C 残差）+ D 折 q 谱；独立 cal256（脚本 SHA 冻结，与 Stage-0 val512 图像交集 0）确认 R²_sh `.0706`、R²_gain `.0724`、R²_tot `.1429`、share `.037/.049/.857`、cross `.017/.017/.023`、sum=1、q_r `.885` 均 PASS；但非线性 rest64 门 FAIL（KRR `.0718` vs linear `.0786`，差 `−.0067<+.01`）与 q_sum 容差 `.99848`（diff `.00152>.001`）FAIL；裁决 `probe_fail_nonlinear_rest64_and_qsum_floor`，按预注册停止，不进在线实现/训练、不重跑/调阈值；边界：rest>64 可预测未证非线性超出线性 ridge，sibling context 仅离线上界代理；复用 §2.2.267 Lean 24 条总体代数，无新增 Lean/生产代码/默认变更 | 归档 |
 | <a id="sec-2.2.273"></a>[§2.2.273](dev.md#sec-2.2.273) | 线性残差化非线性增量分解与 C837 预注册方案：三层层嵌套投影 `V_lin(O)⊆W_sh(O)⊆W_joint(O,C)`，四分量 `μ_lin=L G`、`μ_nl=Q G-L G`、`μ_pr=R G-Q G`、`r=G-R G` 正交/Pythagoras；Lean 新增 `linear_nonlinear_residual_orthogonal`、`nonlinear_increment_on_linear_residual`、`linear_nonlinear_private_residual_pythagoras` 3 条（文件共 27 条，build 19022 jobs 通过）；C837 已在独立 holdout（val1000 rows[768,1000) 232 images×5，披露 C821 用过令牌统计；脚本 SHA 冻结单次）全门 PASS：5 折线性 ridge→非线性 KRR 残差→私有 context 残差→严格归一化 q 谱→eval；`R²_nl_gain .0350`（rest64 诊断 .0353）、`R²_pr_gain .0304`、`R²_tot .1296`、share `.118/.050/.048/.870`、cross max .0504、sum=1、q_sum max err 0、q_lin/nl/pr/r `.101/.065/.069/.765`；未实现生产代码/默认；下一步估计器有限样本界+在线 masked context 再 100 步 pilot | DEV（探针 PASS，未实现） |
 | <a id="sec-2.2.274"></a>[§2.2.274](dev.md#sec-2.2.274) | 在线可用 masked-view 同模态上下文与有限样本增量增益恒等式：masked text（非 pad token 50% mask 保留≥1）与 masked image（16×16 patch 50% 置 0）冻结教师池化 `C_m`；四分量分解沿用 §2.2.273；Lean 新增 `incremental_gain_identity`（`‖y-a‖²-‖y-a-b‖²=2⟪y-a,b⟫-‖b‖²`，共 28 条，build 19022 jobs）；C838 独立 train rows[27488,28000) 512 images×5（披露学生训练流接触）实现全门 PASS：text_masked `R²_nl_gain .0373`、`R²_pr_gain .0976`（sibling 上界 .0530 的 1.84×）、`R²_tot .2422`、cross max .0593、sum=1、q_sum err 0、q_r .876；诊断 image_masked `R²_nl_gain .0495`、`R²_pr_gain .1514`、`R²_tot .3331`；未实现在线 forward/估计器/生产代码/默认；下一步实测 B=1 masked teacher forward 性能显存 + 在线化估计器与有限样本界再 100 步 pilot | DEV（探针 PASS，未实现） |
 | <a id="sec-2.2.275"></a>[§2.2.275](dev.md#sec-2.2.275) | PGCT 单目标修正 + 候选 K 岭算子有限样本边界 + C839 在线 masked 基准：原 P2 双目标冲突（同一 z 拟合 μ_sh/μ_pr 不可同时满足）修正为单目标 `μ_tot=μ_sh+μ_pr` 与 `W_pred=W_sh+W_nl+λ_p W_pr`；Lean 新增 `heldout_error_decomp`/`ridge_normal_residual_identity`/`ridge_normal_residual_bound`/`two_target_weighted_decomp`/`two_target_conflict`/`single_target_soft_leak_bound`，文件共 44 条 build 19022 jobs；C839 B=1 RTX4090 combined masked 教师前向 13.58ms/delta 9.75MB（预算 PASS，bf16 12.47ms）；已实现 `model/pgct.py` fixed/online 算子+stop-grad 损失开关（默认 weight=0，252 tests passed）；C841 真实固定算子+独立 C838 留出+RTX4090 B=1 1-step smoke PASS；C842 预注册 100 步 pilot 失败停止（G3 PGCT 目标 +19.74% PASS，G2 语义 FAIL，G1/G0 PASS）；C844 trace 归一化 100 步 pilot 仍 G2 FAIL（G3 +23.52% PASS，尺度假设证伪）；下一步共享锚/子空间组合目标数学/Lean 后新预注册 | DEV（候选 K fixed/online 已实现，默认 weight=0；未训练） |
-| <a id="sec-2.2.276"></a>[§2.2.276](dev.md#sec-2.2.276) | PGCT 度量迹归一化与 C842/C844 诊断：W̃=dW/tr(W)，trace=d，isotropic W=cI→I，零权重/残差中立与 argmin 不变；C843 已实现 opt-in（默认 none）；C844 trace=256、G3 +23.52% 但语义 top1 .051/.039 FAIL→尺度假设证伪并停止；转入共享锚/子空间组合目标新推导 | DEV（C843 已实现 opt-in 默认 none；C844 失败停止） |
+| <a id="sec-2.2.276"></a>[§2.2.276](archive.md#sec-2.2.276) | PGCT 度量迹归一化与 C842/C844 诊断：W̃=dW/tr(W)，trace=d，isotropic W=cI→I，零权重/残差中立与 argmin 不变；C843 已实现 opt-in（默认 none）；C844 trace=256、G3 +23.52% 但语义 top1 .051/.039 FAIL→尺度假设证伪并停止；转入共享锚/子空间组合目标新推导 | 归档 |
 | <a id="sec-2.2.277"></a>[§2.2.277](dev.md#sec-2.2.277) | 自身可观投影共享—私有双通道目标 OOD-PGCT：\(t_m^{sh}=B_mP_mG_m,\ t_m^{pr}=B_m(Q_m-P_m)G_m\)，独立通道消解 P2 冲突与 P6 衰减；C844 后离线诊断（条件均值 teacher 可学性 `.441/.354` vs teacher g `.742/.712`；W 过滤破坏对齐 `.31/.22`；共同子空间 k=64 残差泄漏 `.43/.48`）；Lean 新增 7 条共 51 条；C846 独立 train[16000,16512) 512×5 探针：G2 PASS（算子非线性/μ_pr 稳定），G1 FAIL（KRR OOF `.192/.155` mean .173 < 门；relative teacher .239），停止当前共享锚实现/训练，μ_pr 候选保留；未实现不改默认 | DEV（C846 G1 FAIL 后待共享锚修订/新预注册） |
-| <a id="sec-2.2.278"></a>[§2.2.278](dev.md#sec-2.2.278) | 有界残差泄漏的教师对齐公共子空间双通道目标 BL-TCA：共享锚 \(P_S\tilde g_m\)（固定教师同坐标公共正交投影，\(\Sigma_{\mathrm{sh}}\) vs \(\Sigma_r\) 广义特征按残差泄漏预算 \(\delta_{\max}=.35\) OOF 选秩 \(k^*\)），私有通道保留 \(\mu^{\mathrm{pr}}\)，单位迹双通道归一化损失与非线性保留门；Lean 新增 12 条共 63 条；C838 dev：k=109 centered `.719/.574` mean .646（teacher .746 的 .866）、残差泄漏 .372/.353、nl 增益保留 .180/.129；C847 新独立 rows[22000,22512) 冻结探针 PASS（centered .615/.459 mean .537、相对 .809、泄漏 .359、交叉项 .209/.147、nl 保留 .167/.122）；未实现不改默认 | DEV（Lean 通过；C847 PASS；不实现） |
+| <a id="sec-2.2.278"></a>[§2.2.278](archive.md#sec-2.2.278) | 有界残差泄漏的教师对齐公共子空间双通道目标 BL-TCA：共享锚 \(P_S\tilde g_m\)（固定教师同坐标公共正交投影，\(\Sigma_{\mathrm{sh}}\) vs \(\Sigma_r\) 广义特征按残差泄漏预算 \(\delta_{\max}=.35\) OOF 选秩 \(k^*\)），私有通道保留 \(\mu^{\mathrm{pr}}\)，单位迹双通道归一化损失与非线性保留门；Lean 新增 12 条共 63 条；C838 dev：k=109 centered `.719/.574` mean .646（teacher .746 的 .866）、残差泄漏 .372/.353、nl 增益保留 .180/.129；C847 新独立 rows[22000,22512) 冻结探针 PASS（centered .615/.459 mean .537、相对 .809、泄漏 .359、交叉项 .209/.147、nl 保留 .167/.122）；C848 已 opt-in 实现 + GPU B=1 smoke PASS；C849 100 步 pilot G0/G1 PASS、G2/G3 FAIL 按预注册停止，当前定义不默认化/不扩 200/seed/不调参 | 归档 |
+| <a id="sec-2.2.279"></a>[§2.2.279](dev.md#sec-2.2.279) | 基于 C849 通道梯度耦合诊断的固定正交坐标分块双通道 OBDC：冻结 C847 基 \(Q=[Q_s,Q_p]\)（\(k^*=109\)）固定投影 \(P_s,P_p\)，去掉可学习读出头；共享目标 \(P_s\tilde g\)、私有目标 \(P_p\tilde\mu^{\mathrm{pr}}\)，全 d 坐标覆盖与单位迹归一化；Lean 新增 9 条共 72 条（互补投影响量守恒、Z 梯度正交、唯一精确解 \(z^*=P_s\tilde g+P_p\tilde\mu^{\mathrm{pr}}\)、残差省略 \(g-z^*=P_p(g-\mu^{\mathrm{pr}})\)、参数级块保持充分条件与 Z 正交不推参数正交反例）；C850 新独立冻结探针 PASS（rows[24000,24512)，G0–G4 75/75：shared anchor mean .6234/相对 .8363，z* mean .6285/+.0051 vs anchor，private retention .461/.744、OOF full−shared +.147/+.134）；C851 opt-in 实现 + CPU 104 passed + B=1 GPU smoke 24/24 PASS（Z 梯度余弦 ~e-9、参数梯度余弦 1.66e-4、默认关闭）；C852 预注册 100 步两臂 pilot（TGC-RTA ctrl vs OBDC 替换）G0/G1 PASS、G2/G3 FAIL 按预注册停止：val256 raw mean `.4395→.0977`、centered `.4629→.1074`（train256 同步退化），shared fixed loss `.6110→.8455`（变差 +38.4%），private fixed Q_p loss 相对 -76.8% 但绝对仍高于零输出基线且 cos 下降；OBDC part `14.5→3.49`、private 占比 82.8%→74.8%，text 特征范数 8.47→2.82；不扩 200/seed、不调参/换名重试，默认仍关闭 | DEV（C852 FAIL 停止；默认关闭） |
+| <a id="sec-2.2.280"></a>[§2.2.280](dev.md#sec-2.2.280) | 等权欧氏 OBDC（E-OBDC）：基于 C852 迹归一化 private/共享单位误差权重比 `14.2986/18.7246` 诊断，保留同一固定正交分块与全 d 目标 \(z^*=P_s\tilde g+P_p\tilde\mu^{\mathrm{pr}}\)（无新超参/无 α/无 λ_p），把损失改为与 TGC-RTA 同量纲的等权欧氏 MSE \(L_E=\frac12\sum_m\|z-z_m^*\|^2/d\)；Lean 新增 6 条（共 78 条，build 19022 jobs）；已 opt-in 实现 + CPU 105 passed + C853 smoke 27/27 PASS；C854 100 步两臂 pilot G0/G1/G2 PASS、G3 FAIL 停止（val256 raw mean `.4395→.3965`、centered `.4531→.4160` 语义恢复；shared `.11676→.12209` 变差 +4.56%/image +11.34%；private 相对 -84.66% 但绝对 rel_zero mean `2.12`>0.95；private 占 part 23.9%→12.5%；默认仍关闭、不扩 200/seed/不调参） | DEV（C854 FAIL 停止；默认关闭） |
+| <a id="sec-2.2.281"></a>[§2.2.281](dev.md#sec-2.2.281) | 条件 dropout 嵌套残差分解与在线可预测性场 CD-NRD（DEV 候选推导）：不固定共享/私有子空间，以条件子空间（空/同模态 masked 上下文/另一模态/联合）嵌套条件期望投影 \(P_{\mathcal A}\) 定义残差能量 \(r_{\mathcal A}\) 与增量可预测能量 \(g_{\mathcal B\mid\mathcal A}\)；两条链式分解 \(r_\emptyset=g_o+g_{m\mid o}+r_j=g_m+g_{o\mid m}+r_j\)，交互项 \(\iota=g_{o\mid m}-g_o=g_{m\mid o}-g_m\) 显式报告（总可预测/残差顺序不变，共享/私有归因差 \(\iota\)）；分辨率曲线 \(\rho(\lambda)\) 与半可预测的连续谱定义（无硬阈值；随机非嵌套 mask 仅平均曲线+方差）；条件 dropout 作为无偏测量装置（\(S\perp(X,Y)\)、逐样本、\(B=1\) 相容）与权重分离；自证塌缩玩具反例（自身残差降权存在忽略可学方向的不动点，需探索下限/学习进度/外部探针）；§9 10 项命题已 Lean 形式化（13 条主定理 + 辅助引理，单文件与 `lake build LeanMath` 19022 jobs 通过，无 sorry/admit/新 axiom）；未实现/未改默认/未预注册；阶段 0 完成，阶段 1–3 待做 | DEV（数学+Lean 通过；未实现/未改默认/未预注册；阶段 0 完成，阶段 1–3 待做） |

@@ -4246,6 +4246,9 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     _bltca_w = float(getattr(cfg, "raw_teacher_bltca_weight", 0.0) or 0.0)
     _bltca_center_win = int(
         getattr(cfg, "raw_teacher_mean_target_center_window", 200))
+    _obdc_w = float(getattr(cfg, "raw_teacher_obdc_weight", 0.0) or 0.0)
+    _obdc_center_win = int(
+        getattr(cfg, "raw_teacher_mean_target_center_window", 200))
     raw_anchor_g_i = raw_anchor_g_t = None
     global_i = global_t = None
     _pgct_gi_raw = _pgct_gt_raw = None
@@ -4255,7 +4258,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
             or _tcg_w > 0.0 or _cpd_w > 0.0 or _tmd_w > 0.0 or _tgt_w > 0.0
             or _tk_w > 0.0 or _fb_w > 0.0 or _ssd_w > 0.0 or _ta_on
             or _cd_w > 0.0 or _rtm_w > 0.0 or _wc_w > 0.0 or _pgct_w > 0.0
-            or _bltca_w > 0.0):
+            or _bltca_w > 0.0 or _obdc_w > 0.0):
         native_teachers = {}
         global_i = global_t = None
 
@@ -4276,7 +4279,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                 or _tcg_w > 0.0 or _cpd_w > 0.0 or _tmd_w > 0.0
                 or _ssd_w > 0.0 or _ta_on or _rm_w > 0.0
                 or _cd_w > 0.0 or _rtm_w > 0.0 or _wc_w > 0.0 or _pgct_w > 0.0
-                or _bltca_w > 0.0):
+                or _bltca_w > 0.0 or _obdc_w > 0.0):
             h_i.remove()
             h_t.remove()
             required_teachers = (
@@ -4310,7 +4313,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                         native_teachers["text"].detach().float() @ _R.float().t(),
                         (int(cfg.dim),))
                     if (_rtm_w > 0.0 or _wc_w > 0.0 or _pgct_w > 0.0
-                            or _bltca_w > 0.0):
+                            or _bltca_w > 0.0 or _obdc_w > 0.0):
                         # §2.2.226：RTA 文本教师用 no-mask 协议，与 semantic probe
                         # 的 g_jl_ln 同口径；masked-valid pooler 已证语义退化。
                         _rtm_text_fe = getattr(
@@ -4318,14 +4321,14 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                         if _rtm_text_fe is None:
                             raise RuntimeError(
                                 "raw_teacher_mean_weight/raw_teacher_wc_weight/"
-                                "raw_teacher_pgct_weight/raw_teacher_bltca_weight>0 "
-                                "需要 SigLIP2 文本教师塔")
+                                "raw_teacher_pgct_weight/raw_teacher_bltca_weight/"
+                                "raw_teacher_obdc_weight>0 需要 SigLIP2 文本教师塔")
                         _rtm_text = _rtm_text_fe(
                             input_ids=txt, attention_mask=None).pooler_output.detach()
                         raw_anchor_g_i = global_i
                         raw_anchor_g_t = F.layer_norm(
                             _rtm_text.float() @ _R.float().t(), (int(cfg.dim),))
-                        if _pgct_w > 0.0 or _bltca_w > 0.0:
+                        if _pgct_w > 0.0 or _bltca_w > 0.0 or _obdc_w > 0.0:
                             from model.optin.pgct import (
                                 masked_image_for_pgct, masked_text_for_pgct)
                             # §2.2.275/§2.2.278：full 教师 g 与同模态 masked-view 教师 c。
@@ -4338,8 +4341,8 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                                 "vision", None)
                             if _pgct_img_front is None:
                                 raise RuntimeError(
-                                    "raw_teacher_pgct_weight/raw_teacher_bltca_weight>0 "
-                                    "需要 SigLIP2 视觉教师塔")
+                                    "raw_teacher_pgct_weight/raw_teacher_bltca_weight/"
+                                    "raw_teacher_obdc_weight>0 需要 SigLIP2 视觉教师塔")
                             _pgct_patch = int(getattr(
                                 getattr(_pgct_img_front, "config", None),
                                 "patch_size", 16))
@@ -4369,7 +4372,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                                 _pgct_ct_pool.float() @ _R.float().t(),
                                 (int(cfg.dim),))
                         if _rtm_tc and (_rtm_w > 0.0 or _pgct_w > 0.0
-                                        or _bltca_w > 0.0):
+                                        or _bltca_w > 0.0 or _obdc_w > 0.0):
                             # §2.2.271 TGC-RTA：先以 prior 因果均值中心化目标
                             # （当前样本不参与自己的中心化），再用 raw 教师目标
                             # 更新窗口均值；buffer 随 ckpt 持久化以支持 resume。
@@ -4468,15 +4471,20 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     pgct_info = {"active": False, "ready": False, "valid_rows": 0}
     raw_teacher_bltca = torch.zeros((), device=device)
     bltca_info = {"active": False, "valid_rows": 0}
-    if _rtm_w > 0.0 or _wc_w > 0.0 or _pgct_w > 0.0 or _bltca_w > 0.0:
+    raw_teacher_obdc = torch.zeros((), device=device)
+    obdc_info = {"active": False, "valid_rows": 0}
+    if (_rtm_w > 0.0 or _wc_w > 0.0 or _pgct_w > 0.0 or _bltca_w > 0.0
+            or _obdc_w > 0.0):
         if not bool(getattr(cfg, "teacher_global_token", False)):
             raise RuntimeError(
                 "raw_teacher_mean_weight/raw_teacher_pgct_weight/"
-                "raw_teacher_bltca_weight>0 需要 teacher_global_token=True")
+                "raw_teacher_bltca_weight/raw_teacher_obdc_weight>0 "
+                "需要 teacher_global_token=True")
         if raw_anchor_g_i is None or raw_anchor_g_t is None:
             raise RuntimeError(
                 "raw_teacher_mean_weight/raw_teacher_pgct_weight/"
-                "raw_teacher_bltca_weight>0 缺少教师 g 目标")
+                "raw_teacher_bltca_weight/raw_teacher_obdc_weight>0 "
+                "缺少教师 g 目标")
         if bool(getattr(cfg, "semantic_pool_stopgrad_non_rta", False)):
             if _sem_pool_i is None or _sem_pool_t is None:
                 raise RuntimeError(
@@ -4616,11 +4624,34 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                     valid=_bltca_valid,
                     training=bool(model.training),
                     center_window=_bltca_center_win)
+            # §2.2.279 OBDC：固定正交坐标分块 P_s/P_p 共享+私有互补目标。
+            if _obdc_w > 0.0:
+                from model.optin.obdc import obdc_loss_from_head
+                _obdc_head = getattr(model, "obdc", None)
+                if _obdc_head is None:
+                    raise RuntimeError(
+                        "raw_teacher_obdc_weight>0 但模型未创建 obdc 模块")
+                if (_pgct_gi_raw is None or _pgct_gt_raw is None
+                        or _pgct_ci_raw is None or _pgct_ct_raw is None):
+                    raise RuntimeError("OBDC 缺少 full/masked 教师特征")
+                _obdc_valid = torch.ones(
+                    (int(_rtm_va.sum()),), dtype=torch.bool,
+                    device=_rtm_zi_v.device)
+                raw_teacher_obdc, obdc_info = obdc_loss_from_head(
+                    _obdc_head,
+                    _rtm_zi_v, _rtm_zt_v,
+                    _pgct_gi_raw[_rtm_va], _pgct_gt_raw[_rtm_va],
+                    _rtm_gi, _rtm_gt,
+                    _pgct_ci_raw[_rtm_va], _pgct_ct_raw[_rtm_va],
+                    valid=_obdc_valid,
+                    training=bool(model.training),
+                    center_window=_obdc_center_win)
         else:
             raw_teacher_mean = _rtm_zi.sum() * 0.0 + _rtm_zt.sum() * 0.0
             raw_teacher_wc = _rtm_zi.sum() * 0.0 + _rtm_zt.sum() * 0.0
             raw_teacher_pgct = _rtm_zi.sum() * 0.0 + _rtm_zt.sum() * 0.0
             raw_teacher_bltca = _rtm_zi.sum() * 0.0 + _rtm_zt.sum() * 0.0
+            raw_teacher_obdc = _rtm_zi.sum() * 0.0 + _rtm_zt.sum() * 0.0
 
     # —— good-view 目标（§3.18）：源视图为 crop/caption A，目标视图为
     # 完整图像/caption B；只服务 cross-pred，self-JEPA 与反塌缩仍用源视图。
@@ -7970,6 +8001,8 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
            if _pgct_w > 0.0 else {}),
         **({"raw_teacher_bltca": _bltca_w * raw_teacher_bltca}
            if _bltca_w > 0.0 else {}),
+        **({"raw_teacher_obdc": _obdc_w * raw_teacher_obdc}
+           if _obdc_w > 0.0 else {}),
         "native_pool_residual": _np_rw * native_pool_residual_loss,
         # DEV §2.2.159：weight=0 时不加键，旧日志与 contrib 集合逐字不变。
         **({"relational_metric": _rm_w * relational_loss}
@@ -8219,6 +8252,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         + base.get("raw_teacher_wc", 0.0)  # DEV §2.2.259：WC-RTA 进入 total/backward
         + base.get("raw_teacher_pgct", 0.0)  # DEV §2.2.275：PGCT 进入 total/backward
         + base.get("raw_teacher_bltca", 0.0)  # DEV §2.2.278：BL-TCA 进入 total/backward
+        + base.get("raw_teacher_obdc", 0.0)  # DEV §2.2.279：OBDC 进入 total/backward
         + base.get("cg_mce", 0.0)  # DEV §2.2.266：CG-MCE-M 默认关闭
         + base.get("relational_metric", 0.0)  # DEV §2.2.159：默认关闭
         + base.get("relational_metric_nce", 0.0)  # DEV §2.2.170：默认关闭
@@ -8344,6 +8378,28 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
             "raw_teacher_bltca_private_mean_count": float(
                 bltca_info.get("private_mean_count") or 0)}
            if _bltca_w > 0.0 else {}),
+        **({"raw_teacher_obdc": raw_teacher_obdc,
+            "raw_teacher_obdc_active": float(obdc_info.get("active") or 0.0),
+            "raw_teacher_obdc_valid_rows": float(obdc_info.get("valid_rows") or 0),
+            "raw_teacher_obdc_loss_image": float(obdc_info.get("image_loss") or 0.0),
+            "raw_teacher_obdc_loss_text": float(obdc_info.get("text_loss") or 0.0),
+            "raw_teacher_obdc_shared_image": float(obdc_info.get("shared_image") or 0.0),
+            "raw_teacher_obdc_shared_text": float(obdc_info.get("shared_text") or 0.0),
+            "raw_teacher_obdc_private_image": float(obdc_info.get("private_image") or 0.0),
+            "raw_teacher_obdc_private_text": float(obdc_info.get("private_text") or 0.0),
+            "raw_teacher_obdc_cos_shared_image": float(
+                obdc_info.get("cos_shared_image") or 0.0),
+            "raw_teacher_obdc_cos_shared_text": float(
+                obdc_info.get("cos_shared_text") or 0.0),
+            "raw_teacher_obdc_cos_private_image": float(
+                obdc_info.get("cos_private_image") or 0.0),
+            "raw_teacher_obdc_cos_private_text": float(
+                obdc_info.get("cos_private_text") or 0.0),
+            "raw_teacher_obdc_k_star": float(obdc_info.get("k_star") or 0),
+            "raw_teacher_obdc_private_dim": float(obdc_info.get("private_dim") or 0),
+            "raw_teacher_obdc_private_mean_count": float(
+                obdc_info.get("private_mean_count") or 0)}
+           if _obdc_w > 0.0 else {}),
         # DEV §2.2.179：CCD 的两侧 cos 必须可观测（无诊断就无法区分“头在拟合”与
         # “主干把 u 变得线性可读”）。
         **({"canonical_distill_cos_image": float(canonical_info.get("image_cos") or 0.0),
@@ -9094,6 +9150,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
             "raw_teacher_wc": 1.0,
             "raw_teacher_pgct": 1.0,
             "raw_teacher_bltca": 1.0,
+            "raw_teacher_obdc": 1.0,
             "shared_subspace": 1.0,
             "native_token": 1.0,
             "instance_retention": 1.0,

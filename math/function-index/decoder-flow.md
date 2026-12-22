@@ -5,16 +5,16 @@
 > **相关实验方向**：[Decoder 源消费、reader 与源条件通路](../../docs/experiments/experiment-index/decoder-source.md) · [Decoder 文本输出、LM Head 与生成解码](../../docs/experiments/experiment-index/decoder-output-head.md) · [动力学、Flow/Score、动作与轨迹](../../docs/experiments/experiment-index/dynamics-flow-action.md)
 > **相关功能页**：[语义对齐、坐标帧与源接口](alignment-coordinate.md) · [读出、探针、检索与文本输出头](readout-probe.md) · [区域—短语 Grounding 与区域源选择性](region-grounding.md) · [损失目标、跨模态 CE、对比与蒸馏](loss-objective.md)
 > 返回 [功能索引](README.md) · [math.md](../../math.md) · [全量章节路由](../section-index.md) · [现行契约](../current-contract.md)
-> 共 **51** 条（现行 7 / DEV 43 / 归档 0 / 混合 1）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
+> 共 **51** 条（现行 7 / DEV 40 / 归档 3 / 混合 1）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
 
 | 章节 | 功能 / 主题（检索关键词） | 状态 | Lean 证明（lean-math） |
 |---|---|---|---|
 | [§2.2.16 C120](../dev.md#sec-2.2.16-c120) | 图像重建 `pixel_mean` 与 `patch_sum_mean` 的有限输出计数/梯度倍数；固定训练集 RGB 仿射只作用于 decoder 输出和重建目标… | DEV | [ImageReconReduction.lean](../../lean-math/LeanMath/Decoder/ImageReconReduction.lean) |
 | [§2.2.60](../dev.md#sec-2.2.60) | 文本条件生成的边际图像源先验、clean-Z decoder-only SFT 与 final token 原型；与 C259 早期层配对结构合并后的信息保持问题 | DEV | — |
 | [§2.2.76](../dev.md#sec-2.2.76) | 同一 predictor 节点上的 I→T 条件生成 | DEV | [SamePointGeneration.lean](../../lean-math/LeanMath/Decoder/SamePointGeneration.lean) |
-| [§2.2.86](../dev.md#sec-2.2.86) | 源交换重建 margin：让 decoder 必须使用源模态 | DEV·默认关闭 | — |
-| [§2.2.90](../dev.md#sec-2.2.90) | 源 token 直连 decoder：汇聚核、逐 token 梯度秩与 C332/C337 | DEV | — |
-| [§2.2.133](../dev.md#sec-2.2.133) | slot 专用 Q/K/V 与 decoder 独立通路：源选择、汇聚核与梯度连通的分界 | DEV | [SlotKVDecoderPath.lean](../../lean-math/LeanMath/Encoder/SlotKVDecoderPath.lean) |
+| [§2.2.86](../archive.md#sec-2.2.86) | 源交换重建 margin：让 decoder 必须使用源模态 | 归档 | — |
+| [§2.2.90](../archive.md#sec-2.2.90) | 源 token 直连 decoder：汇聚核、逐 token 梯度秩与 C332/C337 | 归档 | — |
+| [§2.2.133](../archive.md#sec-2.2.133) | slot 专用 Q/K/V 与 decoder 独立通路：源选择、汇聚核与梯度连通的分界 | 归档 | [SlotKVDecoderPath.lean](../../lean-math/LeanMath/Encoder/SlotKVDecoderPath.lean) |
 | [§2.2.165](../dev.md#sec-2.2.165) | reader 尾部旁路：把 attention 消息直接接到 decoder 输入 | DEV | — |
 | [§2.2.187](../dev.md#sec-2.2.187) | 解码器源消费的必要条件：同 Z 不可分辨、不同 Z 不保证消费 | DEV | [DecoderSourceUse.lean](../../lean-math/LeanMath/InfoTheory/DecoderSourceUse.lean) |
 | [§2.2.188](../dev.md#sec-2.2.188) | 源条件 logit 残差：保护帧闭式读出作为 decoder 的加性源项 | DEV | [SourceLogitResidual.lean](../../lean-math/LeanMath/InfoTheory/SourceLogitResidual.lean) |

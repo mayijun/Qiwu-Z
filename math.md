@@ -55,7 +55,7 @@
 | 防塌缩、谱势与小 batch 累积记忆 M̄ | [§2.2.4](math/active.md#sec-2.2.4)、[§2.2.8](math/active.md#sec-2.2.8)、[§2.2.10](math/active.md#sec-2.2.10)、[§2.2.14](math/dev.md#sec-2.2.14) |
 | 规范帧 / head 行空间 / core 坐标保护（DEV） | [§2.2.182](math/dev.md#sec-2.2.182)、[§2.2.185](math/dev.md#sec-2.2.185)、[§2.2.186](math/dev.md#sec-2.2.186)、[§2.2.199](math/dev.md#sec-2.2.199)、[§2.2.210](math/dev.md#sec-2.2.210) |
 | 解码器源消费与源残差（DEV） | [§2.2.187](math/dev.md#sec-2.2.187)、[§2.2.194](math/dev.md#sec-2.2.194)、[§2.2.198](math/dev.md#sec-2.2.198)、[§2.2.203](math/dev.md#sec-2.2.203) |
-| 实例内容对照绑定 ICB（DEV） | [§2.2.215](math/dev.md#sec-2.2.215) |
+| 实例内容对照绑定 ICB（归档） | [§2.2.215](math/archive.md#sec-2.2.215) |
 | Flow Matching 潜空间生成 | [§4.1.1](math/active.md#sec-4.1.1)–[§4.1.4](math/active.md#sec-4.1.4)、[§4.2](math/active.md#sec-4.2) |
 | 实验主线与当前状态 | [docs/experiments/current-status.md](docs/experiments/current-status.md) · [docs/experiments/closed-directions.md](docs/experiments/closed-directions.md) |
 

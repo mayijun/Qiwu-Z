@@ -5,7 +5,7 @@
 > **相关实验方向**：[读出、线性探针与检索/语义测量](../../docs/experiments/experiment-index/readout-probe.md) · [Decoder 文本输出、LM Head 与生成解码](../../docs/experiments/experiment-index/decoder-output-head.md)
 > **相关功能页**：[语义对齐、坐标帧与源接口](alignment-coordinate.md) · [读出塌缩、初始化退化与逃逸](anticollapse-readout.md) · [损失目标、跨模态 CE、对比与蒸馏](loss-objective.md) · [区域—短语 Grounding 与区域源选择性](region-grounding.md)
 > 返回 [功能索引](README.md) · [math.md](../../math.md) · [全量章节路由](../section-index.md) · [现行契约](../current-contract.md)
-> 共 **71** 条（现行 5 / DEV 62 / 归档 4 / 混合 0）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
+> 共 **71** 条（现行 5 / DEV 58 / 归档 8 / 混合 0）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
 
 | 章节 | 功能 / 主题（检索关键词） | 状态 | Lean 证明（lean-math） |
 |---|---|---|---|
@@ -62,16 +62,16 @@
 | [§2.2.102](../dev.md#sec-2.2.102) | token 读出的池化项 / 逐 token 项精确分解：共模不变性与两类盲区 | DEV | — |
 | [§2.2.103](../dev.md#sec-2.2.103) | 读出缺截距 + 跨模态缺旋转：两个独立机制 | DEV | — |
 | [§2.2.104](../dev.md#sec-2.2.104) | 软 token 锚 + 图像前端投影解冻：位移界、读出传播与 C360 候选 | DEV | — |
-| [§2.2.112](../dev.md#sec-2.2.112) | 固定正交读出蒸馏：不可被读出吸收的稠密梯度、闭式最优与球内可达降幅 | DEV | — |
+| [§2.2.112](../archive.md#sec-2.2.112) | 固定正交读出蒸馏：不可被读出吸收的稠密梯度、闭式最优与球内可达降幅 | 归档 | — |
 |  [§2.2.113](../archive.md#sec-2.2.113)  |  词宽度证书：κ 的坐标不变性、κ 上界⇔R 上界与形状约束候选  |  归档  |  [ShapeCertificate.lean](../../lean-math/LeanMath/Encoder/ShapeCertificate.lean)  |
-| [§2.2.114](../dev.md#sec-2.2.114) | 集合值文本锚 MIL：去均值、logsumexp 界、共模塌缩排除与 C377 类间 CE | DEV | — |
+| [§2.2.114](../archive.md#sec-2.2.114) | 集合值文本锚 MIL：去均值、logsumexp 界、共模塌缩排除与 C377 类间 CE | 归档 | — |
 | [§2.2.121](../dev.md#sec-2.2.121) | reader 带宽/接口：均匀汇聚差模抵消、top-k 锐化与实测阴性 | DEV | [ReaderTopK.lean](../../lean-math/LeanMath/Encoder/ReaderTopK.lean) |
 | [§2.2.122](../dev.md#sec-2.2.122) | extra readout slots：reader 行数扩容的接口与 G0 边界 | DEV | [ReaderSlots.lean](../../lean-math/LeanMath/Encoder/ReaderSlots.lean) |
 | [§2.2.130](../dev.md#sec-2.2.130) | 重复观测下线性 CKA 的可靠性分解：单观测衰减可测，但不迁移到检索 | DEV | [ReliabilityCKA.lean](../../lean-math/LeanMath/Encoder/ReliabilityCKA.lean) |
 | [§2.2.131](../dev.md#sec-2.2.131) | 检索侧的单观测衰减：cosine 的分母膨胀、排序翻转，以及为什么 `CKA*` 不是检索上限 | DEV | [ReliabilityRetrieval.lean](../../lean-math/LeanMath/Encoder/ReliabilityRetrieval.lean) |
 | [§2.2.135](../dev.md#sec-2.2.135) | slot 专用低秩输出投影：共享 reader 同映射坍缩的检验 | DEV | [ReaderSlotProjection.lean](../../lean-math/LeanMath/Encoder/ReaderSlotProjection.lean) |
 | [§2.2.145](../dev.md#sec-2.2.145) | 注意力集中度：池化不会放大差分，增益上界是 token 数 | DEV | — |
-| [§2.2.148](../dev.md#sec-2.2.148) | 词身份在 reader 输出处丢失，以及内容词辅助头 | DEV | — |
+| [§2.2.148](../archive.md#sec-2.2.148) | 词身份在 reader 输出处丢失，以及内容词辅助头 | 归档 | — |
 | [§2.2.160](../dev.md#sec-2.2.160) | 线性 head 的初始化基：教师残差最优 = 秩-k 截断、能量上界与换基不变 | DEV | — |
 | [§2.2.176](../dev.md#sec-2.2.176) | 教师 token 级内容目标：字符跨度对齐、凸池化误差与反事实差分 | DEV | [TokenContentDistill.lean](../../lean-math/LeanMath/InfoTheory/TokenContentDistill.lean) |
 | [§2.2.190](../dev.md#sec-2.2.190) | 文本输出头监督帧标定：把 decoder hidden 类判别方向对齐到 LM head 候选行 | DEV | [HeadReadoutAlignment.lean](../../lean-math/LeanMath/InfoTheory/HeadReadoutAlignment.lean) |

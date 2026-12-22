@@ -1838,7 +1838,11 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
     _bltca_w = float(getattr(cfg, "raw_teacher_bltca_weight", 0.0) or 0.0)
     if not math.isfinite(_bltca_w) or _bltca_w < 0.0:
         raise ValueError("raw_teacher_bltca_weight 必须为有限非负数")
-    if (_rtm_tc and (_rtm_w > 0.0 or _pgct_w > 0.0 or _bltca_w > 0.0)
+    _obdc_w = float(getattr(cfg, "raw_teacher_obdc_weight", 0.0) or 0.0)
+    if not math.isfinite(_obdc_w) or _obdc_w < 0.0:
+        raise ValueError("raw_teacher_obdc_weight 必须为有限非负数")
+    if (_rtm_tc and (_rtm_w > 0.0 or _pgct_w > 0.0 or _bltca_w > 0.0
+                     or _obdc_w > 0.0)
             and bool(getattr(cfg, "z_output_center", False))):
         raise ValueError(
             "raw_teacher_mean_target_center 与 z_output_center 互斥："
@@ -1926,6 +1930,46 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
     if _bltca_op and _bltca_w <= 0.0:
         raise ValueError(
             "raw_teacher_bltca_operator 非空需要 raw_teacher_bltca_weight>0")
+    _obdc_basis = str(getattr(cfg, "raw_teacher_obdc_basis", "") or "")
+    _obdc_op = str(getattr(cfg, "raw_teacher_obdc_operator", "") or "")
+    _obdc_mode = str(getattr(cfg, "raw_teacher_obdc_loss_mode", "trace") or "trace").lower()
+    if _obdc_mode not in ("trace", "euclidean"):
+        raise ValueError(
+            f"raw_teacher_obdc_loss_mode={_obdc_mode!r} 不支持（trace|euclidean）")
+    _obdc_priv = float(getattr(cfg, "raw_teacher_obdc_private_weight", 1.0) or 0.0)
+    if not math.isfinite(_obdc_priv) or _obdc_priv <= 0.0:
+        raise ValueError("raw_teacher_obdc_private_weight 必须为有限正数")
+    if (_obdc_w > 0.0 and _obdc_mode == "euclidean"
+            and abs(_obdc_priv - 1.0) > 1e-9):
+        raise ValueError(
+            "raw_teacher_obdc_loss_mode='euclidean' 不使用 private_weight，"
+            "必须保持 raw_teacher_obdc_private_weight=1.0")
+    for _obdc_alpha in (
+            "raw_teacher_obdc_alpha_sh_image", "raw_teacher_obdc_alpha_sh_text",
+            "raw_teacher_obdc_alpha_pr_image", "raw_teacher_obdc_alpha_pr_text"):
+        _av = float(getattr(cfg, _obdc_alpha, 1.0))
+        if not math.isfinite(_av) or _av <= 0.0:
+            raise ValueError(f"{_obdc_alpha} 必须为有限正数")
+    if _obdc_w > 0.0:
+        if not bool(getattr(cfg, "teacher_global_token", False)):
+            raise ValueError("raw_teacher_obdc_weight>0 需要 teacher_global_token=True")
+        if not _rtm_tc:
+            raise ValueError(
+                "raw_teacher_obdc_weight>0 需要 raw_teacher_mean_target_center=True"
+                "（共享锚使用 TGC 因果均值中心化）")
+        if not _obdc_basis:
+            raise ValueError("raw_teacher_obdc_weight>0 需要 raw_teacher_obdc_basis 非空")
+        if not _obdc_op:
+            raise ValueError("raw_teacher_obdc_weight>0 需要 raw_teacher_obdc_operator 非空")
+        if _bltca_w > 0.0:
+            raise ValueError(
+                "raw_teacher_obdc_weight>0 与 raw_teacher_bltca_weight>0 互斥"
+                "（避免两组双通道目标同时进入 total）")
+    if _obdc_basis and _obdc_w <= 0.0:
+        raise ValueError("raw_teacher_obdc_basis 非空需要 raw_teacher_obdc_weight>0")
+    if _obdc_op and _obdc_w <= 0.0:
+        raise ValueError(
+            "raw_teacher_obdc_operator 非空需要 raw_teacher_obdc_weight>0")
     _q_center = bool(getattr(cfg, "decoder_query_center_tokens", False))
     if _q_center:
         if bool(getattr(cfg, "semantic_pool_token", False)) and bool(
@@ -1972,8 +2016,9 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
                 or not bool(getattr(cfg, "freeze_text_tower", True))):
             raise ValueError("semantic_pool_token 需要冻结 siglip2 双塔（保证 raw hidden 协议稳定）")
         if (_rtm_w <= 0.0 and _wc_w <= 0.0 and _pgct_w <= 0.0
-                and _bltca_w <= 0.0) or not bool(getattr(cfg, "teacher_global_token", False)):
-            raise ValueError("semantic_pool_token 需要 raw_teacher_mean_weight>0、raw_teacher_wc_weight>0、raw_teacher_pgct_weight>0 或 raw_teacher_bltca_weight>0 且 teacher_global_token=True")
+                and _bltca_w <= 0.0 and _obdc_w <= 0.0) or not bool(
+                    getattr(cfg, "teacher_global_token", False)):
+            raise ValueError("semantic_pool_token 需要 raw_teacher_mean_weight>0、raw_teacher_wc_weight>0、raw_teacher_pgct_weight>0、raw_teacher_bltca_weight>0 或 raw_teacher_obdc_weight>0 且 teacher_global_token=True")
         # C746：允许 semantic_pool_token + z_output_center；此时仅 online 语义均值
         # 通道做因果 running-mean 平移，target/anchor 保持 C696 旧残差行为
         # （math/dev.md §2.2.243）。

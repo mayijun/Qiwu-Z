@@ -1278,3 +1278,433 @@ class BLTCAConfigCheckpointTests(unittest.TestCase):
                                            model.bltca.shared_readout.weight))
             self.assertTrue(torch.allclose(same.bltca.private_mean_image,
                                            model.bltca.private_mean_image))
+
+
+class OBDCTests(unittest.TestCase):
+    def _toy(self, n=48, d=16, seed=0):
+        g = torch.Generator().manual_seed(seed)
+        z = torch.randn(n, d, generator=g)
+        gt = z * 0.5 + torch.randn(n, d, generator=g) * 0.1
+        gi = z[:, torch.randperm(d, generator=g)] * 0.4 + torch.randn(n, d, generator=g) * 0.1
+        ct = gt * 0.7 + torch.randn(n, d, generator=g) * 0.3
+        ci = gi * 0.7 + torch.randn(n, d, generator=g) * 0.3
+        return gi, gt, ci, ct
+
+    def _write_assets(self, td, d=16, k=4):
+        import os
+        from model.optin.pgct import fit_pgct_operator, save_pgct_operator_file
+        gi, gt, ci, ct = self._toy(48, d)
+        op_path = os.path.join(td, 'op.pt')
+        save_pgct_operator_file(op_path, fit_pgct_operator(gi, ci, gt, ct))
+        gen = torch.Generator().manual_seed(99)
+        Q, _ = torch.linalg.qr(torch.randn(d, d, generator=gen))
+        basis_path = os.path.join(td, 'basis.pt')
+        torch.save({'schema': 'jepa-bltca-basis/v1', 'dim': d,
+                    'k_star': k, 'Q': Q}, basis_path)
+        return basis_path, op_path, (gi, gt, ci, ct), Q
+
+    def _head(self, basis_path, op_path, k=4, d=16, loss_mode='trace',
+              alpha=0.25):
+        from types import SimpleNamespace
+        from model.optin.obdc import OBDCHead
+        cfg = SimpleNamespace(
+            dim=d, raw_teacher_obdc_basis=basis_path,
+            raw_teacher_obdc_operator=op_path,
+            raw_teacher_obdc_loss_mode=loss_mode,
+            raw_teacher_obdc_private_weight=1.0,
+            raw_teacher_obdc_alpha_sh_image=alpha,
+            raw_teacher_obdc_alpha_sh_text=alpha,
+            raw_teacher_obdc_alpha_pr_image=alpha,
+            raw_teacher_obdc_alpha_pr_text=alpha)
+        return OBDCHead(cfg)
+
+    def test_obdc_fixed_readout_projection_stopgrad_and_z_grad_orthogonal(self):
+        from model.optin.obdc import obdc_loss_from_head
+        from model.optin.bltca import normalized_channel_mse
+        with tempfile.TemporaryDirectory() as td:
+            bp, op_path, (gi, gt, ci, ct), Q = self._write_assets(td, 16, 4)
+            head = self._head(bp, op_path, 4, 16)
+            Qs, Qp = Q[:, :4], Q[:, 4:]
+            self.assertEqual(head.k_star, 4)
+            self.assertEqual(head.private_dim, 12)
+            self.assertTrue(torch.allclose(head.basis_Qs, Qs))
+            self.assertTrue(torch.allclose(head.basis_Qp, Qp))
+            self.assertFalse(any(p.requires_grad for p in head.parameters()))
+            self.assertTrue(all(not b.requires_grad for b in head.buffers()))
+            # 固定块互补正交：P_s P_p=0, P_s+P_p=I。
+            Ps, Pp = Qs @ Qs.t(), Qp @ Qp.t()
+            self.assertLess(float((Ps @ Pp).abs().max()), 1e-6)
+            self.assertLess(float((Ps + Pp - torch.eye(16)).abs().max()), 1e-6)
+            z1, z2 = torch.randn(5, 16), torch.randn(5, 16)
+            y1, y2 = head.readout_shared_coords(z1), head.readout_shared_coords(z2)
+            ya = head.readout_shared_coords(0.3 * z1 + 0.7 * z2)
+            self.assertTrue(torch.allclose(ya, 0.3 * y1 + 0.7 * y2, atol=1e-5))
+            self.assertTrue(torch.allclose(y1, z1 @ Qs, atol=1e-6))
+            self.assertTrue(torch.allclose(
+                head.readout_private_coords(z1), z1 @ Qp, atol=1e-6))
+            cent_i = gi - gi.mean(0, keepdim=True)
+            cent_t = gt - gt.mean(0, keepdim=True)
+            g_raw = gi[:6].clone().requires_grad_(True)
+            c_in = ci[:6].clone().requires_grad_(True)
+            z_i = torch.randn(6, 16, requires_grad=True)
+            z_t = torch.randn(6, 16, requires_grad=True)
+            loss, info = obdc_loss_from_head(
+                head, z_i, z_t, g_raw, gt[:6], cent_i[:6], cent_t[:6],
+                c_in, ct[:6], training=False)
+            self.assertTrue(info['active'])
+            self.assertEqual(info['valid_rows'], 6)
+            self.assertTrue(torch.isfinite(loss))
+            loss.backward()
+            self.assertIsNone(g_raw.grad)
+            self.assertIsNone(c_in.grad)
+            self.assertIsNotNone(z_i.grad)
+            self.assertIsNotNone(z_t.grad)
+            self.assertTrue(torch.isfinite(z_i.grad).all())
+            self.assertEqual(int(head.private_mean_count.item()), 0)
+            # Z 空间双通道梯度正交，且分别落在固定 Q_s/Q_p 子空间。
+            _, _, p_i, p_t, mu_i, mu_t = head.compute_targets(
+                gi[:6], gt[:6], ci[:6], ct[:6], cent_i[:6], cent_t[:6])
+            s_i, s_t, _, _, _, _ = head.compute_targets(
+                gi[:6], gt[:6], ci[:6], ct[:6], cent_i[:6], cent_t[:6])
+            z_i2 = torch.randn(6, 16, requires_grad=True)
+            z_t2 = torch.randn(6, 16, requires_grad=True)
+            sh_i = normalized_channel_mse(
+                head.readout_shared_coords(z_i2), s_i, head.alpha_sh_image)
+            pr_i = normalized_channel_mse(
+                head.readout_private_coords(z_i2), p_i, head.alpha_pr_image)
+            sh_t = normalized_channel_mse(
+                head.readout_shared_coords(z_t2), s_t, head.alpha_sh_text)
+            pr_t = normalized_channel_mse(
+                head.readout_private_coords(z_t2), p_t, head.alpha_pr_text)
+            gsh_i = torch.autograd.grad(sh_i, z_i2, retain_graph=True)[0]
+            gpr_i = torch.autograd.grad(pr_i, z_i2, retain_graph=True)[0]
+            gsh_t = torch.autograd.grad(sh_t, z_t2, retain_graph=True)[0]
+            gpr_t = torch.autograd.grad(pr_t, z_t2, retain_graph=True)[0]
+            self.assertLess(float(gsh_i.flatten() @ gpr_i.flatten()), 1e-6)
+            self.assertLess(float(gsh_t.flatten() @ gpr_t.flatten()), 1e-6)
+            self.assertLess(float((gsh_i - gsh_i @ Qs @ Qs.t()).abs().max()), 1e-5)
+            self.assertLess(float((gpr_i - gpr_i @ Qp @ Qp.t()).abs().max()), 1e-5)
+            # 私有坐标目标对共享块正交；全目标能量可分解。
+            self.assertLess(float(((p_i @ Qp.t()) @ Qs).abs().max()), 1e-5)
+            full_i = s_i @ Qs.t() + p_i @ Qp.t()
+            self.assertTrue(torch.allclose(
+                full_i.square().sum(1),
+                (s_i @ Qs.t()).square().sum(1) + (p_i @ Qp.t()).square().sum(1),
+                atol=1e-4))
+
+    def test_eobdc_euclidean_loss_equals_full_d_mse_and_alpha_invariant(self):
+        from model.optin.obdc import obdc_loss_from_head
+        with tempfile.TemporaryDirectory() as td:
+            bp, op_path, (gi, gt, ci, ct), Q = self._write_assets(td, 16, 4)
+            head = self._head(bp, op_path, 4, 16, loss_mode='euclidean', alpha=0.25)
+            head2 = self._head(bp, op_path, 4, 16, loss_mode='euclidean', alpha=9.0)
+            Qs, Qp = Q[:, :4], Q[:, 4:]
+            cent_i = gi - gi.mean(0, keepdim=True)
+            cent_t = gt - gt.mean(0, keepdim=True)
+            s_i, s_t, p_i, p_t, _, _ = head.compute_targets(
+                gi[:6], gt[:6], ci[:6], ct[:6], cent_i[:6], cent_t[:6])
+            z_i = torch.randn(6, 16)
+            z_t = torch.randn(6, 16)
+            # E-OBDC 目标 z* 固定：共享块 P_s \tilde g + 私有补块 P_p \mu_pr。
+            zstar_i = s_i @ Qs.t() + p_i @ Qp.t()
+            zstar_t = s_t @ Qs.t() + p_t @ Qp.t()
+            exp_i = (z_i - zstar_i).pow(2).sum(dim=-1).mean() / 16.0
+            exp_t = (z_t - zstar_t).pow(2).sum(dim=-1).mean() / 16.0
+            exp = 0.5 * (exp_i + exp_t)
+            loss, info = obdc_loss_from_head(
+                head, z_i, z_t, gi[:6], gt[:6], cent_i[:6], cent_t[:6],
+                ci[:6], ct[:6], training=False)
+            loss_alpha9, _ = obdc_loss_from_head(
+                head2, z_i, z_t, gi[:6], gt[:6], cent_i[:6], cent_t[:6],
+                ci[:6], ct[:6], training=False)
+            self.assertEqual(info['loss_mode'], 'euclidean')
+            self.assertTrue(torch.allclose(loss, exp, atol=1e-6))
+            self.assertTrue(torch.allclose(loss, loss_alpha9, atol=1e-7))
+            self.assertTrue(torch.isfinite(loss))
+            # 欧氏全 d 目标的最优解处 loss=0；梯度 = (z-z*)/(B*d) 且块正交。
+            zero, _ = obdc_loss_from_head(
+                head, zstar_i, zstar_t, gi[:6], gt[:6], cent_i[:6], cent_t[:6],
+                ci[:6], ct[:6], training=False)
+            self.assertLess(float(zero.detach().abs()), 1e-9)
+            zi = z_i.clone().requires_grad_(True)
+            zt = z_t.clone().requires_grad_(True)
+            loss_g, _ = obdc_loss_from_head(
+                head, zi, zt, gi[:6], gt[:6], cent_i[:6], cent_t[:6],
+                ci[:6], ct[:6], training=False)
+            loss_g.backward()
+            exp_gi = (z_i - zstar_i) / (6.0 * 16.0)
+            exp_gt = (z_t - zstar_t) / (6.0 * 16.0)
+            self.assertTrue(torch.allclose(zi.grad, exp_gi, atol=1e-6))
+            self.assertTrue(torch.allclose(zt.grad, exp_gt, atol=1e-6))
+            gs = zi.grad @ Qs @ Qs.t()
+            gp = zi.grad @ Qp @ Qp.t()
+            self.assertLess(float(gs.flatten() @ gp.flatten()), 1e-10)
+            self.assertTrue(torch.allclose(gs + gp, zi.grad, atol=1e-6))
+            # B=1 前向良定义且停止梯度。
+            g_raw = gi[:1].clone().requires_grad_(True)
+            c_in = ci[:1].clone().requires_grad_(True)
+            loss_b1, info_b1 = obdc_loss_from_head(
+                head, torch.randn(1, 16, requires_grad=True),
+                torch.randn(1, 16, requires_grad=True),
+                g_raw, gt[:1], cent_i[:1], cent_t[:1], c_in, ct[:1])
+            self.assertTrue(torch.isfinite(loss_b1))
+            self.assertEqual(info_b1['valid_rows'], 1)
+            self.assertTrue(loss_b1.requires_grad)
+            loss_b1.backward()
+            self.assertIsNone(g_raw.grad)
+            self.assertIsNone(c_in.grad)
+
+    def test_obdc_targets_causal_private_mean_state_and_b1(self):
+        from model.optin.obdc import obdc_loss_from_head
+        with tempfile.TemporaryDirectory() as td:
+            bp, op_path, (gi, gt, ci, ct), Q = self._write_assets(td, 16, 4)
+            head = self._head(bp, op_path, 4, 16)
+            Qs, Qp = Q[:, :4], Q[:, 4:]
+            cent_i = gi - gi.mean(0, keepdim=True)
+            cent_t = gt - gt.mean(0, keepdim=True)
+            s_i, s_t, p_i, p_t, mu_i, mu_t = head.compute_targets(
+                gi, gt, ci, ct, cent_i, cent_t)
+            self.assertTrue(torch.allclose(s_i, cent_i @ Qs, atol=1e-6))
+            self.assertTrue(torch.allclose(s_t, cent_t @ Qs, atol=1e-6))
+            self.assertTrue(torch.allclose(p_i, mu_i @ Qp, atol=1e-6))
+            self.assertTrue(torch.allclose(p_t, mu_t @ Qp, atol=1e-6))
+            loss, info = obdc_loss_from_head(
+                head, torch.randn(48, 16), torch.randn(48, 16),
+                gi, gt, cent_i, cent_t, ci, ct, training=True, center_window=200)
+            self.assertTrue(torch.isfinite(loss))
+            self.assertEqual(int(head.private_mean_count.item()), 1)
+            self.assertTrue(torch.allclose(
+                head.private_mean_image, mu_i.mean(0), atol=1e-5))
+            self.assertTrue(torch.allclose(
+                head.private_mean_text, mu_t.mean(0), atol=1e-5))
+            _, _, p_i2, p_t2, mu_i2, mu_t2 = head.compute_targets(
+                gi, gt, ci, ct, cent_i, cent_t)
+            self.assertTrue(torch.allclose(
+                p_i2, (mu_i2 - mu_i.mean(0, keepdim=True)) @ Qp, atol=1e-5))
+            self.assertTrue(torch.allclose(
+                p_t2, (mu_t2 - mu_t.mean(0, keepdim=True)) @ Qp, atol=1e-5))
+            # B=1 microbatch 前向/反向与 state_dict 仅含私有均值运行状态。
+            loss1, info1 = obdc_loss_from_head(
+                head, torch.randn(1, 16), torch.randn(1, 16),
+                gi[:1], gt[:1], cent_i[:1], cent_t[:1], ci[:1], ct[:1],
+                training=True)
+            self.assertTrue(torch.isfinite(loss1))
+            self.assertEqual(info1['valid_rows'], 1)
+            self.assertEqual(int(head.private_mean_count.item()), 2)
+            sd = head.state_dict()
+            self.assertEqual(
+                set(sd), {'private_mean_image', 'private_mean_text',
+                          'private_mean_count'})
+            restored = self._head(bp, op_path, 4, 16)
+            res = restored.load_state_dict(sd, strict=True)
+            self.assertEqual(list(res.missing_keys), [])
+            self.assertEqual(int(restored.private_mean_count.item()), 2)
+            self.assertTrue(torch.allclose(
+                restored.private_mean_image, head.private_mean_image))
+            self.assertTrue(torch.allclose(
+                restored.private_mean_text, head.private_mean_text))
+
+    def test_obdc_fixed_model_forward_parts_contrib_and_backward(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        class DummyVision(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.config = SimpleNamespace(hidden_size=16, patch_size=16)
+                self.embeddings = SimpleNamespace(
+                    patch_embedding=torch.nn.Linear(3 * 16 * 16, 16))
+                self.scale = torch.nn.Parameter(torch.tensor(0.1))
+            def forward(self, pixel_values, **kwargs):
+                if pixel_values.ndim == 4:
+                    b, c, h, w = pixel_values.shape
+                    x = pixel_values.reshape(b, c, h // 16, 16, w // 16, 16)
+                    x = x.permute(0, 2, 4, 1, 3, 5).reshape(b, -1, 3 * 16 * 16)
+                else:
+                    x = pixel_values
+                out = self.embeddings.patch_embedding(x) * self.scale
+                return SimpleNamespace(last_hidden_state=out, pooler_output=out.mean(1))
+        class DummyText(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.config = SimpleNamespace(hidden_size=16, max_position_embeddings=8)
+                self.embed = torch.nn.Embedding(32, 16)
+                self.scale = torch.nn.Parameter(torch.tensor(0.1))
+            def forward(self, input_ids, attention_mask=None):
+                h = self.embed(input_ids) * self.scale + 0.01
+                return SimpleNamespace(last_hidden_state=h, pooler_output=h[:, -1])
+        with tempfile.TemporaryDirectory() as td:
+            bp, op_path, _, _ = self._write_assets(td, 16, 4)
+            cfg = build_config(
+                'tiny', image_size=32, patch_size=16, dim=16, hidden_dim=16,
+                depth=1, heads=4, flow_heads=2, flow_depth=1, text_max_len=4,
+                psi_enabled=False, anchor_frozen=True, cross_mask=False,
+                flow_enabled=False, score_enabled=False, gram_anchor_weight=0.0,
+                token_spectral_weight=0.0, escape_loss_weight=0.0,
+                higher_order_weight=0.0, curriculum_enabled=False,
+                pac_enabled=False, image_frontend='siglip2', freeze_vision=True,
+                text_frontend='siglip2_text', freeze_text_tower=True,
+                teacher_global_token=True, raw_teacher_mean_weight=0.0,
+                raw_teacher_mean_target_center=True,
+                raw_teacher_pgct_weight=0.0,
+                raw_teacher_obdc_weight=1.0,
+                raw_teacher_obdc_basis=bp,
+                raw_teacher_obdc_operator=op_path)
+            with patch('transformers.AutoConfig.from_pretrained',
+                       return_value=SimpleNamespace(model_type='siglip')), \
+                 patch('transformers.SiglipVisionModel.from_pretrained',
+                       return_value=DummyVision()), \
+                 patch('transformers.AutoModel.from_pretrained',
+                       return_value=SimpleNamespace(text_model=DummyText())):
+                model = MultimodalJEPA(cfg, 32)
+            self.assertIsNotNone(model.obdc)
+            self.assertEqual(list(model.obdc.parameters()), [])
+            model.train()
+            img = torch.rand(1, 3, 32, 32)
+            txt = torch.tensor([[2, 7, 8, 3]])
+            loss, parts, stats, contrib = model(
+                img, txt, pad_id=0, mask_id=4, step=1, return_contrib=True)
+            self.assertTrue(torch.isfinite(loss))
+            self.assertTrue(torch.isfinite(parts['raw_teacher_obdc']))
+            self.assertEqual(parts['raw_teacher_obdc_active'], 1.0)
+            self.assertEqual(parts['raw_teacher_obdc_valid_rows'], 1.0)
+            self.assertEqual(parts['raw_teacher_obdc_k_star'], 4.0)
+            self.assertEqual(parts['raw_teacher_obdc_private_dim'], 12.0)
+            self.assertEqual(parts['raw_teacher_obdc_private_mean_count'], 1.0)
+            self.assertIn('loss_contrib_raw_teacher_obdc', contrib)
+            self.assertAlmostEqual(
+                float(contrib['loss_contrib_raw_teacher_obdc']),
+                float(parts['raw_teacher_obdc'].detach()), places=5)
+            loss.backward()
+            self.assertTrue(all(not b.requires_grad for b in model.obdc.buffers()))
+            self.assertEqual(int(model.obdc.private_mean_count.item()), 1)
+            self.assertEqual(int(model.rta_target_mean_count.item()), 1)
+
+
+class OBDCConfigCheckpointTests(unittest.TestCase):
+    def _assets(self, td, d=16, k=4):
+        import os
+        from model.optin.pgct import fit_pgct_operator, save_pgct_operator_file
+        gi, gt, ci, ct = OBDCTests._toy(None, 48, d)
+        op_path = os.path.join(td, 'op.pt')
+        save_pgct_operator_file(op_path, fit_pgct_operator(gi, ci, gt, ct))
+        gen = torch.Generator().manual_seed(99)
+        Q, _ = torch.linalg.qr(torch.randn(d, d, generator=gen))
+        bp = os.path.join(td, 'basis.pt')
+        torch.save({'schema': 'jepa-bltca-basis/v1', 'dim': d,
+                    'k_star': k, 'Q': Q}, bp)
+        return bp, op_path, Q
+
+    def test_obdc_config_defaults_migration_validation(self):
+        import dataclasses
+        from model.config import config_from_checkpoint
+        cfg = build_config('tiny', dim=16)
+        self.assertEqual(cfg.raw_teacher_obdc_weight, 0.0)
+        self.assertEqual(cfg.raw_teacher_obdc_loss_mode, 'trace')
+        self.assertEqual(cfg.raw_teacher_obdc_basis, '')
+        self.assertEqual(cfg.raw_teacher_obdc_operator, '')
+        self.assertEqual(cfg.raw_teacher_obdc_private_weight, 1.0)
+        self.assertAlmostEqual(cfg.raw_teacher_obdc_alpha_sh_image, 0.45053377747535706)
+        self.assertAlmostEqual(cfg.raw_teacher_obdc_alpha_sh_text, 0.44794657826423645)
+        self.assertAlmostEqual(cfg.raw_teacher_obdc_alpha_pr_image, 0.02336377277970314)
+        self.assertAlmostEqual(cfg.raw_teacher_obdc_alpha_pr_text, 0.01773877441883087)
+        old = dataclasses.asdict(cfg)
+        for key in list(old):
+            if key.startswith('raw_teacher_obdc_'):
+                del old[key]
+        migrated = config_from_checkpoint(old)
+        self.assertEqual(migrated.raw_teacher_obdc_weight, 0.0)
+        self.assertEqual(migrated.raw_teacher_obdc_loss_mode, 'trace')
+        self.assertEqual(migrated.raw_teacher_obdc_basis, '')
+        with self.assertRaises(ValueError):
+            build_config('tiny', raw_teacher_obdc_loss_mode='bogus')
+        with self.assertRaises(ValueError):
+            build_config(
+                'tiny', raw_teacher_obdc_weight=1.0,
+                raw_teacher_obdc_loss_mode='euclidean',
+                raw_teacher_obdc_private_weight=0.5,
+                raw_teacher_obdc_basis='b.pt', raw_teacher_obdc_operator='o.pt',
+                teacher_global_token=True, raw_teacher_mean_target_center=True)
+        eok = build_config(
+            'tiny', raw_teacher_obdc_weight=1.0,
+            raw_teacher_obdc_loss_mode='euclidean',
+            raw_teacher_obdc_basis='b.pt', raw_teacher_obdc_operator='o.pt',
+            teacher_global_token=True, raw_teacher_mean_target_center=True)
+        self.assertEqual(eok.raw_teacher_obdc_loss_mode, 'euclidean')
+        with self.assertRaises(ValueError):
+            build_config('tiny', raw_teacher_obdc_weight=1.0)
+        with self.assertRaises(ValueError):
+            build_config('tiny', raw_teacher_obdc_weight=-0.1)
+        with self.assertRaises(ValueError):
+            build_config('tiny', raw_teacher_obdc_basis='b.pt',
+                         raw_teacher_obdc_operator='o.pt',
+                         raw_teacher_obdc_weight=0.0)
+        with self.assertRaises(ValueError):
+            build_config('tiny', raw_teacher_obdc_operator='o.pt',
+                         raw_teacher_obdc_weight=1.0,
+                         raw_teacher_obdc_basis='b.pt')
+        with self.assertRaises(ValueError):
+            build_config(
+                'tiny', raw_teacher_obdc_weight=1.0,
+                raw_teacher_obdc_basis='b.pt', raw_teacher_obdc_operator='o.pt',
+                teacher_global_token=True, raw_teacher_mean_target_center=False)
+        with self.assertRaises(ValueError):
+            build_config('tiny', raw_teacher_obdc_private_weight=0.0)
+        with self.assertRaises(ValueError):
+            build_config('tiny', raw_teacher_obdc_alpha_pr_text=0.0)
+        with self.assertRaises(ValueError):
+            build_config('tiny', raw_teacher_obdc_alpha_sh_image=float('nan'))
+        with self.assertRaises(ValueError):
+            build_config(
+                'tiny', raw_teacher_obdc_weight=1.0,
+                raw_teacher_obdc_basis='b.pt', raw_teacher_obdc_operator='o.pt',
+                raw_teacher_bltca_weight=1.0,
+                raw_teacher_bltca_basis='b2.pt', raw_teacher_bltca_operator='o2.pt',
+                teacher_global_token=True, raw_teacher_mean_target_center=True)
+        ok = build_config(
+            'tiny', raw_teacher_obdc_weight=1.0,
+            raw_teacher_obdc_basis='b.pt', raw_teacher_obdc_operator='o.pt',
+            teacher_global_token=True, raw_teacher_mean_target_center=True)
+        self.assertEqual(ok.raw_teacher_obdc_weight, 1.0)
+
+    def test_obdc_model_checkpoint_missing_allowed_and_drop_when_off(self):
+        from types import SimpleNamespace
+        from model.optin.obdc import OBDCHead
+        with tempfile.TemporaryDirectory() as td:
+            bp, op_path, Q = self._assets(td, 16, 4)
+            head_cfg = SimpleNamespace(
+                dim=16, raw_teacher_obdc_basis=bp,
+                raw_teacher_obdc_operator=op_path,
+                raw_teacher_obdc_private_weight=1.0,
+                raw_teacher_obdc_alpha_sh_image=0.25,
+                raw_teacher_obdc_alpha_sh_text=0.25,
+                raw_teacher_obdc_alpha_pr_image=0.25,
+                raw_teacher_obdc_alpha_pr_text=0.25)
+            model = MultimodalJEPA(build_config('tiny', dim=16), 11)
+            self.assertIsNone(model.obdc)
+            model.obdc = OBDCHead(head_cfg)
+            model.cfg.raw_teacher_obdc_weight = 1.0
+            self.assertTrue(torch.allclose(model.obdc.basis_Qs, Q[:, :4]))
+            with torch.no_grad():
+                model.obdc.private_mean_image.fill_(0.3)
+                model.obdc.private_mean_text.fill_(-0.2)
+                model.obdc.private_mean_count.fill_(7)
+            saved = model.state_dict_for_save()
+            self.assertTrue(any(k.startswith('obdc.') for k in saved))
+            old = {k: v for k, v in saved.items() if not k.startswith('obdc.')}
+            fresh = MultimodalJEPA(build_config('tiny', dim=16), 11)
+            fresh.obdc = OBDCHead(head_cfg)
+            fresh.cfg.raw_teacher_obdc_weight = 1.0
+            result = fresh.load_state_dict_for_restore(old)
+            self.assertEqual(result.unexpected_keys, [])
+            self.assertEqual(int(fresh.obdc.private_mean_count.item()), 0)
+            off = MultimodalJEPA(build_config('tiny', dim=16), 11)
+            self.assertIsNone(off.obdc)
+            result2 = off.load_state_dict_for_restore(saved)
+            self.assertEqual(result2.unexpected_keys, [])
+            same = MultimodalJEPA(build_config('tiny', dim=16), 11)
+            same.obdc = OBDCHead(head_cfg)
+            same.cfg.raw_teacher_obdc_weight = 1.0
+            same.load_state_dict_for_restore(saved)
+            self.assertEqual(int(same.obdc.private_mean_count.item()), 7)
+            self.assertTrue(torch.allclose(same.obdc.private_mean_image,
+                                           model.obdc.private_mean_image))

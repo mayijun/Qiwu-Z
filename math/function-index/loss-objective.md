@@ -5,7 +5,7 @@
 > **相关实验方向**：[损失目标、蒸馏与训练目标设计](../../docs/experiments/experiment-index/loss-objective.md) · [训练、优化器、调度与恢复](../../docs/experiments/experiment-index/training-optimizer.md)
 > **相关功能页**：[损失与跨模态诊断（§2.2.16 C 系列及证据）](loss-diagnostics.md) · [Decoder、源消费、Flow Matching 与生成](decoder-flow.md) · [训练课程、优化器、数据与评测协议](training-protocol.md) · [语义对齐、坐标帧与源接口](alignment-coordinate.md)
 > 返回 [功能索引](README.md) · [math.md](../../math.md) · [全量章节路由](../section-index.md) · [现行契约](../current-contract.md)
-> 共 **41** 条（现行 4 / DEV 32 / 归档 5 / 混合 0）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
+> 共 **42** 条（现行 4 / DEV 31 / 归档 7 / 混合 0）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
 
 | 章节 | 功能 / 主题（检索关键词） | 状态 | Lean 证明（lean-math） |
 |---|---|---|---|
@@ -24,7 +24,7 @@
 | [§2.2.50](../archive.md#sec-2.2.50) | 跨模态 pooled 残差：FIFO target 均值去共模、偏移不变性、中心化常数预测非零损失；C240 弱样本特异信号 +0.027/+0.013 | 归档 | — |
 | [§2.2.72](../dev.md#sec-2.2.72) | K=3 共观测预测对的 token→source→target→实例分层归一化、缺失模态与累积口径 | DEV | [MultiModalPairNormalization.lean](../../lean-math/LeanMath/Encoder/MultiModalPairNormalization.lean) |
 | [§2.2.83](../dev.md#sec-2.2.83) | Caption 多词监督：软目标、梯度均值与目标熵 | DEV | [MultiPositiveConcept.lean](../../lean-math/LeanMath/Encoder/MultiPositiveConcept.lean) |
-| [§2.2.134](../dev.md#sec-2.2.134) | 多正例集合 InfoNCE：共模不可降、集合梯度与假负例前提 | DEV | [MultiPositiveInfoNCE.lean](../../lean-math/LeanMath/Encoder/MultiPositiveInfoNCE.lean) |
+| [§2.2.134](../archive.md#sec-2.2.134) | 多正例集合 InfoNCE：共模不可降、集合梯度与假负例前提 | 归档 | [MultiPositiveInfoNCE.lean](../../lean-math/LeanMath/Encoder/MultiPositiveInfoNCE.lean) |
 | [§2.2.170](../dev.md#sec-2.2.170) | 队列 InfoNCE：逐样本对齐目标 | DEV | — |
 | [§3.18](../dev.md#sec-3.18) | 多 caption + 图像 crop 的 good-view 目标：nuisance 不变性、同视图零约束、正权重采样同零集、与反塌缩零集正交；实现默认关闭 | DEV·默认关闭 | [GoodView.lean](../../lean-math/LeanMath/Encoder/GoodView.lean) |
 | [§3.19](../dev.md#sec-3.19) | 跨模态生成作为训练信号：先验分解 `L=H-I+KL`、配对−置换差即互信息证书、目标侧条件方差地板、多采样方差自由、反事实项排除退化解；未实现 | DEV | [CrossModalGeneration.lean](../../lean-math/LeanMath/Decoder/CrossModalGeneration.lean) |

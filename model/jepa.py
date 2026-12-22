@@ -1333,6 +1333,7 @@ class MultimodalJEPA(nn.Module):
         self.teacher_global_predictor = None
         self.teacher_global_pred_queue = None
         self.bltca = None
+        self.obdc = None
         _tgp_w = float(getattr(cfg, "teacher_global_pred_weight", 0.0) or 0.0)
         _tgp_anti_w = float(
             getattr(cfg, "teacher_global_pred_anti_weight", 0.0) or 0.0)
@@ -1452,10 +1453,18 @@ class MultimodalJEPA(nn.Module):
                 self.bltca = BLTCAHead(cfg)
             else:
                 self.bltca = None
+            # §2.2.279 OBDC：固定正交坐标分块双通道目标（无共享/私有读出头）。
+            _obdc_w = float(getattr(cfg, "raw_teacher_obdc_weight", 0.0) or 0.0)
+            if _obdc_w > 0.0:
+                from .optin.obdc import OBDCHead
+
+                self.obdc = OBDCHead(cfg)
+            else:
+                self.obdc = None
             _rtm_center_active = bool(
                 getattr(cfg, "raw_teacher_mean_target_center", False)) and (
                 float(getattr(cfg, "raw_teacher_mean_weight", 0.0) or 0.0) > 0.0
-                or _pgct_w > 0.0 or _bltca_w > 0.0)
+                or _pgct_w > 0.0 or _bltca_w > 0.0 or _obdc_w > 0.0)
             if _rtm_center_active:
                 # §2.2.271 TGC-RTA / §2.2.275 PGCT：冻结教师目标共同均值
                 # （训练期因果统计，不带梯度）；RTA 或 PGCT 权重>0 时生效；
@@ -2907,6 +2916,21 @@ class MultimodalJEPA(nn.Module):
                 for k, v in normalized.items())
             if _bl_mismatch:
                 _drop_prefixes.append("bltca.")
+        if getattr(self, "obdc", None) is None:
+            # §2.2.279 OBDC 关闭时，ckpt 中的 OBDC 私有均值键不属于当前模型。
+            _drop_prefixes.append("obdc.")
+        else:
+            _cur_ob = prefixed_module_keys(self.obdc, "obdc.")
+            _ob_shapes = {
+                k: tuple(v.shape) for k, v in self.obdc.state_dict().items()}
+            _ob_mismatch = any(
+                k.startswith("obdc.") and (
+                    k not in _cur_ob
+                    or k[len("obdc."):] not in _ob_shapes
+                    or tuple(v.shape) != _ob_shapes[k[len("obdc."):]])
+                for k, v in normalized.items())
+            if _ob_mismatch:
+                _drop_prefixes.append("obdc.")
         if _drop_prefixes:
             normalized = {
                 k: v for k, v in normalized.items()
@@ -3062,8 +3086,9 @@ class MultimodalJEPA(nn.Module):
         if (bool(getattr(self.cfg, "raw_teacher_mean_target_center", False))
                 and (float(getattr(self.cfg, "raw_teacher_mean_weight", 0.0) or 0.0) > 0.0
                      or float(getattr(self.cfg, "raw_teacher_pgct_weight", 0.0) or 0.0) > 0.0
-                     or float(getattr(self.cfg, "raw_teacher_bltca_weight", 0.0) or 0.0) > 0.0)):
-            # §2.2.271/§2.2.275/§2.2.278：目标规范均值 buffer 为新运行统计，旧 ckpt 从 0 累积。
+                     or float(getattr(self.cfg, "raw_teacher_bltca_weight", 0.0) or 0.0) > 0.0
+                     or float(getattr(self.cfg, "raw_teacher_obdc_weight", 0.0) or 0.0) > 0.0)):
+            # §2.2.271/§2.2.275/§2.2.278/§2.2.279：目标规范均值 buffer 为新运行统计，旧 ckpt 从 0 累积。
             allowed_missing += (
                 "rta_target_mean_image", "rta_target_mean_text",
                 "rta_target_mean_count")
@@ -3075,6 +3100,10 @@ class MultimodalJEPA(nn.Module):
             # §2.2.278 BL-TCA：固定 basis/算子为非持久 buffer；读出头与私有
             # 均值 buffer 为新运行状态，init-from 旧 ckpt 允许缺失从当前初始化开始。
             allowed_missing += ("bltca.",)
+        if getattr(self, "obdc", None) is not None:
+            # §2.2.279 OBDC：固定基/算子为非持久 buffer；私有均值 buffer 为
+            # 新运行状态，init-from 旧 ckpt 允许缺失从当前初始化开始。
+            allowed_missing += ("obdc.",)
         if bool(getattr(self.cfg, "z_output_center", False)):
             # C664/B1：旧 ckpt 没有因果 running-mean buffer，从 0 开始累积（warmup）。
             allowed_missing += (

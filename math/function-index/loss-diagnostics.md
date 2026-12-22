@@ -5,7 +5,7 @@
 > **相关实验方向**：[损失目标、蒸馏与训练目标设计](../../docs/experiments/experiment-index/loss-objective.md) · [Decoder 源消费、reader 与源条件通路](../../docs/experiments/experiment-index/decoder-source.md) · [数据、评测与实验协议审计](../../docs/experiments/experiment-index/data-eval-protocol.md)
 > **相关功能页**：[损失目标、跨模态 CE、对比与蒸馏](loss-objective.md) · [训练课程、优化器、数据与评测协议](training-protocol.md) · [读出、探针、检索与文本输出头](readout-probe.md) · [区域—短语 Grounding 与区域源选择性](region-grounding.md)
 > 返回 [功能索引](README.md) · [math.md](../../math.md) · [全量章节路由](../section-index.md) · [现行契约](../current-contract.md)
-> 共 **92** 条（现行 0 / DEV 91 / 归档 1 / 混合 0）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
+> 共 **92** 条（现行 0 / DEV 88 / 归档 4 / 混合 0）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
 
 | 章节 | 功能 / 主题（检索关键词） | 状态 | Lean 证明（lean-math） |
 |---|---|---|---|
@@ -95,7 +95,7 @@
 | [§2.2.128](../dev.md#sec-2.2.128) | 目标侧最小编辑反事实：换目标而非换源，以及 gap 证书的边界 | DEV | — |
 | [§2.2.129](../dev.md#sec-2.2.129) | own−donor 对比的精确抵消：Δ 只由两个词坐标的源效应决定 | DEV | — |
 | [§2.2.139](../dev.md#sec-2.2.139) | 单差 CE 间隔的先验敏感性：生成式门必须带功效对照，先验无关读数用双差或真词 logit 差 Δℓ | DEV | — |
-| [§2.2.149](../dev.md#sec-2.2.149) | 源必要内容对比项 SNC：把 C529 的双差测量写成损失 | DEV | — |
+| [§2.2.149](../archive.md#sec-2.2.149) | 源必要内容对比项 SNC：把 C529 的双差测量写成损失 | 归档 | — |
 | [§2.2.172](../dev.md#sec-2.2.172) | pooled 侧损失的性能点错配 | DEV | [PooledPerformancePoint.lean](../../lean-math/LeanMath/InfoTheory/PooledPerformancePoint.lean) · [PooledTapMismatch.lean](../../lean-math/LeanMath/InfoTheory/PooledTapMismatch.lean) |
 |  [§2.2.180](../archive.md#sec-2.2.180)  |  源条件答案 CE：SNC 二候选零集不约束第三词  |  归档  |  [SourceAnswerCrossEntropy.lean](../../lean-math/LeanMath/Encoder/SourceAnswerCrossEntropy.lean)  |
 |  [§2.2.183](../archive.md#sec-2.2.183)  |  教师筛选的跨模态难负例 pairwise hinge：top-32 近邻、教师次序/高重合过滤、逐 query 均值与局部间隔证书  |  归档  |  —  |

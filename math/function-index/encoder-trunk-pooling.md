@@ -5,7 +5,7 @@
 > **相关实验方向**：[Encoder、主干与池化/序列结构](../../docs/experiments/experiment-index/encoder-trunk-pooling.md) · [归一化、中心化与尺度/温度](../../docs/experiments/experiment-index/normalization-scaling.md) · [多模态接入、路由、槽位与对应性](../../docs/experiments/experiment-index/multimodal-access-routing.md)
 > **相关功能页**：[多模态接入、路由、槽位与共享/私有](multimodal-access-routing.md) · [语义对齐、坐标帧与源接口](alignment-coordinate.md) · [损失目标、跨模态 CE、对比与蒸馏](loss-objective.md)
 > 返回 [功能索引](README.md) · [math.md](../../math.md) · [全量章节路由](../section-index.md) · [现行契约](../current-contract.md)
-> 共 **31** 条（现行 2 / DEV 29 / 归档 0 / 混合 0）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
+> 共 **32** 条（现行 2 / DEV 29 / 归档 1 / 混合 0）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
 
 | 章节 | 功能 / 主题（检索关键词） | 状态 | Lean 证明（lean-math） |
 |---|---|---|---|

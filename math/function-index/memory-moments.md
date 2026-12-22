@@ -5,7 +5,7 @@
 > **相关实验方向**：[记忆系统、M̄ 与矩统计](../../docs/experiments/experiment-index/memory-moments.md) · [反塌缩、表示几何与谱健康](../../docs/experiments/experiment-index/anticollapse-geometry.md)
 > **相关功能页**：[二阶反塌缩与逃逸损失](anticollapse-second-order.md) · [谱势反塌缩与谱健康](anticollapse-spectral.md) · [损失与跨模态诊断（§2.2.16 C 系列及证据）](loss-diagnostics.md)
 > 返回 [功能索引](README.md) · [math.md](../../math.md) · [全量章节路由](../section-index.md) · [现行契约](../current-contract.md)
-> 共 **54** 条（现行 15 / DEV 33 / 归档 5 / 混合 1）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
+> 共 **54** 条（现行 15 / DEV 30 / 归档 8 / 混合 1）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
 
 | 章节 | 功能 / 主题（检索关键词） | 状态 | Lean 证明（lean-math） |
 |---|---|---|---|

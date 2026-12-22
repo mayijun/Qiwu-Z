@@ -2593,6 +2593,24 @@ def main():
                         help="§2.2.278 BL-TCA 私有通道 image 校准方差 α（默认 C841 校准常量）")
     parser.add_argument("--raw-teacher-bltca-alpha-pr-text", type=float, default=None,
                         help="§2.2.278 BL-TCA 私有通道 text 校准方差 α（默认 C841 校准常量）")
+    parser.add_argument("--raw-teacher-obdc-weight", type=float, default=None,
+                        help="§2.2.279 OBDC 固定正交分块双通道目标权重（默认 0，不建模块）")
+    parser.add_argument("--raw-teacher-obdc-loss-mode", type=str, default=None,
+                        help="§2.2.279/§2.2.280 OBDC 损失模式 trace|euclidean（默认 trace）")
+    parser.add_argument("--raw-teacher-obdc-basis", type=str, default=None,
+                        help="§2.2.279 OBDC 正交基 .pt（schema jepa-bltca-basis/v1，k*=109）")
+    parser.add_argument("--raw-teacher-obdc-operator", type=str, default=None,
+                        help="§2.2.279 OBDC 固定 PGCT 算子 .pt（schema jepa-pgct-operator/v1）")
+    parser.add_argument("--raw-teacher-obdc-private-weight", type=float, default=None,
+                        help="§2.2.279 OBDC 私有通道权重 λ_p（默认 1.0）")
+    parser.add_argument("--raw-teacher-obdc-alpha-sh-image", type=float, default=None,
+                        help="§2.2.279 OBDC 共享通道 image 校准方差 α（默认 C841 校准常量）")
+    parser.add_argument("--raw-teacher-obdc-alpha-sh-text", type=float, default=None,
+                        help="§2.2.279 OBDC 共享通道 text 校准方差 α（默认 C841 校准常量）")
+    parser.add_argument("--raw-teacher-obdc-alpha-pr-image", type=float, default=None,
+                        help="§2.2.279 OBDC 私有互补通道 image 校准方差 α（默认 C841 校准常量）")
+    parser.add_argument("--raw-teacher-obdc-alpha-pr-text", type=float, default=None,
+                        help="§2.2.279 OBDC 私有互补通道 text 校准方差 α（默认 C841 校准常量）")
     parser.add_argument("--semantic-pool-token", type=int, default=None,
                         help="§2.2.227 SAP 语义注意力池化均值通道开关（0/1，默认 0）")
     parser.add_argument("--semantic-pool-stopgrad-non-rta", type=int, default=None,
@@ -4258,6 +4276,15 @@ def main():
         raw_teacher_bltca_alpha_sh_text=args.raw_teacher_bltca_alpha_sh_text,
         raw_teacher_bltca_alpha_pr_image=args.raw_teacher_bltca_alpha_pr_image,
         raw_teacher_bltca_alpha_pr_text=args.raw_teacher_bltca_alpha_pr_text,
+        raw_teacher_obdc_weight=args.raw_teacher_obdc_weight,
+        raw_teacher_obdc_loss_mode=args.raw_teacher_obdc_loss_mode,
+        raw_teacher_obdc_basis=args.raw_teacher_obdc_basis,
+        raw_teacher_obdc_operator=args.raw_teacher_obdc_operator,
+        raw_teacher_obdc_private_weight=args.raw_teacher_obdc_private_weight,
+        raw_teacher_obdc_alpha_sh_image=args.raw_teacher_obdc_alpha_sh_image,
+        raw_teacher_obdc_alpha_sh_text=args.raw_teacher_obdc_alpha_sh_text,
+        raw_teacher_obdc_alpha_pr_image=args.raw_teacher_obdc_alpha_pr_image,
+        raw_teacher_obdc_alpha_pr_text=args.raw_teacher_obdc_alpha_pr_text,
         semantic_pool_token=(None if args.semantic_pool_token is None
                              else bool(args.semantic_pool_token)),
         semantic_pool_stopgrad_non_rta=(
@@ -4439,6 +4466,18 @@ def main():
                 "raw_teacher_bltca_alpha_pr_text"):
             if _bltca_field in cli_explicit_dests:
                 setattr(cfg, _bltca_field, getattr(args, _bltca_field))
+        # §2.2.279 OBDC 纯损失标量/校准参数允许 resume 显式覆盖；basis/operator
+        # 结构路径不在此处覆盖，避免与固定维度/私有均值形状错配。
+        for _obdc_field in (
+                "raw_teacher_obdc_weight",
+                "raw_teacher_obdc_loss_mode",
+                "raw_teacher_obdc_private_weight",
+                "raw_teacher_obdc_alpha_sh_image",
+                "raw_teacher_obdc_alpha_sh_text",
+                "raw_teacher_obdc_alpha_pr_image",
+                "raw_teacher_obdc_alpha_pr_text"):
+            if _obdc_field in cli_explicit_dests:
+                setattr(cfg, _obdc_field, getattr(args, _obdc_field))
         if args.instance_retention_ckpt is not None:
             # 允许制品迁移到新路径；SHA 仍取 ckpt，模型构造会校验内容一致。
             cfg.instance_retention_ckpt = args.instance_retention_ckpt

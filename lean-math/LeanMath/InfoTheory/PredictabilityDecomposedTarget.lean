@@ -870,6 +870,612 @@ theorem bltca_trace_metric_scale_invariance (e α c : ℝ) (hc : c ≠ 0) (hα :
   have hc2 : c ^ 2 ≠ 0 := pow_ne_zero 2 hc
   field_simp [hc2, hα]
 
+/-! ### §2.2.279 固定正交坐标分块双通道（OBDC）的有限代数脊柱
+
+本组定理对应 `math/dev.md` §2.2.279。设 `Ps`、`Pp` 为互补正交投影
+（`Ps` 自伴幂等、`Ps ∘ Pp = 0`、`Ps + Pp = I`），把共享池化向量空间分解为
+两个固定正交坐标块。共享目标与私有目标分别落在 `range Ps`、`range Pp`；
+两通道对 `z` 的二次损失梯度彼此正交，联合目标在全空间存在唯一精确解
+`z* = Ps g + μ_pr` 的投影分块形式 `Ps g + Pp μ_pr`，且未覆盖的教师残差精确等于
+`Pp (g - μ_pr)`。最后一条定理给出边界：`z` 空间梯度正交**不**自动推出
+编码器参数梯度正交；仅当编码器 Jacobian 的转置像保持块分解时参数梯度才正交，
+而任意非块保持 Jacobian 存在显式反例。 -/
+
+/-- 互补正交投影的边界恒等式：`Pp Ps = 0`、`Ps Pp = 0`、`Ps + Pp = I`
+且不同块内积为零。 -/
+theorem obdc_orthogonal_complement_projections
+    (Ps Pp : E →L[ℝ] E)
+    (hPsym : ∀ x y, ⟪Ps x, y⟫_ℝ = ⟪x, Ps y⟫_ℝ)
+    (hPidem : ∀ x, Ps (Ps x) = Ps x)
+    (hPcomp : ∀ x, Ps (Pp x) = 0)
+    (hsum : ∀ x, Ps x + Pp x = x) :
+    (∀ x, Pp (Ps x) = 0) ∧ (∀ x, Ps (Pp x) = 0) ∧
+    (∀ x, Ps x + Pp x = x) ∧ (∀ x y, ⟪Ps x, Pp y⟫_ℝ = 0) := by
+  have hPps : ∀ x, Pp (Ps x) = 0 := by
+    intro x
+    have h := hsum (Ps x)
+    rw [hPidem x] at h
+    have h0 : Ps x + 0 = Ps x := add_zero _
+    exact add_left_cancel (h.trans h0.symm)
+  refine ⟨hPps, hPcomp, hsum, ?_⟩
+  intro x y
+  rw [hPsym x (Pp y), hPcomp y, inner_zero_right]
+
+/-- 全 `d` 坐标无剩余补空间：`‖x‖² = ‖Ps x‖² + ‖Pp x‖²`（互补正交分块）。 -/
+theorem obdc_norm_split
+    (Ps Pp : E →L[ℝ] E)
+    (hPsym : ∀ x y, ⟪Ps x, y⟫_ℝ = ⟪x, Ps y⟫_ℝ)
+    (hPcomp : ∀ x, Ps (Pp x) = 0)
+    (hsum : ∀ x, Ps x + Pp x = x) (x : E) :
+    ‖x‖ ^ 2 = ‖Ps x‖ ^ 2 + ‖Pp x‖ ^ 2 := by
+  have horth : ⟪Ps x, Pp x⟫_ℝ = 0 := by
+    rw [hPsym x (Pp x), hPcomp x, inner_zero_right]
+  have hx : Ps x + Pp x = x := hsum x
+  conv_lhs => rw [← hx]
+  exact norm_add_sq_of_orthogonal horth
+
+/-- 双通道对 `z` 的梯度正交：任意权重与任意 `z, s, p` 下
+`⟪a • Ps(Ps z - s), b • Pp(Pp z - p)⟫ = 0`（固定正交坐标分块消去 Z 空间交叉项）。 -/
+theorem obdc_channel_gradients_orthogonal
+    (Ps Pp : E →L[ℝ] E)
+    (hPsym : ∀ x y, ⟪Ps x, y⟫_ℝ = ⟪x, Ps y⟫_ℝ)
+    (hPcomp : ∀ x, Ps (Pp x) = 0)
+    (a b : ℝ) (z s p : E) :
+    ⟪a • Ps (Ps z - s), b • Pp (Pp z - p)⟫_ℝ = 0 := by
+  rw [inner_smul_left, inner_smul_right]
+  have h0 : ⟪Ps (Ps z - s), Pp (Pp z - p)⟫_ℝ = 0 := by
+    rw [hPsym (Ps z - s) (Pp (Pp z - p)), hPcomp (Pp z - p), inner_zero_right]
+  rw [h0, mul_zero, mul_zero]
+
+/-- 块内完全平方：目标 `s ∈ range Ps`、`p ∈ range Pp` 时，两通道损失在
+`z = s + p` 处同时为零，且可写成 `a‖Ps(z-s-p)‖² + b‖Pp(z-s-p)‖²`。 -/
+theorem obdc_complete_square
+    (Ps Pp : E →L[ℝ] E)
+    (hPidem : ∀ x, Ps (Ps x) = Ps x)
+    (hPcomp : ∀ x, Ps (Pp x) = 0)
+    (hsum : ∀ x, Ps x + Pp x = x)
+    (a b : ℝ) (z s p : E)
+    (hs : Ps s = s) (hp : Pp p = p) :
+    a * ‖Ps z - s‖ ^ 2 + b * ‖Pp z - p‖ ^ 2 =
+      a * ‖Ps (z - (s + p))‖ ^ 2 + b * ‖Pp (z - (s + p))‖ ^ 2 := by
+  have hPps : ∀ x, Pp (Ps x) = 0 := by
+    intro x
+    have h := hsum (Ps x)
+    rw [hPidem x] at h
+    have h0 : Ps x + 0 = Ps x := add_zero _
+    exact add_left_cancel (h.trans h0.symm)
+  have hPs_zero_p : Ps p = 0 := by
+    simpa [hp] using hPcomp p
+  have hPp_zero_s : Pp s = 0 := by
+    have h := hPps s
+    rw [hs] at h
+    exact h
+  have h1 : Ps z - s = Ps (z - (s + p)) := by
+    rw [map_sub, map_add, hs, hPs_zero_p, add_zero]
+  have h2 : Pp z - p = Pp (z - (s + p)) := by
+    rw [map_sub, map_add, hPp_zero_s, hp, zero_add]
+  rw [h1, h2]
+
+/-- 正权重下联合目标在全空间有唯一全局最小值 `z* = s + p`（非负、零值点、唯一性）。 -/
+theorem obdc_exact_solution_unique
+    (Ps Pp : E →L[ℝ] E)
+    (hPidem : ∀ x, Ps (Ps x) = Ps x)
+    (hPcomp : ∀ x, Ps (Pp x) = 0)
+    (hsum : ∀ x, Ps x + Pp x = x)
+    (a b : ℝ) (ha : 0 < a) (hb : 0 < b) (s p : E)
+    (hs : Ps s = s) (hp : Pp p = p) :
+    (∀ z : E, 0 ≤ a * ‖Ps z - s‖ ^ 2 + b * ‖Pp z - p‖ ^ 2) ∧
+    (a * ‖Ps (s + p) - s‖ ^ 2 + b * ‖Pp (s + p) - p‖ ^ 2 = 0) ∧
+    (∀ z : E, a * ‖Ps z - s‖ ^ 2 + b * ‖Pp z - p‖ ^ 2 = 0 → z = s + p) := by
+  have hsq : ∀ z : E,
+      a * ‖Ps z - s‖ ^ 2 + b * ‖Pp z - p‖ ^ 2 =
+        a * ‖Ps (z - (s + p))‖ ^ 2 + b * ‖Pp (z - (s + p))‖ ^ 2 := by
+    intro z
+    exact obdc_complete_square Ps Pp hPidem hPcomp hsum a b z s p hs hp
+  refine ⟨?_, ?_, ?_⟩
+  · intro z
+    rw [hsq z]
+    exact add_nonneg (mul_nonneg (le_of_lt ha) (sq_nonneg _))
+      (mul_nonneg (le_of_lt hb) (sq_nonneg _))
+  · rw [hsq (s + p)]
+    simp
+  · intro z hz
+    rw [hsq z] at hz
+    have hp1 : 0 ≤ ‖Ps (z - (s + p))‖ ^ 2 := sq_nonneg _
+    have hp2 : 0 ≤ ‖Pp (z - (s + p))‖ ^ 2 := sq_nonneg _
+    have h1 : ‖Ps (z - (s + p))‖ ^ 2 = 0 := by nlinarith
+    have h2 : ‖Pp (z - (s + p))‖ ^ 2 = 0 := by nlinarith
+    have h1' : Ps (z - (s + p)) = 0 := by
+      exact (norm_eq_zero).mp (sq_eq_zero_iff.mp h1)
+    have h2' : Pp (z - (s + p)) = 0 := by
+      exact (norm_eq_zero).mp (sq_eq_zero_iff.mp h2)
+    have hsumd := hsum (z - (s + p))
+    rw [h1', h2', add_zero] at hsumd
+    exact sub_eq_zero.mp hsumd.symm
+
+/-- OBDC 的搜索目标解：共享块拟合 `Ps g`、私有块拟合 `Pp μ`，唯一最小点为
+`Ps g + Pp μ`（其中 `g` 为 stop-grad 教师坐标、`μ` 为同模态私有可预测目标）。 -/
+theorem obdc_teacher_private_unique_min
+    (Ps Pp : E →L[ℝ] E)
+    (hPidem : ∀ x, Ps (Ps x) = Ps x)
+    (hPcomp : ∀ x, Ps (Pp x) = 0)
+    (hsum : ∀ x, Ps x + Pp x = x)
+    (a b : ℝ) (ha : 0 < a) (hb : 0 < b) (g μ : E) :
+    (∀ z : E, 0 ≤ a * ‖Ps z - Ps g‖ ^ 2 + b * ‖Pp z - Pp μ‖ ^ 2) ∧
+    (a * ‖Ps (Ps g + Pp μ) - Ps g‖ ^ 2 +
+      b * ‖Pp (Ps g + Pp μ) - Pp μ‖ ^ 2 = 0) ∧
+    (∀ z : E,
+      a * ‖Ps z - Ps g‖ ^ 2 + b * ‖Pp z - Pp μ‖ ^ 2 = 0 →
+        z = Ps g + Pp μ) := by
+  have hPp_idem : ∀ x, Pp (Pp x) = Pp x := by
+    intro x
+    have h := hsum (Pp x)
+    rw [hPcomp x, zero_add] at h
+    exact h
+  exact obdc_exact_solution_unique Ps Pp hPidem hPcomp hsum a b ha hb
+    (Ps g) (Pp μ) (hPidem g) (hPp_idem μ)
+
+/-- 被省略的不可预测残差精确等于 `Pp(g - μ)`：
+`g - (Ps g + Pp μ) = Pp (g - μ)`。 -/
+theorem obdc_residual_omission
+    (Ps Pp : E →L[ℝ] E)
+    (hsum : ∀ x, Ps x + Pp x = x)
+    (g μ : E) :
+    g - (Ps g + Pp μ) = Pp (g - μ) := by
+  calc
+    g - (Ps g + Pp μ) = (Ps g + Pp g) - (Ps g + Pp μ) := by rw [hsum g]
+    _ = Pp g - Pp μ := by abel
+    _ = Pp (g - μ) := by rw [map_sub]
+
+/-- 参数级边界的充分条件：若 Jacobian 的转置像保持块分解
+（`Ps (J J^* gp) = 0`）且共享梯度在 `range Ps`，则参数空间梯度正交。
+一般情况见下一条反例。 -/
+theorem obdc_param_grad_orthogonal_of_block_jacobian
+    (Ps : E →L[ℝ] E)
+    (hPsym : ∀ x y, ⟪Ps x, y⟫_ℝ = ⟪x, Ps y⟫_ℝ)
+    {F : Type*} [NormedAddCommGroup F] [InnerProductSpace ℝ F] [CompleteSpace F]
+    [CompleteSpace E]
+    (J : F →L[ℝ] E) (gs gp : E)
+    (hgs : Ps gs = gs)
+    (hblock : Ps (J ((ContinuousLinearMap.adjoint J) gp)) = 0) :
+    ⟪(ContinuousLinearMap.adjoint J) gs, (ContinuousLinearMap.adjoint J) gp⟫_ℝ = 0 := by
+  rw [ContinuousLinearMap.adjoint_inner_left]
+  have h1 : ⟪gs, J ((ContinuousLinearMap.adjoint J) gp)⟫_ℝ =
+      ⟪Ps gs, J ((ContinuousLinearMap.adjoint J) gp)⟫_ℝ := by rw [hgs]
+  rw [h1, hPsym gs (J ((ContinuousLinearMap.adjoint J) gp)), hblock, inner_zero_right]
+
+/-- 参数级耦合反例：`E = ℝ²` 中正交向量 `e₀ ⟂ e₁` 经非块保持 Jacobian 的
+转置拉回后内积为 `1 ≠ 0`。故 Z 空间梯度正交本身不足以声称端到端无参数耦合。 -/
+abbrev obdcV2 := EuclideanSpace ℝ (Fin 2)
+private def obdcE0 : obdcV2 := EuclideanSpace.single 0 1
+private def obdcE1 : obdcV2 := EuclideanSpace.single 1 1
+private def obdcShear : obdcV2 →L[ℝ] obdcV2 :=
+  (EuclideanSpace.proj (0 : Fin 2)).smulRight (obdcE0 + obdcE1) +
+  (EuclideanSpace.proj (1 : Fin 2)).smulRight obdcE1
+
+theorem obdc_pullback_nonorthogonal_witness :
+    ∃ J : obdcV2 →L[ℝ] obdcV2,
+      ⟪obdcE0, obdcE1⟫_ℝ = 0 ∧
+      ⟪(ContinuousLinearMap.adjoint J) obdcE0,
+        (ContinuousLinearMap.adjoint J) obdcE1⟫_ℝ ≠ 0 := by
+  refine ⟨ContinuousLinearMap.adjoint obdcShear, ?_, ?_⟩
+  · simp [obdcE0, obdcE1, EuclideanSpace.inner_eq_star_dotProduct]
+  · rw [ContinuousLinearMap.adjoint_adjoint]
+    have h0 : obdcShear obdcE0 = obdcE0 + obdcE1 := by
+      simp [obdcShear, obdcE0, obdcE1, EuclideanSpace.single]
+    have h1 : obdcShear obdcE1 = obdcE1 := by
+      simp [obdcShear, obdcE0, obdcE1, EuclideanSpace.single]
+    rw [h0, h1]
+    have hinner : ⟪obdcE0 + obdcE1, obdcE1⟫_ℝ = 1 := by
+      simp [obdcE0, obdcE1, inner_add_left, EuclideanSpace.inner_eq_star_dotProduct]
+    rw [hinner]
+    norm_num
+
+/-! ### §2.2.280 等权欧氏 OBDC 目标（E-OBDC）的有限代数脊柱
+
+C852 诊断显示 §2.2.279 的单位迹归一化在 `α_pr ≪ α_sh` 时把私有块每单位欧氏
+误差权重放大：`w_pr/w_sh = λ k α_sh /((d-k) α_pr) ≫ 1`。本组定理只形式化
+E-OBDC 与迹归一化的精确代数关系、共享块锚定和目标残差恒等式；不形式化
+优化收敛、泛化、语义/检索收益或参数级解耦（这些仍属实验/待证边界）。 -/
+
+/-- 等权欧氏 OBDC 的全 d 目标距离等于两个正交坐标块距离平方和。 -/
+theorem eobdc_euclidean_equals_blocks
+    (Ps Pp : E →L[ℝ] E)
+    (hPsym : ∀ x y, ⟪Ps x, y⟫_ℝ = ⟪x, Ps y⟫_ℝ)
+    (hPcomp : ∀ x, Ps (Pp x) = 0)
+    (hsum : ∀ x, Ps x + Pp x = x) (z zstar : E) :
+    ‖z - zstar‖ ^ 2 = ‖Ps (z - zstar)‖ ^ 2 + ‖Pp (z - zstar)‖ ^ 2 := by
+  exact obdc_norm_split Ps Pp hPsym hPcomp hsum (z - zstar)
+
+/-- E-OBDC 目标 `z* = Ps g + Pp μ` 的共享块精确锚定教师共享投影 `Ps g`。 -/
+theorem eobdc_shared_block_exact
+    (Ps Pp : E →L[ℝ] E)
+    (hPidem : ∀ x, Ps (Ps x) = Ps x)
+    (hPcomp : ∀ x, Ps (Pp x) = 0)
+    (g μ : E) :
+    Ps (Ps g + Pp μ) = Ps g := by
+  rw [map_add, hPidem g, hPcomp μ, add_zero]
+
+/-- E-OBDC 目标相对全 d 教师锚的偏差只在私有补块：`z* - g = Pp(μ - g)`。 -/
+theorem eobdc_anchor_residual_identity
+    (Ps Pp : E →L[ℝ] E)
+    (hsum : ∀ x, Ps x + Pp x = x)
+    (g μ : E) :
+    (Ps g + Pp μ) - g = Pp (μ - g) := by
+  calc
+    (Ps g + Pp μ) - g = (Ps g + Pp μ) - (Ps g + Pp g) := by rw [hsum g]
+    _ = Pp μ - Pp g := by abel
+    _ = Pp (μ - g) := by rw [map_sub]
+
+/-- E-OBDC 目标偏差范数等于私有补块上的偏差范数。 -/
+theorem eobdc_anchor_residual_norm_eq
+    (Ps Pp : E →L[ℝ] E)
+    (hsum : ∀ x, Ps x + Pp x = x)
+    (g μ : E) :
+    ‖(Ps g + Pp μ) - g‖ = ‖Pp (μ - g)‖ := by
+  rw [eobdc_anchor_residual_identity Ps Pp hsum g μ]
+
+/-- 两个坐标块取相同权重时，迹式损失退化为全 d 欧氏平方距离的同一常数倍。 -/
+theorem eobdc_equal_block_weights_equiv_euclidean
+    (Ps Pp : E →L[ℝ] E)
+    (hPsym : ∀ x y, ⟪Ps x, y⟫_ℝ = ⟪x, Ps y⟫_ℝ)
+    (hPcomp : ∀ x, Ps (Pp x) = 0)
+    (hsum : ∀ x, Ps x + Pp x = x) (c : ℝ) (z zstar : E) :
+    c * ‖Ps (z - zstar)‖ ^ 2 + c * ‖Pp (z - zstar)‖ ^ 2 =
+      c * ‖z - zstar‖ ^ 2 := by
+  rw [eobdc_euclidean_equals_blocks Ps Pp hPsym hPcomp hsum z zstar]
+  ring
+
+/-- 迹归一化中私有块/共享块单位欧氏误差权重比：
+`w_pr/w_sh = λ k α_sh /((d-k) α_pr)`；在正分母下 `w_pr > w_sh` 当且仅当
+`λ k α_sh > (d-k) α_pr`。C852 的两模态实际权重比均约为 14.5（见 §2.2.280）。 -/
+theorem eobdc_trace_weight_ratio
+    (k dp ash apr lam : ℝ)
+    (hk : 0 < k) (hdp : 0 < dp) (hash : 0 < ash) (hapr : 0 < apr) :
+    (lam / (dp * apr)) / (1 / (k * ash)) = lam * k * ash / (dp * apr) ∧
+    (1 / (k * ash) < lam / (dp * apr) ↔ dp * apr < lam * k * ash) := by
+  have hdpapr : 0 < dp * apr := mul_pos hdp hapr
+  have hkash : 0 < k * ash := mul_pos hk hash
+  constructor
+  · field_simp [ne_of_gt hdpapr, ne_of_gt hkash]
+  · rw [div_lt_div_iff₀ hkash hdpapr]
+    ring_nf
+
+/-! ### §2.2.281 条件 dropout 嵌套残差分解（CD-NRD）的有限代数脊柱
+
+本段把 §2.2.281 的 DEV 命题清单形式化。范围严格限定为：
+- 抽象内积空间上的正交投影代数（嵌套、增量投影、Pythagoras、两条链式分解、交互项、连续谱界）；
+- 二维欧氏空间显式投影给出的交互项正/负符号见证与非嵌套单调性反例；
+- 抖动/自证不动点的离散玩具反例；
+- 有限混合无偏性的纯求和恒等式。
+
+不形式化：条件期望投影的存在/构造、估计量一致性、mask 方差、高维有限样本率、优化收敛、反坍缩、decoder 语义收益与 GPU 性能。
+-/
+
+/-- 正交投影的代数公理（自伴 + 幂等；不对应条件期望估计的存在性/一致性）。 -/
+def IsOrthProj (P : E →L[ℝ] E) : Prop :=
+  (∀ x, P (P x) = P x) ∧ (∀ x y, ⟪P x, y⟫_ℝ = ⟪x, P y⟫_ℝ)
+
+/-- 条件 `P` 下的残差能量 `r_P(x)=‖x-P x‖²`。 -/
+noncomputable def residualEnergy (P : E →L[ℝ] E) (x : E) : ℝ :=
+  ‖x - P x‖ ^ 2
+
+/-- 嵌套投影 `P ≤ Q` 的增量可预测能量 `g_{Q|P}(x)=‖Q x-P x‖²`。 -/
+noncomputable def incrementEnergy (P Q : E →L[ℝ] E) (x : E) : ℝ :=
+  ‖Q x - P x‖ ^ 2
+
+/-- 嵌套残差能量差（可预测增量）`r_P(x)-r_Q(x)`。 -/
+noncomputable def predictabilityGain (P Q : E →L[ℝ] E) (x : E) : ℝ :=
+  residualEnergy P x - residualEnergy Q x
+
+/-- 归一化分辨率可预测性曲线值 `ρ_P(x)=‖P x‖²/‖x‖²`（`x=0` 时按 Lean 除法取 0）。 -/
+noncomputable def predictabilityRatio (P : E →L[ℝ] E) (x : E) : ℝ :=
+  ‖P x‖ ^ 2 / ‖x‖ ^ 2
+
+/-- 残差 `x-Px` 与投影范围正交（投影残差性质）。 -/
+lemma proj_residual_orthogonal (P : E →L[ℝ] E) (hP : IsOrthProj P) (x y : E) :
+    ⟪x - P x, P y⟫_ℝ = 0 := by
+  rw [inner_sub_left]
+  have h2 : ⟪P x, P y⟫_ℝ = ⟪x, P y⟫_ℝ := by
+    calc
+      ⟪P x, P y⟫_ℝ = ⟪x, P (P y)⟫_ℝ := by rw [hP.2 x (P y)]
+      _ = ⟪x, P y⟫_ℝ := by rw [hP.1 y]
+  rw [h2, sub_self]
+
+/-- §9 命题 1：若 `P_A ≤ P_B`（`P_A P_B=P_A`），则对称地也有 `P_B P_A=P_A`。 -/
+theorem cond_exp_projection_nested (PA PB : E →L[ℝ] E)
+    (hPA : IsOrthProj PA) (hPB : IsOrthProj PB)
+    (hPAPB : ∀ x, PA (PB x) = PA x) :
+    (∀ x, PB (PA x) = PA x) ∧ (∀ x, PA (PB x) = PA x) := by
+  refine ⟨?_, hPAPB⟩
+  intro x
+  have hinner : ∀ y, ⟪PB (PA x), y⟫_ℝ = ⟪PA x, y⟫_ℝ := by
+    intro y
+    calc
+      ⟪PB (PA x), y⟫_ℝ = ⟪PA x, PB y⟫_ℝ := hPB.2 (PA x) y
+      _ = ⟪x, PA (PB y)⟫_ℝ := hPA.2 x (PB y)
+      _ = ⟪x, PA y⟫_ℝ := by rw [hPAPB y]
+      _ = ⟪PA x, y⟫_ℝ := (hPA.2 x y).symm
+  have hzero : ⟪PB (PA x) - PA x, PB (PA x) - PA x⟫_ℝ = 0 := by
+    rw [inner_sub_left, hinner (PB (PA x) - PA x), sub_self]
+  exact sub_eq_zero.mp (inner_self_eq_zero.mp hzero)
+
+/-- §9 命题 2：嵌套下增量投影 `P_B-P_A` 是正交投影（幂等且自伴）。 -/
+theorem increment_projection_idempotent (PA PB : E →L[ℝ] E)
+    (hPA : IsOrthProj PA) (hPB : IsOrthProj PB)
+    (hPAPB : ∀ x, PA (PB x) = PA x) :
+    IsOrthProj (PB - PA) := by
+  have hPBPA : ∀ x, PB (PA x) = PA x :=
+    (cond_exp_projection_nested PA PB hPA hPB hPAPB).1
+  constructor
+  · intro x
+    have hx : (PB - PA) x = PB x - PA x := by simp only [sub_apply]
+    calc
+      (PB - PA) ((PB - PA) x)
+          = (PB - PA) (PB x - PA x) := by rw [hx]
+      _ = PB (PB x - PA x) - PA (PB x - PA x) := by simp only [sub_apply]
+      _ = (PB (PB x) - PB (PA x)) - (PA (PB x) - PA (PA x)) := by
+        rw [map_sub, map_sub]
+      _ = PB x - PA x := by
+        rw [hPB.1 x, hPBPA x, hPAPB x, hPA.1 x]
+        abel
+      _ = (PB - PA) x := by simp only [sub_apply]
+  · intro x y
+    simp only [sub_apply]
+    rw [inner_sub_left, inner_sub_right, hPB.2 x y, hPA.2 x y]
+
+/-- §9 命题 3：嵌套残差 Pythagoras 恒等式与增量非负。 -/
+theorem nested_residual_pythagoras (PA PB : E →L[ℝ] E)
+    (hPA : IsOrthProj PA) (hPB : IsOrthProj PB)
+    (hPAPB : ∀ x, PA (PB x) = PA x) (x : E) :
+    residualEnergy PA x = residualEnergy PB x + incrementEnergy PA PB x := by
+  have hPBPA : ∀ x, PB (PA x) = PA x :=
+    (cond_exp_projection_nested PA PB hPA hPB hPAPB).1
+  have hv : PB (x - PA x) = PB x - PA x := by
+    rw [map_sub, hPBPA x]
+  have hinner : ⟪x - PB x, PB x - PA x⟫_ℝ = 0 := by
+    rw [← hv]
+    exact proj_residual_orthogonal PB hPB x (x - PA x)
+  have hsum : x - PA x = (x - PB x) + (PB x - PA x) := by abel
+  unfold residualEnergy incrementEnergy
+  rw [hsum]
+  exact norm_add_sq_of_orthogonal hinner
+
+theorem incrementEnergy_nonneg (P Q : E →L[ℝ] E) (x : E) :
+    0 ≤ incrementEnergy P Q x := by
+  unfold incrementEnergy
+  exact sq_nonneg _
+
+/-- §9 命题 6：单点增量能量为零当且仅当两条件投影在该点相等（不声称“无信息”）。 -/
+theorem incrementEnergy_eq_zero_iff (P Q : E →L[ℝ] E) (x : E) :
+    incrementEnergy P Q x = 0 ↔ Q x = P x := by
+  unfold incrementEnergy
+  rw [sq_eq_zero_iff, norm_eq_zero, sub_eq_zero]
+
+theorem predictabilityGain_nonneg (PA PB : E →L[ℝ] E)
+    (hPA : IsOrthProj PA) (hPB : IsOrthProj PB)
+    (hPAPB : ∀ x, PA (PB x) = PA x) (x : E) :
+    0 ≤ predictabilityGain PA PB x := by
+  unfold predictabilityGain
+  have h := nested_residual_pythagoras PA PB hPA hPB hPAPB x
+  have hnn : 0 ≤ incrementEnergy PA PB x := incrementEnergy_nonneg PA PB x
+  linarith
+
+/-- §9 命题 4：两条链式分解恒等（总可预测/残差与加入顺序无关）。 -/
+theorem two_chain_identity (P0 Pm Po Pj : E →L[ℝ] E) (x : E) :
+    predictabilityGain P0 Po x + predictabilityGain Po Pj x =
+      predictabilityGain P0 Pm x + predictabilityGain Pm Pj x := by
+  unfold predictabilityGain
+  ring
+
+/-- §9 命题 10：总可预测能量等于任一链式的两段增量之和。 -/
+theorem pythagoras_order_invariance (P0 Pm Po Pj : E →L[ℝ] E) (x : E) :
+    (residualEnergy P0 x - residualEnergy Pj x =
+      predictabilityGain P0 Pm x + predictabilityGain Pm Pj x) ∧
+    (residualEnergy P0 x - residualEnergy Pj x =
+      predictabilityGain P0 Po x + predictabilityGain Po Pj x) := by
+  constructor <;> { unfold predictabilityGain; ring }
+
+/-- 交互/协同项 `ι = g_{o|m} - g_o`。 -/
+noncomputable def interactionTerm (P0 Pm Po Pj : E →L[ℝ] E) (x : E) : ℝ :=
+  predictabilityGain Pm Pj x - predictabilityGain P0 Po x
+
+/-- §9 命题 5（代数部分）：`ι = g_{o|m}-g_o = g_{m|o}-g_m`。 -/
+theorem interaction_identity (P0 Pm Po Pj : E →L[ℝ] E) (x : E) :
+    interactionTerm P0 Pm Po Pj x =
+      predictabilityGain Po Pj x - predictabilityGain P0 Pm x := by
+  unfold interactionTerm predictabilityGain
+  ring
+
+/-- §9 命题 7（嵌套不等式）：嵌套条件下可预测性谱 `ρ` 落在 `[0,1]` 且单调。 -/
+theorem resolution_profile_bounds (PA PB : E →L[ℝ] E)
+    (hPA : IsOrthProj PA) (hPB : IsOrthProj PB)
+    (hPAPB : ∀ x, PA (PB x) = PA x) {x : E} (hx : x ≠ 0) :
+    0 ≤ predictabilityRatio PA x ∧
+    predictabilityRatio PA x ≤ predictabilityRatio PB x ∧
+    predictabilityRatio PB x ≤ 1 := by
+  have hnorm : 0 < ‖x‖ := norm_pos_iff.mpr hx
+  have hsq : 0 < ‖x‖ ^ 2 := sq_pos_of_pos hnorm
+  have h1 : ‖PA x‖ ^ 2 ≤ ‖PB x‖ ^ 2 := by
+    have h := context_increment_energy_eq PA PB hPA.2 hPA.1 hPAPB x
+    have hnn : 0 ≤ ‖PB x - PA x‖ ^ 2 := sq_nonneg _
+    linarith
+  have h2 : ‖PB x‖ ^ 2 ≤ ‖x‖ ^ 2 := by
+    have hle := norm_proj_le PB hPB.1 hPB.2 x
+    exact pow_le_pow_left₀ (norm_nonneg _) hle 2
+  unfold predictabilityRatio
+  refine ⟨div_nonneg (sq_nonneg _) hsq.le, ?_, ?_⟩
+  · exact div_le_div_of_nonneg_right h1 hsq.le
+  · calc
+      ‖PB x‖ ^ 2 / ‖x‖ ^ 2 ≤ ‖x‖ ^ 2 / ‖x‖ ^ 2 :=
+        div_le_div_of_nonneg_right h2 hsq.le
+      _ = 1 := div_self (ne_of_gt hsq)
+
+/-! #### 有限维显式见证（交互项正/负号与非嵌套分辨率反例） -/
+
+abbrev cdV2 := EuclideanSpace ℝ (Fin 2)
+private def cdE0 : cdV2 := EuclideanSpace.single 0 1
+private def cdE1 : cdV2 := EuclideanSpace.single 1 1
+
+/-- 沿单位向量 `(u0,u1)` 的秩一投影 `x ↦ ((u0 x₀+u1 x₁)) • u`。 -/
+private def cdLineProj (u0 u1 : ℝ) : cdV2 →L[ℝ] cdV2 :=
+  u0 • ((EuclideanSpace.proj (0 : Fin 2)).smulRight (u0 • cdE0 + u1 • cdE1)) +
+  u1 • ((EuclideanSpace.proj (1 : Fin 2)).smulRight (u0 • cdE0 + u1 • cdE1))
+
+private lemma cdLineProj_apply_zero (u0 u1 : ℝ) (x : cdV2) :
+    (cdLineProj u0 u1 x).ofLp (0 : Fin 2) =
+      (u0 * x.ofLp 0 + u1 * x.ofLp 1) * u0 := by
+  simp [cdLineProj, cdE0, cdE1, EuclideanSpace.single,
+    ContinuousLinearMap.smulRight_apply]
+  ring
+
+private lemma cdLineProj_apply_one (u0 u1 : ℝ) (x : cdV2) :
+    (cdLineProj u0 u1 x).ofLp (1 : Fin 2) =
+      (u0 * x.ofLp 0 + u1 * x.ofLp 1) * u1 := by
+  simp [cdLineProj, cdE0, cdE1, EuclideanSpace.single,
+    ContinuousLinearMap.smulRight_apply]
+  ring
+
+private lemma cdLineProj_idem (u0 u1 : ℝ) (hu : u0 ^ 2 + u1 ^ 2 = 1) :
+    ∀ x, cdLineProj u0 u1 (cdLineProj u0 u1 x) = cdLineProj u0 u1 x := by
+  intro x
+  ext i
+  fin_cases i
+  · change (cdLineProj u0 u1 (cdLineProj u0 u1 x)).ofLp (0 : Fin 2) =
+      (cdLineProj u0 u1 x).ofLp (0 : Fin 2)
+    simp only [cdLineProj_apply_zero, cdLineProj_apply_one]
+    calc
+      (u0 * ((u0 * x.ofLp 0 + u1 * x.ofLp 1) * u0) +
+          u1 * ((u0 * x.ofLp 0 + u1 * x.ofLp 1) * u1)) * u0
+          = (u0 * x.ofLp 0 + u1 * x.ofLp 1) * (u0 ^ 2 + u1 ^ 2) * u0 := by ring
+      _ = (u0 * x.ofLp 0 + u1 * x.ofLp 1) * u0 := by rw [hu]; ring
+  · change (cdLineProj u0 u1 (cdLineProj u0 u1 x)).ofLp (1 : Fin 2) =
+      (cdLineProj u0 u1 x).ofLp (1 : Fin 2)
+    simp only [cdLineProj_apply_zero, cdLineProj_apply_one]
+    calc
+      (u0 * ((u0 * x.ofLp 0 + u1 * x.ofLp 1) * u0) +
+          u1 * ((u0 * x.ofLp 0 + u1 * x.ofLp 1) * u1)) * u1
+          = (u0 * x.ofLp 0 + u1 * x.ofLp 1) * (u0 ^ 2 + u1 ^ 2) * u1 := by ring
+      _ = (u0 * x.ofLp 0 + u1 * x.ofLp 1) * u1 := by rw [hu]; ring
+
+private lemma inner_cd (x y : cdV2) :
+    ⟪x, y⟫_ℝ = x.ofLp 0 * y.ofLp 0 + x.ofLp 1 * y.ofLp 1 := by
+  rw [EuclideanSpace.inner_eq_star_dotProduct, dotProduct, Fin.sum_univ_two]
+  simp [mul_comm]
+
+private lemma cdLineProj_symm (u0 u1 : ℝ) :
+    ∀ x y, ⟪cdLineProj u0 u1 x, y⟫_ℝ = ⟪x, cdLineProj u0 u1 y⟫_ℝ := by
+  intro x y
+  rw [inner_cd, inner_cd]
+  simp [cdLineProj_apply_zero, cdLineProj_apply_one]
+  ring
+
+private lemma cdIsOrth {u0 u1 : ℝ} (hu : u0 ^ 2 + u1 ^ 2 = 1) :
+    IsOrthProj (cdLineProj u0 u1) :=
+  ⟨cdLineProj_idem u0 u1 hu, cdLineProj_symm u0 u1⟩
+
+private lemma norm_sq_cd (x : cdV2) :
+    ‖x‖ ^ 2 = x.ofLp 0 ^ 2 + x.ofLp 1 ^ 2 := by
+  rw [EuclideanSpace.norm_sq_eq, Fin.sum_univ_two]
+  simp
+
+private def cdPm : cdV2 →L[ℝ] cdV2 := cdLineProj 1 0
+private def cdPo : cdV2 →L[ℝ] cdV2 := cdLineProj (-3 / 5) (4 / 5)
+private def cdPe1 : cdV2 →L[ℝ] cdV2 := cdLineProj 0 1
+
+private lemma cdPm_isOrth : IsOrthProj cdPm :=
+  cdIsOrth (by norm_num : (1 : ℝ) ^ 2 + (0 : ℝ) ^ 2 = 1)
+private lemma cdPo_isOrth : IsOrthProj cdPo :=
+  cdIsOrth (by norm_num : ((-3 / 5 : ℝ)) ^ 2 + ((4 / 5 : ℝ)) ^ 2 = 1)
+private lemma cdPe1_isOrth : IsOrthProj cdPe1 :=
+  cdIsOrth (by norm_num : (0 : ℝ) ^ 2 + (1 : ℝ) ^ 2 = 1)
+
+/-- §9 命题 5（正交互见证）：`e0` 与 `(-3/5,4/5)` 两条非正交单位方向给出 `ι = 24/25 > 0`。 -/
+theorem interaction_positive_witness :
+    ∃ (P0 Pm Po Pj : cdV2 →L[ℝ] cdV2) (x : cdV2),
+      IsOrthProj Pm ∧ IsOrthProj Po ∧
+      (∀ z, Pm (Pj z) = Pm z) ∧ (∀ z, Po (Pj z) = Po z) ∧
+      0 < interactionTerm P0 Pm Po Pj x := by
+  refine ⟨0, cdPm, cdPo, ContinuousLinearMap.id ℝ cdV2, cdE0 + cdE1,
+    cdPm_isOrth, cdPo_isOrth, ?_, ?_, ?_⟩
+  · intro z; rfl
+  · intro z; rfl
+  · unfold interactionTerm predictabilityGain residualEnergy
+    simp only [ContinuousLinearMap.id_apply, zero_apply, sub_zero]
+    simp only [norm_sq_cd]
+    simp [cdPm, cdPo, cdLineProj_apply_zero, cdLineProj_apply_one,
+      cdE0, cdE1, EuclideanSpace.single]
+    norm_num
+
+/-- §9 命题 5（负交互见证/冗余）：`Pm=Po` 共享同一方向，给出 `ι = -1 < 0`。 -/
+theorem interaction_negative_witness :
+    ∃ (P0 Pm Po Pj : cdV2 →L[ℝ] cdV2) (x : cdV2),
+      IsOrthProj Pm ∧ IsOrthProj Po ∧
+      (∀ z, Pm (Pj z) = Pm z) ∧ (∀ z, Po (Pj z) = Po z) ∧
+      interactionTerm P0 Pm Po Pj x < 0 := by
+  refine ⟨0, cdPm, cdPm, ContinuousLinearMap.id ℝ cdV2, cdE0,
+    cdPm_isOrth, cdPm_isOrth, ?_, ?_, ?_⟩
+  · intro z; rfl
+  · intro z; rfl
+  · unfold interactionTerm predictabilityGain residualEnergy
+    simp only [ContinuousLinearMap.id_apply, zero_apply, sub_zero]
+    simp only [norm_sq_cd]
+    simp [cdPm, cdLineProj_apply_zero, cdLineProj_apply_one,
+      cdE0, EuclideanSpace.single]
+
+/-- §9 命题 7（非嵌套反例）：`e0` 与 `e1` 坐标投影非嵌套，且 `ρ_{e1}(e0)=0<1=ρ_{e0}(e0)`。 -/
+theorem resolution_profile_nonnested_witness :
+    ∃ (PA PB : cdV2 →L[ℝ] cdV2) (x : cdV2),
+      IsOrthProj PA ∧ IsOrthProj PB ∧
+      ¬ (∀ z, PA (PB z) = PA z) ∧ ¬ (∀ z, PB (PA z) = PB z) ∧
+      predictabilityRatio PB x < predictabilityRatio PA x := by
+  refine ⟨cdPm, cdPe1, cdE0, cdPm_isOrth, cdPe1_isOrth, ?_, ?_, ?_⟩
+  · intro h
+    have h0 := congrArg (fun v : cdV2 => v.ofLp (0 : Fin 2)) (h cdE0)
+    simp [cdPm, cdPe1, cdLineProj_apply_zero, cdLineProj_apply_one,
+      cdE0, EuclideanSpace.single] at h0
+  · intro h
+    have h1 := congrArg (fun v : cdV2 => v.ofLp (1 : Fin 2)) (h cdE1)
+    simp [cdPm, cdPe1, cdLineProj_apply_zero, cdLineProj_apply_one,
+      cdE1, EuclideanSpace.single] at h1
+  · unfold predictabilityRatio
+    simp only [norm_sq_cd]
+    simp [cdPm, cdPe1, cdLineProj_apply_zero, cdLineProj_apply_one,
+      cdE0, EuclideanSpace.single]
+
+/-! #### 自证塌缩玩具反例与条件 dropout 有限混合恒等式 -/
+
+/-- 一维可学玩具的残差 `e(b)=(b-1)²`（对应 `E[x²]=1, E[xy]=1` 的平方误差）。 -/
+private noncomputable def cdToyResidual (b : ℝ) : ℝ := (b - 1) ^ 2
+
+/-- 固定学习率 `1/10`、stop-grad 权重 `w(e(b))` 下的参数更新步。 -/
+private noncomputable def cdToyGradStep (w : ℝ → ℝ) (b : ℝ) : ℝ :=
+  b - (1 / 10) * (w (cdToyResidual b) * (2 * (b - 1)))
+
+/-- §9 命题 8：无正下界权重的自证塌缩反例：`b=0`（残差 1 处权重 0）与 `b=1`（目标）都是更新不动点。 -/
+theorem self_fulfilling_weight_fixedpoint_witness :
+    ∃ w : ℝ → ℝ, w 1 = 0 ∧ w 0 = 1 ∧
+      cdToyGradStep w 0 = 0 ∧ cdToyGradStep w 1 = 1 := by
+  refine ⟨fun e => if e = 1 then 0 else 1, ?_, ?_, ?_, ?_⟩
+  · norm_num
+  · norm_num
+  · simp [cdToyGradStep, cdToyResidual]
+  · simp [cdToyGradStep, cdToyResidual]
+
+/-- §9 命题 9：条件 dropout 有限混合的期望风险 = 基准风险 − 加权平均可预测增益。 -/
+theorem dropout_mixture_risk_unbiased {ι : Type*} [Fintype ι]
+    (p gain : ι → ℝ) (L0 : ℝ) (hp : ∑ s, p s = 1) :
+    ∑ s, p s * (L0 - gain s) = L0 - ∑ s, p s * gain s := by
+  have h1 : ∑ s, p s * L0 = L0 := by
+    rw [← Finset.sum_mul, hp, one_mul]
+  have h2 : ∑ s, p s * (L0 - gain s) =
+      ∑ s, p s * L0 - ∑ s, p s * gain s := by
+    rw [← Finset.sum_sub_distrib]
+    apply Finset.sum_congr rfl
+    intro s _
+    ring
+  rw [h2, h1]
+
 end
 
 end PredictabilityDecomposedTarget

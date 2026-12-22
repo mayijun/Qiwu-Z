@@ -3,10 +3,15 @@
 > **关注问题**：训练目标与损失设计：JEPA/重建/cross-pred/CE/margin/对比/InfoNCE/HSIC/蒸馏/辅助损失、损失权重/课程/PAC/正则项/多目标调度与目标形式诊断。
 > **相关方向**：[Decoder 源消费、reader 与源条件通路](decoder-source.md)、[反塌缩、表示几何与谱健康](anticollapse-geometry.md)、[训练、优化器、调度与恢复](training-optimizer.md)、[读出、线性探针与检索/语义测量](readout-probe.md)
 > 返回 [方向索引](README.md) · [实验文档索引](../../../Experiments.md)
-> 共 **50** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
+> 共 **55** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
 
 | 日期 | 实验 | 标题/简报 | 状态/裁决 | 其他方向 |
 |---|---|---|---|---|
+| 2026-12-22 | [C854](../../../experiments/2026-12-22_c854-eobdc-100-pilot/README.md) | §2.2.280 E-OBDC 100 步两臂 pilot（TGC-RTA 对照 vs E-OBDC 等权欧氏 MSE，无 α/λ） | `pilot_fail_stop_100`：G0/G1/G2 PASS、G3 FAIL 停 100；训练 E-OBDC part `.6266→.1208`（last10 .1335 vs ctrl .3077）、private 占 part 23.9→12.5%；G2 val raw mean `.4395→.3965`、centered `.4531→.4160` 语义恢复；G3 shared `.11676→.12209`（+4.56% 变差；image +11.34% 超 1.05x、text -1.75%），private 相对 -84.66% 但绝对 rel_zero image 2.70/text 1.54/mean 2.12 未过零基线；不扩 200/seed、不调参、默认关闭 | [语义对齐][]、[读出/探针][] |
+| 2026-12-22 | [C853](../../../experiments/2026-12-22_c853-eobdc-optin-smoke/README.md) | §2.2.280 E-OBDC opt-in 实现 + CPU 105 passed + B=1 GPU 1-step smoke（无 α/λ 等权欧氏 MSE） | `smoke_pass_eobdc_optin`：27/27 checks；loss `5.0179`、audit 私有份额 `31.13%`、欧氏目标差 0、Z 梯度余弦 `-6.1e-10/+7.0e-9`、grad norm `29.77` 有限；默认 trace/关闭、无 ckpt | [语义对齐][]、[读出/探针][] |
+| 2026-12-22 | [C852](../../../experiments/2026-12-22_c852-obdc-100-pilot/README.md) | §2.2.279 OBDC 100 步两臂 pilot（TGC-RTA 对照 vs OBDC 替换） | `pilot_fail_stop_100`：G0/G1 PASS；G2 语义 FAIL（raw mean `.4395→.0977`、centered `.4629→.1074`）；G3 shared fixed loss `.6110→.8455`（+38.4% 变差）FAIL；private 占 part 82.8%→74.8%、仍约 ctrl 11.6×；不扩 200/seed/不调参 | [语义对齐][]、[读出/探针][] |
+| 2026-12-22 | [C851](../../../experiments/2026-12-22_c851-obdc-optin-smoke/README.md) | §2.2.279 OBDC opt-in 实现 + B=1 GPU smoke（固定正交坐标分块双通道损失接入） | `smoke_pass_obdc_optin` 24/24 PASS；CPU 104 passed；loss `21.6495`、OBDC `17.2451`、Z 梯度 ~正交、参数梯度余弦 `1.66e-4`；默认 `raw_teacher_obdc_weight=0` | [语义对齐][]、[读出/探针][] |
+| 2026-12-22 | [C850](../../../experiments/2026-12-22_c850-obdc-stage1-probe/README.md) | §2.2.279 OBDC 固定正交坐标分块双通道目标独立冻结探针（P_s/P_p，全 d 覆盖） | `probe_pass_obdc_stage1`：G0–G4 75/75 PASS；shared .6234/rel .8363、z* .6285、private retention .461/.744、OOF full .758/.505（full−shared +.147/+.134）；未实现不改默认 | [语义对齐][]、[读出/探针][] |
 | 2026-12-22 | [C848](../../../experiments/2026-12-22_c848-bltca-optin-smoke/README.md) | §2.2.278 BL-TCA 双通道目标 opt-in 实现与 B=1 smoke | `smoke_pass`：固定 basis/算子非持久、共享 Q_k^T 初始化/私有零初始化读出头、私有均值 buffer、默认 weight=0；CPU 99 passed/11 subtests；GPU action all PASS | [读出/探针][] |
 | 2026-12-22 | [C849](../../../experiments/2026-12-22_c849-bltca-100-pilot/README.md) | §2.2.278 BL-TCA 100 步两臂 pilot（替换 TGC-RTA） | `pilot_fail_stop_100`：训练 loss -73.6% 但 G2/G3 FAIL；共享 Z 梯度耦合 + 去掉全 d 锚致语义/几何退化；按预注册停止 | [语义对齐][]、[读出/探针][] |
 | 2026-12-22 | [C848](../../../experiments/2026-12-22_c848-bltca-optin-smoke/README.md) | §2.2.278 BL-TCA 双通道目标 opt-in 实现与 B=1 smoke | `smoke_pass`：固定 basis/算子非持久、共享 Q_k^T 初始化/私有零初始化读出头、私有均值 buffer、默认 weight=0；CPU 99 passed/11 subtests；GPU action all PASS | [读出/探针][] |
