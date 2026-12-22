@@ -53,12 +53,12 @@
 | [§2.2.16 C127](../dev.md#sec-2.2.16-c127) | C103 adaptive PR 的跨step精确序列行FIFO；按行容量C、当前块K≤C时G≤C、K>C不拆当前块并记overflow… | DEV | [SequenceMeanFifo.lean](../../lean-math/LeanMath/AntiCollapse/SecondOrder/SequenceMeanFifo.lean) |
 | [§2.2.22](../active.md#sec-2.2.22) | EMA target-key 队列（P1-EMA）：队列 key 用 EMA target pooled Z，online query 经共享头，正 key 为当前配对 target… | 现行 | — |
 | [§2.2.37](../active.md#sec-2.2.37) | 条件样本记忆：fresh/hard/stats、cf 反事实源 + source margin + 教师 gate、teacher anchor/audit、hard-pair… | 现行 | — |
-| [§2.2.45](../dev.md#sec-2.2.45) | 累积特征 Bank 替代 InfoNCE 负样本：query 梯度只依赖负键 softmax 倾斜均值… | DEV | — |
+|  [§2.2.45](../archive.md#sec-2.2.45)  |  累积特征 Bank 替代 InfoNCE 负样本：query 梯度只依赖负键 softmax 倾斜均值…  |  归档  |  —  |
 | [§2.2.66](../dev.md#sec-2.2.66) | 预测残差的条件噪声底、留出白化/低秩校准、上下文可约性、Q/V 角色与文本置换 | DEV | [ResidualSurprise.lean](../../lean-math/LeanMath/Encoder/ResidualSurprise.lean) |
 | [§2.2.98](../dev.md#sec-2.2.98) | 跨图 token FIFO 上的方差下界 + 非对角相关惩罚：秩证书、单图不可达与 C349 候选 | DEV | — |
 | [§2.2.105](../dev.md#sec-2.2.105) | 桥的矩记忆对陈旧失明：混合代价、证书解耦与"逐 ckpt 重估"协议 | DEV | — |
-| [§2.2.109](../dev.md#sec-2.2.109) | 类均值 Gram 记忆目标：EMA 偏差界、低秩捷径不可能性与候选臂 | DEV | — |
-| [§2.2.120](../dev.md#sec-2.2.120) | memory-bank 距离矩阵匹配：二阶关系目标的可证边界 | DEV | [RelationalMatch.lean](../../lean-math/LeanMath/Encoder/RelationalMatch.lean) |
+|  [§2.2.109](../archive.md#sec-2.2.109)  |  类均值 Gram 记忆目标：EMA 偏差界、低秩捷径不可能性与候选臂  |  归档  |  —  |
+|  [§2.2.120](../archive.md#sec-2.2.120)  |  memory-bank 距离矩阵匹配：二阶关系目标的可证边界  |  归档  |  [RelationalMatch.lean](../../lean-math/LeanMath/Encoder/RelationalMatch.lean)  |
 | [§2.2.197](../dev.md#sec-2.2.197) | 图像序列均值 FIFO PR 守卫：等长下直接约束 between 分量 | DEV | [BetweenMeanGuard.lean](../../lean-math/LeanMath/AntiCollapse/SecondOrder/BetweenMeanGuard.lean) |
 | [§2.2.201](../dev.md#sec-2.2.201) | 共训 PR 守卫的充分统计量 FIFO 与 EMA 有效样本 | DEV | [CoTrainAdaptiveFIFO.lean](../../lean-math/LeanMath/AntiCollapse/SecondOrder/CoTrainAdaptiveFIFO.lean) |
 | [§2.2.240](../dev.md#sec-2.2.240) | 条件 Z 漂移场与队列 staleness：短 FIFO 负样本混合偏差公式、M-bar 白化/全局二阶几何、记忆只作训练侧队列不向 decoder 提供内容；C730 Stage A 已跑 fail，Stage B 未启动 | DEV | [DriftingField.lean](../../lean-math/LeanMath/Reasoning/DriftingField.lean) |

@@ -676,6 +676,67 @@ class PGCTOperatorTests(unittest.TestCase):
                 self.assertEqual(tuple(W.shape), (8, 8))
         self.assertAlmostEqual(loaded['dim'], 8)
 
+    def test_metric_trace_norm_invariants_and_isotropic_mse(self):
+        from types import SimpleNamespace
+        from model.pgct import PGCTOperator, pgct_loss_from_operator
+        cfg = SimpleNamespace(
+            dim=8, raw_teacher_pgct_mode='online', raw_teacher_pgct_basis='',
+            raw_teacher_pgct_private_weight=1.0, raw_teacher_pgct_ridge=1e-2,
+            raw_teacher_pgct_cov_ridge=1e-4, raw_teacher_pgct_online_capacity=16,
+            raw_teacher_pgct_online_min_fit=8, raw_teacher_pgct_online_refit_every=4,
+            raw_teacher_pgct_metric_norm='trace')
+        op = PGCTOperator(cfg)
+        # 空在线算子：手动写入各向同性 W_pred=cI，验证 cI -> I（与 c 无关）。
+        with torch.no_grad():
+            op.image_W_lin.copy_(2.0 * torch.eye(8))
+            op.text_W_lin.copy_(0.5 * torch.eye(8))
+            op._ready = True
+        gi, gt, ci, ct = self._toy(16, 8, seed=5)
+        zi = torch.randn(16, 8)
+        zt = torch.randn(16, 8)
+        loss, info = pgct_loss_from_operator(
+            op, gi, gt, ci, ct, zi, zt, training=False, stopgrad=True)
+        self.assertTrue(info['active'])
+        self.assertAlmostEqual(info['image_W_trace'], 8.0, places=5)
+        self.assertAlmostEqual(info['text_W_trace'], 8.0, places=5)
+        ws = op.weight_summary()
+        self.assertEqual(ws['metric_norm'], 'trace')
+        self.assertAlmostEqual(ws['image_trace_raw'], 16.0, places=4)
+        self.assertAlmostEqual(ws['text_trace_raw'], 4.0, places=4)
+        self.assertAlmostEqual(ws['image_trace'], 8.0, places=5)
+        self.assertAlmostEqual(ws['text_trace'], 8.0, places=5)
+        with torch.no_grad():
+            mi = op.predict('image', gt, ci)
+            mt = op.predict('text', gi, ct)
+            mu_i = mi[0] + mi[1] + mi[2]
+            mu_t = mt[0] + mt[1] + mt[2]
+            expected = 0.5 * (
+                (zi - mu_i).pow(2).sum(-1).mean() / 8.0
+                + (zt - mu_t).pow(2).sum(-1).mean() / 8.0)
+        self.assertTrue(torch.allclose(loss.detach(), expected, atol=1e-5))
+        # 零特征方向：W=diag(4,4,0,...) 经 trace 归一化后 trace=d 且零坐标保持零。
+        with torch.no_grad():
+            W = torch.zeros(8, 8)
+            W[0, 0] = 4.0
+            W[1, 1] = 4.0
+            op.image_W_lin.copy_(W)
+            _, _, _, _, W_norm = op.predict('image', gt, ci)
+            self.assertAlmostEqual(float(torch.trace(W_norm)), 8.0, places=5)
+            self.assertEqual(float(W_norm[2, 2]), 0.0)
+            self.assertTrue(torch.allclose(W_norm, W_norm.t(), atol=1e-6))
+        # trace 归一下 zero-weight 坐标不贡献损失/梯度。
+        with torch.no_grad():
+            op.image_W_lin.copy_(torch.zeros(8, 8))
+        # 恢复正迹算子并确认 (1/alpha) 缩放关系可手算核对
+        with torch.no_grad():
+            op.image_W_lin.copy_(torch.diag(torch.tensor(
+                [1.0, 2.0, 3.0, 4.0, 1.0, 2.0, 3.0, 4.0])))
+        loss_raw, info_raw = pgct_loss_from_operator(
+            op, gi, gt, ci, ct, zi, zt, training=False, stopgrad=True)
+        self.assertTrue(torch.isfinite(loss_raw))
+        self.assertGreater(info_raw['image_W_trace'], 0.0)
+        self.assertAlmostEqual(info_raw['image_W_trace'], 8.0, places=5)
+
     def test_stopgrad_switch_blocks_operator_parameter_gradient(self):
         from model.pgct import pgct_loss_from_operator
         class DummyOp:

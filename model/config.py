@@ -616,6 +616,9 @@ class MJEPAConfig:
     raw_teacher_pgct_mode: str = "fixed"
     raw_teacher_pgct_basis: str = ""
     raw_teacher_pgct_private_weight: float = 1.0
+    # §2.2.276 度量迹归一化（默认 none 保持旧行为）：trace 时按模态对
+    # W_pred 乘 d/tr(W_pred)，使 tr(W̃)=d、平均特征值1；各向同性 W=cI→I。
+    raw_teacher_pgct_metric_norm: str = "none"
     raw_teacher_pgct_stopgrad: bool = True
     raw_teacher_pgct_mask_seed: int = 20261222
     raw_teacher_pgct_mask_ratio: float = 0.5
@@ -2668,6 +2671,12 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
     _pgct_priv = float(getattr(cfg, "raw_teacher_pgct_private_weight", 1.0) or 0.0)
     if not math.isfinite(_pgct_priv) or _pgct_priv <= 0.0:
         raise ValueError("raw_teacher_pgct_private_weight 必须为有限正数")
+    _pgct_norm = str(getattr(cfg, "raw_teacher_pgct_metric_norm", "none") or "none").lower()
+    if _pgct_norm not in ("none", "trace"):
+        raise ValueError("raw_teacher_pgct_metric_norm 只支持 none|trace")
+    if _pgct_norm == "trace" and _pgct_w <= 0.0:
+        raise ValueError(
+            "raw_teacher_pgct_metric_norm=trace 需要 raw_teacher_pgct_weight>0")
     _pgct_ratio = float(getattr(cfg, "raw_teacher_pgct_mask_ratio", 0.5) or 0.0)
     if not math.isfinite(_pgct_ratio) or not (0.0 < _pgct_ratio < 1.0):
         raise ValueError("raw_teacher_pgct_mask_ratio 必须在 (0,1)")

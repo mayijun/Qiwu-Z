@@ -2558,6 +2558,9 @@ def main():
                         help="§2.2.275 PGCT 算子 .pt（schema jepa-pgct-operator/v1；fixed 必填，online 可作初始算子）")
     parser.add_argument("--raw-teacher-pgct-private-weight", type=float, default=None,
                         help="§2.2.275 PGCT 单目标 W_pred=W_lin+W_nl+lambda_p*W_pr 的 lambda_p（默认 1.0）")
+    parser.add_argument("--raw-teacher-pgct-metric-norm", choices=["none", "trace"],
+                        default=None,
+                        help="§2.2.276 PGCT 损失度量归一化：none=旧行为；trace=逐模态乘 d/tr(W_pred) 使 tr=d")
     parser.add_argument("--raw-teacher-pgct-stopgrad", type=int, choices=[0, 1], default=None,
                         help="§2.2.275 PGCT 目标/算子 stop-grad 开关（默认 1；0 仅诊断/未来可训练算子）")
     parser.add_argument("--raw-teacher-pgct-mask-seed", type=int, default=None,
@@ -4220,6 +4223,7 @@ def main():
         raw_teacher_pgct_mode=args.raw_teacher_pgct_mode,
         raw_teacher_pgct_basis=args.raw_teacher_pgct_basis,
         raw_teacher_pgct_private_weight=args.raw_teacher_pgct_private_weight,
+        raw_teacher_pgct_metric_norm=args.raw_teacher_pgct_metric_norm,
         raw_teacher_pgct_stopgrad=(
             None if args.raw_teacher_pgct_stopgrad is None
             else bool(args.raw_teacher_pgct_stopgrad)),

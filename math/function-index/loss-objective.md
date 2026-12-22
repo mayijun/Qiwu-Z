@@ -44,7 +44,7 @@
 | [§3.19.8.17](../dev.md#sec-3.19.8.17) | 码空间跨模态 InfoNCE 与滞后键 S22：学生自身历史码作负样本、B=1 精确 K+1 分类；切向梯度、全塌缩驻点/等 logit 最大、滞后键非退化条件 | DEV | — |
 | [§3.19.8.18](../dev.md#sec-3.19.8.18) | 两段式 token 权重课程 S23：切换改变梯度场/无单一 Lyapunov；C404/C464 切点400/1200步 direct-Z holdout216 centere… | DEV | — |
 | [§3.19.8.19](../dev.md#sec-3.19.8.19) | 组值语义 S24：文本对应一组 Z 而非单点、集合质心与逐实例配对的区别；颜色/多原型候选及可辨识性边界 | DEV | — |
-| [§3.19.8.20](../dev.md#sec-3.19.8.20) | DC 成对中点残差：逐 token 同向量平移的前向 AC 不变、理想中点与“中点相同≠原 Z 相同”；p0h/C436 holdout 有真实配对依赖的弱事后增益… | DEV | [DCMidpointResidual.lean](../../lean-math/LeanMath/Encoder/DCMidpointResidual.lean) |
+|  [§3.19.8.20](../archive.md#sec-3.19.8.20)  |  DC 成对中点残差：逐 token 同向量平移的前向 AC 不变、理想中点与“中点相同≠原 Z 相同”；p0h/C436 holdout 有真实配对依赖的弱事后增益…  |  归档  |  [DCMidpointResidual.lean](../../lean-math/LeanMath/Encoder/DCMidpointResidual.lean)  |
 | [§3.19.8.21](../dev.md#sec-3.19.8.21) | 互补颜色目标对：相同全 mask query 下的无源 CE 下界与正确颜色 margin 抵消 | DEV | [ColorCounterfactualSource.lean](../../lean-math/LeanMath/Encoder/ColorCounterfactualSource.lean) |
 | [§3.19.8.22](../dev.md#sec-3.19.8.22) | 受控 K 因子同 query 生成门 S27：颜色6/形状4/位置3、72 组合 mask query 唯一… | DEV | [SyntheticFactorCE.lean](../../lean-math/LeanMath/Encoder/SyntheticFactorCE.lean) |
 | [§3.19.9](../dev.md#sec-3.19.9) | 位置均值场捷径与源必要性残差任务：无源地板 = 残差能量、同一模型 eval 内 own/donor 反事实 Δ、与几何锚联合训练的 G1–G5 | DEV | — |

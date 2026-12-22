@@ -528,6 +528,131 @@ theorem single_target_soft_leak_bound (z m w h ε : ℝ)
     exact mul_le_mul_of_nonneg_left h1 hw0
   exact le_trans habs (mul_le_mul_of_nonneg_right hw hnn)
 
+/-! ## PGCT 度量迹归一化（§2.2.276） -/
+
+/-- 按总迹（对角坐标权重和）归一化后的坐标权重：
+`w̃_j = n * w_j / (∑_k w_k)`，使 `∑_j w̃_j = n`（平均坐标权重为 1）。
+`S = ∑ w_k = 0` 时 Lean 的实数除法给出 0；调用处需显式假设 `S > 0`。 -/
+def traceNormWeight (n : ℕ) (w : Fin n → ℝ) (j : Fin n) : ℝ :=
+  (n : ℝ) * w j / (∑ k : Fin n, w k)
+
+/-- 非负权重经迹归一化后仍非负（`S=0` 时退化为 0）。 -/
+theorem traceNormWeight_nonneg (n : ℕ) (w : Fin n → ℝ) (hw : ∀ j, 0 ≤ w j)
+    (j : Fin n) : 0 ≤ traceNormWeight n w j := by
+  unfold traceNormWeight
+  have hn : 0 ≤ (n : ℝ) := Nat.cast_nonneg n
+  have hnum : 0 ≤ (n : ℝ) * w j := mul_nonneg hn (hw j)
+  have hden : 0 ≤ ∑ k : Fin n, w k := Finset.sum_nonneg (fun k _ => hw k)
+  exact div_nonneg hnum hden
+
+/-- 非零维度、正总迹时，归一化权重的总和恰好为 `n`（平均权重为 1）。 -/
+theorem traceNormWeight_sum (n : ℕ) (w : Fin n → ℝ) (hn : 0 < n)
+    (hS : 0 < ∑ k : Fin n, w k) :
+    ∑ j : Fin n, traceNormWeight n w j = (n : ℝ) := by
+  unfold traceNormWeight
+  set S : ℝ := ∑ k : Fin n, w k with hSdef
+  have hSR : S ≠ 0 := by
+    have : 0 < S := by rwa [hSdef]
+    exact ne_of_gt this
+  calc
+    ∑ j : Fin n, (n : ℝ) * w j / S
+        = ((n : ℝ) * ∑ j : Fin n, w j) / S := by
+            rw [← Finset.sum_div, ← Finset.mul_sum]
+    _ = ((n : ℝ) * S) / S := by rw [hSdef]
+    _ = (n : ℝ) := by field_simp [hSR]
+
+/-- 正总迹下，归一化权重为零当且仅当原权重为零（零权重/残差方向精确不变）。 -/
+theorem traceNormWeight_eq_zero_iff (n : ℕ) (w : Fin n → ℝ) (hn : 0 < n)
+    (hS : 0 < ∑ k : Fin n, w k) (j : Fin n) :
+    traceNormWeight n w j = 0 ↔ w j = 0 := by
+  unfold traceNormWeight
+  have hnR : (n : ℝ) ≠ 0 := by exact_mod_cast (ne_of_gt hn)
+  have hSR : (∑ k : Fin n, w k) ≠ 0 := ne_of_gt hS
+  constructor
+  · intro h
+    rw [div_eq_zero_iff] at h
+    rcases h with h1 | h2
+    · exact (mul_eq_zero.mp h1).resolve_left hnR
+    · exact absurd h2 hSR
+  · intro h
+    rw [h, mul_zero, zero_div]
+
+/-- 原权重正时归一化权重也严格正；原权重负（非 PSD 情形）时为负。 -/
+theorem traceNormWeight_pos_of_pos (n : ℕ) (w : Fin n → ℝ) (hn : 0 < n)
+    (hS : 0 < ∑ k : Fin n, w k) {j : Fin n} (hj : 0 < w j) :
+    0 < traceNormWeight n w j := by
+  unfold traceNormWeight
+  have hnR : (0 : ℝ) < (n : ℝ) := by exact_mod_cast hn
+  exact div_pos (mul_pos hnR hj) hS
+
+/-- 迹归一化等于乘公共标量 `n / S`：`w̃_j = (n/S) w_j`。 -/
+theorem traceNormWeight_eq_scale (n : ℕ) (w : Fin n → ℝ) (j : Fin n) :
+    traceNormWeight n w j = ((n : ℝ) / (∑ k : Fin n, w k)) * w j := by
+  unfold traceNormWeight
+  ring
+
+/-- 迹归一化损失的显式缩放关系：对任意坐标向量 `m,z` 与权重平方残差
+`∑_j w_j (z_j-m_j)^2`，归一化损失 `∑_j w̃_j (z_j-m_j)^2` 等于原损失乘 `n/S`。
+这把“有效权重”与可预测份额/算子迹解耦；`S>0` 时 argmin 不变。 -/
+theorem traceNormLoss_eq_scale_mul (n : ℕ) (w m z : Fin n → ℝ) :
+    (∑ j : Fin n, traceNormWeight n w j * (z j - m j) ^ 2)
+      = ((n : ℝ) / (∑ k : Fin n, w k))
+          * (∑ j : Fin n, w j * (z j - m j) ^ 2) := by
+  have hterm : ∀ j : Fin n,
+      traceNormWeight n w j * (z j - m j) ^ 2
+        = ((n : ℝ) / (∑ k : Fin n, w k)) * (w j * (z j - m j) ^ 2) := by
+    intro j
+    rw [traceNormWeight_eq_scale n w]
+    ring
+  simp_rw [hterm]
+  rw [Finset.mul_sum]
+
+/-- 各向同性权重 `w_j = c > 0` 经迹归一化后恒为 1（精确退化为单位欧氏 MSE）。 -/
+theorem traceNormWeight_isotropic (n : ℕ) (hn : 0 < n) {c : ℝ} (hc : 0 < c)
+    (j : Fin n) :
+    traceNormWeight n (fun _ : Fin n => c) j = 1 := by
+  unfold traceNormWeight
+  have hsum : (∑ k : Fin n, (fun _ : Fin n => c) k) = (n : ℝ) * c := by
+    simp
+  rw [hsum]
+  have hnR : (n : ℝ) ≠ 0 := by exact_mod_cast (ne_of_gt hn)
+  have hcR : c ≠ 0 := ne_of_gt hc
+  field_simp [hnR, hcR]
+
+/-- 各向同性 `W=cI`（对角坐标 `w_j=c>0`）时，归一化损失恰好等于未加权平方误差
+`∑_j (z_j-m_j)^2`，与标量 `c` 无关。 -/
+theorem traceNormLoss_isotropic (n : ℕ) (hn : 0 < n) {c : ℝ} (hc : 0 < c)
+    (m z : Fin n → ℝ) :
+    (∑ j : Fin n, traceNormWeight n (fun _ : Fin n => c) j * (z j - m j) ^ 2)
+      = ∑ j : Fin n, (z j - m j) ^ 2 := by
+  simp_rw [traceNormWeight_isotropic n hn hc]
+  simp
+
+/-- 正权重坐标的归一化平方损失为零当且仅当该坐标精确对齐 `z_j=m_j`。 -/
+theorem traceNormWeighted_sq_eq_zero_iff (n : ℕ) (w m z : Fin n → ℝ)
+    (hn : 0 < n) (hS : 0 < ∑ k : Fin n, w k) {j : Fin n} (hj : w j ≠ 0) :
+    traceNormWeight n w j * (z j - m j) ^ 2 = 0 ↔ z j = m j := by
+  have hw : traceNormWeight n w j ≠ 0 := by
+    intro h0
+    exact hj ((traceNormWeight_eq_zero_iff n w hn hS j).mp h0)
+  constructor
+  · intro h
+    have hsq : (z j - m j) ^ 2 = 0 := by
+      rcases mul_eq_zero.mp h with h1 | h2
+      · exact absurd h1 hw
+      · exact h2
+    have hsub : z j - m j = 0 := pow_eq_zero_iff (n := 2) (by norm_num) |>.mp hsq
+    exact sub_eq_zero.mp hsub
+  · intro h
+    rw [h]
+    simp
+
+/-- 原权重为零的坐标经迹归一化后权重仍为零，残差中立保持（`w_j=0 → w̃_j=0`）。 -/
+theorem traceNormWeight_zero_of_zero (n : ℕ) (w : Fin n → ℝ) (hn : 0 < n)
+    (hS : 0 < ∑ k : Fin n, w k) {j : Fin n} (hj : w j = 0) :
+    traceNormWeight n w j = 0 :=
+  (traceNormWeight_eq_zero_iff n w hn hS j).mpr hj
+
 end
 
 end PredictabilityDecomposedTarget

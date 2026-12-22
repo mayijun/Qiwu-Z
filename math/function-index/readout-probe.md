@@ -63,7 +63,7 @@
 | [§2.2.103](../dev.md#sec-2.2.103) | 读出缺截距 + 跨模态缺旋转：两个独立机制 | DEV | — |
 | [§2.2.104](../dev.md#sec-2.2.104) | 软 token 锚 + 图像前端投影解冻：位移界、读出传播与 C360 候选 | DEV | — |
 | [§2.2.112](../dev.md#sec-2.2.112) | 固定正交读出蒸馏：不可被读出吸收的稠密梯度、闭式最优与球内可达降幅 | DEV | — |
-| [§2.2.113](../dev.md#sec-2.2.113) | 词宽度证书：κ 的坐标不变性、κ 上界⇔R 上界与形状约束候选 | DEV | [ShapeCertificate.lean](../../lean-math/LeanMath/Encoder/ShapeCertificate.lean) |
+|  [§2.2.113](../archive.md#sec-2.2.113)  |  词宽度证书：κ 的坐标不变性、κ 上界⇔R 上界与形状约束候选  |  归档  |  [ShapeCertificate.lean](../../lean-math/LeanMath/Encoder/ShapeCertificate.lean)  |
 | [§2.2.114](../dev.md#sec-2.2.114) | 集合值文本锚 MIL：去均值、logsumexp 界、共模塌缩排除与 C377 类间 CE | DEV | — |
 | [§2.2.121](../dev.md#sec-2.2.121) | reader 带宽/接口：均匀汇聚差模抵消、top-k 锐化与实测阴性 | DEV | [ReaderTopK.lean](../../lean-math/LeanMath/Encoder/ReaderTopK.lean) |
 | [§2.2.122](../dev.md#sec-2.2.122) | extra readout slots：reader 行数扩容的接口与 G0 边界 | DEV | [ReaderSlots.lean](../../lean-math/LeanMath/Encoder/ReaderSlots.lean) |

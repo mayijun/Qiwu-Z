@@ -3,11 +3,10 @@
 > **关注问题**：动力学/多模态定帧与动态故障可靠性：gauge/规范帧、数据支持图与树/森林、故障隔离与静默损坏、一致性/可靠性证书、参考多数票与阈值、门控/掩码决策、反馈闭环、fail-closed 与代价不对称阈值、退役重定帧。
 > **相关方向**：[反塌缩、表示几何与谱健康](anticollapse-geometry.md)、[数据、评测与实验协议审计](data-eval-protocol.md)、[读出、线性探针与检索/语义测量](readout-probe.md)、[Encoder、主干与池化/序列结构](encoder-trunk-pooling.md)
 > 返回 [方向索引](README.md) · [实验文档索引](../../../Experiments.md)
-> 共 **110** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
+> 共 **52** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
 
 | 日期 | 实验 | 标题/简报 | 状态/裁决 | 其他方向 |
 |---|---|---|---|---|
-| 2026-12-16 | [2026-12-16_image-gauge-ema-warmup-300](../../../experiments/2026-12-16_image-gauge-ema-warmup-300/README.md) | EMA 谱守卫 warmup 校正版 300 步（gauge_ema_norm300） | 状态：已完成 · G2/G5/G6 PASS，G1/G3/G4 FAIL（阴性） | [反塌缩/几何][]、[记忆/矩][] |
 | 2026-12-16 | [2026-12-16_g4-correspondence-power-v104](../../../experiments/2026-12-16_g4-correspondence-power-v104/README.md) | G4/v104：对应型证据的功效曲线——min_pairs 从设计值变成标定值 | — | [读出/探针][]、[多模态接入][] |
 | 2026-12-16 | [2026-12-16_g3-two-stage-frame-gate-v125](../../../experiments/2026-12-16_g3-two-stage-frame-gate-v125/README.md) | G3/v125：帧识别的二段验证——「路由后是否归位」压低内容故障误判 | — | [语义对齐][]、[多模态接入][] |
 | 2026-12-16 | [2026-12-16_g3-three-regime-gate-v127](../../../experiments/2026-12-16_g3-three-regime-gate-v127/README.md) | G3/v127：三档门控——批级 flag 率识别全局帧故障，二段只用于混合批 | — | — |
@@ -60,63 +59,6 @@
 | 2026-12-16 | [2026-12-16_dynamics-gauge-toy-v34](../../../experiments/2026-12-16_dynamics-gauge-toy-v34/README.md) | G4/v34：分位校准的失效检测——漂移下证书必须自己作废（DEV §2.2.124.2） | — | — |
 | 2026-12-16 | [2026-12-16_dynamics-gauge-toy-v33](../../../experiments/2026-12-16_dynamics-gauge-toy-v33/README.md) | G4/v33：DKW 分位校准——相关故障下可用的认证口径（DEV §2.2.124.2） | — | [数据/评测][] |
 | 2026-12-16 | [C555](../../../experiments/2026-12-16_c555-semantic-anchor-block/README.md) | C555 语义锚定块（§2.2.171）：把定帧做成结构，读出侧单变量 | 状态：已完成（离线读数，2026-12-16 10:4x） | [读出/探针][]、[Encoder/主干][] |
-| 2026-12-15 | [2026-12-15_zid-frame-audit](../../../experiments/2026-12-15_zid-frame-audit/README.md) | zid200 帧审计与力分解：identity 读出既没有定帧，也没有可辨识换帧；瓶颈是共模饱和 | 状态：完成 | [反塌缩/几何][]、[归一化/尺度][]、[读出/探针][]、[数据/评测][] |
-| 2026-12-15 | [2026-12-15_three-view-frame-audit](../../../experiments/2026-12-15_three-view-frame-audit/README.md) | 三视图定帧审计：图像–caption 配对边的噪声与可支撑子空间 | — | [数据/评测][] |
-| 2026-12-15 | [2026-12-15_image-gauge-track-300](../../../experiments/2026-12-15_image-gauge-track-300/README.md) | 图像侧规范固定 + 帧跟踪 300 步：把「一次性换基」变成「稳定坐标」 | 状态：排队等主机（gauge_track300；固定帧臂已完成，见上游） | — |
-| 2026-12-15 | [2026-12-15_image-gauge-refctrl-100](../../../experiments/2026-12-15_image-gauge-refctrl-100/README.md) | 图像侧 gauge 帧的双基线分解（只读，无训练） | — | — |
-| 2026-12-15 | [2026-12-15_image-gauge-guard-300](../../../experiments/2026-12-15_image-gauge-guard-300/README.md) | 固定帧 + binding population 守卫 300 步 | 状态：已排队（跟踪臂 T1–T5 全 FAIL ⇒ 按决定规则回退固定帧） | [反塌缩/几何][] |
-| 2026-12-15 | [2026-12-15_image-gauge-fix-100](../../../experiments/2026-12-15_image-gauge-fix-100/README.md) | 图像侧规范固定（gauge fix）300 步：把 Z 的坐标换到文本帧 | 状态：300 步臂已完成（G1 大幅 PASS、锚 G2 点估计 PASS、G3/G4 部分… | — |
-| 2026-12-15 | [2026-12-15_image-gauge-ema-guard-300](../../../experiments/2026-12-15_image-gauge-ema-guard-300/README.md) | EMA 谱守卫 300 步：把「窗口样本谱」换成「跨 step EMA 谱」 | 状态：已完成 · G1/G2/G3 FAIL、G4/G5/G6 PASS（阴性… | [反塌缩/几何][]、[记忆/矩][] |
-| 2026-12-15 | [2026-12-15_gauge-fixed-readout-audit](../../../experiments/2026-12-15_gauge-fixed-readout-audit/README.md) | 规范（gauge）修正后的臂重读：池化级词目标的 raw 增益是 gauge，不是内容 | 状态：完成 | [读出/探针][]、[Encoder/主干][]、[数据/评测][] |
-| 2026-12-15 | [2026-12-15_gauge-buffer-p0](../../../experiments/2026-12-15_gauge-buffer-p0/README.md) | P0：ckpt 级规范缓冲与帧修正读数（只读，零训练） | 状态：完成 | [训练/优化][] |
-| 2026-12-15 | [2026-12-15_dynamics-gauge-toy-v9](../../../experiments/2026-12-15_dynamics-gauge-toy-v9/README.md) | 动力学定帧 v9：共识不能替代可信参考（DEV §2.2.124） | — | — |
-| 2026-12-15 | [2026-12-15_dynamics-gauge-toy-v8](../../../experiments/2026-12-15_dynamics-gauge-toy-v8/README.md) | 动力学定帧 v8：多步/跨模态残差抬升小故障检测（DEV §2.2.124） | — | — |
-| 2026-12-15 | [2026-12-15_dynamics-gauge-toy-v7](../../../experiments/2026-12-15_dynamics-gauge-toy-v7/README.md) | 动力学定帧 v7：观测噪声下的可靠性门控 ROC（DEV §2.2.124） | — | — |
-| 2026-12-15 | [2026-12-15_dynamics-gauge-toy-v6](../../../experiments/2026-12-15_dynamics-gauge-toy-v6/README.md) | 动力学定帧 v6：用动力学残差做可靠性门控（DEV §2.2.124） | — | — |
-| 2026-12-15 | [2026-12-15_dynamics-gauge-toy-v5](../../../experiments/2026-12-15_dynamics-gauge-toy-v5/README.md) | 动力学定帧 v5：共享主干是故障传播路径（DEV §2.2.124） | — | [Encoder/主干][] |
-| 2026-12-15 | [2026-12-15_dynamics-gauge-toy-v4](../../../experiments/2026-12-15_dynamics-gauge-toy-v4/README.md) | 动力学定帧 v4：故障隔离与共享统计污染（DEV §2.2.124） | — | — |
-| 2026-12-15 | [2026-12-15_dynamics-gauge-toy-v32](../../../experiments/2026-12-15_dynamics-gauge-toy-v32/README.md) | G4/v32：把校准出的 f_max 接进 v30 闭环——相关故障下哪种口径还成立（DEV… | — | [数据/评测][] |
-| 2026-12-15 | [2026-12-15_dynamics-gauge-toy-v31](../../../experiments/2026-12-15_dynamics-gauge-toy-v31/README.md) | G4/v31：认证多数需要多少校准与多少参考？（DEV §2.2.124.2） | — | — |
-| 2026-12-15 | [2026-12-15_dynamics-gauge-toy-v30](../../../experiments/2026-12-15_dynamics-gauge-toy-v30/README.md) | G4/v30：参考认证 → 多数决策 → 反馈门控 → 闭环的端到端组合（DEV §2.2.124.2–.3） | — | — |
-| 2026-12-15 | [2026-12-15_dynamics-gauge-toy-v3](../../../experiments/2026-12-15_dynamics-gauge-toy-v3/README.md) | 动力学定帧 v3：部分重合只在共享子空间定帧（DEV §2.2.123/§2.2.141） | 状态 $s=(s_1,s_2,p)\in\mathbb R^3$：共享 2D + 私有 1D | — |
-| 2026-12-15 | [2026-12-15_dynamics-gauge-toy-v29](../../../experiments/2026-12-15_dynamics-gauge-toy-v29/README.md) | G3/v29：内容故障与帧故障在深层 attention 中的增长（DEV §2.2.124） | — | — |
-| 2026-12-15 | [2026-12-15_dynamics-gauge-toy-v28](../../../experiments/2026-12-15_dynamics-gauge-toy-v28/README.md) | 门控闭环 v28：非等距帧误差、带噪偏置与稳健门控（DEV §2.2.124.3） | — | [反塌缩/几何][] |
-| 2026-12-15 | [2026-12-15_dynamics-gauge-toy-v27](../../../experiments/2026-12-15_dynamics-gauge-toy-v27/README.md) | 门控闭环 v27：失帧塌缩、偏置稳态与每步判据（DEV §2.2.124.3） | — | [反塌缩/几何][] |
-| 2026-12-15 | [2026-12-15_dynamics-gauge-toy-v26](../../../experiments/2026-12-15_dynamics-gauge-toy-v26/README.md) | G3/v26：多头部分掩码泄漏与 3 层隔离地板（DEV §2.2.124） | — | [数据/评测][] |
-| 2026-12-15 | [2026-12-15_dynamics-gauge-toy-v25](../../../experiments/2026-12-15_dynamics-gauge-toy-v25/README.md) | G3/v25：深层 attention 的故障泄漏、门控放置与 sensitivity 估计器（DEV… | — | [数据/评测][] |
-| 2026-12-15 | [2026-12-15_dynamics-gauge-toy-v24](../../../experiments/2026-12-15_dynamics-gauge-toy-v24/README.md) | G3/v24：impact 阈值剂量（κ×prior）在 10°/45°/180° 的联合表现（DEV… | — | — |
-| 2026-12-15 | [2026-12-15_dynamics-gauge-toy-v23](../../../experiments/2026-12-15_dynamics-gauge-toy-v23/README.md) | G3/v23：impact-aware 门控——敏感度 × 残差（DEV §2.2.124） | — | — |
-| 2026-12-15 | [2026-12-15_dynamics-gauge-toy-v22](../../../experiments/2026-12-15_dynamics-gauge-toy-v22/README.md) | G3/v22：小故障（10°）下端到端门控是否仍然值得？（DEV §2.2.124） | — | — |
-| 2026-12-15 | [2026-12-15_dynamics-gauge-toy-v21](../../../experiments/2026-12-15_dynamics-gauge-toy-v21/README.md) | G3/v21：残差可靠性分数 + attention 门控的端到端整合（DEV §2.2.124） | — | — |
-| 2026-12-15 | [2026-12-15_dynamics-gauge-toy-v20](../../../experiments/2026-12-15_dynamics-gauge-toy-v20/README.md) | 动力学定帧 v20：树深、数据预算与噪声（DEV §2.2.141 / G2 扩展） | — | [数据/评测][]、[训练/优化][] |
-| 2026-12-15 | [2026-12-15_dynamics-gauge-toy-v2](../../../experiments/2026-12-15_dynamics-gauge-toy-v2/README.md) | 动力学定帧 v2：三模态、噪声、多步 rollout、非线性 F（DEV §2.2.123） | 状态 $s\in\mathbb R^2$ | — |
-| 2026-12-15 | [2026-12-15_dynamics-gauge-toy-v19](../../../experiments/2026-12-15_dynamics-gauge-toy-v19/README.md) | 动力学定帧 v19：三模态 partial overlap + 树/森林（DEV §2.2.141 / G2） | 状态 = 共享 2D + 私有 1D | — |
-| 2026-12-15 | [2026-12-15_dynamics-gauge-toy-v18](../../../experiments/2026-12-15_dynamics-gauge-toy-v18/README.md) | 动力学定帧 v18：无标签阈值（Otsu / clean 分位数）vs 有监督代价最优（DEV… | — | — |
-| 2026-12-15 | [2026-12-15_dynamics-gauge-toy-v17](../../../experiments/2026-12-15_dynamics-gauge-toy-v17/README.md) | 动力学定帧 v17：分布漂移下的门控阈值重校准（DEV §2.2.124） | — | — |
-| 2026-12-15 | [2026-12-15_dynamics-gauge-toy-v16](../../../experiments/2026-12-15_dynamics-gauge-toy-v16/README.md) | 动力学定帧 v16：门控阈值的 held-out 校准（DEV §2.2.124） | — | — |
-| 2026-12-15 | [2026-12-15_dynamics-gauge-toy-v15](../../../experiments/2026-12-15_dynamics-gauge-toy-v15/README.md) | 动力学定帧 v15：残差 ROC × 门控代价 → 最优阈值（DEV §2.2.124） | — | — |
-| 2026-12-15 | [2026-12-15_dynamics-gauge-toy-v14](../../../experiments/2026-12-15_dynamics-gauge-toy-v14/README.md) | 动力学定帧 v14：把可靠性分数接进 attention 门控（DEV §2.2.124） | — | — |
-| 2026-12-15 | [2026-12-15_dynamics-gauge-toy-v13](../../../experiments/2026-12-15_dynamics-gauge-toy-v13/README.md) | 动力学定帧 v13：共享 attention 主干的 route isolation 与补偿代价（DEV… | — | [Encoder/主干][] |
-| 2026-12-15 | [2026-12-15_dynamics-gauge-toy-v12](../../../experiments/2026-12-15_dynamics-gauge-toy-v12/README.md) | 动力学定帧 v12：参考失效相关性下的多数投票（DEV §2.2.124） | — | — |
-| 2026-12-15 | [2026-12-15_dynamics-gauge-toy-v11](../../../experiments/2026-12-15_dynamics-gauge-toy-v11/README.md) | 动力学定帧 v11：第三参考、多数投票与共模失效（DEV §2.2.124） | — | [反塌缩/几何][] |
-| 2026-12-15 | [2026-12-15_dynamics-gauge-toy-v10](../../../experiments/2026-12-15_dynamics-gauge-toy-v10/README.md) | 动力学定帧 v10：双参考、二对二僵局与参考漂移（DEV §2.2.124） | — | — |
-| 2026-12-15 | [2026-12-15_dynamics-gauge-toy](../../../experiments/2026-12-15_dynamics-gauge-toy/README.md) | 动力学定帧的最小 CPU 验证（DEV §2.2.123） | 状态 $s\in\mathbb R^2$，真实动力学 $s'=As+Ba$ | — |
-| 2026-12-15 | [2026-12-15_dynamics-gauge-module](../../../experiments/2026-12-15_dynamics-gauge-module/README.md) | G1：ActionConditionedTransition 参考实现与冒烟（DEV §2.2.123） | — | [训练/优化][] |
-| 2026-12-15 | [C533](../../../experiments/2026-12-15_c533-content-word-head-v3-power/README.md) | C533 内容词辅助头 900 步功效补足：G1/G2 只读探针裁决 | 状态：预注册 underpowered（有效行 796 < 800 的密度子门，差 4 行 /… | [Decoder 源消费][]、[损失目标][]、[读出/探针][]、[Decoder 输出][] |
-| 2026-12-15 | [C466](../../../experiments/2026-12-15_c466-caption-consensus-target/README.md) | C466：caption 共识中心性是共模信号，不是图像实例选择信号（只读） | 裁决：停止 reliability/consensus-weighted caption 训练方向 | [反塌缩/几何][] |
-| 2026-12-15 | [C444](../../../experiments/2026-12-15_c444-raw-z-frame-transfer/README.md) | C444：raw-Z 固定帧迁移与 sharedPCA256 教师语义确认 | 状态：原始 confirmation216 已完成：P1/P2 通过（教师… | — |
-| 2026-12-14 | [2026-12-14_m3-teacher-readout-ceiling](../../../experiments/2026-12-14_m3-teacher-readout-ceiling/README.md) | 教师读出上限：共用教师适配器为何不能定帧（只读诊断，无训练、无 GPU） | — | [读出/探针][]、[Encoder/主干][] |
-| 2026-12-14 | [2026-12-14_gauge-synthetic-probe](../../../experiments/2026-12-14_gauge-synthetic-probe/README.md) | 定帧机制的合成探针：为什么 InfoNCE 不行、居中的强配对对齐才行 | — | [损失目标][]、[读出/探针][] |
-| 2026-12-14 | [2026-12-14_gauge-shared-head-100](../../../experiments/2026-12-14_gauge-shared-head-100/README.md) | 定帧对照：共用线性对比头 vs 逐模态线性对比头（100 步，预注册，排队） | 状态：已预注册、排队（与 C393 串联在同一 westb4090 租约上，C393 成功后立即跑） | [损失目标][] |
-| 2026-12-14 | [2026-12-14_gauge-instance-ceiling](../../../experiments/2026-12-14_gauge-instance-ceiling/README.md) | 定帧的实例级天花板：正交 R 把词级 AP 拿走 92%，但实例 top1 仍 ≤0.68% | — | [反塌缩/几何][] |
-| 2026-12-14 | [2026-12-14_cpd-shared-teacher-frame-100](../../../experiments/2026-12-14_cpd-shared-teacher-frame-100/README.md) | 共用教师帧（CPD shared）：把两模态拉进同一坐标的语义版定帧（预注册，排队） | 状态：已预注册、排队（westb 由 GAUGE1/C393 链占用后接入；不抢他人租约） | [损失目标][] |
-| 2026-12-14 | [C403](../../../experiments/2026-12-14_c403-reliability-cka-audit/README.md) | C403 重复观测 CKA 可靠性审计：单 caption 显著低估，去共模后绝对对齐仍弱 | 裁决：测量层面部分 reopen | [语义对齐][]、[反塌缩/几何][]、[数据/评测][] |
-| 2026-12-14 | [C379](../../../experiments/2026-12-14_c379-shape-certificate/README.md) | C379 词宽度证书（预注册 + opt-in 实现）：用逐词 κ 上限约束对齐形状，未训练 | 状态：Lean 已过 + opt-in 实现 + CPU 冒烟通过 | [语义对齐][]、[Encoder/主干][] |
-| 2026-12-12 | [C233](../../../experiments/2026-12-12_c233-dual-multicaption-agreement/README.md) | C233 五句均值目标下的双预测：语义自预测改善，共同配对仍弱 | 裁决：否定“C230 双预测只有 3–6% 主要是单句措辞噪声”的解释 | [语义对齐][]、[数据/评测][] |
-| 2026-12-12 | [C214](../../../experiments/2026-12-12_c214-scratch-default-anticollapse/README.md) | C214 从零恢复默认反塌缩包：部分幅度改善，秩与身份未恢复 | 状态：训练/事件/cfg/探针完成 | [反塌缩/几何][]、[读出/探针][] |
-| 2026-12-12 | [C208](../../../experiments/2026-12-12_c208-default-infonce-bank/README.md) | C208 默认学生 Z InfoNCE + FIFO bank：配置启用与 100 步验证 | 裁决：实现/运行通过 | [记忆/矩][]、[损失目标][] |
-| 2026-12-09 | [C139](../../../experiments/2026-12-09_c139-spectral-pac-ungate/README.md) | C139：token_spectral 与 PAC 模态门控解耦的百步 A/B | — | [反塌缩/几何][]、[损失目标][] |
-| 2026-12-08 | [C50](../../../experiments/2026-12-08_c50-loss-attribution/README.md) | C50 损失归因与 PAC 目标门控审计：只修报表和文本锚定特例，不改变默认训练轨迹 | 裁决：保留修正 | [损失目标][]、[动力学/Flow][]、[数据/评测][] |
 
 [语义对齐]: alignment-coordinate.md
 [Decoder 源消费]: decoder-source.md

@@ -348,6 +348,10 @@ class PGCTOperator(nn.Module):
             raise ValueError("raw_teacher_pgct_mode 只支持 fixed|online")
         self.private_weight = float(
             getattr(cfg, "raw_teacher_pgct_private_weight", 1.0))
+        self.metric_norm = str(
+            getattr(cfg, "raw_teacher_pgct_metric_norm", "none") or "none").lower()
+        if self.metric_norm not in ("none", "trace"):
+            raise ValueError("raw_teacher_pgct_metric_norm 只支持 none|trace")
         self.ridge = float(getattr(cfg, "raw_teacher_pgct_ridge", 1e-2))
         self.cov_ridge = float(getattr(cfg, "raw_teacher_pgct_cov_ridge", 1e-4))
         self.capacity = int(getattr(cfg, "raw_teacher_pgct_online_capacity", 128))
@@ -369,9 +373,12 @@ class PGCTOperator(nn.Module):
                 raise ValueError("raw_teacher_pgct_mode=fixed 需要 raw_teacher_pgct_basis 非空")
             for mod in ("image", "text"):
                 self._register_fixed_modality(mod, initial[mod])
+            self._assert_metric_trace_valid()
             self._ready = True
         else:
             self._register_online_buffers(initial)
+            if self._ready:
+                self._assert_metric_trace_valid()
 
     def _register_modality_common(self, mod: str, spec: dict, capacity: int,
                                   persistent: bool) -> None:
@@ -512,6 +519,8 @@ class PGCTOperator(nn.Module):
                    if O.device.type in ("cuda", "cpu") else contextlib.nullcontext())
         with amp_ctx:
             mu_lin = (O - _get("lin_xm")) @ _get("lin_W") + _get("lin_ym")
+            # 注：mu_lin 与其它 stage 的预测仍保留未归一化原始输出。NL/PR 分支
+            # 在下面计算；W 的迹归一化只作用于损失度量，不改变条件均值目标。
             preds = {"lin": mu_lin}
             for stage in ("nl", "pr"):
                 X = O if stage == "nl" else C
@@ -528,7 +537,31 @@ class PGCTOperator(nn.Module):
             mu_tot = preds["lin"] + preds["nl"] + preds["pr"]
             W_pred = (_get("W_lin") + _get("W_nl")
                       + self.private_weight * _get("W_pr"))
+            if self.metric_norm == "trace":
+                # §2.2.276：按模态 trace 归一化 W_pred -> tr=d；退化 trace 用
+                # tensor 分支返回 0（不在每步同步 GPU）；构造/重拟合时已校验>eps。
+                tr = torch.diagonal(W_pred).sum()
+                eps = torch.tensor(1e-8, dtype=tr.dtype, device=tr.device)
+                scale = torch.where(tr > eps, float(d) / tr.clamp_min(1e-8),
+                                    torch.zeros_like(tr))
+                W_pred = W_pred * scale
         return preds["lin"], preds["nl"], preds["pr"], mu_tot, W_pred
+
+    def _raw_W_pred(self, modality: str) -> torch.Tensor:
+        return (getattr(self, f"{modality}_W_lin").float()
+                + getattr(self, f"{modality}_W_nl").float()
+                + self.private_weight * getattr(self, f"{modality}_W_pr").float())
+
+    def _assert_metric_trace_valid(self) -> None:
+        """trace 归一化要求每个模态 tr(W_pred)>0 且有限，避免静默除零/放大噪声。"""
+        if self.metric_norm != "trace":
+            return
+        for mod in ("image", "text"):
+            tr = float(torch.trace(self._raw_W_pred(mod)).detach().item())
+            if not (math.isfinite(tr) and tr > 1e-8):
+                raise ValueError(
+                    f"PGCT metric_norm=trace 需要 {mod} tr(W_pred)>1e-8 且有限，"
+                    f"当前={tr}")
 
     def refit_from_queue(self) -> None:
         if self.mode != "online":
@@ -572,6 +605,7 @@ class PGCTOperator(nn.Module):
                         self._support_n[mod][stage] = m
                 for name in ("W_lin", "W_nl", "W_pr"):
                     getattr(self, f"{mod}_{name}").copy_(spec[name])
+            self._assert_metric_trace_valid()
         self._ready = True
         self._since_refit = 0
         self.online_ready.fill_(1)
@@ -634,11 +668,13 @@ class PGCTOperator(nn.Module):
     def weight_summary(self) -> dict:
         if not self._ready:
             return {"ready": False}
-        out = {"ready": True, "mode": self.mode}
+        out = {"ready": True, "mode": self.mode, "metric_norm": self.metric_norm}
         for mod in ("image", "text"):
-            W = (getattr(self, f"{mod}_W_lin")
-                 + getattr(self, f"{mod}_W_nl")
-                 + self.private_weight * getattr(self, f"{mod}_W_pr"))
+            W = self._raw_W_pred(mod)
+            raw_tr = float(torch.trace(W).detach())
+            out[f"{mod}_trace_raw"] = raw_tr
+            if self.metric_norm == "trace" and raw_tr > 1e-8:
+                W = W * (float(self.dim) / raw_tr)
             out[f"{mod}_trace"] = float(torch.trace(W).detach())
             out[f"{mod}_min_eig"] = float(
                 torch.linalg.eigvalsh(_sym(W)).min().detach())
@@ -732,5 +768,6 @@ def pgct_loss_from_operator(operator: PGCTOperator | None,
             "image_W_trace": float(torch.trace(W_i_d).detach()),
             "text_W_trace": float(torch.trace(W_t_d).detach()),
             "mode": operator.mode,
+            "metric_norm": getattr(operator, "metric_norm", "none"),
         }
     return loss, info

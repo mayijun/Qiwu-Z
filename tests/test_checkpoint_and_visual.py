@@ -322,6 +322,7 @@ class PGCTConfigCheckpointTests(unittest.TestCase):
         self.assertEqual(cfg.raw_teacher_pgct_mode, 'fixed')
         self.assertTrue(cfg.raw_teacher_pgct_stopgrad)
         self.assertEqual(cfg.raw_teacher_pgct_private_weight, 1.0)
+        self.assertEqual(cfg.raw_teacher_pgct_metric_norm, 'none')
         old = dataclasses.asdict(cfg)
         for key in list(old):
             if key.startswith('raw_teacher_pgct_'):
@@ -329,9 +330,14 @@ class PGCTConfigCheckpointTests(unittest.TestCase):
         migrated = config_from_checkpoint(old)
         self.assertEqual(migrated.raw_teacher_pgct_weight, 0.0)
         self.assertTrue(migrated.raw_teacher_pgct_stopgrad)
+        self.assertEqual(migrated.raw_teacher_pgct_metric_norm, 'none')
         with self.assertRaises(ValueError):
             tiny_cfg(teacher_global_token=True, raw_teacher_pgct_weight=1.0,
                      raw_teacher_pgct_mode='fixed')
+        with self.assertRaises(ValueError):
+            tiny_cfg(raw_teacher_pgct_metric_norm='bogus')
+        with self.assertRaises(ValueError):
+            tiny_cfg(raw_teacher_pgct_metric_norm='trace', raw_teacher_pgct_weight=0.0)
         with self.assertRaises(ValueError):
             tiny_cfg(raw_teacher_pgct_basis='some.pt', raw_teacher_pgct_weight=0.0)
         with self.assertRaises(ValueError):
@@ -340,10 +346,11 @@ class PGCTConfigCheckpointTests(unittest.TestCase):
                      z_output_center=True)
         ok = tiny_cfg(teacher_global_token=True, raw_teacher_pgct_weight=1.0,
                       raw_teacher_pgct_mode='online', raw_teacher_pgct_online_capacity=16,
-                      raw_teacher_pgct_online_min_fit=8, semantic_pool_token=True,
-                      native_text_no_mask=True,
+                      raw_teacher_pgct_online_min_fit=8, raw_teacher_pgct_metric_norm='trace',
+                      semantic_pool_token=True, native_text_no_mask=True,
                       image_frontend='siglip2', text_frontend='siglip2_text')
         self.assertEqual(ok.raw_teacher_pgct_mode, 'online')
+        self.assertEqual(ok.raw_teacher_pgct_metric_norm, 'trace')
 
     def test_pgct_online_buffers_save_resume_and_old_ckpt_missing_allowed(self):
         from types import SimpleNamespace

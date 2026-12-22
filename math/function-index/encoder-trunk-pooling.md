@@ -16,7 +16,7 @@
 | [§2.2.14.32](../dev.md#sec-2.2.14.32) | C195c SSM 扫描分支残差缩放：\(x+\alpha\,scan+\mathrm{mlp}\)，α=1 旧行为、α=0 去扫描；Lean 证零分支、前缀线性、幅度界；谱夹层不变… | DEV | — |
 | [§2.2.63](../dev.md#sec-2.2.63) | no-mask 跨模态 ridge 的 pad 位置反事实：valid/no-mask/padpos0/lastvalid/pad→maskid；有效 ID 与下游 valid 不变 | DEV | — |
 | [§2.2.67](../dev.md#sec-2.2.67) | SSM 扫描分支 C/D/RMS 读出、c=2σ 零初始化、旧 ckpt 迁移、初始化/LR 分组与 B=1/GPU 成本边界 | DEV | [SSMReadout.lean](../../lean-math/LeanMath/Encoder/SSMReadout.lean) |
-| [§2.2.142](../dev.md#sec-2.2.142) | 冻结文本连接器的低秩旁路适配（TCA） | DEV | — |
+|  [§2.2.142](../archive.md#sec-2.2.142)  |  冻结文本连接器的低秩旁路适配（TCA）  |  归档  |  —  |
 | [§2.2.181](../dev.md#sec-2.2.181) | 时间作为可选控制 token：四钟分离、内容/控制隔离、注意力分母效应、时变 PSCO 跟踪界、decoder 时间 query 与效率/兼容门禁 | DEV | [TimeControlToken.lean](../../lean-math/LeanMath/Encoder/TimeControlToken.lean) |
 | [§2.9](../dev.md#sec-2.9) | 替代结构：CARO——把「按 ρ 丢/留 → 落入 Z → 在 Z 中对齐并推理」折叠为单一门控结合扫描态 | DEV | [AssociativeMemory.lean](../../lean-math/LeanMath/Encoder/AssociativeMemory.lean) |
 | [§2.9.3](../dev.md#sec-2.9.3) | 复杂度对比（追平 / 超越 Transformer 与 Mamba） | DEV | — |

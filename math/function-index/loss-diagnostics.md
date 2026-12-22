@@ -97,7 +97,7 @@
 | [§2.2.139](../dev.md#sec-2.2.139) | 单差 CE 间隔的先验敏感性：生成式门必须带功效对照，先验无关读数用双差或真词 logit 差 Δℓ | DEV | — |
 | [§2.2.149](../dev.md#sec-2.2.149) | 源必要内容对比项 SNC：把 C529 的双差测量写成损失 | DEV | — |
 | [§2.2.172](../dev.md#sec-2.2.172) | pooled 侧损失的性能点错配 | DEV | [PooledPerformancePoint.lean](../../lean-math/LeanMath/InfoTheory/PooledPerformancePoint.lean) · [PooledTapMismatch.lean](../../lean-math/LeanMath/InfoTheory/PooledTapMismatch.lean) |
-| [§2.2.180](../dev.md#sec-2.2.180) | 源条件答案 CE：SNC 二候选零集不约束第三词 | DEV | [SourceAnswerCrossEntropy.lean](../../lean-math/LeanMath/Encoder/SourceAnswerCrossEntropy.lean) |
-| [§2.2.183](../dev.md#sec-2.2.183) | 教师筛选的跨模态难负例 pairwise hinge：top-32 近邻、教师次序/高重合过滤、逐 query 均值与局部间隔证书 | DEV | — |
+|  [§2.2.180](../archive.md#sec-2.2.180)  |  源条件答案 CE：SNC 二候选零集不约束第三词  |  归档  |  [SourceAnswerCrossEntropy.lean](../../lean-math/LeanMath/Encoder/SourceAnswerCrossEntropy.lean)  |
+|  [§2.2.183](../archive.md#sec-2.2.183)  |  教师筛选的跨模态难负例 pairwise hinge：top-32 近邻、教师次序/高重合过滤、逐 query 均值与局部间隔证书  |  归档  |  —  |
 | [§2.2.189](../dev.md#sec-2.2.189) | 源类别信息层级线性可读性诊断：reader 保留、decoder 压缩、LM head 失配 | DEV | — |
 | [§2.2.193](../dev.md#sec-2.2.193) | 自然 caption 的 hidden 源衰减诊断：闭式词表头不改善源依赖 | DEV | — |
