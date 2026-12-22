@@ -1141,6 +1141,403 @@ theorem eobdc_trace_weight_ratio
   · rw [div_lt_div_iff₀ hkash hdpapr]
     ring_nf
 
+/-! ### §2.2.282 分块双查询语义池化（BSP-SAP）的有限代数脊柱
+
+本组定理对应 `math/dev.md` §2.2.282。设固定正交投影 `Ps`、`Pp` 把 Z 分为
+共享/私有互补块；共享分支与私有分支分别使用参数不相交的池化查询/线性头，
+输出分别落在 `range Ps`、`range Pp`，合并为 `z = y_s + y_p`。范围严格限定为：
+
+- 块内输出合并后的坐标读出精确等于分支坐标（无泄漏）；
+- 两块误差平方满足 Pythagoras 分解（全目标欧氏损失等于两分支损失之和）；
+- 块保持分支 Jacobian 的伴随会把另一块的输出梯度严格拉回为零；
+- 两分支参数梯度分别只等于本块目标梯度（参数级解耦的充分构造）；
+- 总头参数数 `k*D + (d-k)*D = d*D`（双查询只增加一个查询向量）。
+
+不形式化：特征塔/注意力池化的表示能力、泛化、优化收敛、私有目标可学性、
+语义/检索/source 收益、反坍缩、GPU/CPU 实测性能。 -/
+
+/-- 块保持分支的伴随湮灭另一块梯度：若 `J` 的像全在 `range Pself`，
+`g` 全在 `range Pother` 且 `Pself Pother = 0`，则 `J^* g = 0`。 -/
+theorem bsp_branch_grad_kills_other_block
+    (Pself Pother : E →L[ℝ] E)
+    (hPsym : ∀ x y, ⟪Pself x, y⟫_ℝ = ⟪x, Pself y⟫_ℝ)
+    (hPcomp : ∀ x, Pself (Pother x) = 0)
+    {F : Type*} [NormedAddCommGroup F] [InnerProductSpace ℝ F] [CompleteSpace F]
+    [CompleteSpace E]
+    (J : F →L[ℝ] E)
+    (hJ : ∀ x, Pself (J x) = J x) (g : E) (hg : Pother g = g) :
+    (ContinuousLinearMap.adjoint J) g = 0 := by
+  have hPself_zero : Pself g = 0 := by
+    have h := hPcomp g
+    rwa [hg] at h
+  have horth : ∀ x : F, ⟪(ContinuousLinearMap.adjoint J) g, x⟫_ℝ = 0 := by
+    intro x
+    rw [ContinuousLinearMap.adjoint_inner_left]
+    have h1 : ⟪J x, g⟫_ℝ = 0 := by
+      have h := hPsym (J x) g
+      rw [hJ, hPself_zero, inner_zero_right] at h
+      exact h
+    rw [real_inner_comm]
+    exact h1
+  have hself : ⟪(ContinuousLinearMap.adjoint J) g,
+      (ContinuousLinearMap.adjoint J) g⟫_ℝ = 0 :=
+    horth ((ContinuousLinearMap.adjoint J) g)
+  exact inner_self_eq_zero.mp hself
+
+/-- BSP 固定块读出：共享分支输出 `ys∈range Ps`、私有分支输出 `yp∈range Pp` 时，
+合并 `z = ys + yp` 的两个块读出精确等于分支坐标（无跨块泄漏）。 -/
+theorem bsp_block_combine_readout
+    (Ps Pp : E →L[ℝ] E)
+    (hPidem : ∀ x, Ps (Ps x) = Ps x)
+    (hPcomp : ∀ x, Ps (Pp x) = 0)
+    (hsum : ∀ x, Ps x + Pp x = x)
+    (ys yp : E) (hys : Ps ys = ys) (hyp : Pp yp = yp) :
+    Ps (ys + yp) = ys ∧ Pp (ys + yp) = yp := by
+  have hPp_idem : ∀ x, Pp (Pp x) = Pp x := by
+    intro x
+    have h := hsum (Pp x)
+    rw [hPcomp x, zero_add] at h
+    exact h
+  have hPps : ∀ x, Pp (Ps x) = 0 := by
+    intro x
+    have h := hsum (Ps x)
+    rw [hPidem x] at h
+    have h0 : Ps x + 0 = Ps x := add_zero _
+    exact add_left_cancel (h.trans h0.symm)
+  have hPp_zero_ys : Pp ys = 0 := by
+    have h := hPps ys
+    rwa [hys] at h
+  have hPs_zero_yp : Ps yp = 0 := by
+    have h := hPcomp yp
+    rwa [hyp] at h
+  constructor
+  · rw [map_add, hys, hPs_zero_yp, add_zero]
+  · rw [map_add, hPp_zero_ys, hyp, zero_add]
+
+/-- 分块误差 Pythagoras：当 `ys,s` 在共享块、`yp,p` 在私有块时，
+`‖(ys+yp)-(s+p)‖² = ‖ys-s‖² + ‖yp-p‖²`（全目标欧氏损失可精确拆为分支损失）。 -/
+theorem bsp_block_error_split
+    (Ps Pp : E →L[ℝ] E)
+    (hPsym : ∀ x y, ⟪Ps x, y⟫_ℝ = ⟪x, Ps y⟫_ℝ)
+    (_hPidem : ∀ x, Ps (Ps x) = Ps x)
+    (hPcomp : ∀ x, Ps (Pp x) = 0)
+    (_hsum : ∀ x, Ps x + Pp x = x)
+    (ys yp s p : E)
+    (hys : Ps ys = ys) (hss : Ps s = s)
+    (hyp : Pp yp = yp) (hpp : Pp p = p) :
+    ‖(ys + yp) - (s + p)‖ ^ 2 = ‖ys - s‖ ^ 2 + ‖yp - p‖ ^ 2 := by
+  have hPs_res : Ps (ys - s) = ys - s := by
+    rw [map_sub, hys, hss]
+  have hPp_res : Pp (yp - p) = yp - p := by
+    rw [map_sub, hyp, hpp]
+  have hPs_zero_priv : Ps (yp - p) = 0 := by
+    have h := hPcomp (yp - p)
+    rwa [hPp_res] at h
+  have horth : ⟪ys - s, yp - p⟫_ℝ = 0 := by
+    have h1 : ⟪Ps (ys - s), yp - p⟫_ℝ =
+        ⟪ys - s, Ps (yp - p)⟫_ℝ := hPsym (ys - s) (yp - p)
+    rw [hPs_res, hPs_zero_priv, inner_zero_right] at h1
+    exact h1
+  have hdecomp : (ys + yp) - (s + p) = (ys - s) + (yp - p) := by
+    abel
+  rw [hdecomp]
+  exact norm_add_sq_of_orthogonal horth
+
+/-- 分块欧氏损失等于分支损失之和（读出精确消去跨块项）。 -/
+theorem bsp_block_loss_eq_branch_loss
+    (Ps Pp : E →L[ℝ] E)
+    (hPidem : ∀ x, Ps (Ps x) = Ps x)
+    (hPcomp : ∀ x, Ps (Pp x) = 0)
+    (hsum : ∀ x, Ps x + Pp x = x)
+    (a b : ℝ) (ys yp s p : E)
+    (hys : Ps ys = ys) (hyp : Pp yp = yp) :
+    a * ‖Ps (ys + yp) - s‖ ^ 2 + b * ‖Pp (ys + yp) - p‖ ^ 2 =
+      a * ‖ys - s‖ ^ 2 + b * ‖yp - p‖ ^ 2 := by
+  obtain ⟨h1, h2⟩ :=
+    bsp_block_combine_readout Ps Pp hPidem hPcomp hsum ys yp hys hyp
+  rw [h1, h2]
+
+/-- 参数级解耦的充分构造：共享/私有分支 Jacobian 的像分别保持在 `range Ps`/`range Pp` 时，
+共享分支对私有块梯度的伴随拉回严格为零，私有分支对共享块梯度也严格为零。 -/
+theorem bsp_block_param_grad_decoupled
+    (Ps Pp : E →L[ℝ] E)
+    (hPsym : ∀ x y, ⟪Ps x, y⟫_ℝ = ⟪x, Ps y⟫_ℝ)
+    (hPidem : ∀ x, Ps (Ps x) = Ps x)
+    (hPcomp : ∀ x, Ps (Pp x) = 0)
+    (hsum : ∀ x, Ps x + Pp x = x)
+    {Fs Fp : Type*}
+    [NormedAddCommGroup Fs] [InnerProductSpace ℝ Fs] [CompleteSpace Fs]
+    [NormedAddCommGroup Fp] [InnerProductSpace ℝ Fp] [CompleteSpace Fp]
+    [CompleteSpace E]
+    (Js : Fs →L[ℝ] E) (Jp : Fp →L[ℝ] E)
+    (hJs : ∀ x, Ps (Js x) = Js x) (hJp : ∀ x, Pp (Jp x) = Jp x)
+    (gs gp : E) (hgs : Ps gs = gs) (hgp : Pp gp = gp) :
+    (ContinuousLinearMap.adjoint Js) gp = 0 ∧
+    (ContinuousLinearMap.adjoint Jp) gs = 0 := by
+  have hPps : ∀ x, Pp (Ps x) = 0 := by
+    intro x
+    have h := hsum (Ps x)
+    rw [hPidem x] at h
+    have h0 : Ps x + 0 = Ps x := add_zero _
+    exact add_left_cancel (h.trans h0.symm)
+  have hPp_sym : ∀ x y, ⟪Pp x, y⟫_ℝ = ⟪x, Pp y⟫_ℝ := by
+    intro x y
+    have hx : Pp x = x - Ps x := by
+      calc
+        Pp x = (Ps x + Pp x) - Ps x := by abel
+        _ = x - Ps x := by rw [hsum x]
+    have hy : Pp y = y - Ps y := by
+      calc
+        Pp y = (Ps y + Pp y) - Ps y := by abel
+        _ = y - Ps y := by rw [hsum y]
+    calc
+      ⟪Pp x, y⟫_ℝ = ⟪x - Ps x, y⟫_ℝ := by rw [hx]
+      _ = ⟪x, y⟫_ℝ - ⟪Ps x, y⟫_ℝ := by rw [inner_sub_left]
+      _ = ⟪x, y⟫_ℝ - ⟪x, Ps y⟫_ℝ := by rw [hPsym x y]
+      _ = ⟪x, y - Ps y⟫_ℝ := by rw [inner_sub_right]
+      _ = ⟪x, Pp y⟫_ℝ := by rw [hy]
+  constructor
+  · exact bsp_branch_grad_kills_other_block Ps Pp hPsym hPcomp Js hJs gp hgp
+  · exact bsp_branch_grad_kills_other_block Pp Ps hPp_sym hPps Jp hJp gs hgs
+
+/-- 合成输出梯度 `g = gs + gp`（`gs∈range Ps`、`gp∈range Pp`）下，两分支参数梯度
+分别精确等于本块输出梯度经伴随拉回的结果。 -/
+theorem bsp_param_grad_only_own_block
+    (Ps Pp : E →L[ℝ] E)
+    (hPsym : ∀ x y, ⟪Ps x, y⟫_ℝ = ⟪x, Ps y⟫_ℝ)
+    (hPidem : ∀ x, Ps (Ps x) = Ps x)
+    (hPcomp : ∀ x, Ps (Pp x) = 0)
+    (hsum : ∀ x, Ps x + Pp x = x)
+    {Fs Fp : Type*}
+    [NormedAddCommGroup Fs] [InnerProductSpace ℝ Fs] [CompleteSpace Fs]
+    [NormedAddCommGroup Fp] [InnerProductSpace ℝ Fp] [CompleteSpace Fp]
+    [CompleteSpace E]
+    (Js : Fs →L[ℝ] E) (Jp : Fp →L[ℝ] E)
+    (hJs : ∀ x, Ps (Js x) = Js x) (hJp : ∀ x, Pp (Jp x) = Jp x)
+    (g gs gp : E) (hgs : Ps gs = gs) (hgp : Pp gp = gp) (hg : g = gs + gp) :
+    (ContinuousLinearMap.adjoint Js) g = (ContinuousLinearMap.adjoint Js) gs ∧
+    (ContinuousLinearMap.adjoint Jp) g = (ContinuousLinearMap.adjoint Jp) gp := by
+  obtain ⟨h1, h2⟩ := bsp_block_param_grad_decoupled Ps Pp hPsym hPidem
+    hPcomp hsum Js Jp hJs hJp gs gp hgs hgp
+  constructor
+  · rw [hg, map_add, h1, add_zero]
+  · rw [hg, map_add, h2, zero_add]
+
+/-- 双分支线性头总参数数等于单头：`k*D + (d-k)*D = d*D`；
+分块查询只额外增加一个长度为 `D` 的查询向量。 -/
+theorem bsp_param_count_identity (k d D : ℕ) (hk : k ≤ d) :
+    k * D + (d - k) * D = d * D := by
+  rw [← add_mul, Nat.add_sub_of_le hk]
+
+/-! ### §2.2.283 私有分支最小二乘幅度校准（CAS-BSP）的标量最优性脊柱
+
+本组定理对应 `math/dev.md` §2.2.283。范围严格限定为：给定原始私有预测 `y`
+与固定目标 `p` 的标量汇总量 `P=‖y‖²`、`C=<y,p>`、`T=‖p‖²`，标量收缩
+`y_s=s·y` 的残差 `R(s)=s²P-2sC+T` 的配方、最优收缩因子 `s*=C/P`、
+相对零输出比、未校准失败条件与相对改善恒等式；以及任意私有标量缩放不改变
+共享块读出的块保持恒等式。不形式化：统计量由有限训练样本/EMA 估计的误差、
+在线因果校准的收敛、优化动力学、语义检索/泛化/反坍缩/source 收益。 -/
+
+/-- 标量收缩下私有块残差 `R(s)=s²P-2sC+T`（`P=‖y‖², C=<y,p>, T=‖p‖²`）。 -/
+noncomputable def casResidual (s P C T : ℝ) : ℝ :=
+  s ^ 2 * P - 2 * s * C + T
+
+/-- 零输出基线残差 `R(0)=T`。 -/
+theorem cas_residual_zero (P C T : ℝ) :
+    casResidual 0 P C T = T := by
+  simp [casResidual]
+
+/-- 配方恒等式：`R(s)=P(s-C/P)²+T-C²/P`（`P≠0`）。 -/
+theorem cas_complete_square (s P C T : ℝ) (hP : P ≠ 0) :
+    casResidual s P C T = P * (s - C / P) ^ 2 + (T - C ^ 2 / P) := by
+  unfold casResidual
+  field_simp [hP]
+  ring
+
+/-- 最优收缩因子 `s*=C/P` 的最小残差为 `T-C²/P`，且任意 `s` 的残差差为
+`P(s-C/P)²`（`P>0`）。 -/
+theorem cas_optimal_scale (s P C T : ℝ) (hP : P > 0) :
+    casResidual s P C T - (T - C ^ 2 / P) = P * (s - C / P) ^ 2 := by
+  have h := cas_complete_square s P C T (ne_of_gt hP)
+  linarith
+
+/-- 最优收缩不差于零输出：`T-C²/P≤T`，且等号当且仅当 `C=0`（`P>0`）。 -/
+theorem cas_optimal_le_zero (P C T : ℝ) (hP : P > 0) :
+    T - C ^ 2 / P ≤ T ∧ (T - C ^ 2 / P = T ↔ C = 0) := by
+  have hq : 0 ≤ C ^ 2 / P := div_nonneg (sq_nonneg C) (le_of_lt hP)
+  constructor
+  · linarith
+  · constructor
+    · intro h
+      have hc2 : C ^ 2 / P = 0 := by linarith
+      have hc2' : C ^ 2 = 0 := by
+        rcases div_eq_zero_iff.mp hc2 with h | h
+        · exact h
+        · exact absurd h (ne_of_gt hP)
+      exact sq_eq_zero_iff.mp hc2'
+    · intro h
+      simp [h]
+
+/-- 相对零输出比：在最优 `s=C/P` 时 `R(s)/T=1-C²/(PT)`（`P,T>0`）。 -/
+theorem cas_relative_zero_optimal (P C T : ℝ) (hP : P > 0) (hT : T > 0) :
+    casResidual (C / P) P C T / T = 1 - C ^ 2 / (P * T) := by
+  unfold casResidual
+  field_simp [ne_of_gt hP, ne_of_gt hT]
+  ring
+
+/-- 未校准 `s=1` 相对零输出失败（`R(1)>T`）当且仅当 `P>2C`。 -/
+theorem cas_unshrunk_worse_than_zero_iff (P C T : ℝ) :
+    casResidual 1 P C T > T ↔ P > 2 * C := by
+  unfold casResidual
+  constructor <;> intro h <;> linarith
+
+/-- 收缩相对未校准的残差改善：`R(1)-R(C/P)=(P-C)²/P≥0`（`P>0`），等号
+当且仅当 `P=C`。 -/
+theorem cas_shrink_improves_unshrunk (P C T : ℝ) (hP : P > 0) :
+    casResidual 1 P C T - casResidual (C / P) P C T = (P - C) ^ 2 / P ∧
+    0 ≤ (P - C) ^ 2 / P := by
+  constructor
+  · unfold casResidual
+    field_simp [ne_of_gt hP]
+    ring
+  · exact div_nonneg (sq_nonneg (P - C)) (le_of_lt hP)
+
+/-- 收缩因子位于 `(0,1]`（当 `0<C≤P`）。 -/
+theorem cas_scale_range (P C : ℝ) (hP : 0 < P) (hC0 : 0 < C) (hCP : C ≤ P) :
+    0 < C / P ∧ C / P ≤ 1 := by
+  constructor
+  · exact div_pos hC0 hP
+  · rw [div_le_one hP]
+    exact hCP
+
+/-- 任意私有标量缩放 `s` 不改变共享块读出、私有块仅按 `s` 等比缩放。 -/
+theorem cas_shared_readout_invariant_under_private_scale
+    (Ps Pp : E →L[ℝ] E)
+    (hPidem : ∀ x, Ps (Ps x) = Ps x)
+    (hPcomp : ∀ x, Ps (Pp x) = 0)
+    (hsum : ∀ x, Ps x + Pp x = x)
+    (ys yp : E) (s : ℝ) (hys : Ps ys = ys) (hyp : Pp yp = yp) :
+    Ps (ys + s • yp) = ys ∧ Pp (ys + s • yp) = s • yp := by
+  have hsp : Pp (s • yp) = s • yp := by
+    rw [map_smul, hyp]
+  exact bsp_block_combine_readout Ps Pp hPidem hPcomp hsum ys (s • yp) hys hsp
+
+/-! ### §2.2.284 解耦校准私有分支（DC-BSP）的有限代数脊柱
+
+本组定理对应 `math/dev.md` §2.2.284（C860 CAS 失败只读诊断后的候选）：
+把私有分支的**输出幅度校准**（detach 标量 `s` 仅作用于前向 `z`）与
+**表征学习目标**（原始私有坐标上的平方损失）分离。范围严格限定为欧氏空间
+中的有限代数与一阶方向导数：
+
+- 原始私有损失 `½‖y-p‖²=0 ↔ y=p`，且沿 y 的径向梯度为 `2(‖y‖²-<y,p>)`，
+  在 `‖y‖²=<y,p>` 时为零（尺度被损失唯一确定）；
+- 校准后残差 `‖s y-p‖²` 在 OLS `s=<y,p>/‖y‖²` 时等于 `‖p‖²-<y,p>²/‖y‖²`
+  （≤零基线，等号 iff `<y,p>=0`；残差只依赖方向相关）；
+- 校准后方向导数 `2s<s y-p,δ>` 含因子 `s`，`s=0` 时为零，且在 OLS 标量处
+  径向导数 `<s y-p,y>=0`（径向学习信号消失）；原始损失方向导数
+  `2<y-p,δ>` 不含 `s`；
+- OLS 校准输出 `s*(θ y)·(θ y)` 对任意 `θ≠0` 与 `s*(y)·y` 相同（标量 OLS
+  只识别方向、不识别原始幅度，故需 raw-space 损失确定尺度）。
+
+不形式化：有限样本/EMA 统计误差、Adam/全局梯度裁剪下的优化动力学、泛化、
+语义/来源/反坍缩/GPU 收益，也不把 DN 输出与网络参数链式法则的细节当作
+已证明结论。 -/
+
+/-- §2.2.284：原始私有空间平方损失 `½‖y-p‖²`（省略统一维度因子）。 -/
+noncomputable def decRawLoss (y p : E) : ℝ :=
+  (1 / 2 : ℝ) * ‖y - p‖ ^ 2
+
+/-- 原始私有损失关于预测 `y` 沿方向 `δ` 的一阶方向导数系数
+`d/dt ½‖(y+tδ)-p‖²|₀ = 2<y-p,δ>`。 -/
+noncomputable def decRawDirDeriv (y p δ : E) : ℝ :=
+  2 * ⟪y - p, δ⟫_ℝ
+
+/-- 校准后私有损失 `½‖s y-p‖²` 关于预测 `y` 沿方向 `δ` 的方向导数
+`2s<s y-p,δ>`（`s` 为 detached 标量快照时它仍经预测乘子出现）。 -/
+noncomputable def decCalibratedDirDeriv (s : ℝ) (y p δ : E) : ℝ :=
+  2 * s * ⟪s • y - p, δ⟫_ℝ
+
+/-- 原始损失非负且零点恰为 `y=p`。 -/
+theorem dec_raw_loss_zero_iff (y p : E) :
+    decRawLoss y p = 0 ↔ y = p := by
+  unfold decRawLoss
+  constructor
+  · intro h
+    have hsq : ‖y - p‖ ^ 2 = 0 := by linarith
+    have hn : ‖y - p‖ = 0 := sq_eq_zero_iff.mp hsq
+    exact sub_eq_zero.mp (norm_eq_zero.mp hn)
+  · intro h
+    simp [h]
+
+/-- 原始私有损失沿预测本身的径向方向导数：
+`d/dt ½‖(y+t y)-p‖²|₀ = 2(‖y‖²-<y,p>)`。 -/
+theorem dec_raw_radial_grad_eq (y p : E) :
+    decRawDirDeriv y p y = 2 * (‖y‖ ^ 2 - ⟪y, p⟫_ℝ) := by
+  unfold decRawDirDeriv
+  rw [inner_sub_left, real_inner_self_eq_norm_sq, real_inner_comm p y]
+
+/-- 原始损失径向梯度为零当且仅当 `‖y‖²=<y,p>`（幅度与目标对齐）。 -/
+theorem dec_raw_radial_grad_zero_iff (y p : E) :
+    decRawDirDeriv y p y = 0 ↔ ⟪y, p⟫_ℝ = ‖y‖ ^ 2 := by
+  rw [dec_raw_radial_grad_eq]
+  constructor <;> intro h <;> linarith
+
+/-- 校准后私有损失方向导数的因子分解：
+`2s<s y-p,δ> = 2s²<y,δ> - 2s<p,δ>`；梯度显含因子 `s`。 -/
+theorem dec_calibrated_dirderiv_factor (s : ℝ) (y p δ : E) :
+    decCalibratedDirDeriv s y p δ =
+      2 * s ^ 2 * ⟪y, δ⟫_ℝ - 2 * s * ⟪p, δ⟫_ℝ := by
+  unfold decCalibratedDirDeriv
+  rw [inner_sub_left, real_inner_smul_left]
+  ring
+
+/-- `s=0` 时校准后损失方向导数为零（输出缩放会压掉学习信号）。 -/
+theorem dec_calibrated_dirderiv_zero_of_s_zero (y p δ : E) :
+    decCalibratedDirDeriv 0 y p δ = 0 := by
+  simp [decCalibratedDirDeriv]
+
+/-- 在校准 OLS 标量 `s=<y,p>/‖y‖²` 处，校准后损失沿预测 y 的径向
+方向导数为零（径向学习信号消失；包络定理的有限代数形式）。 -/
+theorem dec_calibrated_radial_grad_ols_zero
+    (y p : E) (hP : ‖y‖ ^ 2 ≠ 0) :
+    decCalibratedDirDeriv (⟪y, p⟫_ℝ / ‖y‖ ^ 2) y p y = 0 := by
+  rw [dec_calibrated_dirderiv_factor]
+  rw [real_inner_self_eq_norm_sq, real_inner_comm p y]
+  field_simp [hP]
+  ring
+
+/-- 校准输出在 OLS 标量处的残差：
+`‖(C/P) y-p‖² = ‖p‖² - C²/P = T - C²/P`（`P=‖y‖²,C=<y,p>`）。 -/
+theorem dec_calibrated_residual_ols_eq
+    (y p : E) (hP : ‖y‖ ^ 2 ≠ 0) :
+    ‖(⟪y, p⟫_ℝ / ‖y‖ ^ 2) • y - p‖ ^ 2 =
+      ‖p‖ ^ 2 - (⟪y, p⟫_ℝ) ^ 2 / ‖y‖ ^ 2 := by
+  rw [← real_inner_self_eq_norm_sq]
+  simp only [inner_sub_left, inner_sub_right, real_inner_smul_left,
+    real_inner_smul_right]
+  rw [real_inner_self_eq_norm_sq y, real_inner_self_eq_norm_sq p,
+      real_inner_comm p y]
+  field_simp [hP]
+  ring
+
+/-- OLS 校准输出对原始预测的整体缩放 `θ≠0` 不变：`(C_θ/P_θ)·(θ y)
+= (C/P)·y`（`C_θ=<θ y,p>`, `P_θ=‖θ y‖²`）。即校准标量只识别方向、
+不识别原始幅度；需要 raw-space 损失确定尺度。 -/
+theorem dec_ols_calibrated_output_scale_invariant
+    (y p : E) (θ : ℝ) (hθ : θ ≠ 0) (hP : ‖y‖ ^ 2 ≠ 0) :
+    (⟪θ • y, p⟫_ℝ / ‖θ • y‖ ^ 2) • (θ • y) =
+      (⟪y, p⟫_ℝ / ‖y‖ ^ 2) • y := by
+  have hnormθ : ‖θ • y‖ ^ 2 = θ ^ 2 * ‖y‖ ^ 2 := by
+    rw [norm_smul, Real.norm_eq_abs, mul_pow, sq_abs]
+  have hinnerθ : ⟪θ • y, p⟫_ℝ = θ * ⟪y, p⟫_ℝ := by
+    rw [real_inner_smul_left]
+  rw [hnormθ, hinnerθ, smul_smul]
+  have hscalar :
+      (θ * ⟪y, p⟫_ℝ / (θ ^ 2 * ‖y‖ ^ 2)) * θ =
+        ⟪y, p⟫_ℝ / ‖y‖ ^ 2 := by
+    field_simp [hθ, hP]
+  rw [hscalar]
+
 /-! ### §2.2.281 条件 dropout 嵌套残差分解（CD-NRD）的有限代数脊柱
 
 本段把 §2.2.281 的 DEV 命题清单形式化。范围严格限定为：

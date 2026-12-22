@@ -133,6 +133,7 @@ Z_m=E_m(x_m)=(z_{m,\ell})_{\ell=1}^{L_m},\qquad z_{m,\ell}\in\mathcal Z=\mathbb 
 - **opt-in 实验区**：默认关闭的实验机制统一放在 `model/optin/`，仅在对应配置显式开启时懒加载；其配置字段集中在 `model/optin/config.py` 的 mixin，由 `MJEPAConfig` 继承，默认值保持不变。
 - **可快速清理**：实验关闭或被否定时，整块删除对应 opt-in 模块、配置字段与损失/组装分支，不保留兼容转发 shim；历史推导与实验记录归档到 `math/dev.md`、`math/archive.md` 与 `docs/experiments/`。
 - **加载隔离**：`import model` 与默认训练路径只加载主干实现；opt-in 模块按配置分支延迟导入，不因存在实验代码而增加默认加载成本。
+- **训练侧同构**：`training/` 根目录保留默认主干（`train.py`、`losses.py`、`update_scope.py`、`train_config.py`）；默认关闭的实验模块、损失 helper、CLI 参数与 `build_config` 关键字统一放在 `training/optin/`，按分支或调用点懒加载，关闭实验时整块删除。
 
 ## 3. 目标信息流
 

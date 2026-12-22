@@ -332,6 +332,14 @@ class OptInConfig:
     # 坐标方差，换基/算子时需显式重标定。
     raw_teacher_obdc_weight: float = 0.0
     raw_teacher_obdc_loss_mode: str = "trace"
+    # §2.2.282 BSP-SAP：semantic_pool_token 冻结塔 token 上的共享/私有双查询双头；
+    # 默认 0（单查询旧路径不变）；仅在 OBDC euclidean + 附加语义/中心化配置下显式启用。
+    raw_teacher_obdc_block_split_pool: int = 0
+    # §2.2.283 CAS-BSP：私有块幅度因果 OLS 校准（默认 0 关闭；仅 BSP+E-OBDC 合法）。
+    # warmup 以训练 loss/微批更新次数计（与 private_mean_count 同计数器）。
+    raw_teacher_obdc_private_shrink: int = 0
+    raw_teacher_obdc_private_shrink_warmup: int = 40
+    raw_teacher_obdc_private_shrink_raw_loss: int = 0
     raw_teacher_obdc_basis: str = ""
     raw_teacher_obdc_operator: str = ""
     raw_teacher_obdc_private_weight: float = 1.0
@@ -339,6 +347,20 @@ class OptInConfig:
     raw_teacher_obdc_alpha_sh_text: float = 0.44794657826423645
     raw_teacher_obdc_alpha_pr_image: float = 0.02336377277970314
     raw_teacher_obdc_alpha_pr_text: float = 0.01773877441883087
+    # §2.2.281 CD-NRD：条件 dropout 单条件共享预测器（opt-in；默认 weight=0
+    # 不建模块、不改旧路径）。条件集合 S∈{∅,{m},{o},{m,o}} 分别对应无、同模态
+    # masked 上下文、跨模态观测、联合；按样本抽取 S，跨模态条件可替换为 donor
+    # （B>1 用同批其他行，B=1 用持久 donor 历史缓冲；无 donor 时回退为丢弃）。
+    # 测量通道以 no_grad EMA 记录四条件风险与增量，仅作诊断，不驱动损失权重。
+    raw_teacher_cdnrd_weight: float = 0.0
+    raw_teacher_cdnrd_ema_beta: float = 0.05
+    raw_teacher_cdnrd_seed: int = 20261222
+    raw_teacher_cdnrd_p_empty: float = 0.25
+    raw_teacher_cdnrd_p_m: float = 0.25
+    raw_teacher_cdnrd_p_o: float = 0.25
+    raw_teacher_cdnrd_p_j: float = 0.25
+    raw_teacher_cdnrd_swap_prob: float = 0.25
+    raw_teacher_cdnrd_donor_capacity: int = 64
     # §2.2.227 SAP：冻结塔原始 hidden token 上训练单查询注意力池化，得到语义
     # 池化 token m；用 z_i = m + (u_i - mean u) 替换旧样本均值通道（保留零和
     # 残差）。依赖冻结 SigLIP2 双塔、native_text_no_mask 与 RTA 监督；默认关。

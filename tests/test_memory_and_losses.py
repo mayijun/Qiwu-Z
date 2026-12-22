@@ -2,7 +2,7 @@ import copy; import tempfile; import unittest; from unittest import mock; import
 from model.encoder import SSMBlock, SelectiveSSMBlock, TextEncoder, center_ssm_norm_input, content_position_ids; from model.decoder import TextDecoder
 from model.jepa import MultimodalJEPA; from training import losses as losses_mod; from training.losses import text_reconstruction_loss
 from model.cumulative_memory import CumulativeMemoryBank, aggregate, moment_matmul, chan_merge, chan_merge_higher, higher_order_from_moments, higher_order_target, minimum_pr_spectral_from_moments, correlation_spectral_from_moments, rank_adaptive_spectral_from_moments, spectral_from_moments, trace_normalized_spectral_from_moments, IncompleteHigherMomentsError, MEMORY_FORMAT_VERSION
-from training.losses import cosine_loss, centered_prediction_loss, cross_prediction_observations, frozen_token_anchor_loss, centered_anchor_normalized_loss, centered_cosine_anchor_loss, whitened_anchor_projection_loss, sequence_energy_gated_pr_loss, anchor_spectral_interpolation_loss, weak_direction_floor_loss, covariance_rank_diagnostics, covariance_rank_evidence, token_ipr_evidence, valid_token_rows, token_within_between, position_centered_diagnostics, gram_anchor_loss, pooled_mean_pr_term, paired_hsic_loss, paired_contrastive_loss
+from training.losses import cosine_loss, cross_prediction_observations, frozen_token_anchor_loss, centered_anchor_normalized_loss, covariance_rank_diagnostics, covariance_rank_evidence, token_ipr_evidence, valid_token_rows, token_within_between, position_centered_diagnostics, gram_anchor_loss; from training.optin.losses import centered_prediction_loss, centered_cosine_anchor_loss, whitened_anchor_projection_loss, sequence_energy_gated_pr_loss, anchor_spectral_interpolation_loss, weak_direction_floor_loss, pooled_mean_pr_term, paired_hsic_loss, paired_contrastive_loss
 from evaluation.health import check_health, collect_health_stats, assert_health, DEFAULT_REQUIRED_KEYS; from evaluation.evidence import Evidence
 class MemoryTests(unittest.TestCase):
     def setUp(self):
@@ -1580,6 +1580,176 @@ class OBDCTests(unittest.TestCase):
             self.assertEqual(int(model.rta_target_mean_count.item()), 1)
 
 
+
+    def test_cas_bsp_obdc_loss_updates_private_shrink_pools(self):
+        """§2.2.283 集成：OBDC euclidean 损失训练时可更新两池 scale/统计。"""
+        from model.encoder import SemanticAttentionPool
+        from model.optin.obdc import obdc_loss_from_head
+        with tempfile.TemporaryDirectory() as td:
+            bp, op_path, (gi, gt, ci, ct), Q = self._write_assets(td, 16, 4)
+            head = self._head(bp, op_path, 4, 16, loss_mode='euclidean')
+            D = 12
+            pool_i = SemanticAttentionPool(
+                D, 16, block_split=True, block_split_basis=bp,
+                block_split_private_shrink=True,
+                block_split_shrink_warmup=1)
+            pool_t = SemanticAttentionPool(
+                D, 16, block_split=True, block_split_basis=bp,
+                block_split_private_shrink=True,
+                block_split_shrink_warmup=1)
+            feat_i = torch.randn(6, 5, D, generator=torch.Generator().manual_seed(3))
+            feat_t = torch.randn(6, 5, D, generator=torch.Generator().manual_seed(4))
+            z_i, z_t = pool_i(feat_i), pool_t(feat_t)
+            cent_i = gi - gi.mean(0, keepdim=True)
+            cent_t = gt - gt.mean(0, keepdim=True)
+            _, _, p_i, p_t, _, _ = head.compute_targets(
+                gi[:6], gt[:6], ci[:6], ct[:6], cent_i[:6], cent_t[:6])
+            raw_i = z_i.detach() @ Q[:, 4:]
+            raw_t = z_t.detach() @ Q[:, 4:]
+            exp_pi = float(raw_i.pow(2).sum(-1).mean() / 16)
+            exp_ci = float((raw_i * p_i).sum(-1).mean() / 16)
+            exp_pt = float(raw_t.pow(2).sum(-1).mean() / 16)
+            exp_ct = float((raw_t * p_t).sum(-1).mean() / 16)
+            loss, info = obdc_loss_from_head(
+                head, z_i, z_t, gi[:6], gt[:6], cent_i[:6], cent_t[:6],
+                ci[:6], ct[:6], training=True, center_window=200,
+                shrink_pools=(pool_i, pool_t))
+            self.assertTrue(bool(torch.isfinite(loss)))
+            self.assertTrue(info['active'])
+            self.assertEqual(int(pool_i.private_shrink_count), 1)
+            self.assertEqual(int(pool_t.private_shrink_count), 1)
+            # 第 1 次在 warmup=1 内，scale 保持 1。
+            self.assertAlmostEqual(float(pool_i.private_scale), 1.0)
+            self.assertAlmostEqual(float(pool_t.private_scale), 1.0)
+            self.assertAlmostEqual(
+                float(pool_i.private_shrink_P), exp_pi, places=6)
+            self.assertAlmostEqual(
+                float(pool_i.private_shrink_C), exp_ci, places=6)
+            self.assertAlmostEqual(
+                float(pool_t.private_shrink_P), exp_pt, places=6)
+            self.assertAlmostEqual(
+                float(pool_t.private_shrink_C), exp_ct, places=6)
+            # 第 2 次：私有均值已被第 1 步推进，用当前目标算第 2 批统计，
+            # 窗口 n=2 的 EMA 为两批均值平均；scale 应为 clip(C/P,1e-3,1)。
+            _, _, p_i2, p_t2, _, _ = head.compute_targets(
+                gi[:6], gt[:6], ci[:6], ct[:6], cent_i[:6], cent_t[:6])
+            raw_i2 = z_i.detach() @ Q[:, 4:]
+            raw_t2 = z_t.detach() @ Q[:, 4:]
+            exp_pi2 = float(raw_i2.pow(2).sum(-1).mean() / 16)
+            exp_ci2 = float((raw_i2 * p_i2).sum(-1).mean() / 16)
+            exp_pt2 = float(raw_t2.pow(2).sum(-1).mean() / 16)
+            exp_ct2 = float((raw_t2 * p_t2).sum(-1).mean() / 16)
+            z_i2, z_t2 = pool_i(feat_i), pool_t(feat_t)
+            loss2, _ = obdc_loss_from_head(
+                head, z_i2, z_t2, gi[:6], gt[:6], cent_i[:6], cent_t[:6],
+                ci[:6], ct[:6], training=True, center_window=200,
+                shrink_pools=(pool_i, pool_t))
+            self.assertTrue(bool(torch.isfinite(loss2)))
+            self.assertEqual(int(pool_i.private_shrink_count), 2)
+            self.assertEqual(int(pool_t.private_shrink_count), 2)
+            exp_p_ema_i = 0.5 * (exp_pi + exp_pi2)
+            exp_c_ema_i = 0.5 * (exp_ci + exp_ci2)
+            exp_p_ema_t = 0.5 * (exp_pt + exp_pt2)
+            exp_c_ema_t = 0.5 * (exp_ct + exp_ct2)
+            exp_si = min(1.0, max(1e-3, exp_c_ema_i / (
+                exp_p_ema_i + 1e-12)))
+            exp_st = min(1.0, max(1e-3, exp_c_ema_t / (
+                exp_p_ema_t + 1e-12)))
+            self.assertAlmostEqual(
+                float(pool_i.private_scale), exp_si, places=6)
+            self.assertAlmostEqual(
+                float(pool_t.private_scale), exp_st, places=6)
+            # 后续前向私有块精确按新 scale 缩放，共享块不变。
+            z_i3 = pool_i(feat_i)
+            torch.testing.assert_close(
+                z_i3 @ Q[:, :4],
+                z_i2.detach() @ Q[:, :4], atol=1e-5, rtol=1e-5)
+            torch.testing.assert_close(
+                z_i3 @ Q[:, 4:],
+                exp_si * (z_i2.detach() @ Q[:, 4:]), atol=1e-4, rtol=1e-4)
+
+    def test_dc_bsp_raw_private_loss_gradient_independent_of_scale(self):
+        """§2.2.284 DC-BSP：raw 私有损失与输出缩放 s 的梯度解耦。"""
+        import copy
+        from model.encoder import SemanticAttentionPool
+        from model.optin.obdc import obdc_loss_from_head
+        with tempfile.TemporaryDirectory() as td:
+            bp, op_path, (gi, gt, ci, ct), _ = self._write_assets(td, 16, 4)
+            head = self._head(bp, op_path, 4, 16, loss_mode='euclidean')
+            D = 12
+            base_i = SemanticAttentionPool(
+                D, 16, block_split=True, block_split_basis=bp,
+                block_split_private_shrink=True,
+                block_split_shrink_warmup=0)
+            base_t = SemanticAttentionPool(
+                D, 16, block_split=True, block_split_basis=bp,
+                block_split_private_shrink=True,
+                block_split_shrink_warmup=0)
+            small_i = copy.deepcopy(base_i)
+            small_t = copy.deepcopy(base_t)
+            small_i.private_scale.fill_(0.1)
+            small_t.private_scale.fill_(0.05)
+            feat_i = torch.randn(
+                6, 5, D, generator=torch.Generator().manual_seed(5))
+            feat_t = torch.randn(
+                6, 5, D, generator=torch.Generator().manual_seed(6))
+            cent_i = gi - gi.mean(0, keepdim=True)
+            cent_t = gt - gt.mean(0, keepdim=True)
+            z_base_i, z_base_t = base_i(feat_i), base_t(feat_t)
+            z_small_i, z_small_t = small_i(feat_i), small_t(feat_t)
+            loss_b, info_b = obdc_loss_from_head(
+                head, z_base_i, z_base_t, gi[:6], gt[:6], cent_i[:6],
+                cent_t[:6], ci[:6], ct[:6], training=False, center_window=200,
+                shrink_pools=(base_i, base_t), shrink_raw_loss=True)
+            loss_b.backward()
+            grads_b = {
+                n: p.grad.detach().clone()
+                for n, p in base_i.named_parameters() if p.grad is not None}
+            for p in base_i.parameters():
+                p.grad = None
+            for p in base_t.parameters():
+                p.grad = None
+            # 重新计算 small 前向，避免 base 的 backward 释放/共享图影响。
+            z_small_i2, z_small_t2 = small_i(feat_i), small_t(feat_t)
+            loss_s, info_s = obdc_loss_from_head(
+                head, z_small_i2, z_small_t2, gi[:6], gt[:6], cent_i[:6],
+                cent_t[:6], ci[:6], ct[:6], training=False, center_window=200,
+                shrink_pools=(small_i, small_t), shrink_raw_loss=True)
+            loss_s.backward()
+            # s=0.1 下 raw 坐标还原后损失值与 unit-scale 一致；
+            # 私有/共享参数梯度与输出缩放 s 无关（链式 s/s_det=1）。
+            self.assertAlmostEqual(float(loss_b.detach()), float(loss_s.detach()), places=5)
+            self.assertTrue(info_b['private_raw_loss_active'])
+            self.assertAlmostEqual(
+                float(info_b['private_raw_image']),
+                float(info_b['private_calibrated_image']), places=6)
+            self.assertNotAlmostEqual(
+                float(info_s['private_raw_image']),
+                float(info_s['private_calibrated_image']), places=4)
+            self.assertAlmostEqual(
+                info_s['cos_private_image'], info_b['cos_private_image'],
+                places=5)
+            for n, p in small_i.named_parameters():
+                if p.grad is not None:
+                    self.assertIn(n, grads_b)
+                    torch.testing.assert_close(
+                        p.grad, grads_b[n], atol=2e-4, rtol=2e-3)
+            # 缺失 shrink_pools / 非 euclidean 时拒绝 raw-loss 开关。
+            with self.assertRaises(ValueError):
+                obdc_loss_from_head(
+                    head, z_base_i, z_base_t, gi[:6], gt[:6], cent_i[:6],
+                    cent_t[:6], ci[:6], ct[:6], training=False,
+                    center_window=200, shrink_pools=None,
+                    shrink_raw_loss=True)
+            head_trace = self._head(bp, op_path, 4, 16, loss_mode='trace')
+            with self.assertRaises(ValueError):
+                obdc_loss_from_head(
+                    head_trace, z_base_i, z_base_t, gi[:6], gt[:6],
+                    cent_i[:6], cent_t[:6], ci[:6], ct[:6], training=False,
+                    center_window=200, shrink_pools=(base_i, base_t),
+                    shrink_raw_loss=True)
+
+
 class OBDCConfigCheckpointTests(unittest.TestCase):
     def _assets(self, td, d=16, k=4):
         import os
@@ -1708,3 +1878,477 @@ class OBDCConfigCheckpointTests(unittest.TestCase):
             self.assertEqual(int(same.obdc.private_mean_count.item()), 7)
             self.assertTrue(torch.allclose(same.obdc.private_mean_image,
                                            model.obdc.private_mean_image))
+
+    def test_bsp_sap_block_split_readout_grad_decoupling_and_param_count(self):
+        """§2.2.282 BSP-SAP：块读出精确、跨块梯度近零、双 query/head 参数数恒等。"""
+        import os
+        from model.encoder import SemanticAttentionPool
+        with tempfile.TemporaryDirectory() as td:
+            d, D, k = 16, 12, 4
+            gen = torch.Generator().manual_seed(7)
+            Q, _ = torch.linalg.qr(torch.randn(d, d, generator=gen))
+            bp = os.path.join(td, 'basis.pt')
+            torch.save({'schema': 'jepa-bltca-basis/v1', 'dim': d,
+                        'k_star': k, 'Q': Q}, bp)
+            base = SemanticAttentionPool(D, d)
+            pool = SemanticAttentionPool(D, d, block_split=True, block_split_basis=bp)
+            self.assertEqual(pool.block_k_star, k)
+            self.assertEqual(pool.block_private_dim, d - k)
+            # 参数数：两线性头总输出维数=k+(d-k)=d（头权重相同），仅多 1 个 query 向量 D。
+            n_base = sum(p.numel() for p in base.parameters())
+            n_bsp = sum(p.numel() for p in pool.parameters())
+            self.assertEqual(n_bsp, n_base + D)
+            self.assertEqual(pool.head_shared.out_features, k)
+            self.assertEqual(pool.head_private.out_features, d - k)
+            self.assertEqual(set(pool.state_dict().keys()),
+                             {'query_shared', 'query_private',
+                              'head_shared.weight', 'head_shared.bias',
+                              'head_private.weight', 'head_private.bias'})
+            # 固定基 buffer 非持久：不进入 state_dict，也不参与优化。
+            self.assertTrue(all(not b.requires_grad for b in pool.buffers()))
+            self.assertTrue(all(torch.isfinite(b).all() for b in pool.buffers()))
+            self.assertTrue(torch.allclose(pool.block_basis_Qs, Q[:, :k]))
+            self.assertTrue(torch.allclose(pool.block_basis_Qp, Q[:, k:]))
+            feat = torch.randn(2, 5, D, generator=gen)
+            z = pool(feat)
+            self.assertEqual(tuple(z.shape), (2, d))
+            self.assertTrue(torch.isfinite(z).all())
+            # 精确块读出：Q_s^T z = y_s、Q_p^T z = y_p。
+            y_s_ref = pool.head_shared(
+                pool._pool(feat, pool.query_shared))
+            y_p_ref = pool.head_private(
+                pool._pool(feat, pool.query_private))
+            z_ref = y_s_ref @ pool.block_basis_Qs.t() + y_p_ref @ pool.block_basis_Qp.t()
+            torch.testing.assert_close(z, z_ref, atol=1e-6, rtol=1e-6)
+            # 共享/私有损失分别只对手分支参数产生主梯度；跨分支梯度残差仅来自
+            # 有限精度正交基（<1e-5），本分支梯度非零。
+            s = torch.randn(2, k, generator=gen)
+            p = torch.randn(2, d - k, generator=gen)
+            y_s = z @ pool.block_basis_Qs
+            y_p = z @ pool.block_basis_Qp
+            loss_s = 0.5 * ((y_s - s) ** 2).sum(dim=-1).mean() / d
+            loss_p = 0.5 * ((y_p - p) ** 2).sum(dim=-1).mean() / d
+            params = list(pool.named_parameters())
+            grads_s = torch.autograd.grad(
+                loss_s, [v for _, v in params], allow_unused=True, retain_graph=True)
+            grads_p = torch.autograd.grad(
+                loss_p, [v for _, v in params], allow_unused=True)
+            for (name, _), gs, gp in zip(params, grads_s, grads_p):
+                gs = torch.zeros(1) if gs is None else gs
+                gp = torch.zeros(1) if gp is None else gp
+                if 'shared' in name:
+                    self.assertGreater(float(gs.norm()), 1e-4, name)
+                    self.assertLess(float(gp.norm()), 1e-5, name)
+                else:
+                    self.assertGreater(float(gp.norm()), 1e-4, name)
+                    self.assertLess(float(gs.norm()), 1e-5, name)
+            # B=1 与组合损失反向有限、梯度落在对应分支。
+            feat1 = torch.randn(1, 3, D, generator=gen)
+            z1 = pool(feat1)
+            loss1 = (z1 @ pool.block_basis_Qs - s[:1]).pow(2).mean() \
+                + (z1 @ pool.block_basis_Qp - p[:1]).pow(2).mean()
+            loss1.backward()
+            for name, prm in pool.named_parameters():
+                self.assertIsNotNone(prm.grad, name)
+                self.assertTrue(torch.isfinite(prm.grad).all(), name)
+            with self.assertRaises(ValueError):
+                SemanticAttentionPool(D, d, block_split=True, block_split_basis='')
+
+    def test_bsp_sap_config_defaults_migration_validation(self):
+        import dataclasses
+        from model.config import config_from_checkpoint
+        cfg = build_config('tiny', dim=16)
+        self.assertEqual(cfg.raw_teacher_obdc_block_split_pool, 0)
+        self.assertEqual(cfg.raw_teacher_obdc_private_shrink, 0)
+        self.assertEqual(cfg.raw_teacher_obdc_private_shrink_warmup, 40)
+        self.assertEqual(cfg.raw_teacher_obdc_private_shrink_raw_loss, 0)
+        old = dataclasses.asdict(cfg)
+        for key in list(old):
+            if key in ('raw_teacher_obdc_block_split_pool',
+                       'raw_teacher_obdc_private_shrink',
+                       'raw_teacher_obdc_private_shrink_warmup',
+                       'raw_teacher_obdc_private_shrink_raw_loss'):
+                del old[key]
+        migrated = config_from_checkpoint(old)
+        self.assertEqual(migrated.raw_teacher_obdc_block_split_pool, 0)
+        self.assertEqual(migrated.raw_teacher_obdc_private_shrink, 0)
+        self.assertEqual(migrated.raw_teacher_obdc_private_shrink_warmup, 40)
+        self.assertEqual(migrated.raw_teacher_obdc_private_shrink_raw_loss, 0)
+        common = dict(
+            teacher_global_token=True, raw_teacher_mean_target_center=True,
+            semantic_pool_token=True, semantic_pool_stopgrad_non_rta=True,
+            native_text_no_mask=True, image_frontend='siglip2',
+            text_frontend='siglip2_text',
+            raw_teacher_obdc_weight=1.0, raw_teacher_obdc_loss_mode='euclidean',
+            raw_teacher_obdc_basis='b.pt', raw_teacher_obdc_operator='o.pt',
+            raw_teacher_obdc_block_split_pool=1)
+        ok = build_config('tiny', dim=16, **common)
+        self.assertEqual(ok.raw_teacher_obdc_block_split_pool, 1)
+        ok_cas = build_config(
+            'tiny', dim=16, **common, raw_teacher_obdc_private_shrink=1)
+        self.assertEqual(ok_cas.raw_teacher_obdc_private_shrink, 1)
+        ok_dc = build_config(
+            'tiny', dim=16, **common, raw_teacher_obdc_private_shrink=1,
+            raw_teacher_obdc_private_shrink_raw_loss=1)
+        self.assertEqual(ok_dc.raw_teacher_obdc_private_shrink_raw_loss, 1)
+        bad_patches = [
+            {'raw_teacher_obdc_block_split_pool': 2},
+            {'raw_teacher_obdc_weight': 0.0, 'raw_teacher_obdc_basis': '',
+             'raw_teacher_obdc_operator': ''},
+            {'raw_teacher_obdc_loss_mode': 'trace'},
+            {'semantic_pool_stopgrad_non_rta': False},
+            {'z_output_center': True},
+            {'raw_teacher_obdc_private_shrink': 2},
+            {'raw_teacher_obdc_private_shrink': 1,
+             'raw_teacher_obdc_block_split_pool': 0},
+            {'raw_teacher_obdc_private_shrink': 1,
+             'raw_teacher_obdc_loss_mode': 'trace'},
+            {'raw_teacher_obdc_private_shrink_warmup': -1},
+            {'raw_teacher_obdc_private_shrink_raw_loss': 2},
+            {'raw_teacher_obdc_private_shrink_raw_loss': 1},
+            {'raw_teacher_obdc_private_shrink_raw_loss': 1,
+             'raw_teacher_obdc_private_shrink': 1,
+             'raw_teacher_obdc_loss_mode': 'trace'},
+        ]
+        for patch in bad_patches:
+            kw = dict(common)
+            kw.update(patch)
+            with self.assertRaises(ValueError, msg=str(patch)):
+                build_config('tiny', dim=16, **kw)
+        # 关闭开关时旧路径不要求 euclidean/stopgrad。
+        off = build_config(
+            'tiny', dim=16, raw_teacher_obdc_weight=1.0,
+            raw_teacher_obdc_loss_mode='trace',
+            raw_teacher_obdc_basis='b.pt', raw_teacher_obdc_operator='o.pt',
+            teacher_global_token=True, raw_teacher_mean_target_center=True)
+        self.assertEqual(off.raw_teacher_obdc_block_split_pool, 0)
+
+
+
+    def test_cas_bsp_scalar_calibration_block_invariance_and_checkpoint(self):
+        """§2.2.283 CAS-BSP：热身/clamp/OLS 更新、块读出不变、梯度解耦与恢复。"""
+        import os
+        from model.encoder import SemanticAttentionPool
+        with tempfile.TemporaryDirectory() as td:
+            d, D, k = 16, 12, 4
+            gen = torch.Generator().manual_seed(11)
+            Q, _ = torch.linalg.qr(torch.randn(d, d, generator=gen))
+            bp = os.path.join(td, 'basis.pt')
+            torch.save({'schema': 'jepa-bltca-basis/v1', 'dim': d,
+                        'k_star': k, 'Q': Q}, bp)
+            pool = SemanticAttentionPool(
+                D, d, block_split=True, block_split_basis=bp,
+                block_split_private_shrink=True,
+                block_split_shrink_warmup=2)
+            self.assertTrue(pool.private_shrink)
+            self.assertIn('private_scale', pool.state_dict())
+            for name in ('private_shrink_P', 'private_shrink_C',
+                         'private_shrink_T', 'private_shrink_count'):
+                self.assertIn(name, pool.state_dict())
+            base = SemanticAttentionPool(D, d, block_split=True,
+                                         block_split_basis=bp)
+            self.assertEqual(
+                sum(p.numel() for p in pool.parameters()),
+                sum(p.numel() for p in base.parameters()))
+            # 参数数不变、无额外可训练参数；尺度/统计均为 buffer。
+            raw = torch.randn(3, d - k, generator=gen)
+            target = 0.5 * raw + 0.5 * torch.randn(
+                3, d - k, generator=gen)
+            expected_p = float(raw.pow(2).sum(-1).mean() / d)
+            expected_c = float((raw * target).sum(-1).mean() / d)
+            expected_t = float(target.pow(2).sum(-1).mean() / d)
+            # 热身两次（warmup=2）：scale 保持 1，统计累计相同 batch。
+            for _ in range(2):
+                pool.update_private_shrink(raw, target, window=200)
+                self.assertAlmostEqual(float(pool.private_scale), 1.0)
+            self.assertEqual(int(pool.private_shrink_count), 2)
+            self.assertAlmostEqual(
+                float(pool.private_shrink_P), expected_p, places=6)
+            self.assertAlmostEqual(
+                float(pool.private_shrink_C), expected_c, places=6)
+            self.assertAlmostEqual(
+                float(pool.private_shrink_T), expected_t, places=6)
+            # 第 3 次调用离开热身：s=clip(C/P,1e-3,1)（同 batch 窗口均值不变）。
+            pool.update_private_shrink(raw, target, window=200)
+            expected_s = min(1.0, max(1e-3, expected_c / (
+                expected_p + 1e-12)))
+            self.assertAlmostEqual(
+                float(pool.private_scale), expected_s, places=6)
+            self.assertGreater(expected_s, 1e-3)
+            self.assertLessEqual(expected_s, 1.0)
+            # 负相关/零相关被 floor 限制在 1e-3（仍可保持私有梯度流）。
+            p2 = SemanticAttentionPool(
+                D, d, block_split=True, block_split_basis=bp,
+                block_split_private_shrink=True,
+                block_split_shrink_warmup=0)
+            p2.update_private_shrink(
+                torch.ones(2, d - k), -torch.ones(2, d - k))
+            self.assertAlmostEqual(float(p2.private_scale), 1e-3)
+            # 正但 >1 的 C/P 被上界截为 1。
+            p3 = SemanticAttentionPool(
+                D, d, block_split=True, block_split_basis=bp,
+                block_split_private_shrink=True,
+                block_split_shrink_warmup=0)
+            p3.update_private_shrink(
+                torch.ones(2, d - k), 2.0 * torch.ones(2, d - k))
+            self.assertAlmostEqual(float(p3.private_scale), 1.0)
+            # 块读出：共享块不受私有 scale 影响，私有块精确按 scale 缩放。
+            Qs = pool.block_basis_Qs
+            Qp = pool.block_basis_Qp
+            feat = torch.randn(2, 5, D, generator=gen)
+            pool.private_scale.fill_(0.37)
+            z_scaled = pool(feat)
+            y_s_ref = pool.head_shared(pool._pool(feat, pool.query_shared))
+            y_p_ref = pool.head_private(pool._pool(feat, pool.query_private))
+            torch.testing.assert_close(
+                z_scaled @ Qs, y_s_ref, atol=1e-5, rtol=1e-5)
+            torch.testing.assert_close(
+                z_scaled @ Qp, 0.37 * y_p_ref, atol=1e-5, rtol=1e-5)
+            pool.private_scale.fill_(1.0)
+            z_one = pool(feat)
+            torch.testing.assert_close(
+                z_scaled @ Qs, z_one @ Qs, atol=1e-5, rtol=1e-5)
+            torch.testing.assert_close(
+                z_scaled @ Qp, 0.37 * (z_one @ Qp), atol=1e-5, rtol=1e-5)
+            # 梯度解耦在标量乘法下仍成立（s=0.5，私有梯度被 s² 缩放但分流）。
+            pool.private_scale.fill_(0.5)
+            z = pool(feat)
+            s_tgt = torch.randn(2, k, generator=gen)
+            p_tgt = torch.randn(2, d - k, generator=gen)
+            loss_s = 0.5 * ((z @ Qs - s_tgt).pow(2).sum(-1).mean()) / d
+            loss_p = 0.5 * ((z @ Qp - p_tgt).pow(2).sum(-1).mean()) / d
+            params = list(pool.named_parameters())
+            grads_s = torch.autograd.grad(
+                loss_s, [v for _, v in params], allow_unused=True,
+                retain_graph=True)
+            grads_p = torch.autograd.grad(
+                loss_p, [v for _, v in params], allow_unused=True)
+            for (name, _), gs, gp in zip(params, grads_s, grads_p):
+                gs = torch.zeros(1) if gs is None else gs
+                gp = torch.zeros(1) if gp is None else gp
+                if 'shared' in name:
+                    self.assertGreater(float(gs.norm()), 1e-5, name)
+                    self.assertLess(float(gp.norm()), 1e-5, name)
+                else:
+                    self.assertGreater(float(gp.norm()), 1e-5, name)
+                    self.assertLess(float(gs.norm()), 1e-5, name)
+            # 同一训练步：前向保存 scale 快照后在线更新 buffer，反向不得报
+            # inplace/version 错误，且私有头仍获得梯度。
+            pool.zero_grad(set_to_none=True)
+            pool.private_scale.fill_(0.7)
+            z_buf = pool(feat)
+            loss_buf = z_buf.pow(2).mean()
+            pool.update_private_shrink(raw, target, window=200)
+            loss_buf.backward()
+            self.assertIsNotNone(pool.head_private.weight.grad)
+            self.assertTrue(torch.isfinite(
+                pool.head_private.weight.grad).all())
+            # 持久状态保存/恢复后前向与 scale 一致。
+            sd = pool.state_dict()
+            pool2 = SemanticAttentionPool(
+                D, d, block_split=True, block_split_basis=bp,
+                block_split_private_shrink=True,
+                block_split_shrink_warmup=2)
+            pool2.load_state_dict(sd)
+            self.assertAlmostEqual(
+                float(pool2.private_scale), float(pool.private_scale))
+            self.assertEqual(int(pool2.private_shrink_count),
+                             int(pool.private_shrink_count))
+            torch.testing.assert_close(pool2(feat), pool(feat))
+            with self.assertRaises(ValueError):
+                SemanticAttentionPool(
+                    D, d, block_split=False,
+                    block_split_private_shrink=True)
+            with self.assertRaises(ValueError):
+                SemanticAttentionPool(
+                    D, d, block_split=True, block_split_basis=bp,
+                    block_split_private_shrink=True,
+                    block_split_shrink_warmup=-1)
+
+
+class CDNRDTests(unittest.TestCase):
+    def _head_cfg(self, **kw):
+        from types import SimpleNamespace
+        base = dict(
+            dim=16,
+            raw_teacher_cdnrd_p_empty=0.25,
+            raw_teacher_cdnrd_p_m=0.25,
+            raw_teacher_cdnrd_p_o=0.25,
+            raw_teacher_cdnrd_p_j=0.25,
+            raw_teacher_cdnrd_ema_beta=0.05,
+            raw_teacher_cdnrd_swap_prob=0.25,
+            raw_teacher_cdnrd_donor_capacity=64,
+        )
+        base.update(kw)
+        return SimpleNamespace(**base)
+
+    def test_cdnrd_config_defaults_migration_validation(self):
+        import dataclasses
+        from model.config import config_from_checkpoint
+        cfg = build_config('tiny', dim=16)
+        self.assertEqual(cfg.raw_teacher_cdnrd_weight, 0.0)
+        self.assertEqual(cfg.raw_teacher_cdnrd_ema_beta, 0.05)
+        self.assertEqual(cfg.raw_teacher_cdnrd_seed, 20261222)
+        self.assertEqual(cfg.raw_teacher_cdnrd_p_empty, 0.25)
+        self.assertEqual(cfg.raw_teacher_cdnrd_p_m, 0.25)
+        self.assertEqual(cfg.raw_teacher_cdnrd_p_o, 0.25)
+        self.assertEqual(cfg.raw_teacher_cdnrd_p_j, 0.25)
+        self.assertEqual(cfg.raw_teacher_cdnrd_swap_prob, 0.25)
+        self.assertEqual(cfg.raw_teacher_cdnrd_donor_capacity, 64)
+        old = dataclasses.asdict(cfg)
+        for key in list(old):
+            if key.startswith('raw_teacher_cdnrd_'):
+                del old[key]
+        migrated = config_from_checkpoint(old)
+        self.assertEqual(migrated.raw_teacher_cdnrd_weight, 0.0)
+        self.assertEqual(migrated.raw_teacher_cdnrd_ema_beta, 0.05)
+        ok = build_config(
+            'tiny', dim=16, teacher_global_token=True,
+            raw_teacher_mean_target_center=True,
+            raw_teacher_cdnrd_weight=1.0)
+        self.assertEqual(ok.raw_teacher_cdnrd_weight, 1.0)
+        bad = [
+            dict(raw_teacher_cdnrd_weight=-0.1),
+            dict(raw_teacher_cdnrd_weight=1.0, teacher_global_token=False),
+            dict(raw_teacher_cdnrd_weight=1.0, teacher_global_token=True,
+                 raw_teacher_mean_target_center=False),
+            dict(raw_teacher_cdnrd_p_empty=0.5),
+            dict(raw_teacher_cdnrd_p_empty=-0.1),
+            dict(raw_teacher_cdnrd_swap_prob=1.5),
+            dict(raw_teacher_cdnrd_ema_beta=0.0),
+            dict(raw_teacher_cdnrd_ema_beta=1.5),
+            dict(raw_teacher_cdnrd_donor_capacity=0),
+        ]
+        for patch in bad:
+            kw = dict(teacher_global_token=True,
+                      raw_teacher_mean_target_center=True)
+            kw.update(patch)
+            with self.assertRaises(ValueError, msg=str(patch)):
+                build_config('tiny', dim=16, **kw)
+        mutex = dict(
+            teacher_global_token=True, raw_teacher_mean_target_center=True,
+            raw_teacher_cdnrd_weight=1.0)
+        with self.assertRaises(ValueError):
+            build_config(
+                'tiny', dim=16, **mutex,
+                raw_teacher_obdc_weight=1.0,
+                raw_teacher_obdc_basis='b.pt',
+                raw_teacher_obdc_operator='o.pt')
+        with self.assertRaises(ValueError):
+            build_config(
+                'tiny', dim=16, **mutex,
+                raw_teacher_bltca_weight=1.0,
+                raw_teacher_bltca_basis='b.pt',
+                raw_teacher_bltca_operator='o.pt')
+
+    def test_cdnrd_model_forward_parts_contrib_and_checkpoint(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from model.optin.cdnrd import CDNRDHead
+        class DummyVision(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.config = SimpleNamespace(hidden_size=16, patch_size=16)
+                self.embeddings = SimpleNamespace(
+                    patch_embedding=torch.nn.Linear(3 * 16 * 16, 16))
+                self.scale = torch.nn.Parameter(torch.tensor(0.1))
+            def forward(self, pixel_values, **kwargs):
+                if pixel_values.ndim == 4:
+                    b, c, h, w = pixel_values.shape
+                    x = pixel_values.reshape(b, c, h // 16, 16, w // 16, 16)
+                    x = x.permute(0, 2, 4, 1, 3, 5).reshape(b, -1, 3 * 16 * 16)
+                else:
+                    x = pixel_values
+                out = self.embeddings.patch_embedding(x) * self.scale
+                return SimpleNamespace(last_hidden_state=out,
+                                       pooler_output=out.mean(1))
+        class DummyText(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.config = SimpleNamespace(hidden_size=16,
+                                              max_position_embeddings=8)
+                self.embed = torch.nn.Embedding(32, 16)
+                self.scale = torch.nn.Parameter(torch.tensor(0.1))
+            def forward(self, input_ids, attention_mask=None):
+                h = self.embed(input_ids) * self.scale + 0.01
+                return SimpleNamespace(last_hidden_state=h,
+                                       pooler_output=h[:, -1])
+        cfg = build_config(
+            'tiny', image_size=32, patch_size=16, dim=16, hidden_dim=16,
+            depth=1, heads=4, flow_heads=2, flow_depth=1, text_max_len=4,
+            psi_enabled=False, anchor_frozen=True, cross_mask=False,
+            flow_enabled=False, score_enabled=False, gram_anchor_weight=0.0,
+            token_spectral_weight=0.0, escape_loss_weight=0.0,
+            higher_order_weight=0.0, curriculum_enabled=False,
+            pac_enabled=False, image_frontend='siglip2', freeze_vision=True,
+            text_frontend='siglip2_text', freeze_text_tower=True,
+            teacher_global_token=True, raw_teacher_mean_weight=0.0,
+            raw_teacher_mean_target_center=True,
+            raw_teacher_cdnrd_weight=1.0,
+            raw_teacher_cdnrd_donor_capacity=4)
+        with patch('transformers.AutoConfig.from_pretrained',
+                   return_value=SimpleNamespace(model_type='siglip')), \
+             patch('transformers.SiglipVisionModel.from_pretrained',
+                   return_value=DummyVision()), \
+             patch('transformers.AutoModel.from_pretrained',
+                   return_value=SimpleNamespace(text_model=DummyText())):
+            model = MultimodalJEPA(cfg, 32)
+        self.assertIsNotNone(model.cdnrd)
+        model.train()
+        img = torch.rand(1, 3, 32, 32)
+        txt = torch.tensor([[2, 7, 8, 3]])
+        loss, parts, stats, contrib = model(
+            img, txt, pad_id=0, mask_id=4, step=1, return_contrib=True)
+        self.assertTrue(torch.isfinite(loss))
+        self.assertTrue(torch.isfinite(parts['raw_teacher_cdnrd']))
+        self.assertEqual(parts['raw_teacher_cdnrd_active'], 1.0)
+        self.assertEqual(parts['raw_teacher_cdnrd_valid_rows'], 1.0)
+        self.assertEqual(parts['raw_teacher_cdnrd_risk_count'], 1.0)
+        self.assertEqual(parts['raw_teacher_cdnrd_donor_count'], 1.0)
+        self.assertIn('loss_contrib_raw_teacher_cdnrd', contrib)
+        self.assertAlmostEqual(
+            float(contrib['loss_contrib_raw_teacher_cdnrd']),
+            float(parts['raw_teacher_cdnrd'].detach()), places=5)
+        loss.backward()
+        self.assertIsNotNone(model.cdnrd.bias.grad)
+        self.assertTrue(torch.isfinite(model.cdnrd.bias.grad).all())
+        self.assertTrue(all(not b.requires_grad for b in model.cdnrd.buffers()))
+        self.assertEqual(int(model.cdnrd.risk_count.item()), 1)
+        self.assertEqual(int(model.cdnrd.donor_count.item()), 1)
+        self.assertEqual(int(model.rta_target_mean_count.item()), 1)
+        # 默认关闭：无 cdnrd 模块、无 cdnrd state_dict 键。
+        off = MultimodalJEPA(build_config('tiny', dim=16), 11)
+        self.assertIsNone(off.cdnrd)
+        self.assertFalse(any(k.startswith('cdnrd.')
+                             for k in off.state_dict_for_save()))
+        # 开启模型 checkpoint 保存/恢复；关闭模型加载时丢弃 cdnrd 键；
+        # 开启但旧 ckpt 缺 cdnrd 键时允许缺失从初始化开始。
+        off.cdnrd = CDNRDHead(self._head_cfg(
+            dim=16, raw_teacher_cdnrd_donor_capacity=4))
+        off.cfg.raw_teacher_cdnrd_weight = 1.0
+        with torch.no_grad():
+            off.cdnrd.risk_ema.fill_(0.4)
+            off.cdnrd.risk_count.fill_(7)
+            off.cdnrd.donor_count.fill_(3)
+        saved = off.state_dict_for_save()
+        self.assertTrue(any(k.startswith('cdnrd.') for k in saved))
+        old = {k: v for k, v in saved.items() if not k.startswith('cdnrd.')}
+        fresh = MultimodalJEPA(build_config('tiny', dim=16), 11)
+        fresh.cdnrd = CDNRDHead(self._head_cfg(
+            dim=16, raw_teacher_cdnrd_donor_capacity=4))
+        fresh.cfg.raw_teacher_cdnrd_weight = 1.0
+        res = fresh.load_state_dict_for_restore(old)
+        self.assertEqual(res.unexpected_keys, [])
+        self.assertEqual(int(fresh.cdnrd.risk_count.item()), 0)
+        off_off = MultimodalJEPA(build_config('tiny', dim=16), 11)
+        res2 = off_off.load_state_dict_for_restore(saved)
+        self.assertEqual(res2.unexpected_keys, [])
+        same = MultimodalJEPA(build_config('tiny', dim=16), 11)
+        same.cdnrd = CDNRDHead(self._head_cfg(
+            dim=16, raw_teacher_cdnrd_donor_capacity=4))
+        same.cfg.raw_teacher_cdnrd_weight = 1.0
+        same.load_state_dict_for_restore(saved)
+        self.assertEqual(int(same.cdnrd.risk_count.item()), 7)
+        self.assertEqual(int(same.cdnrd.donor_count.item()), 3)
+        self.assertTrue(torch.allclose(same.cdnrd.risk_ema,
+                                       off.cdnrd.risk_ema))

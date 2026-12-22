@@ -210,8 +210,17 @@ def obdc_loss_from_head(head: OBDCHead | None,
                         c_image: torch.Tensor, c_text: torch.Tensor,
                         valid: torch.Tensor | None = None,
                         training: bool = False,
-                        center_window: int = 200):
-    """OBDC 固定正交分块双通道 stop-grad 损失。返回 (loss_scalar, info_dict)。"""
+                        center_window: int = 200,
+                        shrink_pools=None,
+                        shrink_raw_loss: bool = False):
+    """OBDC 固定正交分块双通道 stop-grad 损失。返回 (loss_scalar, info_dict)。
+
+    `shrink_pools=(image_pool, text_pool)` 可选；§2.2.283 CAS-BSP 时在训练中
+    用原始私有输出与目标 p_m 更新两池的因果 OLS 幅度校准 buffer。
+    `shrink_raw_loss=True`（§2.2.284 DC-BSP，仅 euclidean）：私有平方损失在
+    `z` 还原出的 raw 私有坐标 `y_pr/s_det` 上计算（梯度不含输出缩放 s），
+    前向 `z` 与固定目标评估仍使用 calibrated 私有输出。默认关闭。
+    """
     z_zero = z_image.sum() * 0.0 + z_text.sum() * 0.0
     info = {"active": False, "valid_rows": 0}
     if head is None:
@@ -238,6 +247,31 @@ def obdc_loss_from_head(head: OBDCHead | None,
     y_pr_i = head.readout_private_coords(z_image)
     y_pr_t = head.readout_private_coords(z_text)
     to_z = lambda x: x.to(device=dev, dtype=torch.float32)
+    if shrink_raw_loss:
+        if head.loss_mode != "euclidean":
+            raise ValueError(
+                "raw_teacher_obdc_private_shrink_raw_loss=1 仅支持 "
+                "loss_mode='euclidean'")
+        if shrink_pools is None:
+            raise ValueError(
+                "raw_teacher_obdc_private_shrink_raw_loss=1 需要 "
+                "shrink_pools")
+        _pool_i_r, _pool_t_r = shrink_pools
+        if (_pool_i_r is None or _pool_t_r is None
+                or not getattr(_pool_i_r, "private_shrink", False)
+                or not getattr(_pool_t_r, "private_shrink", False)):
+            raise ValueError(
+                "raw_teacher_obdc_private_shrink_raw_loss=1 需要两池启用 "
+                "private_shrink")
+        _s_r_i = float(_pool_i_r.private_scale.detach().to(
+            device=y_pr_i.device, dtype=torch.float32).item())
+        _s_r_t = float(_pool_t_r.private_scale.detach().to(
+            device=y_pr_t.device, dtype=torch.float32).item())
+        y_pr_raw_i = y_pr_i / max(_s_r_i, 1e-12)
+        y_pr_raw_t = y_pr_t / max(_s_r_t, 1e-12)
+    else:
+        y_pr_raw_i = y_pr_i
+        y_pr_raw_t = y_pr_t
     if head.loss_mode == "euclidean":
         # §2.2.280 E-OBDC：与 TGC-RTA 同量纲的等权欧氏 MSE，
         # 0.5*Σ_m ||z_m-z*_m||²/d = 0.5*Σ_m (||Δ_s||²+||Δ_p||²)/d；无 α/λ。
@@ -247,8 +281,10 @@ def obdc_loss_from_head(head: OBDCHead | None,
             return diff.pow(2).sum(dim=-1).mean() / dnorm
         sh_i = _block_euclid(y_sh_i, s_i)
         sh_t = _block_euclid(y_sh_t, s_t)
-        pr_i = _block_euclid(y_pr_i, p_i)
-        pr_t = _block_euclid(y_pr_t, p_t)
+        pr_cal_i = _block_euclid(y_pr_i, p_i)
+        pr_cal_t = _block_euclid(y_pr_t, p_t)
+        pr_i = _block_euclid(y_pr_raw_i, p_i) if shrink_raw_loss else pr_cal_i
+        pr_t = _block_euclid(y_pr_raw_t, p_t) if shrink_raw_loss else pr_cal_t
         loss_i = sh_i + pr_i
         loss_t = sh_t + pr_t
     else:
@@ -260,6 +296,20 @@ def obdc_loss_from_head(head: OBDCHead | None,
         loss_t = sh_t + head.private_weight * pr_t
     loss = 0.5 * (loss_i + loss_t)
     if training:
+        if shrink_pools is not None:
+            _pool_i, _pool_t = shrink_pools
+            if getattr(_pool_i, 'private_shrink', False):
+                _s_i = float(_pool_i.private_scale.detach().to(
+                    device=y_pr_i.device, dtype=torch.float32).item())
+                _raw_i = y_pr_i.detach().float() / max(_s_i, 1e-12)
+                _pool_i.update_private_shrink(
+                    _raw_i, p_i, valid=m, window=center_window)
+            if getattr(_pool_t, 'private_shrink', False):
+                _s_t = float(_pool_t.private_scale.detach().to(
+                    device=y_pr_t.device, dtype=torch.float32).item())
+                _raw_t = y_pr_t.detach().float() / max(_s_t, 1e-12)
+                _pool_t.update_private_shrink(
+                    _raw_t, p_t, valid=m, window=center_window)
         head.update_private_mean(mu_pr_i, mu_pr_t, m, center_window)
     with torch.no_grad():
         def _cos(a, b):
@@ -275,6 +325,23 @@ def obdc_loss_from_head(head: OBDCHead | None,
             "shared_text": float(sh_t.detach()),
             "private_image": float(pr_i.detach()),
             "private_text": float(pr_t.detach()),
+            "private_calibrated_image": (
+                float(pr_cal_i.detach())
+                if head.loss_mode == "euclidean"
+                else float(pr_i.detach())),
+            "private_calibrated_text": (
+                float(pr_cal_t.detach())
+                if head.loss_mode == "euclidean"
+                else float(pr_t.detach())),
+            "private_raw_image": (
+                float(pr_i.detach())
+                if head.loss_mode == "euclidean"
+                else float(pr_i.detach())),
+            "private_raw_text": (
+                float(pr_t.detach())
+                if head.loss_mode == "euclidean"
+                else float(pr_t.detach())),
+            "private_raw_loss_active": bool(shrink_raw_loss),
             "cos_shared_image": _cos(y_sh_i, s_i),
             "cos_shared_text": _cos(y_sh_t, s_t),
             "cos_private_image": _cos(y_pr_i, p_i),
@@ -284,4 +351,18 @@ def obdc_loss_from_head(head: OBDCHead | None,
             "private_mean_count": int(head.private_mean_count.item()),
             "loss_mode": head.loss_mode,
         }
+    if shrink_pools is not None:
+        _pool_i, _pool_t = shrink_pools
+        for _tag, _pool in (("image", _pool_i), ("text", _pool_t)):
+            if getattr(_pool, "private_shrink", False):
+                info[f"private_scale_{_tag}"] = float(
+                    _pool.private_scale.detach().float().item())
+                info[f"private_shrink_count_{_tag}"] = int(
+                    _pool.private_shrink_count.item())
+                info[f"private_shrink_P_{_tag}"] = float(
+                    _pool.private_shrink_P.detach().float().item())
+                info[f"private_shrink_C_{_tag}"] = float(
+                    _pool.private_shrink_C.detach().float().item())
+                info[f"private_shrink_T_{_tag}"] = float(
+                    _pool.private_shrink_T.detach().float().item())
     return loss, info

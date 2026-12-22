@@ -1841,8 +1841,11 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
     _obdc_w = float(getattr(cfg, "raw_teacher_obdc_weight", 0.0) or 0.0)
     if not math.isfinite(_obdc_w) or _obdc_w < 0.0:
         raise ValueError("raw_teacher_obdc_weight 必须为有限非负数")
+    _cdnrd_w = float(getattr(cfg, "raw_teacher_cdnrd_weight", 0.0) or 0.0)
+    if not math.isfinite(_cdnrd_w) or _cdnrd_w < 0.0:
+        raise ValueError("raw_teacher_cdnrd_weight 必须为有限非负数")
     if (_rtm_tc and (_rtm_w > 0.0 or _pgct_w > 0.0 or _bltca_w > 0.0
-                     or _obdc_w > 0.0)
+                     or _obdc_w > 0.0 or _cdnrd_w > 0.0)
             and bool(getattr(cfg, "z_output_center", False))):
         raise ValueError(
             "raw_teacher_mean_target_center 与 z_output_center 互斥："
@@ -1970,6 +1973,97 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
     if _obdc_op and _obdc_w <= 0.0:
         raise ValueError(
             "raw_teacher_obdc_operator 非空需要 raw_teacher_obdc_weight>0")
+    _bsp = int(getattr(cfg, "raw_teacher_obdc_block_split_pool", 0) or 0)
+    if _bsp not in (0, 1):
+        raise ValueError(
+            f"raw_teacher_obdc_block_split_pool={_bsp!r} 不支持（0|1）")
+    if _bsp == 1:
+        if _obdc_w <= 0.0:
+            raise ValueError(
+                "raw_teacher_obdc_block_split_pool=1 需要 raw_teacher_obdc_weight>0")
+        if _obdc_mode != "euclidean":
+            raise ValueError(
+                "raw_teacher_obdc_block_split_pool=1 需要 "
+                "raw_teacher_obdc_loss_mode='euclidean'（BSP-SAP 仅配合等权欧氏 E-OBDC）")
+        if not bool(getattr(cfg, "semantic_pool_token", False)):
+            raise ValueError(
+                "raw_teacher_obdc_block_split_pool=1 需要 semantic_pool_token=True")
+        if not bool(getattr(cfg, "semantic_pool_stopgrad_non_rta", False)):
+            raise ValueError(
+                "raw_teacher_obdc_block_split_pool=1 需要 "
+                "semantic_pool_stopgrad_non_rta=True（OBDC 使用 attached 分块语义通道）")
+        if bool(getattr(cfg, "z_output_center", False)):
+            raise ValueError(
+                "raw_teacher_obdc_block_split_pool=1 与 z_output_center 互斥"
+                "（保持块保持参数化与精确块读出）")
+        for _mix_key in ("z_mean_feature_norm", "frontend_z_bypass"):
+            if bool(getattr(cfg, _mix_key, False)):
+                raise ValueError(
+                    f"raw_teacher_obdc_block_split_pool=1 与 {_mix_key} 互斥")
+        if int(getattr(cfg, "pooled_protect_rank", 0) or 0) > 0:
+            raise ValueError(
+                "raw_teacher_obdc_block_split_pool=1 与 pooled_protect_rank 互斥")
+        if str(getattr(cfg, "adaptive_frame", "off") or "off") != "off":
+            raise ValueError(
+                "raw_teacher_obdc_block_split_pool=1 仅支持 adaptive_frame=off")
+    _shrink = int(getattr(cfg, "raw_teacher_obdc_private_shrink", 0) or 0)
+    if _shrink not in (0, 1):
+        raise ValueError(
+            f"raw_teacher_obdc_private_shrink={_shrink!r} 不支持（0|1）")
+    _shrink_warm = int(getattr(cfg, "raw_teacher_obdc_private_shrink_warmup", 40))
+    if _shrink_warm < 0:
+        raise ValueError(
+            "raw_teacher_obdc_private_shrink_warmup 必须 >=0")
+    if _shrink == 1:
+        if _bsp != 1:
+            raise ValueError(
+                "raw_teacher_obdc_private_shrink=1 需要 "
+                "raw_teacher_obdc_block_split_pool=1")
+        if _obdc_w <= 0.0 or _obdc_mode != "euclidean":
+            raise ValueError(
+                "raw_teacher_obdc_private_shrink=1 需要 "
+                "raw_teacher_obdc_weight>0 且 loss_mode='euclidean'")
+    _shrink_raw = int(getattr(
+        cfg, "raw_teacher_obdc_private_shrink_raw_loss", 0) or 0)
+    if _shrink_raw not in (0, 1):
+        raise ValueError(
+            "raw_teacher_obdc_private_shrink_raw_loss 不支持（0|1）")
+    if _shrink_raw == 1 and _shrink != 1:
+        raise ValueError(
+            "raw_teacher_obdc_private_shrink_raw_loss=1 需要 "
+            "raw_teacher_obdc_private_shrink=1")
+    # §2.2.281 CD-NRD：条件 dropout 单条件预测器。概率、EMA、swap 均须显式合法；
+    # 默认关闭时不校验（旧配置/旧 ckpt 逐位不变）。
+    _cdnrd_probs = [
+        float(getattr(cfg, f"raw_teacher_cdnrd_p_{_n}", 0.25))
+        for _n in ("empty", "m", "o", "j")]
+    if any((not math.isfinite(_p) or _p < 0.0) for _p in _cdnrd_probs):
+        raise ValueError("raw_teacher_cdnrd_p_* 必须为有限非负数")
+    if abs(sum(_cdnrd_probs) - 1.0) > 1e-6:
+        raise ValueError(
+            "raw_teacher_cdnrd_p_empty/p_m/p_o/p_j 之和必须为 1，"
+            f"实际 {sum(_cdnrd_probs):.8g}")
+    _cdnrd_beta = float(getattr(cfg, "raw_teacher_cdnrd_ema_beta", 0.05))
+    if not math.isfinite(_cdnrd_beta) or not (0.0 < _cdnrd_beta <= 1.0):
+        raise ValueError("raw_teacher_cdnrd_ema_beta 必须在 (0,1]")
+    _cdnrd_swap = float(getattr(cfg, "raw_teacher_cdnrd_swap_prob", 0.25))
+    if not math.isfinite(_cdnrd_swap) or not (0.0 <= _cdnrd_swap <= 1.0):
+        raise ValueError("raw_teacher_cdnrd_swap_prob 必须在 [0,1]")
+    _cdnrd_cap = int(getattr(cfg, "raw_teacher_cdnrd_donor_capacity", 64))
+    if _cdnrd_cap < 1:
+        raise ValueError("raw_teacher_cdnrd_donor_capacity 必须 >=1")
+    if _cdnrd_w > 0.0:
+        if not bool(getattr(cfg, "teacher_global_token", False)):
+            raise ValueError(
+                "raw_teacher_cdnrd_weight>0 需要 teacher_global_token=True")
+        if not _rtm_tc:
+            raise ValueError(
+                "raw_teacher_cdnrd_weight>0 需要 raw_teacher_mean_target_center=True"
+                "（条件预测器使用 TGC 因果中心化教师目标/跨模态条件）")
+        if _bltca_w > 0.0 or _obdc_w > 0.0:
+            raise ValueError(
+                "raw_teacher_cdnrd_weight>0 与 raw_teacher_bltca_weight/"
+                "raw_teacher_obdc_weight>0 互斥（避免固定分块目标与动态条件目标同时进入 total）")
     _q_center = bool(getattr(cfg, "decoder_query_center_tokens", False))
     if _q_center:
         if bool(getattr(cfg, "semantic_pool_token", False)) and bool(
@@ -2016,9 +2110,10 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
                 or not bool(getattr(cfg, "freeze_text_tower", True))):
             raise ValueError("semantic_pool_token 需要冻结 siglip2 双塔（保证 raw hidden 协议稳定）")
         if (_rtm_w <= 0.0 and _wc_w <= 0.0 and _pgct_w <= 0.0
-                and _bltca_w <= 0.0 and _obdc_w <= 0.0) or not bool(
+                and _bltca_w <= 0.0 and _obdc_w <= 0.0
+                and _cdnrd_w <= 0.0) or not bool(
                     getattr(cfg, "teacher_global_token", False)):
-            raise ValueError("semantic_pool_token 需要 raw_teacher_mean_weight>0、raw_teacher_wc_weight>0、raw_teacher_pgct_weight>0、raw_teacher_bltca_weight>0 或 raw_teacher_obdc_weight>0 且 teacher_global_token=True")
+            raise ValueError("semantic_pool_token 需要 raw_teacher_mean_weight>0、raw_teacher_wc_weight>0、raw_teacher_pgct_weight>0、raw_teacher_bltca_weight>0、raw_teacher_obdc_weight>0 或 raw_teacher_cdnrd_weight>0 且 teacher_global_token=True")
         # C746：允许 semantic_pool_token + z_output_center；此时仅 online 语义均值
         # 通道做因果 running-mean 平移，target/anchor 保持 C696 旧残差行为
         # （math/dev.md §2.2.243）。

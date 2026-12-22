@@ -3,10 +3,11 @@
 > **关注问题**：数据与评测纪律：数据集/配对（Flickr/COCO/OCR）、eval 窗口/去重/泄漏审计、多 caption 假负例、teacher mask 协议、显著性/bootstrap/置换检验、仪器 tap 错配、manifest/读取容量与测量口径。
 > **相关方向**：[读出、线性探针与检索/语义测量](readout-probe.md)、[训练、优化器、调度与恢复](training-optimizer.md)、[Decoder 源消费、reader 与源条件通路](decoder-source.md)、[反塌缩、表示几何与谱健康](anticollapse-geometry.md)
 > 返回 [方向索引](README.md) · [实验文档索引](../../../Experiments.md)
-> 共 **33** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
+> 共 **34** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
 
 | 日期 | 实验 | 标题/简报 | 状态/裁决 | 其他方向 |
 |---|---|---|---|---|
+| 2026-12-22 | [C855](../../../experiments/2026-12-22_c855-cdnrd-stage1-probe/README.md) | §2.2.281 CD-NRD 独立冻结探针数据协议：新切片 rows[24512,25024)、嵌套 mask 前缀与非嵌套偏移、OOF ridge/bootstrap | `probe_pass_cdnrd_stage1`：G0–G3 61/61 PASS；512×5 与 8 个本地 pack 路径交集 0、meta/资产/正交校验过；嵌套单调与非嵌套 delta 过；未改门/估计器/脚本；未实现不改默认 | [损失目标][]、[读出/探针][] |
 | 2026-12-21 | [C821](../../../experiments/2026-12-21_c821-cgmce-m-token-scale-calibration/README.md) | C821 CG-MCE-M 独立 token 尺度校准（val1000 [768,1000) 与 C780 val512 零重叠） | `calibration_ready`：τ_T=0.5、α=0、w=0.02；232 图/1160 caption/4499 目标位置，路径+basename 重叠 0；本地 B=1/g=1 验证 pass | [损失目标][]、[归一化/尺度][] |
 | 2026-12-22 | [C817](../../../experiments/2026-12-21_c817-context-conditional-fiber-probe/README.md) | C817 上下文条件 fiber 离线探针（Stage B 权威裁决全负；CG-MCE Stage B2 pending） | `context_conditional_fiber_all_negative`：G_C0/G_C1/G_C5/G_C6 PASS（C=.09446、L/L0=.4098、read R²≈.29、G-C6 保守覆盖 2864/2880=.99444）；CG-RC 败 G_C3（η_q=.247>.20）/G_C4（KRR/ridge/RFF 符号冲突），CG-FCL-C 另败 G_C2（残差移除 KL .221>.05）；Holm p_holm≈.001 显著但不替代硬门；R13 冻结保守分母 2880 | [损失目标][]、[读出/探针][] |
 | 2026-12-21 | [C813](../../../experiments/2026-12-21_c813-pg-fiber-joint-probe/README.md) | C813 图像簇 bootstrap、Holm 校正、泄漏比、10 折残差/秩与共同模注入稳健性审计 | `pg_fiber_all_candidates_negative`：1929 pairs×5 seeds、512 图×5 seeds；统计信号不等于完整门通过；停止同构造重跑 | [损失目标][]、[读出/探针][] |

@@ -222,6 +222,14 @@ class MultimodalJEPA(nn.Module):
             semantic_pool_token=bool(getattr(cfg, "semantic_pool_token", False)),
             semantic_pool_stopgrad_non_rta=bool(getattr(
                 cfg, "semantic_pool_stopgrad_non_rta", False)),
+            semantic_pool_block_split=bool(int(getattr(
+                cfg, "raw_teacher_obdc_block_split_pool", 0) or 0)),
+            semantic_pool_block_basis=str(getattr(
+                cfg, "raw_teacher_obdc_basis", "") or ""),
+            semantic_pool_block_shrink=bool(int(getattr(
+                cfg, "raw_teacher_obdc_private_shrink", 0) or 0)),
+            semantic_pool_block_shrink_warmup=int(getattr(
+                cfg, "raw_teacher_obdc_private_shrink_warmup", 40)),
             z_mean_feature_norm=bool(getattr(cfg, "z_mean_feature_norm", False)),
             z_mean_feature_norm_eps=float(getattr(
                 cfg, "z_mean_feature_norm_eps", 1e-6)),
@@ -259,6 +267,14 @@ class MultimodalJEPA(nn.Module):
             semantic_pool_token=bool(getattr(cfg, "semantic_pool_token", False)),
             semantic_pool_stopgrad_non_rta=bool(getattr(
                 cfg, "semantic_pool_stopgrad_non_rta", False)),
+            semantic_pool_block_split=bool(int(getattr(
+                cfg, "raw_teacher_obdc_block_split_pool", 0) or 0)),
+            semantic_pool_block_basis=str(getattr(
+                cfg, "raw_teacher_obdc_basis", "") or ""),
+            semantic_pool_block_shrink=bool(int(getattr(
+                cfg, "raw_teacher_obdc_private_shrink", 0) or 0)),
+            semantic_pool_block_shrink_warmup=int(getattr(
+                cfg, "raw_teacher_obdc_private_shrink_warmup", 40)),
             z_mean_feature_norm=bool(getattr(cfg, "z_mean_feature_norm", False)),
             z_mean_feature_norm_eps=float(getattr(
                 cfg, "z_mean_feature_norm_eps", 1e-6)),
@@ -1334,6 +1350,7 @@ class MultimodalJEPA(nn.Module):
         self.teacher_global_pred_queue = None
         self.bltca = None
         self.obdc = None
+        self.cdnrd = None
         _tgp_w = float(getattr(cfg, "teacher_global_pred_weight", 0.0) or 0.0)
         _tgp_anti_w = float(
             getattr(cfg, "teacher_global_pred_anti_weight", 0.0) or 0.0)
@@ -1461,10 +1478,20 @@ class MultimodalJEPA(nn.Module):
                 self.obdc = OBDCHead(cfg)
             else:
                 self.obdc = None
+            # §2.2.281 CD-NRD：条件 dropout 单条件共享预测器（opt-in，默认关闭）。
+            _cdnrd_w = float(
+                getattr(cfg, "raw_teacher_cdnrd_weight", 0.0) or 0.0)
+            if _cdnrd_w > 0.0:
+                from .optin.cdnrd import CDNRDHead
+
+                self.cdnrd = CDNRDHead(cfg)
+            else:
+                self.cdnrd = None
             _rtm_center_active = bool(
                 getattr(cfg, "raw_teacher_mean_target_center", False)) and (
                 float(getattr(cfg, "raw_teacher_mean_weight", 0.0) or 0.0) > 0.0
-                or _pgct_w > 0.0 or _bltca_w > 0.0 or _obdc_w > 0.0)
+                or _pgct_w > 0.0 or _bltca_w > 0.0 or _obdc_w > 0.0
+                or _cdnrd_w > 0.0)
             if _rtm_center_active:
                 # §2.2.271 TGC-RTA / §2.2.275 PGCT：冻结教师目标共同均值
                 # （训练期因果统计，不带梯度）；RTA 或 PGCT 权重>0 时生效；
@@ -2931,6 +2958,21 @@ class MultimodalJEPA(nn.Module):
                 for k, v in normalized.items())
             if _ob_mismatch:
                 _drop_prefixes.append("obdc.")
+        if getattr(self, "cdnrd", None) is None:
+            # §2.2.281 CD-NRD 关闭时，ckpt 中的预测器/风险 EMA/donor 键不属于当前模型。
+            _drop_prefixes.append("cdnrd.")
+        else:
+            _cur_cd = prefixed_module_keys(self.cdnrd, "cdnrd.")
+            _cd_shapes = {
+                k: tuple(v.shape) for k, v in self.cdnrd.state_dict().items()}
+            _cd_mismatch = any(
+                k.startswith("cdnrd.") and (
+                    k not in _cur_cd
+                    or k[len("cdnrd."):] not in _cd_shapes
+                    or tuple(v.shape) != _cd_shapes[k[len("cdnrd."):]])
+                for k, v in normalized.items())
+            if _cd_mismatch:
+                _drop_prefixes.append("cdnrd.")
         if _drop_prefixes:
             normalized = {
                 k: v for k, v in normalized.items()
@@ -3087,8 +3129,9 @@ class MultimodalJEPA(nn.Module):
                 and (float(getattr(self.cfg, "raw_teacher_mean_weight", 0.0) or 0.0) > 0.0
                      or float(getattr(self.cfg, "raw_teacher_pgct_weight", 0.0) or 0.0) > 0.0
                      or float(getattr(self.cfg, "raw_teacher_bltca_weight", 0.0) or 0.0) > 0.0
-                     or float(getattr(self.cfg, "raw_teacher_obdc_weight", 0.0) or 0.0) > 0.0)):
-            # §2.2.271/§2.2.275/§2.2.278/§2.2.279：目标规范均值 buffer 为新运行统计，旧 ckpt 从 0 累积。
+                     or float(getattr(self.cfg, "raw_teacher_obdc_weight", 0.0) or 0.0) > 0.0
+                     or float(getattr(self.cfg, "raw_teacher_cdnrd_weight", 0.0) or 0.0) > 0.0)):
+            # §2.2.271/§2.2.275/§2.2.278/§2.2.279/§2.2.281：目标规范均值 buffer 为新运行统计，旧 ckpt 从 0 累积。
             allowed_missing += (
                 "rta_target_mean_image", "rta_target_mean_text",
                 "rta_target_mean_count")
@@ -3104,6 +3147,10 @@ class MultimodalJEPA(nn.Module):
             # §2.2.279 OBDC：固定基/算子为非持久 buffer；私有均值 buffer 为
             # 新运行状态，init-from 旧 ckpt 允许缺失从当前初始化开始。
             allowed_missing += ("obdc.",)
+        if getattr(self, "cdnrd", None) is not None:
+            # §2.2.281 CD-NRD：预测器参数/风险 EMA/donor 缓冲为新增运行状态；
+            # init-from 旧 ckpt 允许缺失，从当前初始化开始。
+            allowed_missing += ("cdnrd.",)
         if bool(getattr(self.cfg, "z_output_center", False)):
             # C664/B1：旧 ckpt 没有因果 running-mean buffer，从 0 开始累积（warmup）。
             allowed_missing += (

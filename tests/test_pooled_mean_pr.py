@@ -1,6 +1,6 @@
 """池化均值参与率项（`training.losses.pooled_mean_pr_term`）的口径与反塌缩边界测试。"""
 import dataclasses; import os; import tempfile; import unittest; import torch; from model.config import build_config, config_from_checkpoint
-from model.jepa import MultimodalJEPA; from training.losses import pooled_mean_pr_term
+from model.jepa import MultimodalJEPA; from training.optin.losses import pooled_mean_pr_term
 class PooledMeanPRFunctionTests(unittest.TestCase):
     def test_prefix_gate_zero_trace_rank_one_and_scale_invariance(self):
         d = 4; first = [torch.randn(1, d)]; zero, info = pooled_mean_pr_term([], torch.randn(1, d)); self.assertEqual(float(zero), 0.0)

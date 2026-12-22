@@ -197,23 +197,147 @@ class SemanticAttentionPool(nn.Module):
     softmax 权重在 fp32 计算，加权和在输入 dtype 下进行，避免 bf16 溢出。
     """
 
-    def __init__(self, tower_dim, dim):
+    def __init__(self, tower_dim, dim, block_split=False, block_split_basis="",
+                 block_split_private_shrink=False, block_split_shrink_warmup=40):
         super().__init__()
         self.tower_dim = int(tower_dim)
-        self.query = nn.Parameter(torch.randn(self.tower_dim) / math.sqrt(self.tower_dim))
-        self.head = nn.Linear(self.tower_dim, int(dim))
-        nn.init.normal_(self.head.weight, mean=0.0, std=0.02)
-        nn.init.zeros_(self.head.bias)
+        self.dim = int(dim)
+        self.block_split = bool(block_split)
+        self.private_shrink = bool(block_split_private_shrink)
+        if self.private_shrink and not self.block_split:
+            raise ValueError("semantic_pool private_shrink 需要 block_split=True")
+        self.private_shrink_warmup = int(block_split_shrink_warmup)
+        if self.private_shrink_warmup < 0:
+            raise ValueError("semantic_pool shrink warmup 必须 >=0")
+        if self.block_split:
+            if not block_split_basis:
+                raise ValueError("semantic_pool block_split 需要 block_split_basis 路径")
+            from model.optin.obdc import load_obdc_basis_file
+            Qs, Qp, k_star = load_obdc_basis_file(block_split_basis, self.dim)
+            self.block_k_star = int(k_star)
+            self.block_private_dim = int(self.dim - self.block_k_star)
+            self.register_buffer("block_basis_Qs", Qs.contiguous(), persistent=False)
+            self.register_buffer("block_basis_Qp", Qp.contiguous(), persistent=False)
+            self.query_shared = nn.Parameter(
+                torch.randn(self.tower_dim) / math.sqrt(self.tower_dim))
+            self.query_private = nn.Parameter(
+                torch.randn(self.tower_dim) / math.sqrt(self.tower_dim))
+            self.head_shared = nn.Linear(self.tower_dim, self.block_k_star)
+            self.head_private = nn.Linear(self.tower_dim, self.block_private_dim)
+            for head in (self.head_shared, self.head_private):
+                nn.init.normal_(head.weight, mean=0.0, std=0.02)
+                nn.init.zeros_(head.bias)
+            if self.private_shrink:
+                # §2.2.283 CAS-BSP：私有块幅度与训练因果 OLS 统计（持久 buffer）。
+                self.register_buffer(
+                    "private_scale", torch.ones((), dtype=torch.float32),
+                    persistent=True)
+                self.register_buffer(
+                    "private_shrink_P", torch.zeros((), dtype=torch.float32),
+                    persistent=True)
+                self.register_buffer(
+                    "private_shrink_C", torch.zeros((), dtype=torch.float32),
+                    persistent=True)
+                self.register_buffer(
+                    "private_shrink_T", torch.zeros((), dtype=torch.float32),
+                    persistent=True)
+                self.register_buffer(
+                    "private_shrink_count", torch.zeros((), dtype=torch.long),
+                    persistent=True)
+        else:
+            self.query = nn.Parameter(torch.randn(self.tower_dim) / math.sqrt(self.tower_dim))
+            self.head = nn.Linear(self.tower_dim, self.dim)
+            nn.init.normal_(self.head.weight, mean=0.0, std=0.02)
+            nn.init.zeros_(self.head.bias)
+
+    def _pool(self, feat, query):
+        scores = torch.matmul(feat.float(), query.float()) / math.sqrt(self.tower_dim)
+        attn = torch.softmax(scores, dim=1).to(dtype=feat.dtype)
+        return torch.sum(attn.unsqueeze(-1) * feat, dim=1)
 
     def forward(self, feat):
         if feat.ndim != 3:
             raise ValueError(f"semantic_pool 需要 [B,L,D] hidden，实际 {tuple(feat.shape)}")
         if feat.shape[1] <= 0:
             raise ValueError("semantic_pool 需要非空 token 序列")
-        scores = torch.matmul(feat.float(), self.query.float()) / math.sqrt(self.tower_dim)
-        attn = torch.softmax(scores, dim=1).to(dtype=feat.dtype)
-        pooled = torch.sum(attn.unsqueeze(-1) * feat, dim=1)
-        return self.head(pooled)
+        if not self.block_split:
+            pooled = self._pool(feat, self.query)
+            return self.head(pooled)
+        pooled_s = self._pool(feat, self.query_shared)
+        pooled_p = self._pool(feat, self.query_private)
+        y_s = self.head_shared(pooled_s)
+        y_p = self.head_private(pooled_p)
+        if self.private_shrink:
+            # clone：buffer 会在同一训练步的 loss 内在线更新；前向/反向必须
+            # 使用更新前的标量快照，避免 autograd 版本冲突。
+            scale = self.private_scale.detach().to(
+                device=y_p.device, dtype=y_p.dtype).clone()
+            y_p = y_p * scale
+        z = (F.linear(y_s.float(), self.block_basis_Qs.float())
+             + F.linear(y_p.float(), self.block_basis_Qp.float()))
+        return z.to(dtype=y_s.dtype)
+
+    @torch.no_grad()
+    def update_private_shrink(self, raw_private, target_private,
+                              valid=None, window=200):
+        """§2.2.283 CAS-BSP：用训练目标与原始私有输出的因果统计更新 s_m。
+
+        `raw_private`/`target_private` 形状 [B, d-k*]，已由调用方对齐有效行；
+        `P=mean||raw||²/d`、`C=mean(raw·target)/d`、`T=mean||target||²/d`，
+        窗口平均同 `private_mean`（每调用一步，beta=1/min(n,window)）。
+        热身 `private_shrink_warmup` 次调用内保持 s=1；随后
+        s=clip(C/(P+eps), 1e-3, 1)。全程 stop-grad，不写参数梯度。
+        """
+        if not self.private_shrink:
+            return
+        raw = raw_private.detach().float()
+        tgt = target_private.detach().float().to(device=raw.device)
+        if raw.ndim != 2 or tgt.ndim != 2 or raw.shape != tgt.shape:
+            raise ValueError(
+                f"private_shrink 形状不一致: raw={tuple(raw.shape)}, "
+                f"target={tuple(tgt.shape)}")
+        if raw.shape[-1] != self.block_private_dim:
+            raise ValueError(
+                f"private_shrink 末维需为 {self.block_private_dim}，"
+                f"实际 {raw.shape[-1]}")
+        if valid is not None:
+            m = valid.to(device=raw.device, dtype=torch.bool).reshape(-1)
+            if m.numel() != raw.shape[0]:
+                raise ValueError("private_shrink valid 行数不匹配")
+            if not bool(m.any()):
+                return
+            raw = raw[m]
+            tgt = tgt[m]
+        if raw.shape[0] == 0:
+            return
+        d = float(self.dim)
+        p_b = float(raw.pow(2).sum(dim=-1).mean().item() / d)
+        c_b = float((raw * tgt).sum(dim=-1).mean().item() / d)
+        t_b = float(tgt.pow(2).sum(dim=-1).mean().item() / d)
+        if not (math.isfinite(p_b) and math.isfinite(c_b) and math.isfinite(t_b)):
+            return
+        n = int(self.private_shrink_count.item()) + 1
+        win = max(1, int(window))
+        beta = 1.0 / float(min(n, win))
+        if n <= 1:
+            self.private_shrink_P.fill_(p_b)
+            self.private_shrink_C.fill_(c_b)
+            self.private_shrink_T.fill_(t_b)
+        else:
+            self.private_shrink_P.mul_(1.0 - beta).add_(p_b, alpha=beta)
+            self.private_shrink_C.mul_(1.0 - beta).add_(c_b, alpha=beta)
+            self.private_shrink_T.mul_(1.0 - beta).add_(t_b, alpha=beta)
+        self.private_shrink_count.fill_(n)
+        if n <= self.private_shrink_warmup:
+            self.private_scale.fill_(1.0)
+            return
+        p_ema = float(self.private_shrink_P.item())
+        c_ema = float(self.private_shrink_C.item())
+        raw_scale = c_ema / (p_ema + 1e-12)
+        if not math.isfinite(raw_scale):
+            return
+        s_new = min(1.0, max(1e-3, raw_scale))
+        self.private_scale.fill_(s_new)
 
 
 def _make_norm(dim, kind="layernorm", eps=1e-6):
@@ -1039,6 +1163,10 @@ class ImageEncoder(ZOutputCenterMixin, nn.Module):
                  adaptive_frame=None, z_output_center=False,
                  z_output_center_window=200, semantic_pool_token=False,
                  semantic_pool_stopgrad_non_rta=False,
+                 semantic_pool_block_split=False,
+                 semantic_pool_block_basis="",
+                 semantic_pool_block_shrink=False,
+                 semantic_pool_block_shrink_warmup=40,
                  z_mean_feature_norm=False, z_mean_feature_norm_eps=1e-6):
         super().__init__()
         hidden_dim = hidden_dim or dim
@@ -1112,7 +1240,12 @@ class ImageEncoder(ZOutputCenterMixin, nn.Module):
             if image_frontend != "siglip2":
                 raise ValueError("semantic_pool_token 需要 image_frontend=siglip2")
             _tower_dim = int(self.patch_embed.vision.config.hidden_size)
-            self.semantic_pool = SemanticAttentionPool(_tower_dim, dim)
+            self.semantic_pool = SemanticAttentionPool(
+                _tower_dim, dim,
+                block_split=bool(semantic_pool_block_split),
+                block_split_basis=str(semantic_pool_block_basis or ""),
+                block_split_private_shrink=bool(semantic_pool_block_shrink),
+                block_split_shrink_warmup=int(semantic_pool_block_shrink_warmup))
         nn.init.trunc_normal_(self.pos_embed, std=0.02)
         nn.init.trunc_normal_(self.mask_token, std=0.02)
 
@@ -1286,6 +1419,10 @@ class TextEncoder(ZOutputCenterMixin, nn.Module):
                  z_output_center=False, z_output_center_window=200,
                  semantic_pool_token=False,
                  semantic_pool_stopgrad_non_rta=False,
+                 semantic_pool_block_split=False,
+                 semantic_pool_block_basis="",
+                 semantic_pool_block_shrink=False,
+                 semantic_pool_block_shrink_warmup=40,
                  z_mean_feature_norm=False, z_mean_feature_norm_eps=1e-6):
         super().__init__()
         hidden_dim = hidden_dim or dim
@@ -1390,7 +1527,12 @@ class TextEncoder(ZOutputCenterMixin, nn.Module):
             if not bool(native_text_no_mask):
                 raise ValueError("semantic_pool_token 需要 native_text_no_mask=True")
             _tower_dim = int(self.patch_embed.text.config.hidden_size)
-            self.semantic_pool = SemanticAttentionPool(_tower_dim, dim)
+            self.semantic_pool = SemanticAttentionPool(
+                _tower_dim, dim,
+                block_split=bool(semantic_pool_block_split),
+                block_split_basis=str(semantic_pool_block_basis or ""),
+                block_split_private_shrink=bool(semantic_pool_block_shrink),
+                block_split_shrink_warmup=int(semantic_pool_block_shrink_warmup))
 
     def forward(self, ids, pad_id=None, valid=None, position_ids=None,
                 return_frontend_pool=False, update_frame_stats=False):
