@@ -1790,6 +1790,13 @@ def apply_c111_resume_overrides(cfg, args):
         cfg.image_recon_reduction = args.image_recon_reduction
     if getattr(args, "rgb_normalization", None) is not None:
         cfg.rgb_normalization = args.rgb_normalization
+    # DEV §2.2.266：CG-MCE-M opt-in 开关（None 保留 ckpt/默认；显式值覆盖）。
+    for name in ("cg_mce_enabled", "cg_mce_weight", "cg_mce_target_ratio",
+                 "cg_mce_tau_teacher", "cg_mce_tau_student",
+                 "cg_mce_hard_anchor", "cg_mce_chunk_rows"):
+        value = getattr(args, name, None)
+        if value is not None:
+            setattr(cfg, name, value)
     rgb_stats = getattr(args, "_rgb_stats", None)
     if rgb_stats:
         cfg.rgb_normalization = "fixed"
@@ -2090,6 +2097,9 @@ def main():
     parser.add_argument("--decoder-source-cross-attn",
                         type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
                         help="C612（DEV §2.2.198）：text_decoder 目标 hidden → 源 Z cross-attention 残差（默认关）")
+    parser.add_argument("--decoder-query-center-tokens",
+                        type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
+                        help="DEV §2.2.269：decoder query/self 路径按有效 token 中心化，source 保留原始 Z（默认关）")
     parser.add_argument("--decoder-cross-attn-lr-scale", type=float, default=None,
                         help="C613：cross-attn 分支专属学习率倍数（相对基础 lr；默认 1.0）")
     parser.add_argument("--decoder-cross-attn-gate-learnable",
@@ -2528,6 +2538,10 @@ def main():
     parser.add_argument("--teacher-global-pred-anti-eps", type=float, default=None)
     parser.add_argument("--raw-teacher-mean-weight", type=float, default=None,
                         help="§2.2.226 raw token-mean teacher-anchor 权重（默认 0；需 teacher_global_token=1）")
+    parser.add_argument("--raw-teacher-mean-target-center", type=int, choices=[0, 1], default=None,
+                        help="§2.2.271 TGC-RTA：RTA 目标按冻结教师目标共同均值因果中心化（默认 1，仅 raw_teacher_mean_weight>0 生效；0 回退 full-g）")
+    parser.add_argument("--raw-teacher-mean-target-center-window", type=int, default=None,
+                        help="DEV §2.2.271 TGC-RTA 教师目标均值窗口（默认 200）")
     parser.add_argument("--raw-teacher-shared-proj", type=str, default=None,
                         help="§2.2.256 PSA 固定教师共享子空间基 .pt（键 basis_image/basis_text；默认空=full-g）")
     parser.add_argument("--raw-teacher-shared-mode", choices=["proj", "remove"], default=None,
@@ -2536,6 +2550,30 @@ def main():
                         help="§2.2.259 WC-RTA 固定教师 CCA 方向/权重 .pt（键 canonical_image/canonical_text/weights）")
     parser.add_argument("--raw-teacher-wc-weight", type=float, default=None,
                         help="§2.2.259 WC-RTA 损失权重（默认 0；需 teacher_global_token=1 且 basis 非空）")
+    parser.add_argument("--raw-teacher-pgct-weight", type=float, default=None,
+                        help="§2.2.275 候选 K 单目标 PGCT 损失权重（默认 0，不建算子）")
+    parser.add_argument("--raw-teacher-pgct-mode", choices=["fixed", "online"], default=None,
+                        help="§2.2.275 PGCT 算子模式：fixed=加载标定 .pt；online=训练流 FIFO 周期岭重拟合")
+    parser.add_argument("--raw-teacher-pgct-basis", type=str, default=None,
+                        help="§2.2.275 PGCT 算子 .pt（schema jepa-pgct-operator/v1；fixed 必填，online 可作初始算子）")
+    parser.add_argument("--raw-teacher-pgct-private-weight", type=float, default=None,
+                        help="§2.2.275 PGCT 单目标 W_pred=W_lin+W_nl+lambda_p*W_pr 的 lambda_p（默认 1.0）")
+    parser.add_argument("--raw-teacher-pgct-stopgrad", type=int, choices=[0, 1], default=None,
+                        help="§2.2.275 PGCT 目标/算子 stop-grad 开关（默认 1；0 仅诊断/未来可训练算子）")
+    parser.add_argument("--raw-teacher-pgct-mask-seed", type=int, default=None,
+                        help="§2.2.275 PGCT masked-view 确定性 seed 基数（默认 20261222）")
+    parser.add_argument("--raw-teacher-pgct-mask-ratio", type=float, default=None,
+                        help="§2.2.275 PGCT masked-view 遮蔽比例（默认 0.5）")
+    parser.add_argument("--raw-teacher-pgct-online-capacity", type=int, default=None,
+                        help="§2.2.275 PGCT online FIFO 容量（默认 128）")
+    parser.add_argument("--raw-teacher-pgct-online-min-fit", type=int, default=None,
+                        help="§2.2.275 PGCT online 首次/最小拟合行数（默认 32）")
+    parser.add_argument("--raw-teacher-pgct-online-refit-every", type=int, default=None,
+                        help="§2.2.275 PGCT online 每新增多少样本重拟合一次（默认 20）")
+    parser.add_argument("--raw-teacher-pgct-ridge", type=float, default=None,
+                        help="§2.2.275 PGCT 两阶段岭/KRR 的 ridge lambda（默认 0.01）")
+    parser.add_argument("--raw-teacher-pgct-cov-ridge", type=float, default=None,
+                        help="§2.2.275 PGCT 白化协方差 ridge floor（默认 1e-4）")
     parser.add_argument("--semantic-pool-token", type=int, default=None,
                         help="§2.2.227 SAP 语义注意力池化均值通道开关（0/1，默认 0）")
     parser.add_argument("--semantic-pool-stopgrad-non-rta", type=int, default=None,
@@ -2863,6 +2901,10 @@ def main():
                         help="DEV §2.2.217 B1：Z 输出端因果 running-mean 去共模（0/1，默认 0）")
     parser.add_argument("--z-output-center-window", type=int, default=None,
                         help="Z 输出因果 running mean 窗口 W（默认 200）")
+    parser.add_argument("--z-mean-feature-norm", type=int, default=None,
+                        help="DEV §2.2.268 NFM-Z 逐样本特征归一化 token 均值通道（0/1，默认 0）")
+    parser.add_argument("--z-mean-feature-norm-eps", type=float, default=None,
+                        help="NFM-Z 均值通道特征 RMS 平滑 eps（默认 1e-6，须正）")
     parser.add_argument("--z-mean-energy-barrier-weight", type=float, default=None,
                         help="DEV §2.2.218 B2：全局均值能量势垒权重（默认 0 关闭）")
     parser.add_argument("--z-mean-energy-barrier-max-ratio", type=float, default=None,
@@ -3169,6 +3211,22 @@ def main():
                         help="C13：被替换位置 context Z→EMA target 直接余弦；默认 0")
     parser.add_argument("--token-ctx-recon-weight", type=float, default=None,
                         help="C14：masked context 仅在 replaced 位置做同模态重建；默认 0")
+    parser.add_argument("--cg-mce-enabled", dest="cg_mce_enabled",
+                        type=lambda s: s.lower() in ("1", "true", "yes"),
+                        default=None,
+                        help="DEV §2.2.266：CG-MCE-M 同 caption 嵌套掩码软教师开关；默认关闭")
+    parser.add_argument("--cg-mce-weight", type=float, default=None,
+                        help="DEV §2.2.266：CG-MCE-M 损失权重；默认 0")
+    parser.add_argument("--cg-mce-target-ratio", type=float, default=None,
+                        help="DEV §2.2.266：目标集 E 占学生掩码位置比例 rho∈(0,1]；默认 0.5")
+    parser.add_argument("--cg-mce-tau-teacher", type=float, default=None,
+                        help="DEV §2.2.266：教师分布温度；默认 1.0")
+    parser.add_argument("--cg-mce-tau-student", type=float, default=None,
+                        help="DEV §2.2.266：学生分布温度；默认 1.0")
+    parser.add_argument("--cg-mce-hard-anchor", type=float, default=None,
+                        help="DEV §2.2.266 M10：硬锚定混合教师 α∈[0,1]；0 纯软，1 退化为硬 CE；默认 0")
+    parser.add_argument("--cg-mce-chunk-rows", type=int, default=None,
+                        help="DEV §2.2.266：词表 softmax/CE 分块行数；默认 256")
     parser.add_argument("--token-center-cos-weight", type=float, default=None,
                         help="C15：文本逐序列居中 context→frozen anchor 余弦；默认 0")
     parser.add_argument("--token-center-cos-img-weight", type=float, default=None,
@@ -3517,6 +3575,7 @@ def main():
         decoder=_decoder_arg,
         decoder_source_skip=args.decoder_source_skip,
         decoder_source_cross_attn=args.decoder_source_cross_attn,
+        decoder_query_center_tokens=args.decoder_query_center_tokens,
         decoder_cross_attn_lr_scale=args.decoder_cross_attn_lr_scale,
         decoder_cross_attn_gate_learnable=args.decoder_cross_attn_gate_learnable,
         decoder_cross_attn_gate_value=args.decoder_cross_attn_gate_value,
@@ -3741,6 +3800,9 @@ def main():
         z_output_center=(None if args.z_output_center is None
                          else bool(int(args.z_output_center))),
         z_output_center_window=args.z_output_center_window,
+        z_mean_feature_norm=(None if args.z_mean_feature_norm is None
+                             else bool(int(args.z_mean_feature_norm))),
+        z_mean_feature_norm_eps=args.z_mean_feature_norm_eps,
         z_mean_energy_barrier_weight=args.z_mean_energy_barrier_weight,
         z_mean_energy_barrier_max_ratio=args.z_mean_energy_barrier_max_ratio,
         icb_objective=args.icb_objective,
@@ -3951,6 +4013,13 @@ def main():
         token_mid_cos_block=args.token_mid_cos_block,
         token_direct_ctx_weight=args.token_direct_ctx_weight,
         token_ctx_recon_weight=args.token_ctx_recon_weight,
+        cg_mce_enabled=args.cg_mce_enabled,
+        cg_mce_weight=args.cg_mce_weight,
+        cg_mce_target_ratio=args.cg_mce_target_ratio,
+        cg_mce_tau_teacher=args.cg_mce_tau_teacher,
+        cg_mce_tau_student=args.cg_mce_tau_student,
+        cg_mce_hard_anchor=args.cg_mce_hard_anchor,
+        cg_mce_chunk_rows=args.cg_mce_chunk_rows,
         token_center_cos_weight=args.token_center_cos_weight,
         token_center_cos_img_weight=args.token_center_cos_img_weight,
         token_frontend_center_cos_weight=args.token_frontend_center_cos_weight,
@@ -4138,10 +4207,29 @@ def main():
         teacher_global_pred_anti_queue=args.teacher_global_pred_anti_queue,
         teacher_global_pred_anti_eps=args.teacher_global_pred_anti_eps,
         raw_teacher_mean_weight=args.raw_teacher_mean_weight,
+        raw_teacher_mean_target_center=(
+            None if args.raw_teacher_mean_target_center is None
+            else bool(args.raw_teacher_mean_target_center)),
+        raw_teacher_mean_target_center_window=(
+            args.raw_teacher_mean_target_center_window),
         raw_teacher_shared_proj=args.raw_teacher_shared_proj,
         raw_teacher_shared_mode=args.raw_teacher_shared_mode,
         raw_teacher_wc_basis=args.raw_teacher_wc_basis,
         raw_teacher_wc_weight=args.raw_teacher_wc_weight,
+        raw_teacher_pgct_weight=args.raw_teacher_pgct_weight,
+        raw_teacher_pgct_mode=args.raw_teacher_pgct_mode,
+        raw_teacher_pgct_basis=args.raw_teacher_pgct_basis,
+        raw_teacher_pgct_private_weight=args.raw_teacher_pgct_private_weight,
+        raw_teacher_pgct_stopgrad=(
+            None if args.raw_teacher_pgct_stopgrad is None
+            else bool(args.raw_teacher_pgct_stopgrad)),
+        raw_teacher_pgct_mask_seed=args.raw_teacher_pgct_mask_seed,
+        raw_teacher_pgct_mask_ratio=args.raw_teacher_pgct_mask_ratio,
+        raw_teacher_pgct_online_capacity=args.raw_teacher_pgct_online_capacity,
+        raw_teacher_pgct_online_min_fit=args.raw_teacher_pgct_online_min_fit,
+        raw_teacher_pgct_online_refit_every=args.raw_teacher_pgct_online_refit_every,
+        raw_teacher_pgct_ridge=args.raw_teacher_pgct_ridge,
+        raw_teacher_pgct_cov_ridge=args.raw_teacher_pgct_cov_ridge,
         semantic_pool_token=(None if args.semantic_pool_token is None
                              else bool(args.semantic_pool_token)),
         semantic_pool_stopgrad_non_rta=(
@@ -4299,6 +4387,19 @@ def main():
             _c785_val = getattr(args, _c785_field, None)
             if _c785_val is not None:
                 setattr(cfg, _c785_field, _c785_val)
+        # §2.2.275 PGCT 纯损失标量/掩码参数只在本轮 CLI 显式传入时覆盖 resume cfg；
+        # 结构/容量（mode/basis/capacity/min_fit）不在此处覆盖，避免权重/队列形状错配。
+        for _pgct_field in (
+                "raw_teacher_pgct_weight",
+                "raw_teacher_pgct_private_weight",
+                "raw_teacher_pgct_stopgrad",
+                "raw_teacher_pgct_mask_seed",
+                "raw_teacher_pgct_mask_ratio",
+                "raw_teacher_pgct_online_refit_every",
+                "raw_teacher_pgct_ridge",
+                "raw_teacher_pgct_cov_ridge"):
+            if _pgct_field in cli_explicit_dests:
+                setattr(cfg, _pgct_field, getattr(args, _pgct_field))
         if args.instance_retention_ckpt is not None:
             # 允许制品迁移到新路径；SHA 仍取 ckpt，模型构造会校验内容一致。
             cfg.instance_retention_ckpt = args.instance_retention_ckpt

@@ -606,6 +606,12 @@ def update_target(model, decay, scope="joint"):
     if scope == "text_decoder":
         # Decoder-only updates do not move any online encoder, so no target
         # encoder should drift toward a frozen online copy.
+        # DEV §2.2.266：在线 decoder 本身在动，CG-MCE 的教师 decoder 需跟随 EMA；
+        # reader/encoder 一侧冻结，不更新其教师拷贝（避免朝冻结在线拷贝漂移）。
+        _dec = getattr(model, "text_decoder", None)
+        _dec_t = getattr(model, "text_decoder_target", None)
+        if _dec is not None and _dec_t is not None:
+            _ema_params(_dec, _dec_t, decay)
         return
     for _mod in ("image", "text"):
         _online = getattr(model, f"{_mod}_online", None)
@@ -629,6 +635,16 @@ def update_target(model, decay, scope="joint"):
                 ("text", model.text_online, model.text_target)):
             if scope == "joint" or scope == modality:
                 _ema_params(online, target, decay)
+    # DEV §2.2.266：CG-MCE 教师 reader/decoder EMA（仅文本侧更新时跟随在线）。
+    if scope in ("joint", "text"):
+        _reader = getattr(model, "txt_from_img", None)
+        _reader_t = getattr(model, "txt_from_img_target", None)
+        if _reader is not None and _reader_t is not None:
+            _ema_params(_reader, _reader_t, decay)
+        _dec = getattr(model, "text_decoder", None)
+        _dec_t = getattr(model, "text_decoder_target", None)
+        if _dec is not None and _dec_t is not None:
+            _ema_params(_dec, _dec_t, decay)
     # EMA 已改变 target head；同步模式下在 EMA 后恢复其自身 UᵀW=C、bU=c。
     for modality in ("image", "text"):
         target = getattr(model, f"{modality}_target", None)

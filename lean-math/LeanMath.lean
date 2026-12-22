@@ -27,6 +27,11 @@ import LeanMath.InfoTheory.PredictabilityTarget
 import LeanMath.InfoTheory.PredictabilityGradedJoint
 import LeanMath.InfoTheory.FiberConditionalLikelihood
 import LeanMath.InfoTheory.ContextConditionalFiber
+import LeanMath.InfoTheory.MaskedTokenConditionalCE
+import LeanMath.InfoTheory.PredictabilityDecomposedTarget
+import LeanMath.InfoTheory.NormalizedMeanResidual
+import LeanMath.InfoTheory.CenteredDecoderSourceDecoupling
+import LeanMath.InfoTheory.TargetGaugeCentering
 import LeanMath.InfoTheory.ReferenceMajority
 import LeanMath.InfoTheory.DegradedTakeover
 import LeanMath.InfoTheory.SelectionRisk

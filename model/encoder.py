@@ -983,6 +983,26 @@ class ZOutputCenterMixin:
             self._update_z_output_mean_from_raw(z.detach(), valid)
         return out
 
+    def _apply_z_mean_feature_norm(self, z, valid):
+        """DEV §2.2.268 NFM-Z：原生 token 均值通道逐样本特征归一化 + 零和残差。"""
+        if not getattr(self, "z_mean_feature_norm", False):
+            return z
+        eps = float(getattr(self, "z_mean_feature_norm_eps", 1e-6))
+        zf = z.float()
+        vf = valid.to(dtype=zf.dtype).unsqueeze(-1)
+        denom = vf.sum(dim=1, keepdim=True).clamp_min(1.0)
+        m = (zf * vf).sum(dim=1, keepdim=True) / denom
+        mc = m - m.mean(dim=-1, keepdim=True)
+        rms = torch.sqrt(mc.square().mean(dim=-1, keepdim=True) + eps)
+        # √d·lnDir：Lean lnDir 是欧氏单位向量（范数 1）；乘 √d 后 token-mean
+        # 通道 RMS=1（欧氏范数 √d），与 teacher LayerNorm 特征尺度一致。
+        # 注意 rms=||mc||/√d，故 mc/rms = √d·mc/||mc||（勿再乘 √d）。
+        n_m = mc / rms
+        res = torch.where(valid.unsqueeze(-1), zf - m, torch.zeros_like(zf))
+        # n_m 广播到全部位置（与 semantic_pool 的共享均值通道一致）；valid 位置
+        # 的均值精确为 n_m，残差保持零和。无效位置仅占位，由 valid mask 屏蔽。
+        return (n_m + res).to(dtype=z.dtype)
+
 
 def _init_z_output_center(mod, dim, enabled, window):
     mod.z_output_center = bool(enabled)
@@ -1018,7 +1038,8 @@ class ImageEncoder(ZOutputCenterMixin, nn.Module):
                  pooled_protect_basis="", pooled_protect_mode="head",
                  adaptive_frame=None, z_output_center=False,
                  z_output_center_window=200, semantic_pool_token=False,
-                 semantic_pool_stopgrad_non_rta=False):
+                 semantic_pool_stopgrad_non_rta=False,
+                 z_mean_feature_norm=False, z_mean_feature_norm_eps=1e-6):
         super().__init__()
         hidden_dim = hidden_dim or dim
         self.frontend_name = image_frontend
@@ -1083,6 +1104,8 @@ class ImageEncoder(ZOutputCenterMixin, nn.Module):
                 mode=pooled_protect_mode)
         self.adaptive_frame = adaptive_frame
         _init_z_output_center(self, dim, z_output_center, z_output_center_window)
+        self.z_mean_feature_norm = bool(z_mean_feature_norm)
+        self.z_mean_feature_norm_eps = float(z_mean_feature_norm_eps)
         self.semantic_pool = None
         self.semantic_pool_stopgrad_non_rta = bool(semantic_pool_stopgrad_non_rta)
         if bool(semantic_pool_token):
@@ -1151,6 +1174,7 @@ class ImageEncoder(ZOutputCenterMixin, nn.Module):
         # core 输入端施加，这里不再重复。正交帧只换坐标，不改 Gram/PR。
         if gauge_R is not None and _pos != "pre_core":
             z = z @ gauge_R.to(device=z.device, dtype=z.dtype)
+        z = self._apply_z_mean_feature_norm(z, valid)
         z = self._apply_z_output_center(z, valid)
         if return_frontend_pool:
             # DEV §2.2.179：规范坐标蒸馏的目标由冻结前端池化算出。
@@ -1261,7 +1285,8 @@ class TextEncoder(ZOutputCenterMixin, nn.Module):
                  pooled_protect_mode="head", adaptive_frame=None,
                  z_output_center=False, z_output_center_window=200,
                  semantic_pool_token=False,
-                 semantic_pool_stopgrad_non_rta=False):
+                 semantic_pool_stopgrad_non_rta=False,
+                 z_mean_feature_norm=False, z_mean_feature_norm_eps=1e-6):
         super().__init__()
         hidden_dim = hidden_dim or dim
         self.frontend_name = text_frontend
@@ -1355,6 +1380,8 @@ class TextEncoder(ZOutputCenterMixin, nn.Module):
                 mode=pooled_protect_mode)
         self.adaptive_frame = adaptive_frame
         _init_z_output_center(self, dim, z_output_center, z_output_center_window)
+        self.z_mean_feature_norm = bool(z_mean_feature_norm)
+        self.z_mean_feature_norm_eps = float(z_mean_feature_norm_eps)
         self.semantic_pool = None
         self.semantic_pool_stopgrad_non_rta = bool(semantic_pool_stopgrad_non_rta)
         if bool(semantic_pool_token):
@@ -1426,6 +1453,7 @@ class TextEncoder(ZOutputCenterMixin, nn.Module):
                     z = _sem.detach().unsqueeze(1) + _res
                 else:
                     z = _sem.unsqueeze(1) + _res
+            z = self._apply_z_mean_feature_norm(z, valid)
             z = self._apply_z_output_center(z, valid)
             if return_frontend_pool:
                 return z, valid, masked_token_mean(h, valid)
@@ -1455,6 +1483,7 @@ class TextEncoder(ZOutputCenterMixin, nn.Module):
             z = _pooled_protect_split(z_in, z_core, self.pooled_protect)
         if self.z_bypass is not None:
             z = z + self.z_bypass(h)
+        z = self._apply_z_mean_feature_norm(z, valid)
         z = self._apply_z_output_center(z, valid)
         if return_frontend_pool:
             return z, valid, masked_token_mean(h, valid)

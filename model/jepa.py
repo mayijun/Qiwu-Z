@@ -17,6 +17,7 @@ from .representation import (
 )
 from .sample_pool import build_sample_pool
 from .operator import PsiLayer
+from .pgct import PGCTOperator
 from .flow import VelocityField, conditional_flow_loss, flow_loss
 from .cumulative_memory import CumulativeMemoryBank
 
@@ -222,6 +223,9 @@ class MultimodalJEPA(nn.Module):
             semantic_pool_token=bool(getattr(cfg, "semantic_pool_token", False)),
             semantic_pool_stopgrad_non_rta=bool(getattr(
                 cfg, "semantic_pool_stopgrad_non_rta", False)),
+            z_mean_feature_norm=bool(getattr(cfg, "z_mean_feature_norm", False)),
+            z_mean_feature_norm_eps=float(getattr(
+                cfg, "z_mean_feature_norm_eps", 1e-6)),
             **ssm_kw,
         )
         self.text_online = TextEncoder(
@@ -256,6 +260,9 @@ class MultimodalJEPA(nn.Module):
             semantic_pool_token=bool(getattr(cfg, "semantic_pool_token", False)),
             semantic_pool_stopgrad_non_rta=bool(getattr(
                 cfg, "semantic_pool_stopgrad_non_rta", False)),
+            z_mean_feature_norm=bool(getattr(cfg, "z_mean_feature_norm", False)),
+            z_mean_feature_norm_eps=float(getattr(
+                cfg, "z_mean_feature_norm_eps", 1e-6)),
             grad_checkpoint=cfg.grad_checkpoint, shared_encoder=self.shared_online,
             core_backbone=str(getattr(cfg, "trunk_backbone", "") or ""),
             core_norm_kind=str(getattr(cfg, "core_norm_kind", "layernorm")),
@@ -330,6 +337,9 @@ class MultimodalJEPA(nn.Module):
             z_output_center=(bool(getattr(cfg, "z_output_center", False))
                              and not bool(getattr(cfg, "semantic_pool_token", False))),
             z_output_center_window=int(getattr(cfg, "z_output_center_window", 200)),
+            z_mean_feature_norm=bool(getattr(cfg, "z_mean_feature_norm", False)),
+            z_mean_feature_norm_eps=float(getattr(
+                cfg, "z_mean_feature_norm_eps", 1e-6)),
             **ssm_kw,
         )
         self.text_target = TextEncoder(
@@ -367,6 +377,9 @@ class MultimodalJEPA(nn.Module):
             z_output_center=(bool(getattr(cfg, "z_output_center", False))
                              and not bool(getattr(cfg, "semantic_pool_token", False))),
             z_output_center_window=int(getattr(cfg, "z_output_center_window", 200)),
+            z_mean_feature_norm=bool(getattr(cfg, "z_mean_feature_norm", False)),
+            z_mean_feature_norm_eps=float(getattr(
+                cfg, "z_mean_feature_norm_eps", 1e-6)),
             grad_checkpoint=cfg.grad_checkpoint, shared_encoder=self.shared_target,
             core_backbone=str(getattr(cfg, "trunk_backbone", "") or ""),
             core_norm_kind=str(getattr(cfg, "core_norm_kind", "layernorm")),
@@ -1093,6 +1106,7 @@ class MultimodalJEPA(nn.Module):
             cfg.image_size, cfg.vision_patch, cfg.image_channels, cfg.dim,
             dec_heads, cfg.depth, cfg.mlp_ratio,
             backbone=cfg.decoder, attn_layers=cfg.attn_layers, grad_checkpoint=cfg.grad_checkpoint,
+            query_center_tokens=bool(getattr(cfg, "decoder_query_center_tokens", False)),
         )
         self.text_decoder = TextDecoder(
             vocab_size, length, cfg.dim, dec_heads, cfg.depth, cfg.mlp_ratio,
@@ -1115,6 +1129,7 @@ class MultimodalJEPA(nn.Module):
                 cfg, "decoder_source_content_line", False)),
             source_content_alpha=float(getattr(
                 cfg, "decoder_source_content_alpha", 0.5)),
+            query_center_tokens=bool(getattr(cfg, "decoder_query_center_tokens", False)),
         )
         if (getattr(self.text_decoder, "source_cross_attn", None) is not None
                 and not bool(getattr(cfg, "decoder_cross_attn_gate_learnable", True))):
@@ -1124,6 +1139,15 @@ class MultimodalJEPA(nn.Module):
             with torch.no_grad():
                 self.text_decoder.source_cross_attn.gate.fill_(
                     float(getattr(cfg, "decoder_cross_attn_gate_value", 1.0)))
+        # DEV §2.2.266：CG-MCE-M opt-in EMA token 教师拷贝（默认关闭时不创建）。
+        self.txt_from_img_target = None
+        self.text_decoder_target = None
+        if bool(getattr(cfg, "cg_mce_enabled", False)):
+            self.txt_from_img_target = copy.deepcopy(self.txt_from_img)
+            self.text_decoder_target = copy.deepcopy(self.text_decoder)
+            for _module in (self.txt_from_img_target, self.text_decoder_target):
+                for _p in _module.parameters():
+                    _p.requires_grad_(False)
         self.image_flow = None
         if float(getattr(cfg, "image_flow_weight", 0.0) or 0.0) > 0.0:
             from model.image_flow import ImageFlowDecoder
@@ -1412,6 +1436,27 @@ class MultimodalJEPA(nn.Module):
                     "teacher_wc_basis_text", _ut, persistent=False)
                 self.register_buffer(
                     "teacher_wc_weights", _w, persistent=False)
+            # §2.2.275 候选 K：固定/在线两阶段岭条件均值 PGCT 算子。
+            _pgct_w = float(getattr(cfg, "raw_teacher_pgct_weight", 0.0) or 0.0)
+            if _pgct_w > 0.0:
+                self.pgct = PGCTOperator(cfg)
+            else:
+                self.pgct = None
+            _rtm_center_active = bool(
+                getattr(cfg, "raw_teacher_mean_target_center", False)) and (
+                float(getattr(cfg, "raw_teacher_mean_weight", 0.0) or 0.0) > 0.0
+                or _pgct_w > 0.0)
+            if _rtm_center_active:
+                # §2.2.271 TGC-RTA / §2.2.275 PGCT：冻结教师目标共同均值
+                # （训练期因果统计，不带梯度）；RTA 或 PGCT 权重>0 时生效；
+                # 保存到 ckpt 支持递进/恢复。
+                self.register_buffer(
+                    "rta_target_mean_image", torch.zeros(cfg.dim), persistent=True)
+                self.register_buffer(
+                    "rta_target_mean_text", torch.zeros(cfg.dim), persistent=True)
+                self.register_buffer(
+                    "rta_target_mean_count",
+                    torch.zeros((), dtype=torch.long), persistent=True)
             if _tgp_w > 0.0:
                 # §2.2.32：共享 predictor，把内容池化映射到配对模态的教师 g。
                 _h = int(getattr(cfg, "teacher_global_pred_hidden", 512))
@@ -2900,6 +2945,9 @@ class MultimodalJEPA(nn.Module):
                            "teacher_memory_distill.",
                            "sample_contrast.", "sample_queue_image.",
                            "sample_queue_text.")
+        if getattr(self, "text_decoder_target", None) is not None:
+            # DEV §2.2.266：旧 ckpt 没有新增 CG-MCE 教师拷贝，由 restore 从在线重建。
+            allowed_missing += ("text_decoder_target.", "txt_from_img_target.")
         # DEV §2.2.182（C569）：文本头换型后的新键允许缺失（见上方 _drop_prefixes 的说明）。
         allowed_missing += _text_head_linear_missing
         if (getattr(getattr(self, "image_online", None), "semantic_pool", None) is not None
@@ -2986,6 +3034,17 @@ class MultimodalJEPA(nn.Module):
             # C195：running 标准化缓冲从 0/1 初始化；旧 ckpt 允许缺失。
             allowed_missing += ("text_online.head_norm.", "text_target.head_norm.",
                                 "anchor_text.head_norm.")
+        if (bool(getattr(self.cfg, "raw_teacher_mean_target_center", False))
+                and (float(getattr(self.cfg, "raw_teacher_mean_weight", 0.0) or 0.0) > 0.0
+                     or float(getattr(self.cfg, "raw_teacher_pgct_weight", 0.0) or 0.0) > 0.0)):
+            # §2.2.271/§2.2.275：目标规范均值 buffer 为新运行统计，旧 ckpt 从 0 累积。
+            allowed_missing += (
+                "rta_target_mean_image", "rta_target_mean_text",
+                "rta_target_mean_count")
+        if getattr(self, "pgct", None) is not None:
+            # §2.2.275 PGCT 固定算子为非持久 buffer（从 basis 重建）；在线
+            # FIFO/算子统计为持久运行状态，init-from 旧 ckpt 允许缺失从空开始。
+            allowed_missing += ("pgct.",)
         if bool(getattr(self.cfg, "z_output_center", False)):
             # C664/B1：旧 ckpt 没有因果 running-mean buffer，从 0 开始累积（warmup）。
             allowed_missing += (
@@ -3261,6 +3320,14 @@ class MultimodalJEPA(nn.Module):
         elif getattr(self, "anchor_image", None) is not None and not any(
                 k.startswith("anchor_image.") for k in normalized):
             self.reset_anchor_from_online()
+        if getattr(self, "text_decoder_target", None) is not None:
+            if not any(k.startswith("text_decoder_target.") for k in normalized):
+                self.text_decoder_target.load_state_dict(
+                    normalize_state_dict_keys(self.text_decoder.state_dict()))
+            if (getattr(self, "txt_from_img_target", None) is not None
+                    and not any(k.startswith("txt_from_img_target.") for k in normalized)):
+                self.txt_from_img_target.load_state_dict(
+                    normalize_state_dict_keys(self.txt_from_img.state_dict()))
 
     def _online_state_for_copy(self, online, dst):
         sd = online.state_dict()
@@ -3295,3 +3362,9 @@ class MultimodalJEPA(nn.Module):
                 self._online_state_for_copy(self.image_online, self.anchor_image))
             self.anchor_text.load_state_dict(
                 self._online_state_for_copy(self.text_online, self.anchor_text))
+        # DEV §2.2.266：CG-MCE 教师 reader/decoder 冷启动与在线同权。
+        if getattr(self, "text_decoder_target", None) is not None:
+            self.text_decoder_target.load_state_dict(
+                normalize_state_dict_keys(self.text_decoder.state_dict()))
+            self.txt_from_img_target.load_state_dict(
+                normalize_state_dict_keys(self.txt_from_img.state_dict()))

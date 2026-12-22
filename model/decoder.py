@@ -11,6 +11,17 @@ import torch.nn.functional as F
 from .encoder import build_backbone, content_position_ids
 
 
+def _center_valid_tokens(z, valid=None):
+    """DEV §2.2.269：仅对 query 路径按有效 token 中心化，去掉共同平移 m。"""
+    zf = z.float()
+    if valid is None:
+        mean = zf.mean(dim=1, keepdim=True)
+    else:
+        vf = valid.to(dtype=zf.dtype).unsqueeze(-1)
+        mean = (zf * vf).sum(dim=1, keepdim=True) / vf.sum(dim=1, keepdim=True).clamp_min(1.0)
+    return (zf - mean).to(dtype=z.dtype)
+
+
 class ImageDecoder(nn.Module):
     """R_I：把潜 token [B,L,d] 还原成图像 [B,C,H,W]（共享：图像 token 与文本 token 都走它）。
 
@@ -18,8 +29,10 @@ class ImageDecoder(nn.Module):
     """
 
     def __init__(self, image_size, patch_size, channels, dim, heads, depth,
-                 mlp_ratio=4.0, backbone="hybrid", attn_layers=2, grad_checkpoint=False):
+                 mlp_ratio=4.0, backbone="hybrid", attn_layers=2, grad_checkpoint=False,
+                 query_center_tokens=False):
         super().__init__()
+        self.query_center_tokens = bool(query_center_tokens)
         self.image_size = image_size
         self.patch_size = patch_size
         self.channels = channels
@@ -30,7 +43,8 @@ class ImageDecoder(nn.Module):
         nn.init.trunc_normal_(self.pos_embed, std=0.02)
 
     def forward(self, z, valid=None):
-        h = self.decoder(z + self.pos_embed[:, : z.size(1)], valid=valid)
+        zq = _center_valid_tokens(z, valid) if self.query_center_tokens else z
+        h = self.decoder(zq + self.pos_embed[:, : z.size(1)], valid=valid)
         patches = self.head(h)  # [B,L,p*p*C]
         batch = z.size(0)
         p = self.patch_size
@@ -203,8 +217,10 @@ class TextDecoder(nn.Module):
                  source_msg_ratio_cap=0.0, source_msg_cap_mode="hard",
                  source_qk_norm="none", source_bounded_linear=False,
                  source_bound_out_norm=False, source_bound_out_unit=False,
-                 source_content_line=False, source_content_alpha=0.5):
+                 source_content_line=False, source_content_alpha=0.5,
+                 query_center_tokens=False):
         super().__init__()
+        self.query_center_tokens = bool(query_center_tokens)
         self.pos_embed = nn.Parameter(torch.zeros(1, max_len, dim))
         self.decoder = build_backbone(backbone, dim, heads, depth, mlp_ratio, attn_layers, grad_checkpoint)
         self.head = nn.Linear(dim, vocab_size)
@@ -247,21 +263,22 @@ class TextDecoder(nn.Module):
             else:
                 position_ids = torch.arange(L, device=z.device).unsqueeze(0).expand(z.size(0), -1)
         pos = torch.nn.functional.embedding(position_ids.long(), self.pos_embed[0])
+        zq = _center_valid_tokens(z, valid) if self.query_center_tokens else z
         if source is None:
-            h = self.decoder(z + pos, valid=valid)
-            h = self._apply_source_skip(h, z)
+            h = self.decoder(zq + pos, valid=valid)
+            h = self._apply_source_skip(h, zq)
             return self.head(h) if return_logits else h
         if source.ndim != 3 or source.size(0) != z.size(0) or source.size(2) != z.size(2):
             raise ValueError(
                 f"decoder source 形状 {tuple(source.shape)} 与 z {tuple(z.shape)} 不兼容")
         if source.size(1) == 0:
-            h = self.decoder(z + pos, valid=valid)
-            h = self._apply_source_skip(h, z)
+            h = self.decoder(zq + pos, valid=valid)
+            h = self._apply_source_skip(h, zq)
             return self.head(h) if return_logits else h
         if self.source_cross_attn is not None:
-            h = self.decoder(z + pos, valid=valid)
+            h = self.decoder(zq + pos, valid=valid)
             h = self.source_cross_attn(h, source, source_valid)
-            h = self._apply_source_skip(h, z)
+            h = self._apply_source_skip(h, zq)
             return self.head(h) if return_logits else h
         Ls = source.size(1)
         slot = (self.pos_embed.size(1) - 1) if source_position_id is None else int(source_position_id)
@@ -270,7 +287,7 @@ class TextDecoder(nn.Module):
                 f"source_position_id={slot} 超出 pos_embed 范围 [0,{self.pos_embed.size(1)})")
         src_ids = torch.full((z.size(0), Ls), slot, device=z.device, dtype=torch.long)
         src_in = source + torch.nn.functional.embedding(src_ids, self.pos_embed[0])
-        cat = torch.cat([z + pos, src_in], dim=1)
+        cat = torch.cat([zq + pos, src_in], dim=1)
         if valid is None and source_valid is None:
             cat_valid = None
         else:
@@ -280,5 +297,5 @@ class TextDecoder(nn.Module):
                          if source_valid is None else source_valid.to(torch.bool))
             cat_valid = torch.cat([text_valid, src_valid], dim=1)
         h = self.decoder(cat, valid=cat_valid)[:, :L]
-        h = self._apply_source_skip(h, z)
+        h = self._apply_source_skip(h, zq)
         return self.head(h) if return_logits else h

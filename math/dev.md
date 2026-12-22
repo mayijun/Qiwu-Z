@@ -32841,7 +32841,7 @@ r\log\frac{S}{r}-\sum_{i=1}^r\log\lambda_i\ge0,
 等号当且仅当所有 \(\lambda_i\) 相等（Lean `logdet_excess_nonneg`、`logdet_excess_eq_zero_iff`）。等价于 \(\prod_i\lambda_i\le(S/r)^r\)，是 \(D_\tau\) 的 \(\tau\to0^+\) 极限，也是「局部 log 量之和 \(\le\) 全局 log 预算」的有限维形式。
 3. **软秩权重**：每个方向对 \(F_\tau\) 的对数导数贡献 \(\lambda_i/(\tau+\lambda_i)\in[0,1)\)（Lean `softRank_weight_mem`），即「软 log-rank」的严格含义：每个方向最多贡献 1 个软秩单位。本节没有形式化 ATG 的多「地方」（素数/archimedean）乘积公式，只提取了单尺度 log 预算与 Jensen 间隙的有限维代数结构。
 
-**P7（与 \(\Phi/L_{\mathrm{rank}}/\Psi\) 的关系）。** 
+**P7（与 \(\Phi/L_{\mathrm{rank}}/\Psi\) 的关系）。**
 - **零点**：\(D_{\mathrm{shape}}\) 与 \(\Phi\) 在正谱上同零点（等谱紧框架）；加迹锚定后与 \(\Psi\) 同零点（\(S=S_{\mathrm{ref}}\) 且等谱）。
 - **谱依赖**：\(\Phi/L_{\mathrm{rank}}\) 只依赖 \(S,Q\)；\(D_\tau\) 依赖全谱。因此两个同 \(S,Q\) 但不同尾部的谱可以有不同 \(D_\tau\)，\(D_\tau\) 不是 \(\Phi\) 的单调重参数化。
 - **梯度**：固定 \(\tau\) 的界 \(1/\tau\) 最干净但尺度不固定；\(\tau=S/r\) 的界 \(r/S\) 与 \(\Phi\) 同型且随 \(S\to0\) 发散；硬 log-det 在零特征值发散。三者都需与迹锚定/escape 和梯度裁剪配合。
@@ -33366,4 +33366,545 @@ Lean 只覆盖有限代数/概率不等式，不证明训练收敛、泛化、�
 
 **8. 明确不做（non-goals）。** 现在不写任何 `model/`、`training/` 生产代码或默认开关；不把 Stage-0 的 pooled \(R^2\) 写成有效性/收敛/泛化结论；不重启 C813 已停止的 PG-JS/PG-FCL/PG-DO 同数据调参；不引入离散编辑码本或量化瓶颈；不把在线教师前向/周期重拟合帧设为默认；不在无真实动作数据时实现动作 rollout（那是 [z-trajectory-robotics.md](../docs/z-trajectory-robotics.md) 的独立未来数学线）；不触碰 C815 的 Ψ/Ψ_gate 实验与训练集成；本节不新增 `tests/`（测试准入要求能力已有推导与 Lean 并登记契约）。
 
-**变更记录。** 2026-12-21：新增 §2.2.265 上下文条件化 fiber 几何 DEV 提案与 Stage-0 探索性条件 \(R^2\) 证据（C780 两包、图像级 5 split、加性 RBF-KRR；非门）；无生产代码、无实验编号、无默认值变更；权威探针与阈值待新预注册和用户批准。同日：候选无关 Lean 脊柱 `ContextConditionalFiber.lean`（10 定理，覆盖 P1–P6 的有限代数构件）创建、注册并 `lake build LeanMath` 通过（19012 jobs，无 `sorry/admit/新增 axiom`）；候选专属命题（条件期望/CMI 随机变量映射、残差微分不变性与软泄漏界、law of total variance 期望形式、\(q_{IC}\) 构造等）仍未完成，探针授权状态不变。
+**变更记录。** 2026-12-21：新增 §2.2.265 上下文条件化 fiber 几何 DEV 提案与 Stage-0 探索性条件 \(R^2\) 证据（C780 两包、图像级 5 split、加性 RBF-KRR；非门）；无生产代码、无实验编号、无默认值变更；权威探针与阈值待新预注册和用户批准。同日：候选无关 Lean 脊柱 `ContextConditionalFiber.lean`（10 定理，覆盖 P1–P6 的有限代数构件）创建、注册并 `lake build LeanMath` 通过（19012 jobs，无 `sorry/admit/新增 axiom`）；候选专属命题（条件期望/CMI 随机变量映射、残差微分不变性与软泄漏界、law of total variance 期望形式、\(q_{IC}\) 构造等）仍未完成，探针授权状态不变。2026-12-22：C817 第二次用户批准与 R1–R13 冻结后，权威 Stage B 探针裁决 `context_conditional_fiber_all_negative`（[result.json](../../experiments/2026-12-21_c817-context-conditional-fiber-probe/raw/probe/result.json) SHA256 `f0ed558434068571f5789d457e189e04146cada4cb20a1c30b86f65128b0cda5`）：G-C0/G-C1/G-C5/G-C6 PASS；CG-RC 未过 G-C3（\(\eta_{\rm res,q}=.24743>.20\)、\(\eta_q/\eta_{\rm unweighted}=.8854>.5\)）与 G-C4（加性 KRR/标准化 ridge/RFF 估计量符号冲突），CG-FCL-C 另未过 G-C2（残差移除 KL 中位数 `.22144>.05`）；Holm \(p_{\rm holm}=.0009995\) 显著但按冻结 R4 仅作多重性报告、不替代硬门。按预注册第 6 条与 [closed-directions §2.6](../docs/experiments/closed-directions.md)，停止在同冻结包/同条件构造上继续修补 pooled CG-RC/CG-FCL-C；CG-MCE 拆为独立 token 级 Stage B2（需独立校准协议与另一次批准；其候选专属推导见 §2.2.266，C821/C822 不替代 Stage B2）。本节不据此迁入 active、不改 [current-contract.md](current-contract.md)，也不授权任何生产代码或默认值变更；重开 pooled 条件 fiber 路线须新条件变量、新数学提案与新 Lean 命题。
+
+---
+
+<a id="math-L33800"></a>
+<a id="sec-2.2.266"></a>
+#### 2.2.266 CG-MCE-M 候选专属推导：同 caption 嵌套掩码上下文条件 token 软分布蒸馏（DEV；候选专属 Lean 已验证；opt-in 默认关闭，未启用）
+
+**状态与授权边界。** 2026-12-21 按用户 goal 方向「往这个方向研究下去」补齐 CG-MCE 同 caption 掩码分支（记为 **CG-MCE-M**）的候选专属数学推导、Lean 核心命题与 opt-in 默认关闭实现。C817 Stage A 只读审计（`experiments/2026-12-21_c817-context-conditional-fiber-probe/raw/calibration/online_expressibility_audit.json`）已判定：在当前在线基线（C749/C753/C812，`good_view=False`，\(K_{\rm online}=1\)）中，CG-FCL-C 候选集为空（启用 good_view 后 \(K=2\) 仍候选大小 1、按 §2.2.264 P5 梯度恒零）；CG-RC 没有 \((a,b)\) 对且缺 student \(z_b\)；CG-MCE 编辑位分支没有 donor caption；只有 CG-MCE 同 caption mask 分支在 \(B=1/g=1\) 单样本内有逐 token 标量定义，但受三个阻塞缺口限制：① 没有教师 token 条件分布来源（`model.text_target` 只是 EMA TextEncoder 特征，无教师 decoder/logits）；② `training/`、`model/`、`data_prepare/` 无在线 mask/edit 位置构造与 CG-MCE 损失路径（`dev/common/edited_token_ce.py` 仅离线探针使用）；③ 若退化为学生硬标签 masked CE，就与现有 `recon_weight=1.0` 文本自重建、跨模态文本 CE 及 C14 masked-context recon 重复，触发 C817 硬防重复条款 G-C5。本节只解决同 caption 掩码分支（CG-MCE-M）：用 EMA token 教师分支 + 学生/教师嵌套掩码上下文不对称定义软教师分布，保留 \(B=1/g=1\) 可表达性与非零梯度条件，并把软/硬梯度差作为 G-C5 可检查判据；编辑位分支（CG-MCE-E）明确推迟，不在本节或本轮实现中。本节不授权权威探针、远程训练或默认开关变更；C817 Stage B2 校准/第二次 amendment 与 C812/C815 均不受本节影响。
+
+**1. 对象与候选定义。**
+
+设词表为有限集 \(\mathcal V\)（\(|\mathcal V|=V\)），单条 caption token 序列 \(y=(y_1,\dots,y_L)\in\mathcal V^L\)，有效内容位置集 \(V_y=\{e:y_e\neq\mathrm{pad}\}\)；图像观测为 \(i\)。当前在线基线每样本只有这一条 caption（\(K_{\rm online}=1\)），不使用 sibling caption，也不启用 `good_view`（避免改变 source crop/caption 采样分布与 C234 数据视图风险）。记：
+
+- **学生掩码** \(M_S\subseteq V_y\)：由现有 `mask_text` 口径（`text_mask_ratio_of(cfg)`，C749/C753/C812 实际为 \(0.5\)）在内容位随机掩码得到；学生输入 \(y^{M_S}\)（被掩位置换 `mask_id`），可见同 caption 上下文 \(C_S:=V_y\setminus M_S\)。
+- **目标位置集** \(E\subseteq M_S\)：在每个被学生掩码的位置上再以概率 \(\rho\in(0,1]\) 抽取（实现为 `cg_mce_target_ratio`，默认 \(0.5\)），令 \(A:=M_S\setminus E\)。若 \(E=\emptyset\)，损失严格定义为 \(0\) 且反向安全。
+- **教师掩码** \(M_T:=E\)：教师输入 \(y^{E}\)（只把 \(E\) 位置换 `mask_id`，其余位置——包括 \(A\)——全部保留为可见 token）；教师可见上下文 \(C_T:=V_y\setminus E=C_S\cup A\supseteq C_S\)。注意 \(E\) 在教师和学生两侧都被掩码，目标 token \(y_e\)（\(e\in E\)）不会泄漏给教师；教师相对学生多看到的正是同一条 caption 的 \(A=M_S\setminus E\)（同模态私有上下文 \(a:=y_A\)），因此 \(p_T\) 是**上下文更丰富的同 caption 条件分布**，而学生只能从较少上下文 \(C_S\) 与图像预测它。由于当前文本解码器是非自回归并行 masked decoder（双向注意力、逐位置 head 输出），§2.2.265 中 \(p_T(w_e\mid i,a,w_{<e},M)\) 的前缀写法在此特化为
+\[
+p_T(w_e\mid i,y_{C_T},M_T)\quad\text{与}\quad p_Z(w_e\mid i,y_{C_S},M_S),\qquad e\in E,
+\]
+其中“条件”由可见 token 位置集合 \(C_T/C_S\) 与掩码位置集合 \(M_T/M_S\) 共同给定（同一 caption 的 masked/编辑位置上下文，属于 §2.2.265 允许的 context \(c\) 取值）。
+
+- **参数与分支**：学生路径参数 \(\theta\)（online `text_online` / `image_online` / `txt_from_img` / `text_decoder`）给出
+\[
+\ell_Z^e=W_{\rm head,\theta}\,\mathrm{Dec}_\theta\!\left(\mathrm{Read}_\theta\!\left(\mathrm{Enc}^{txt}_\theta(y^{M_S}),\,\mathrm{Enc}^{img}_\theta(i)\right)\right)_e\in\mathbb R^{V}.
+\]
+教师路径参数 \(\xi=\mathrm{EMA}(\theta)\)：复用已有 EMA `model.text_target`（文本编码目标）与 `model.image_target`（图像编码目标），并新增两份仅在 `cg_mce_enabled=True` 时创建的冻结 EMA 拷贝 `txt_from_img_target` 与 `text_decoder_target`，得到
+\[
+\ell_T^e=W_{\rm head,\xi}\,\mathrm{Dec}_\xi\!\left(\mathrm{Read}_\xi\!\left(\mathrm{Enc}^{txt}_\xi(y^{E}),\,\mathrm{Enc}^{img}_\xi(i)\right)\right)_e\in\mathbb R^{V},
+\]
+全部教师前向在 `torch.no_grad()` 下执行，教师参数 `requires_grad=False`、不进优化器、不产生梯度；每次 optimizer step 后按既有 `ema_decay_at(step,total_steps,cfg)` 调度更新（scope 语义见 M8）。
+- **温度与分布**：取固定温度 \(\tau_T>0,\tau_Z>0\)（配置 `cg_mce_tau_teacher` / `cg_mce_tau_student`，默认均为 \(1.0\)），
+\[
+p_T^e(j):=\frac{\exp(\ell_T^e(j)/\tau_T)}{\sum_{k\in\mathcal V}\exp(\ell_T^e(k)/\tau_T)},\qquad
+p_Z^e(j):=\frac{\exp(\ell_Z^e(j)/\tau_Z)}{\sum_{k\in\mathcal V}\exp(\ell_Z^e(k)/\tau_Z)}.
+\]
+- **损失**：逐位置 soft-target cross-entropy 再对目标位置做等权平均：
+\[
+\mathrm{CE}(p_T,p_Z):=\sum_{j\in\mathcal V}p_T(j)\bigl(-\log p_Z(j)\bigr),\qquad
+\mathcal L_{\rm CG\text{-}MCE}(\theta):=
+\begin{cases}
+\frac{1}{|E|}\sum_{e\in E}\mathrm{CE}(p_T^e,p_Z^e),& |E|>0,\\[4pt]
+0,& E=\emptyset.
+\end{cases}
+\]
+配置字段默认 `cg_mce_enabled=False`、`cg_mce_weight=0.0`、`cg_mce_target_ratio=0.5`、`cg_mce_tau_teacher=1.0`、`cg_mce_tau_student=1.0`、`cg_mce_chunk_rows=256`；关闭时不创建任何教师拷贝、不改变 state_dict、不改变任何现状损失。启用并置 `cg_mce_weight>0` 后，总损失加入 `cg_mce_weight * text_gate * L_CG-MCE`（`text_gate` 为课程门控对文本目标的门；课程关闭时为 \(1\)）；实现按 batch 内所有样本的目标位置展平后等权平均：\(L=(\sum_b\sum_{e\in E_b}\mathrm{CE}_e)/\sum_b|E_b|\)，对 \(B=1\) 退化为上式。
+
+**2. 候选专属命题（有限代数核心；Lean 文件 `lean-math/LeanMath/InfoTheory/MaskedTokenConditionalCE.lean`，命名空间 `MaskedTokenConditionalCE`）。**
+
+- **M1（软 CE = KL + 教师熵；非负与匹配点）**：对任意逐坐标正的教师分布 \(p_T\)（\(\sum_j p_T(j)=1\)）与学生分布 \(p_Z\)（逐坐标正、归一），
+\[
+\mathrm{CE}(p_T,p_Z)=\mathrm{KL}(p_T\|p_Z)+H(p_T),\qquad H(p_T):=-\sum_j p_T(j)\log p_T(j),
+\]
+从而 \(\mathrm{CE}\ge H(p_T)\ge 0\)；当且仅当 \(p_Z=p_T\) 逐坐标相等时 \(\mathrm{KL}=0\)、学生达到最小软损失（此时 \(\mathrm{CE}=H(p_T)\)；等号条件由 `maskedCE_eq_entropy_iff_match` 形式化）。Lean：`maskedCE_eq_kl_add_entropy`、`maskedCE_nonneg`、`maskedCE_ge_entropy`、`maskedCE_at_match_eq_entropy`、`maskedCE_eq_entropy_iff_match`。边界：KL 分解是有限词表逐坐标代数恒等式，不声称优化收敛或泛化收益。
+- **M2（logit 梯度与驻点判据）**：记 \(p_Z=\mathrm{softmax}(\ell_Z/\tau_Z)\)，则对任意坐标 \(k\in\mathcal V\)，
+\[
+\frac{\partial}{\partial \ell_Z(k)}\mathrm{CE}\!\left(p_T,\mathrm{softmax}(\ell_Z/\tau_Z)\right)
+=\frac{1}{\tau_Z}\bigl(p_Z(k)-p_T(k)\bigr).
+\]
+因此沿所有坐标的方向导数为零（驻点）当且仅当 \(p_Z=p_T\)；若存在 \(k\) 使 \(p_Z(k)\neq p_T(k)\)，则至少一个坐标梯度非零，且教师熵项 \(H(p_T)\) 对 \(\ell_Z\) 的导数为 \(0\)（stop-grad 下的常数项）。Lean：`maskedCE_tempStudent_hasDerivAt`、`maskedCE_stationary_iff_match`、`maskedCE_grad_nonzero_iff`。边界：梯度为零/非零是逐样本逐位置条件，不是收敛性结论；\(\tau_Z\) 只缩放梯度幅值 \(1/\tau_Z\)，不改变匹配点 \(p_Z=p_T\)；\(\tau_T\) 改变教师分布锐度与熵。
+- **M3（公共模不变性与温度边界）**：对任意常数 \(c\)，\(\mathrm{softmax}((\ell+c\mathbf 1)/\tau)=\mathrm{softmax}(\ell/\tau)\)；因此公共模平移不改变 \(p_T,p_Z,\mathrm{CE}\) 及学生梯度，温度必须为正（\(\tau>0\)）。Lean：`tempStudent_shift_invariant`、`maskedCE_tempStudent_hasDerivAt`。与 §2.2.264 P7 同源：损失自身不约束公共模，仍需既有谱/迹/反塌缩约束共同防塌缩，本节不引入新的公共模机制。
+- **M4（\(B=1/g=1\) 可表达性、非平凡梯度与视图不对称）**：当 \(B=1\) 时，每个样本 \((i,y)\) 的 \(E\) 是样本内随机子集；单个目标位置 \(e\in E\) 的 \(\mathrm{CE}(p_T^e,p_Z^e)\) 是有限和 \(\sum_j\) 的标量，不含任何跨样本均值、批内方差、BatchNorm 或需 \(n\ge2\) 的统计量，故 \(g=1\) 严格单样本更新有定义。由 M2：若 \(E\neq\emptyset\) 且存在 \(e\in E\) 使 \(p_T^e\neq p_Z^e\)，则对 \(\ell_Z^e\) 的梯度非零（至少一个词表坐标），因此对经过 decoder head 的在线参数存在非零反向通路；若 \(E=\emptyset\) 则损失与梯度均为 0（实现中显式旁路返回与计算图相连的零，不走教师前向）；若 \(E\neq\emptyset\) 且所有位置恰好匹配 \(p_Z=p_T\)，则由 M1/M2 梯度为 0 而损失等于教师熵 \(H(p_T)\)（一般非零，除非教师 one-hot）。**初始化时的视图不对称**：教师拷贝在当前构造时与在线学生权重逐位相同（\(\xi=\theta\)）；若教师与学生看同一掩码视图，则 \(\xi=\theta\) 时必有 \(p_T=p_Z\)、初始梯度恰为零（纯对称 EMA 自蒸馏的平凡初值问题）。本候选通过嵌套掩码 \(M_T=E\subset M_S\) 使教师额外看到 \(A=M_S\setminus E\)：只要 \(A\neq\emptyset\) 且模型条件分布对上下文 \(A\) 敏感，\(p_T\neq p_Z\) 一般在初始化即成立并给出非零梯度；若 \(A=\emptyset\)（例如 \(\rho=1\)）或模型忽略上下文，初始梯度仍可能为零——这是可测试边界，冒烟测试须报告 \(A\neq\emptyset\) 比例、初始/更新后梯度范数与非零位置比例，不把“一般成立”写成无条件的收敛保证。对 \(g>1\)：本损失不含任何跨样本/跨 microbatch 窗口统计；固定掩码下 batch 内多位置损失满足逐位置线性的可加分解（见 M7 与冒烟结果），训练循环对 \(g\) 个 microbatch 标量损失做等权平均，因此 \(B=1/g>1\) 的有效损失是 \(g\) 个单样本逐位置均值损失的等权平均，不产生跨样本二次统计；无额外窗口记忆；恢复训练需一并恢复教师拷贝或按缺键规则从在线拷贝初始化。
+- **M5（软/硬教师梯度差与 G-C5 防重复判据）**：定义硬标签 CE \(\mathrm{CE}_{\rm hard}(y,p_Z):=-\log p_Z(y)=\mathrm{CE}(\mathbf e_y,p_Z)\)（\(\mathbf e_y\) 为真实 token 的 one-hot）。同一学生分布下，软教师与硬标签的 logit 梯度差为
+\[
+\nabla_{\ell_Z}\mathrm{CE}(p_T,\cdot)-\nabla_{\ell_Z}\mathrm{CE}(\mathbf e_y,\cdot)=\frac{1}{\tau_Z}\bigl(\mathbf e_y-p_T\bigr).
+\]
+故 \(p_T=\mathbf e_y\)（教师熵 \(H(p_T)=0\)、完全 one-hot 于真实 token）时，本损失及其梯度退化为既有硬标签 decoder CE/自重建，按 C817 G-C5 应判非增量；当 \(H(p_T^e)>0\)（教师在非真实 token 上有非零质量）时，软梯度与硬 CE 梯度不同，携带词表级分布信息而非单个标签。实现与冒烟必须可观测报告教师熵 \(\bar H_T\)、教师 top-1 与真实 token 质量 \(p_T(y_e)\)、软/硬梯度差范数 \(\|e_y-p_T\|\) 以及实际软梯度幅度 \(\|p_Z-p_T\|_2\)（`cg_mce_soft_grad_norm`，两者不可混同）；G-C5 的门槛与对照由未来预注册冻结，本节只给出可证判据与诊断量，不宣称软教师一定带来增益。Lean：`maskedCE_oneHot_eq_hardCE`、`maskedCE_soft_hard_grad_sub`、`maskedCE_soft_eq_hard_iff_oneHot`。
+- **M9（教师为真实条件分布时的软目标 Rao-Blackwell 方差缩减；理论统计动机，不保证学习教师）**：固定学生分布 \(p_Z\) 与教师分布 \(p_T\)（归一、正），设存在隐藏同 caption 上下文 \(A\) 与真实标签 \(Y\)，且 \(p_T(\cdot)=p(\cdot\mid i,y_{C_T})\) 是给定教师可见上下文的真实条件分布、\(Y\sim p_T\)。记硬标签梯度 \(g_{\rm hard}(Y)_j=p_Z(j)-\mathbf 1[Y=j]\)、软教师梯度 \(g_{\rm soft,j}=p_Z(j)-p_T(j)\)。逐坐标有
+\[
+\mathbb E_Y[g_{\rm hard}(Y)_j]=p_Z(j)-p_T(j)=g_{\rm soft,j},
+\]
+且
+\[
+\mathbb E_Y\!\left[\|g_{\rm hard}(Y)\|_2^2\right]
+=\|g_{\rm soft}\|_2^2+\sum_{j\in\mathcal V}p_T(j)(1-p_T(j))
+\ge\|g_{\rm soft}\|_2^2,
+\]
+即软教师梯度是硬标签梯度对隐藏上下文标签噪声的条件期望（Rao-Blackwell 化）：期望相同、方差只减不增；在密集/小 batch \(B=1,g=1\) 下，硬标签梯度的隐上下文噪声项方差更大，而软目标用教师条件分布平均掉该噪声，这是 CG-MCE-M 在小 batch 在线训练中可能相对硬标签 CE 获得样本效率收益的数学来源。边界：该结论的前提是 \(p_T\) 真实/校准且 \(Y\sim p_T\)；本节 EMA 教师是学习得到的网络，不保证校准或满足 \(Y\sim p_T\)，因此实现仅把教师熵/教师真实 token 质量/教师-学生 KL 作为诊断，是否带来实际收益须由未来预注册实验检验。若进一步存在学生不可见的上下文随机变量 \(A\)（如学生掩码掉的额外同 caption 上下文），则对给定 \(A\) 应用 M9 可知软目标相对硬标签移除的是给定 \(A\) 后的标签采样方差，而不消除 \(A\) 本身的上下文方差；对隐藏 \(A\) 取期望时软/硬梯度的总体最小点仍同为学生可见条件下的边际条件期望 \(\mathbb E_A[p_T(\cdot\mid A)]\)（CE 对目标分布线性，由全期望/严格凸性），因此 M9 的 Rao-Blackwell 解释在边际层面仍成立，但“教师随 \(A\) 波动”仍是学生不可约噪声，不能被软 CE 消除。Lean：`hardGrad_expect_eq_softGrad`、`hardGrad_sq_expect_decomp`、`hardGrad_norm_sq_expect_ge_soft`。
+- **M6（嵌套上下文条件熵动机；有限正联合分布已形式化，学习模型不保证）**：若 \(p_T^e\) 是真实数据条件分布 \(p(w_e\mid i,y_{C_T})\) 且 \(C_S\subseteq C_T\)，由条件熵单调性有
+\[
+H(W_e\mid i,y_{C_T})\le H(W_e\mid i,y_{C_S}),
+\]
+等价于信息增益 \(I(W_e;y_A\mid i,y_{C_S})\ge0\)；若学生分布是教师条件分布对隐藏上下文 \(A\) 的精确边际，凹性（Jensen）给出 \(\mathbb E_A H(p_T^e(A))\le H(\mathbb E_A p_T^e(A))\)，教师是比边际更“尖”的上下文条件目标。该命题只解释“为何教师多看的同 caption 上下文 \(A\) 使软目标有意义”。有限正联合分布形式已由 Lean 定理 `nested_context_entropy_le` 形式化：对 \(P(j,c)>0,\sum_{j,c}P(j,c)=1\)，有 \(H(p_S)\ge\sum_c q_c H(p_C(\cdot\mid c))\)（其中 \(q_c=\sum_jP(j,c)\)）；对**学习到的**教师分布，上下文敏感性与校准性不被保证，故实现只记录教师熵/教师-学生 KL/教师 top-1 等描述量，不把 M6 当作经验门或声称学习模型满足该不等式。
+- **M7（位置聚合、空集旁路与编辑/ common 分解）**：令每位置非负权重 \(w_e=1/|E|\)（\(e\in E\)），则 \(\mathcal L_{\rm CG\text{-}MCE}=\sum_e w_e\mathrm{CE}_e\ge0\)；\(E=\emptyset\) 时和为 0、对参数梯度为 0（实现返回 exact 0）。跨 batch 时对所有 batch 中选中的目标位置按位置等权平均（每位置权重相等，不按样本数二次平均；batch 可加性 \(L_{1:2}=(n_1L_1+n_2L_2)/(n_1+n_2)\) 已由冒烟验证误差 \(1.4\times10^{-7}\)）；无跨样本统计。编辑位分支（CG-MCE-E）在 §2.2.265 P6 的 `all_delta=(n_E·edit_delta+n_C·common_delta)/n_valid`（Lean `token_weighted_delta`）下需 donor caption B 的 token ids；当前基线 `good_view=False` 无 donor，启用 `good_view` 会改变 source 视图分布（C234 风险）且需单独预注册，故 CG-MCE-E 不在本轮范围，`dev/common/edited_token_ce.py` 的位置掩码实现仅作为离线参考留在 dev。Lean：`maskedCE_finset_nonneg`、`maskedCE_finset_empty_zero`。
+- **M8（stop-grad、EMA 与 checkpoint/scope 不变量）**：教师分支只在 `torch.no_grad()` 下前向，输出 detach；教师参数 `requires_grad=False` 且不进 optimizer/DDP 梯度通信；教师拷贝在启用时由在线模块深拷贝初始化，旧 checkpoint 缺失这些键时从在线拷贝恢复，新 checkpoint 按现有保存策略保存并在 resume 时恢复；`update_target` 中 `scope ∈ {joint,text}` 更新 `txt_from_img_target` 与 `text_decoder_target` 的 EMA；`scope=="text_decoder"` 仅更新 `text_decoder_target`（因为此时在线 decoder 在动而 reader/encoder 冻结，沿用原函数对 target encoder 不漂移的约束）；`scope=="image"` 不更新文本侧教师拷贝。禁用时完全不创建模块/键/前向，旧 ckpt 加载路径与默认训练行为不变。损失不引入离散量化或码本，\(Z\) 仍连续；教师前向复用现有编码器/reader/decoder 的 SDPA/嵌入结构，词表 softmax/CE 按位置分块在 fp32 计算，前向临时 logits/概率/对数概率峰值控制在块级 \(O(\text{chunk}\times V)\)（避免一次性构造全量多份临时量）；反向仍保存各块 `log_softmax` 输出用于求导，量级 \(O(|E|V)\)，与前向逐位置 CE 同阶，不改变数值。
+
+- **M10（硬锚定混合教师；opt-in 默认 `cg_mce_hard_anchor=0` 关闭）**：针对随机初始化/大词表下纯软教师梯度幅度可能过小（见 §4 词表尺度诊断），定义混合教师 \(q_\alpha=(1-\alpha)p_T+\alpha\mathbf e_y\)（\(0\le\alpha\le1\)）。它是归一分布（Lean `anchoredTeacher_sum_one`、`anchoredTeacher_nonneg`），且
+\[
+\mathrm{CE}(q_\alpha,p_Z)=(1-\alpha)\mathrm{CE}(p_T,p_Z)+\alpha\,\mathrm{CE}(\mathbf e_y,p_Z),\qquad
+\nabla_{\ell_Z}\mathrm{CE}(q_\alpha,p_Z)=\frac{1}{\tau_Z}\bigl[p_Z-q_\alpha\bigr]
+=(1-\alpha)\nabla_{\ell_Z}\mathrm{CE}(p_T,p_Z)+\alpha\nabla_{\ell_Z}\mathrm{CE}(\mathbf e_y,p_Z).
+\]
+因此混合教师梯度是纯软梯度与硬标签梯度的凸组合：\(\alpha=0\) 退化为纯软 CG-MCE-M，\(\alpha=1\) 退化为真实标签硬 CE（按 G-C5 与既有 CE 重复），\(0<\alpha<1\) 时只要硬标签分量非零即可在纯软梯度很小时保留强梯度信号；相对硬标签的梯度差为 \((1-\alpha)(\mathbf e_y-p_T)/\tau_Z\)。边界：硬锚定引入真实 token 标签，若进入正式实验必须设置**同权重匹配的硬 CE 增重对照臂**以分离“单纯增加硬 CE 权重”与“软教师分布信息”的贡献，且需要新的预注册；本轮已完成推导与 Lean（`maskedCE_anchoredTeacher_eq`、`anchoredTeacher_grad_convex`、`anchoredTeacher_grad_sub_hard`、`anchoredTeacher_zero`、`anchoredTeacher_one`），并按门禁实现为 opt-in 默认 `cg_mce_hard_anchor=0.0` 的配置字段（未启用时与纯软路径逐位一致；不需要新增模块/state_dict 键；有效目标分布 \(q_\alpha\) 的熵/KL/真实 token 质量/软梯度范数/软硬差诊断均按 \(q_\alpha\) 计算，`info["hard_anchor"]` 记录 \(\alpha\)），不改变既有默认值与纯软候选定义。
+
+**3. 替代构造比较与取舍。**
+
+| 构造 | 定义要点 | 问题 / 取舍 |
+|---|---|---|
+| 学生硬标签 masked CE | 直接用 \(\mathrm{CE}(\mathbf e_y,p_Z)\)（现有 `recon_txt_cross` / C14 / C809） | 与现有重建/跨模态 CE 重复；G-C5 非增量；不满足 CG-MCE 教师软分布定义 |
+| 对称 EMA 自蒸馏（同掩码视图） | \(M_T=M_S\)，教师与学生同输入、权重 EMA 拷贝 | 初始化 \(\xi=\theta\) 时 \(p_T=p_Z\)：由 M1/M2 软 CE 退化为常数 \(H(p_T)\)、KL 与梯度恰为零（冒烟 \(\rho=1\) 实测 decoder 梯度 \(8.98\times10^{-6}\)，数值零）；无上下文富集；不满足 \(B=1/g=1\) 初始化即非平凡梯度要求（只能等首步后） |
+| 教师看 clean caption | \(M_T=\emptyset\) | \(e\) 位置真实 token 被教师看到，教师分布趋近 one-hot，退化回硬标签 CE（触发 G-C5） |
+| 逐位置补集教师 | 对每个 \(e\in E\) 单独做一次只掩 \(e\) 的教师前向 | 需要 \(|E|\) 次教师 encoder/reader/decoder 前向/样本，GPU 代价不可接受；与共享嵌套视图 \(M_T=E\) 相比后者一次前向即给出严格更丰富上下文 |
+| 共享在线权重的 no-grad 教师（无 EMA 拷贝） | 教师用同一在线模块但不同掩码、`no_grad` | 省去读者/解码器参数拷贝，但无慢目标/EMA 滞后，目标随学生瞬时漂移；与既有 `text_target`/`image_target` EMA 体系不一致；留作未来消融而非本节候选 |
+| EMA 拷贝 + 嵌套掩码（本候选 CG-MCE-M） | 复用已有 EMA 编码目标，新增 `txt_from_img_target`/`text_decoder_target` EMA 拷贝；\(M_T=E\subset M_S\) | 满足单样本可表达、初始化视图不对称、教师无泄漏、软目标非平凡；代价为启用时 +1 个 reader 与 decoder 参数拷贝及教师前向算力 |
+| 编辑位分支 CG-MCE-E（donor A/B） | \(E=\) 对齐差异位、common 位分开聚合 | 当前 good_view=False 无 donor；启用 good_view 需改动数据视图并单独预注册；本轮推迟 |
+| 硬锚定混合教师（M10；opt-in `cg_mce_hard_anchor`，默认 0 关闭） | \(q_\alpha=(1-\alpha)p_T+\alpha e_y\)，梯度为软/硬凸组合 | 可缓解初始化/大词表纯软梯度过小；但引入真实标签，需匹配硬 CE 增重对照，\(\alpha=1\) G-C5 重复；已推导+Lean+本地冒烟，默认 0 不改变现行路径 |
+
+**4. 小 batch、GPU 与三档代价。**
+
+- **参数**：仅 `cg_mce_enabled=True` 时新增 `txt_from_img_target` 与 `text_decoder_target` 两份冻结拷贝，参数量分别为在线 `txt_from_img` 与 `text_decoder` 之和（不复制 encoder，复用已有 `image_target`/`text_target`）。按当前 `build_preset_model`（`vocab_size=32` 冒烟配置）实测：`tiny` 总参数 1.354M，新增 0.170M（约 12.6%，其中 decoder 0.120M、reader 0.050M）；`small` 总参数 8.060M，新增 1.064M（约 13.2%，其中 decoder 0.866M、reader 0.198M）。`0.3b`（dim 256、depth 24、vocab 实配文本 tokenizer 约 3.2 万）与 `1b`（dim 512、depth 24）同构按同比例估算为现有 `text_decoder+txt_from_img` 的 1 倍，约占模型总参数量 10%–15%（精确值取决于实际词表大小 \(V\) 与 reader 配置，按 \(d\cdot V\) 线性计入 head）。显存增加来自冻结拷贝参数、优化器无状态（不建 Adam 状态）以及教师 no-grad 激活；教师分支激活在 `no_grad` 下不保存反向图，峰值约为一次额外 reader+decoder 前向的激活量，不含反向激活。
+- **算力/FLOPs**：每 microbatch 启用时新增教师文本编码器一次（对 \(y^E\)）、教师 reader 一次、教师 decoder 一次；当既有跨模态文本路径的学生视图与 CG-MCE 逐位一致（基线默认：`cross_text_all_mask_query=False`、`cross_text_gen_point=reader`、`cross_txt_extra_slots=0`、无 source word readout、`cross_text_decoder_grad_block=0`、无 `cross_text_content_only_ce`）时，学生 reader/decoder 的 logits 直接复用既有 `recon_txt_cross` 前向结果（`cg_mce_student_logits_reused=1`），**无需重复学生前向**，额外算术约为「1×教师文本 encoder + 1×教师 reader + 1×教师 decoder」；仅当上述特殊标志开启导致学生视图不一致时回退独立学生 reader/decoder（额外再加 1×reader+1×decoder）。词表 CE 仅对目标位置 \(E\)（约为内容位 \(r_S\rho\approx0.25\)）计算，采用分块 fp32 softmax，复杂度 \(O(|E|V)\)，相对 \(L\cdot d\) 主干可忽略；无新增融合 kernel 需求，只需现有 SDPA/linear 的成熟 GPU 路径。
+- **三档切换**：`tiny` 纯 CPU 冒烟用默认 `enabled=False` 不受影响；需要验证时仅配置开启；`0.3b/1b` 生产配方通过同一配置字段开启，不需要分叉模型定义；若开启后显存紧张，可调低 `cg_mce_target_ratio`（减少目标位置/教师 CE 行数；教师前向仍全序列）或采用未来共享权重教师消融，但本节默认候选按上述 EMA 拷贝定义，不预设远程启用。
+- **词表规模与温度梯度尺度边界（本地随机初始化诊断，`/tmp/cgmce_smoke/vocab_scale.py`；非 `tests/`、非权威实验、不构成效果证据）**：在 `tiny` 同构模型、随机初始化、直接调用 `cg_mce_loss` 的单 batch（1 样本 2 目标位、\(\rho=0.5\)、\(\tau_Z=1\)）上测 decoder 参数梯度 L2 范数，与同参数同输入的掩码硬标签 CE 梯度比较。\(\tau_T=1.0\) 时：\(V=32\) 软/硬梯度比 \(2.49\times10^{-3}\)（教师熵 \(0.956\log V\)）、\(V=1024\) 比 \(7.54\times10^{-4}\)（熵 \(0.976\log V\)）、\(V=8192\) 比 \(1.17\times10^{-3}\)（熵 \(0.981\log V\)）、\(V=126464\) 比 \(6.96\times10^{-4}\)（熵 \(0.986\log V\)，软损失 11.58 对硬 CE 11.52，KL \(5.0\times10^{-5}\)）；硬 CE 梯度范数在各词表稳定约 6.2。原因是随机初始化的学生/教师同权且都近均匀分布，\(p_Z-p_T\) 很小，软 CE 梯度幅度远小于硬标签梯度；M5 的软/硬**目标差**范数仍约 1，不能误当作软梯度幅度。对 \(V=126464\) 固定种子降低教师温度：\(\tau_T=0.5\) 梯度比 \(1.42\times10^{-2}\)（熵 \(0.944\log V\)，KL 0.163）；\(\tau_T=0.25\) 比 \(5.42\times10^{-2}\)（熵 \(0.787\log V\)，KL 1.393）；\(\tau_T=0.1\) 比 \(0.783\)（熵 \(0.175\log V\)，KL 7.431）。结论：大词表/初始化阶段软目标梯度天然很小，现有硬 CE 线仍提供主训练信号；未来预注册若启用 CG-MCE-M，必须把 \(\tau_T\)、权重与训练阶段作为冻结超参，并在预注册前用独立校准冻结（或先验证教师已足够尖锐/校准），本节不声称默认 \(\tau_T=1.0\) 最优，也不因该随机初始化诊断改动任何默认值。
+
+**5. 实现与验证状态（2026-12-21 更新）。**
+
+- 推导与 Lean：本节核心命题 M1/M2/M3/M4/M5/M7、M6 的有限正联合分布条件熵不等式（`nested_context_entropy_le`）、M9 的软/硬梯度无偏性及 Rao-Blackwell 方差分解与 M10 硬锚定混合教师分解共 31 条定理在 `lean-math/LeanMath/InfoTheory/MaskedTokenConditionalCE.lean` 形式化并通过 `lake build LeanMath`（无 `sorry`/`admit`/新增 `axiom`）；M6/M9 的学习教师校准/真实条件假设与 M8 的 stop-grad/EMA/checkpoint 行为不在 Lean 内声称，后者由本地 CPU 冒烟与状态字典检查验证（见下）。
+- 实现（opt-in 默认关闭）：`model/config.py` 新增 `cg_mce_*` 字段（默认关闭；含 M10 `cg_mce_hard_anchor=0.0`，校验 \(\alpha\in[0,1]\)）；`model/jepa.py` 启用时创建冻结 EMA 拷贝并纳入 target 初始化/恢复/缺键允许清单；`model/representation.py` 更新 EMA 目标拷贝；新增 `training/cg_mce.py` 构造嵌套目标掩码与分块软 CE（\(\alpha>0\) 时构造有效目标 \(q_\alpha\)，\(\alpha=1\) 时安全处理零概率 log）；`training/losses.py` 在交叉文本路径附近接入，仅当 `cg_mce_weight>0` 时才以 `cg_mce` 键进入 base/contrib/weighted 账本与 stats（默认权重 0 时不加键、不执行新分支）；`training/train.py` 增加 CLI 开关（None 保留 ckpt/默认）。禁用时 state_dict 与所有默认行为不变。
+- 本地 CPU 冒烟（`/tmp/cgmce_smoke/full_smoke.py` + `result.json`，非 `tests/`，非权威实验；`tiny` 档、`vocab_size=32`、\(B=1\)、`cg_mce_target_ratio=0.5`、`chunk_rows=8`）：直接 `cg_mce_loss` 在 \(E\) 含 2 个目标位、学生掩码 4 位（额外教师上下文 \(A\) 2 位）时损失 3.31325 有限，教师熵 3.31322，教师真实 token 质量 0.02443，KL 3.49e−5，软/硬梯度差均值 0.99625，硬 CE 3.79809（软 CE 与硬 CE 不等）；反向整数学生路径梯度绝对值求和：`text_online` 0.9828、`txt_from_img` 1.4832、`text_decoder` 1.3207；四类教师模块 `requires_grad/grad` 违例 0，Adam 一步后教师 decoder/reader 权重逐位不变；\(E=\emptyset\) 时损失 exact 0、`info.valid=False` 且反向安全；\(\rho=1\) 对称边界（新模型初始化教师=学生、同视图）损失=教师熵=3.31348、KL=0、decoder 梯度 \(8.98\times10^{-6}\approx0\)，验证嵌套掩码突破平凡初值；batch 加性：\(B=2\) 目标数 \(n_1=2,n_2=3\) 的 batch loss 3.513161 与 \((2L_1+3L_2)/5=3.513161\) 差 \(1.4\times10^{-7}\)；`forward_losses` 接入后 enabled 总损失有限且新增 `loss_contrib_cg_mce=0.04457` 与 14 个 `cg_mce_*` stats 键（含实际软梯度幅度 `cg_mce_soft_grad_norm` 与学生 logits 复用标记 `cg_mce_student_logits_reused`），disabled 无 `loss_contrib_cg_mce` 键；基线 flags 下 `cg_mce_student_logits_reused=1`，独立学生前向与复用跨模态文本学生 logits 的对照 loss 差 0、KL 差 \(6.0\times10^{-8}\)、`soft_grad_norm` 差 \(4.1\times10^{-9}\)、decoder 梯度范数差 \(4.2\times10^{-8}\)（共享 logits 不改变数值）；且模型无新增 state_dict 键；旧在线 state_dict（缺 50 个教师拷贝键）经 `load_state_dict_for_restore` + `restore_missing_targets_from_online` 恢复后教师 decoder=在线 decoder；启用模型完整 state_dict（含 50 个教师键）save/load 往返键集与数值逐位一致；\(g=4\) 等价性：同模型上 4 样本 batch 损失（每样本 2 个目标位）与 4 个 \(B=1\) 单样本损失均值差 \(<10^{-6}\)，对学生三路径梯度的最大相对差 \(2.67\times10^{-5}/1.81\times10^{-5}/1.73\times10^{-5}\)（`text_online`/`txt_from_img`/`text_decoder`）；EMA scope 检查：`image` 不移动教师 decoder、`text_decoder` 精确按 0.9/0.1 更新教师 decoder（误差 7.45e−9）且不移动冻结 reader 目标、`joint` 同时更新。另做 3 步实际 optimizer 循环（`tiny` \(B=1\)、Adam lr \(10^{-4}\)、每步 `forward_losses`→backward→clip→step→`update_target(scope="joint")`）：总损失 [6.02337, 6.66543, 7.14994] 与 `loss_contrib_cg_mce` [0.04455, 0.08287, 0.12124] 均有限，教师 decoder 权重按 EMA 实际改变；用 `training.train.save_checkpoint` 保存后经 `config_from_checkpoint` + 新模型 `load_state_dict_for_restore`/`restore_missing_targets_from_online` 重载，402 个 state_dict 键数值逐位一致且新 cfg 字段保留。另以真实训练 CLI 入口 `python -m training.train --preset tiny --steps 1 --batch-size 1 --data synthetic --dataset-size 8 --cg-mce-enabled 1 --cg-mce-weight 0.1 --cg-mce-chunk-rows 8 ...` 在 CPU 跑通 1 步完整路径：step1 总损失 8.1980 有限、日志出现 `cg_mce=3.014`、落盘 checkpoint 含 402 个 state_dict 键（其中 50 个教师拷贝键）且 cfg 保留 `cg_mce_enabled=True, cg_mce_weight=0.1`。未运行远程 \(B=1/g=4\) 或真实数据训练；上述随机合成数据/1–3 步只验证机制与接线，不构成收敛或效果证据。
+
+**6. 明确不做与下一步。** 本节不运行权威探针（C817 Stage B2 校准与第二次 amendment 仍待批准，且需等待 C812 释放 GPU）；不修改 C812/C815 的预注册、不新增远程臂、不改默认开关权重；不实现 CG-MCE 编辑位分支与 donor 通道；M10 硬锚定虽已 opt-in 实现，但默认 \(\alpha=0\) 未启用、未进入任何预注册或远程实验；不声称软教师带来 loss/精度/反塌缩增益或 teacher calibration；不把上下文条件熵 M6 当作模型保证；不新增 `tests/` 或登记到 `current-contract.md`（能力仍在 DEV，未启用）。下一步：由用户审阅本节推导、Lean 结果与本地冒烟；若同意，再按 §2.2.265 §7 走新的训练前预注册 C 编号与远程 \(B=1/g=4\) 端到端门（届时冻结权重、\(\tau_T\)/\(\tau_Z\)/目标比例、门与阈值、teacher 熵/软硬差/梯度尺度旁路指标；\(\tau_T\) 需在独立校准上按大词表梯度尺度与教师熵冻结，不能沿用默认值未经审查），不在当前未批准状态下启动远程训练。
+
+**7. 下一门训练前预注册草案（未生效；用户批准前不得执行）。**
+
+- **前置条件**：① C812 四臂完成并重算 verdict，确定当前默认基线与 cap 口径；② C817 Stage B2 校准与第二次 amendment 获批，且用独立校准集（不接触评测窗口）冻结 \(\tau_T\)、`cg_mce_weight`（以及若采用 M10 则冻结 \(\alpha\)）；③ 取得新训练 C 编号、GPU 租约与冻结代码 SHA；④ 继续遵守 `B=1/g=4`、fresh stream、固定 eval skip 与既有远程回收规则，不扫参、不事后换门。以上任一未满足时不启动远程训练。
+- **候选臂（待用户确认后冻结）**：主臂为纯软 CG-MCE-M（`cg_mce_enabled=True, cg_mce_hard_anchor=0.0, cg_mce_target_ratio=0.5, cg_mce_tau_student=1.0, cg_mce_chunk_rows=256`，\(\tau_T\)、权重由独立校准冻结），与同预算/同种子/同数据流的匹配 baseline 配对；若预注册要求分离硬 CE 权重效应，则把匹配硬 CE 增重臂作为对照（不把 M10 与纯软混作一臂）；不启用 `good_view`、不引入 edit/donor 分支。
+- **必报诊断与防重复门**：逐步记录总损失、`loss_contrib_cg_mce`、14 个 `cg_mce_*` stats（有效位置数/候选位置数/额外上下文数、有效目标熵、teacher/student top1、teacher 真实 token 质量、KL、`soft_grad_norm`、软/硬目标差、硬 CE、`student_logits_reused`）；要求 `cg_mce_positions>0`、有效目标熵与软梯度幅度不塌到退化区（阈值由独立校准冻结）、软/硬目标差表明非退化（防 G-C5 硬 CE 重复），并核对教师拷贝参数无 optimizer 梯度、训练后按 EMA 更新。
+- **验收口径**：沿用 C817 §7 与 [current-contract.md](current-contract.md) §4 的联合验收（多 split \(\mu/r/g_t\) \(R^2\)、C809 edited/common own-vs-donor CE/top1 图像簇 bootstrap、反塌缩/谱/dead、decoder/source ΔCE、`msg/h<.40`），并报告 CG-MCE 专属诊断及与匹配硬 CE 对照的差异；任何阈值在独立校准集冻结并经用户批准后写入预注册 JSON，本节不预设数值、不授权开跑。
+
+**变更记录。** 2026-12-21：新增 §2.2.266 CG-MCE-M 候选专属推导（同 caption 嵌套掩码上下文条件 token 软分布蒸馏）；补全 M1–M9 的 Lean 命题（含 M6 有限正联合条件熵、M9 Rao-Blackwell）与 M10 硬锚定混合教师理论备选（共 31 条定理，`MaskedTokenConditionalCE.lean` 注册构建）；完成 opt-in 默认关闭实现（含 M10 `cg_mce_hard_anchor` 默认 0）与本地 CPU \(B=1/g=1\) 冒烟、3 步 optimizer 循环、真实训练 CLI 1 步、词表尺度/温度梯度诊断（新增 `cg_mce_soft_grad_norm` 统计）与 M10 \(\alpha=0/0.5/1\) 线性/梯度边界冒烟（另跑通 `--cg-mce-hard-anchor 0.5` CLI 1 步，loss 有限、落盘 cfg 保留 0.5、402 键）；无权威探针、无远程训练、无实验编号、无默认值变更。
+
+<a id="sec-2.2.267"></a>
+#### 2.2.267 可预测性分级条件期望目标（PGCT）：共享/同模态私有/残差三分量分解与连续分级权重（DEV；核心 Lean 脊柱已 build；未实现、未训练）
+
+**状态与授权边界。** 2026-12-21 针对当前 active goal 提出：现行 full-\(g\) RTA 会把架构上不应进入共享对齐目标的不可预测残差写入对齐项（C784：RTA MSE 80–84% 落在 teacher private residual；C819：C812 两臂 \(\mu\) 保持但残差收缩主导 G4 失败）；归一化 shared-only WC-RTA 又只约束线性 CCA 典型子空间，削掉应留在共同 \(Z\) 的“同模态可预测私有语义”并漏掉 `rest>64` 的非线性跨模态可预测成分（C795/C796/C797/C798/C800/C801）。本节给出一个符合 [Architecture.md](../Architecture.md) §2.3/§2.4 可预测/可推理边界的**完整目标候选形式**及其有限代数核心，核心 Lean 文件 [PredictabilityDecomposedTarget.lean](../lean-math/LeanMath/InfoTheory/PredictabilityDecomposedTarget.lean) 初始 24 条，后经 §2.2.273/274/275 增补至 34 条，`lake build LeanMath` 通过 19022 jobs（无 `sorry`/`admit`/新增 `axiom`；P2 双目标冲突已于 §2.2.275 修正为单目标加权形式）。本节仍属 DEV 数学提案：**不改默认、不实现训练损失、不新增测试、不运行权威探针或远程训练**；C812/C815/C817/C819/C821/C822 的既有裁决与待批状态不受影响。
+
+**0. 问题定位：为什么现有两个目标都不完整。** 设模态 \(m\in\{i,t\}\)，冻结教师特征 \(G_m\)（当前为 native teacher pooler 经固定 \(R\) 投影与 LayerNorm；与 C784/C803/C813 同口径）。现有两类语义目标的缺口可统一写成“目标依赖的信息集不对”：
+
+1. **full-\(g\) RTA** 以原始 \(G_m\) 为逐样本回归目标。由全方差/正交分解，\(G_m\) 中只有条件期望部分可由可用条件预测，其余 \(r_m\) 在给定条件后条件均值为零；逐样本 \(G_m\) 回归在有限样本上把 \(r_m\) 的方差也作为梯度噪声/目标写进 \(z_m\)，C784 观测到 80–84% MSE 落在该残差，直接违反 Architecture “既非同模态也非同模态可预测的细节不写入共享对齐目标”。
+2. **归一化 shared-only WC-RTA**（C797）把目标限制在线性 CCA 典型坐标 soft32，并把权重归一化为 \(\tilde w\propto\rho^2\)。它在可预测共享分量上表现好（C803–C805：val512 \(\Delta R^2(\mu)=+.0542\)、eval1024 近似非劣；C812 两臂 \(\mu\) 有效秩/能量基本保持），但存在两层缺口：① 线性 top-k/soft 坐标遗漏 CCA64 正交补 `rest>64` 的非线性跨模态可预测结构（C798 RBF-KRR；C800 rest>64 携带 P0 语义 margin；C801 native P0 margin 下降）；② 它只约束共享投影，没有对同模态上下文可预测的私有增量的显式保留项，因此 private trace/检索收缩（C795/C796/C797）。C799 的朴素条件期望目标（只以 \(g_i\) 预测的 \(\mu_{t|i}\) 取代 \(g_t\)）又把同图多 caption 的 fiber 内差异平均掉，P0 pair margin 降到 teacher actual 的 8.1%——这正是因为 \(\mu_{t|i}\) 只依赖图像、对同图各 caption 相同（§2.2.260），缺少“同模态上下文条件”这一维。
+3. **无条件 fiber / 上下文条件 fiber 路线**：C813 三个 PG 候选全负且按 Q5 停止同构造调参；§2.2.265 将问题转为条件化 \(p(t\mid i,c)\)；§2.2.266 的 CG-MCE-M 已给出同 caption 嵌套掩码的 token 软分布蒸馏推导、Lean 与 opt-in 默认关闭实现，但它是**文本 decoder 的 token 级条件分布项**，本身不是覆盖图像/文本两侧 pooled \(Z\) 的完整“共享 + 私有 + 残差中立”三分量目标。本节补的是 Z 级 teacher-side 目标的统一分解。
+
+**1. 条件信息集与三分量正交分解（理想总体定义）。** 在概率空间 \((\Omega,\mathcal F,\mathbb P)\) 上，令 \(G_m\in L^2(\Omega;\mathbb R^d)\) 为模态 \(m\) 的教师特征，记：
+
+- \(O_m=\sigma(X_{\bar m})\)：另一模态观测生成的 \(\sigma\)-代数（跨模态条件信息）；
+- \(C_m=\sigma(\kappa_m(X_m))\)：同模态**恰当部分上下文**生成的 \(\sigma\)-代数（如 masked patch/token 上下文、同图兄弟 caption 等），要求 \(C_m\subsetneq\sigma(X_m)\)（严格小于全输入；若 \(C_m=\sigma(X_m)\) 则退化为全输入，见 P5 退化边界）；
+- \(J_m=O_m\vee C_m\)：跨模态与同模态上下文的联合信息；
+- 记 \(\bar G_m=\mathbb E[G_m]\)，\(\mathring G_m=G_m-\bar G_m\)。
+
+定义三个条件期望分量
+\[
+\mu_m^{\mathrm{sh}}=\mathbb E[G_m\mid O_m],\qquad
+\mu_m^{\mathrm{tot}}=\mathbb E[G_m\mid J_m],\qquad
+\mu_m^{\mathrm{pr}}=\mu_m^{\mathrm{tot}}-\mu_m^{\mathrm{sh}},\qquad
+r_m=G_m-\mu_m^{\mathrm{tot}}.
+\]
+由塔性质（tower property）\(O_m\subset J_m\Rightarrow \mathbb E[\mu_m^{\mathrm{tot}}\mid O_m]=\mu_m^{\mathrm{sh}}\)，故
+\[
+\mathcal L^2(\Omega;\mathbb R^d)\ \supset\ L^2(J_m)\ \supset\ L^2(O_m)
+\]
+对应嵌套正交投影 \(Q_m\supset P_m\)。记 \(P_m,Q_m\) 为条件期望在 \(L^2\) 的投影算子（有限维原型见 Lean `P`/`Q`）。
+
+**P1（三分量正交分解与嵌套方差分解）。** 上述定义满足
+\[
+\mathring G_m=\mathring\mu_m^{\mathrm{sh}}+\mu_m^{\mathrm{pr}}+r_m,
+\]
+且三分量两两正交：
+\[
+\mathbb E\langle \mathring\mu_m^{\mathrm{sh}},\mu_m^{\mathrm{pr}}\rangle
+=\mathbb E\langle \mathring\mu_m^{\mathrm{sh}},r_m\rangle
+=\mathbb E\langle \mu_m^{\mathrm{pr}},r_m\rangle=0,
+\]
+从而
+\[
+\mathbb E\|\mathring G_m\|^2
+=\mathbb E\|\mathring\mu_m^{\mathrm{sh}}\|^2
++\mathbb E\|\mu_m^{\mathrm{pr}}\|^2
++\mathbb E\|r_m\|^2 .
+\]
+证明依投影性质：\(r_m\perp L^2(J_m)\)，而 \(\mathring\mu^{\mathrm{sh}},\mu^{\mathrm{pr}}\in L^2(J_m)\)；\(\mu^{\mathrm{pr}}\) 满足 \(\mathbb E[\mu^{\mathrm{pr}}\mid O_m]=0\)，故与任意 \(O_m\)-可测的 \(\mathring\mu^{\mathrm{sh}}\) 正交。Lean 对应：`inner_shared_private`、`inner_shared_residual`、`inner_private_residual`、`norm_sq_decomp_three`。解释：第一项是跨模态可预测共享分量；第二项是给定另一模态后、只能靠同模态上下文额外解释的**可预测私有增量**（满足 Architecture 的私有定义：同模态可预测而跨模态不可预测的部分）；第三项是既非同模态也非同一上下文可预测的残差，目标必须对它中立。
+
+**P2（连续可预测性分级权重；不硬切二值）。** 中心化后三项均值为 0（\(\mathbb E[\mu_m^{\mathrm{pr}}]=0\)、\(\mathbb E[r_m]=0\)、\(\mathbb E[\mathring\mu_m^{\mathrm{sh}}]=0\)），故协方差矩阵满足正交和
+\[
+\Sigma_m=\Sigma_m^{\mathrm{sh}}+\Sigma_m^{\mathrm{pr}}+\Sigma_m^{\mathrm{r}},\qquad
+\Sigma_m=\mathbb E[\mathring G_m\mathring G_m^\top],\ \Sigma_m^{\mathrm{sh}}=\mathbb E[\mathring\mu_m^{\mathrm{sh}}\mathring\mu_m^{\mathrm{sh}\top}],\ \ldots
+\]
+对任意方向 \(u\in\mathbb R^d\)（\(u^\top\Sigma_m u>0\)），定义连续份额
+\[
+q_m^{\mathrm{sh}}(u)=\frac{u^\top\Sigma_m^{\mathrm{sh}}u}{u^\top\Sigma_m u},\quad
+q_m^{\mathrm{pr}}(u)=\frac{u^\top\Sigma_m^{\mathrm{pr}}u}{u^\top\Sigma_m u},\quad
+q_m^{\mathrm{r}}(u)=\frac{u^\top\Sigma_m^{\mathrm{r}}u}{u^\top\Sigma_m u},
+\]
+则 \(q_m^{\mathrm{sh}}+q_m^{\mathrm{pr}}+q_m^{\mathrm{r}}=1\)，三者取值在 \([0,1]\) 且随 \(u\) 连续，不引入任何硬阈值/二值 P0–P3 切分。白化坐标下等价于 PSD 权重矩阵
+\[
+W_m^{\mathrm{sh}}=\Sigma_m^{-1/2}\Sigma_m^{\mathrm{sh}}\Sigma_m^{-1/2},\quad
+W_m^{\mathrm{pr}}=\Sigma_m^{-1/2}\Sigma_m^{\mathrm{pr}}\Sigma_m^{-1/2},\quad
+W_m^{\mathrm{r}}=\Sigma_m^{-1/2}\Sigma_m^{\mathrm{r}}\Sigma_m^{-1/2},
+\]
+有 \(W_m^{\mathrm{sh}}+W_m^{\mathrm{pr}}+W_m^{\mathrm{r}}=I\)，且三者 PSD、特征值 \(\in[0,1]\)。其中 \(W_m^{\mathrm{sh}}\) 是按**非线性条件期望**方差占比定义的分级共享权重，不依赖线性 CCA 截断，因此覆盖 `rest>64` 中的非线性可预测方向；\(W_m^{\mathrm{pr}}\) 显式给出应保留的同模态私有可预测份额。退化关系：若 \(G_m\) 与条件关系为线性高斯且 \(\mu^{\mathrm{sh}}\) 落在教师 CCA 典型子空间，则按 canonical 坐标对角化后 \(q^{\mathrm{sh}}\) 退化为按 \(\rho^2\) 分级的 WC-RTA 权重（§2.2.259 的线性特例）；若所有方向 \(q^{\mathrm{sh}}=1\)（无残差/无私有），退回 full-\(g\) RTA；若 \(q^{\mathrm{pr}}\equiv 0\)，退回 shared-only；分级连续权重同时消除了 hard top-\(k\) 的悬崖与硬 P0–P3 二值切分。
+
+**2. 完整目标 PGCT（Predictability-Graded Conditional Target）。** 给定上述条件分量与分级权重，定义逐模态、逐样本的加权条件期望目标
+**2026-12-22 数学修正（双目标冲突）。** 原草案把同一个 \(z_m\) 同时拉向两个不同目标 \(\mu_m^{\mathrm{sh}}\) 与 \(\mu_m^{\mathrm{pr}}\)，且给它们两个权重。单坐标恒等式（Lean `two_target_weighted_decomp`）说明
+\[
+w_s(z-m_s)^2+w_p(z-m_p)^2
+=(w_s+w_p)\Bigl(z-\frac{w_s m_s+w_p m_p}{w_s+w_p}\Bigr)^2
++\frac{w_s w_p}{w_s+w_p}(m_s-m_p)^2;
+\]
+因此当 \(w_s,w_p>0\) 且 \(m_s\neq m_p\) 时，任意单一 \(z\) 都无法同时满足两目标，最小损失仍严格大于零（Lean `two_target_conflict`）。这对当前未拆分 shared/private 通道的 \(z_m\) 是定义级矛盾，必须修正；若将来要分别对齐 \(\mu^{\mathrm{sh}}\) 与 \(\mu^{\mathrm{pr}}\)，需要显式 shared/private 通道拆分或独立读出头，届时另做结构预注册与数学推导。修正后的单一目标 PGCT 为
+\[
+\mathcal L_{\mathrm{PGCT}}^{\mathrm{corr}}
+=\frac12\sum_{m\in\{i,t\}}\mathbb E\!\left[
+(z_m-\mu_m^{\mathrm{tot}})^\top W_m^{\mathrm{pred}}(z_m-\mu_m^{\mathrm{tot}})
+\right],
+\]
+其中 \(\mu_m^{\mathrm{tot}}=\mu_m^{\mathrm{sh}}+\mu_m^{\mathrm{pr}}=\mathbb E[G_m\mid O_m,C_m]\)，\(W_m^{\mathrm{pred}}=W_m^{\mathrm{sh}}+\lambda_p W_m^{\mathrm{pr}}\)（\(\lambda_p>0\) 为私有权重，预注册冻结）。它保留了“共享/私有可预测性分别加权、残差方向低/零权重”的原意，但目标始终一致。在同时对角化四个分量协方差的基下，第 \(j\) 坐标的贡献为
+\[
+(q_{m,j}^{\mathrm{sh}}+q_{m,j}^{\mathrm{nl}}+\lambda_p q_{m,j}^{\mathrm{pr}})
+\,(z_{m,j}-\mu_{m,j}^{\mathrm{tot}})^2,
+\]
+纯残差方向 \(q^{\mathrm{sh}}=q^{\mathrm{nl}}=q^{\mathrm{pr}}=0\) 权重为零；若 \(\lambda_p=1\) 则 \(W^{\mathrm{pred}}=W^{\mathrm{sh}}+W^{\mathrm{nl}}+W^{\mathrm{pr}}=I-W^{\mathrm{r}}\)（白化坐标中的残差协方差补）。两项不再互相冲突：\(\mu^{\mathrm{tot}}\) 同时保留跨模态可预测共享内容与同模态可预测私有内容；共享/私有的区别体现在权重而非两个矛盾目标。现有跨模态重建/预测、JEPA、decoder、反塌缩等损失保持不变；PGCT 是替代/补充 RTA 语义目标项，而不是重写其他损失。
+
+**P3（残差中立、精确零权重与软泄漏界；按 2026-12-22 修正口径）。** (a) 由 P1，\(r_m\) 与 \(\mu_m^{\mathrm{tot}}\) 正交；对满足 \(P_m\delta=Q_m\delta=0\) 的残差方向扰动，\(\mu^{\mathrm{tot}}\)（从而 \(\mu^{\mathrm{sh}},\mu^{\mathrm{pr}}\)）不变（Lean `shared_target_invariant_residual`、`joint_target_invariant_residual`、`private_target_invariant_residual`）。(b) 修正后坐标分级损失对同一目标 \(\mu^{\mathrm{tot}}\) 的权重为 \(w_{m,j}=q_{m,j}^{\mathrm{sh}}+q_{m,j}^{\mathrm{nl}}+\lambda_p q_{m,j}^{\mathrm{pr}}\)；若某坐标三份额均为零（纯残差方向），则该坐标任意改变都不改变损失与梯度（Lean `gradedLoss_zero_weight_invariant`；单坐标差分闭式 `gradedLoss_update_diff`）。(c) 软权重下，坐标更新 \(h\) 的损失变化有显式上界
+\[
+|\Delta \mathcal L_j|\le \epsilon\bigl(2|z_j-\mu_j^{\mathrm{tot}}|\,|h|+2h^2\bigr)
+\]
+当该坐标有效权重 \(w_{m,j}\in[0,\epsilon]\)（Lean `single_target_soft_leak_bound`；一般双项目标软界仍由 `gradedLoss_soft_leak_bound` 给出）；\(\epsilon\to0\) 时回到精确中立。该式把“权重估计误差导致的一阶泄漏”显式绑定到可预测性份额上，而不是仅靠目标函数名称宣称中立。
+
+**P4（非线性可预测覆盖与 rest>64）。** 令 \(P_m^{\mathrm{lin}}\) 为线性 CCA 子空间条件类对应的投影，\(Q_m\) 为包含非线性条件期望的更大条件类投影（在条件类嵌套时 \(P^{\mathrm{lin}}\) 的像包含于 \(Q\) 的像）。对任意 \(G\)，映射到更大可预测类残差能量不增，且当 \(Q G-P^{\mathrm{lin}}G\neq0\)（存在线性类漏掉的可预测分量）时严格下降：由 P1 的分解
+\[
+\|G-P^{\mathrm{lin}}G\|^2=\|QG-P^{\mathrm{lin}}G\|^2+\|G-QG\|^2>\|G-QG\|^2
+\]
+（Lean `nested_residual_monotone`、`nonlinear_extra_component_strict`）。因此只要用非线性条件均值（核/RFF/学习头）估计 \(\mu_m^{\mathrm{sh}}\) 并在分级权重中保留对应方向，`rest>64` 的非线性跨模态可预测分量就被目标覆盖，而不需要把线性 CCA top-32/64 当作可预测性定义。注意该命题只给“可预测类越大、总体残差越小”的代数方向；非线性估计量的有限样本方差/过拟合风险由 §4 与未来预注册约束，不由 Lean 声称。
+
+**P5（同模态可预测私有增量的能量与退化边界）。** 由 P1 的投影正交性，
+\[
+\|\mathring\mu_m^{\mathrm{tot}}\|^2=\|\mathring\mu_m^{\mathrm{sh}}\|^2+\|\mu_m^{\mathrm{pr}}\|^2,
+\qquad
+\mathbb E\|\mu_m^{\mathrm{pr}}\|^2=
+\mathbb E\|\mathring\mu_m^{\mathrm{tot}}\|^2-\mathbb E\|\mathring\mu_m^{\mathrm{sh}}\|^2\ge0
+\]
+（Lean `context_increment_energy_eq`、`context_increment_energy_nonneg`）。边界：① 若同模态上下文没有超出另一模态的信息（\(Q=P\)），则 \(\mu_m^{\mathrm{pr}}=0\)，PGCT 自动退回 shared-only（Lean `private_zero_of_no_context`）；② 若上下文饱和（\(Q=I\)，如给出全输入），则 \(r_m=0\)、\(\mu_m^{\mathrm{pr}}=G_m-\mu_m^{\mathrm{sh}}\)，看似“保留全部剩余”，实则把不可预测残差全数当作私有可预测项——因此**必须使用严格部分上下文 \(C_m\subsetneq\sigma(X_m)\)**，这正是 CG-MCE 的 mask 目标位置 \(E\) 与教师额外可见 \(A\) 结构、以及 §2.2.265 上下文条件化的出发点（Lean `full_context_residual_zero`、`full_context_private_eq_residual` 记录退化边界，不是推荐配置）。③ 若 \(\mu^{\mathrm{sh}}\) 只由线性投影得到且截断 top-\(k\)，则 \(q^{\mathrm{pr}}\) 只保留被截断掉的线性方向而非真正非线性条件增量；因此 PGCT 要求非线性条件期望估计而非线性截断。(d) 与 C799/C813 的关系：只以 \(O_m\) 条件化的 \(\mu^{\mathrm{sh}}\) 对同图多 caption 的 fiber 完全相同，pair margin 恒零（§2.2.260）；PGCT 保留 \(\mu^{\mathrm{pr}}\)（由同模态上下文 \(C_m\) 定义）后，同模态可预测的 caption 差异可被保留，而不可预测的 fiber 差异仍留在 \(r_m\)，不被强制。pair margin 仍按 §2.2.261 只作诊断，不作主门。
+
+**P6（条件期望目标的可靠性衰减与读出尺度；实现门）。** 上述直接以 \(z_m\) 对齐条件期望 \(\mu_m^{\mathrm{sh}}\) 的写法存在一个必须显式处理的尺度效应：条件期望目标本身已按跨模态可预测性衰减。以标准化的联合高斯单典型模为例：令 \(G=X, O=Y\)，\(X,Y\sim\mathcal N(0,1)\)、\(\operatorname{corr}(X,Y)=\rho\)，则 \(\mu^{\mathrm{sh}}=\mathbb E[X\mid Y]=\rho Y\)；任何只看自身模态的函数 \(f(X)\) 对 \(\mu^{\mathrm{sh}}\) 做 MSE 的最优解是 \(\mathbb E[\mu^{\mathrm{sh}}\mid X]=\rho\,\mathbb E[Y\mid X]=\rho^2 X\)，即共享方向被乘上 \(\rho^2\)（低可预测方向衰减更强，可能造成有效秩进一步变窄，需与 C819/WC-RTA 的 μ 有效秩诊断区分）。这是条件期望目标作为“含噪标签”的固有条纹，不是代数正交性失败。实现上必须预先二选一并固定口径：**(a) 直接教师帧 gauge**（\(z_m\) 直接与 \(\mu^{\mathrm{sh}},\mu^{\mathrm{pr}}\) 比较，沿用 RTA/WC-RTA 共享教师帧假设）：把可靠性衰减视为共享可预测分量的真方差份额，在预注册中显式报告并分别考核有效秩/PR/decoder，而不把衰减误判为 collapse；**(b) 读出头 gauge**：用固定校准基或可学习线性读出 \(R_m\) 把 \(z_m\) 映射到教师帧，以 \(R_m z_m\) 对齐 \(\mu^{\mathrm{sh}},\mu^{\mathrm{pr}}\)（可分别设 \(R_m^{\mathrm{sh}},R_m^{\mathrm{pr}}\)），让读出吸收可靠性尺度而 \(z_m\) 自身几何由反塌缩/decoder 维持；必须预注册检查读出秩、共享/私有串扰与残差泄漏，避免读出成为新的退化通道。两种 gauge 的共享输出均在共同教师帧，私有项仍逐模独立；本节不预设默认，下一阶段探针/预注册必须冻结。Lean 的分级损失命题对直接坐标形式给出精确有限差分与中立界，对读出头 gauge 只在 \(R_m=I\) 时直接适用，\(R_m\neq I\) 的几何/秩性质不在已证 Lean 范围内；单典型模投影回代系数从 \(\rho\) 缩到 \(\rho^2\) 的有限维线性投影示意由 `canonical_projection_residual_orthogonal` 与 `canonical_reliability_attenuation` 记录（不形式化 Gaussian 条件期望本身）。
+
+**P7（有限样本估计器边界；Stage-0 探索性观察，非权威门）。** 上述正交分解与残差中立以**真实条件期望** \(\mu_m^{\mathrm{sh}},\mu_m^{\mathrm{tot}}\) 为前提；任何有限样本估计器 \(\hat\mu\) 只近似满足。2026-12-21 仅作可行性 sanity-check 的本地 `/tmp/pgct_stage0/probe.py`（C780 val512 5-caption、教师 \(g=\mathrm{LN}(R\,\mathrm{pool})\)、5 seed 图像簇互补 50/50 折、C805 同口径 RBF-KRR \(\lambda=10^{-2}\)；无反预注册、不作门）得到：共享非线性 KRR \(R^2(\hat\mu^{\mathrm{sh}})=0.1287\)（5 seed 均值，范围 0.1255–0.1315），加同图兄弟 caption 均值上下文后的加性核 \(R^2(\hat\mu^{\mathrm{tot}})=0.2111\)，增量 \(R^2\) 增益 \(0.0823\)（0.0816–0.0837）；测试行能量份额 \(\|\hat\mu^{\mathrm{sh}}-\bar g\|^2/E_{\rm tot}=0.0457\)、\(\|\hat\mu^{\mathrm{pr}}\|^2/E_{\rm tot}=0.0189\)、\(\|\hat r\|^2/E_{\rm tot}=0.7890\)。但同时观测到有限样本交叉项 \(2\langle\hat\mu^{\mathrm{sh}}-\bar g,\hat r\rangle/E_{\rm tot}=0.0600\)、\(2\langle\hat\mu^{\mathrm{pr}},\hat r\rangle/E_{\rm tot}=0.0634\) 与 \(2\langle\hat\mu^{\mathrm{sh}}-\bar g,\hat\mu^{\mathrm{pr}}\rangle/E_{\rm tot}=0.0231\)（分量和恒等式严格=1），说明**用不同目标/不同拟合得到的预测并不自动满足塔性质正交**。因此 PGCT 的估计器（候选 K/H）必须采用嵌套/交叉拟合的口径（例如先在 \(O_m\) 类条件上拟合 \(\hat\mu^{\mathrm{sh}}\)，再在 \(J_m\) 上拟合总量并将粗条件残差约束为与 \(O_m\)-函数正交，或对 \(\mu^{\mathrm{pr}}\) 显式去正交化，或采用**校准子集不重叠的 two-stage cross-fitting**：\(\hat\mu^{\mathrm{sh}}\) 与 \(\hat\mu^{\mathrm{pr}}\) 分别在独立校准折上拟合，避免同一折残差重复使用与低方差残差块的无正则投影放大；若做显式特征空间正交化必须使用岭正则并监控设计矩阵条件数与预测方差），并在预注册中把交叉项/残差 \(R^2\) 与份额分离报告；本 Stage-0 只说明“非线性共享 + 同模态上下文增量”信号存在且非零，**不**证明正交性、泛化或任何阈值。补充同一探索性检查的 two-stage 版本（`/tmp/pgct_stage0/twostage_probe.py`，图像级 1/3 校准共享、1/3 校准私有、1/3 评估，5 seed 均值）：\(R^2(\hat\mu^{\mathrm{sh}})=.1211\)、\(R^2(\hat\mu^{\mathrm{tot}})=.2187\)（私有增益 \(+.0977\)）、能量份额 sh/pr/r 为 `.0469/.0384/.7813`；**但 hold-out 样本交叉项仍为** \(2\langle\hat\mu^{\mathrm{sh}}-\bar g,\hat\mu^{\mathrm{pr}}\rangle/E_{\rm tot}=.0368\)、\(2\langle\hat\mu^{\mathrm{sh}}-\bar g,\hat r\rangle/E_{\rm tot}=.0374\)、\(2\langle\hat\mu^{\mathrm{pr}},\hat r\rangle/E_{\rm tot}=.0593\)。这说明即使校准集互不重叠，有限样本目标与估计误差仍会使 hold-out 样本交叉项非零；正式门必须用图像簇 bootstrap/置换零分布给出容差（或报告交叉项/样本量随 n 的缩放），不能要求字面零样本协方差，也不能把样本正交性当作已证结论。进一步对 Stage-0 预测做图像簇 bootstrap（`/tmp/pgct_stage0/bootstrap_probe.py`，每 seed 500 次、5 seed 汇总；固定中心规范化，非权威）得到交叉项 `cross_sp=.0226` 的 5–95% CI `[.0212,.0240]`、`cross_sr=.0569 [.0534,.0602]`、`cross_pr=.0636 [.0612,.0660]`，均显著偏离 0（同次 `R2_sh=.1257 [.1201,.1315]`、`R2_tot=.2083 [.2012,.2152]`、`R2_gain=.0826 [.0799,.0854]`）。因此交叉项不是评估行重采样噪声，而是**预测函数在函数空间上仍相关**的系统偏差：候选 K 必须在独立校准折上显式做**预测空间正交化**（估计 \(\hat A=\operatorname{Cov}(\hat\mu^{\mathrm{pr,raw}},\hat\mu^{\mathrm{sh}})\operatorname{Cov}(\hat\mu^{\mathrm{sh}})^{-1}\) 等并检查病态性），或在岭正则特征设计上先正交化再做嵌套回归；正式预注册必须把预测空间正交化与交叉项收缩作为独立门，否则不能声称残差中立。对预测空间正交化本身也做了探索性检查（`/tmp/pgct_stage0/orth_probe.py`，图像级 1/4 折分配 A=μ_sh 校准/B=μ_pr 校准/D=正交化校准/C=评估，5 seed × 4 rotation，非权威）：在 D 上拟合线性映射 \(\hat A\) 并令 \(\hat\mu^{\mathrm{pr}}=\hat\mu^{\mathrm{pr,raw}}-\hat A\hat\mu^{\mathrm{sh}}\) 后，hold-out `cross_sp` 由 `.0326` 降到 `.0107`，但私有能量份额由 `.0415` 降到 `.0226`（私有增益 `R2_gain` 从 `.0954` 降到 `.0765`，`R2_tot` 从 `.2078` 降到 `.1889`，系数范数 `1.8244`），而 `cross_sr` 反升（`.0333→.0553`）、`cross_pr` 持平 `.0539`。这说明**预测空间正交化能压低 sh–pr 交叉项但有私有信号被投影掉的代价，且不能单独解决预测与残差的正交性**（后者还受岭收缩/拟合偏差影响）；候选设计必须联合选择特征正交化/读出缩放/正则口径，并在预注册中同时考核交叉项、私有能量保留与总 R²，不能仅以交叉项下降判优。进一步尝试核函数空间正交化（`/tmp/pgct_stage0/ker_fsorth_probe.py`，投影矩阵在同折训练集上拟合后作用于测试特征；非权威）显示：训练集内正交范数降到 `3.5e-5`、`cross_sp=.0058`，但测试 `R2_tot=-.0101`、`R2_gain=-.1381`、`cross_pr=-.1913`，说明**同折拟合的函数空间投影会过拟合外推**；若采用特征/函数空间正交化，必须使用交叉拟合/正则化投影并监控条件数与外推稳定性，不能把训练集正交当作正交性已解决。另对校准折 D 做两分量标量重定标（`/tmp/pgct_stage0/orth_cal_probe.py`；在 D 上以标量 \(b,c\) 最小化 \(\|Y_D-b\hat\mu^{\mathrm{sh}}-c\hat\mu^{\mathrm{pr}}\|^2\) 后作用于 C；非权威）：如 \(\lambda_{\rm orth}=.01\) 时 \(b\approx1.47,c\approx2.25\)，总 \(R^2\) 由 `.1889` 升到 `.2323`、`cross_sr≈0`、`cross_pr≈-.019`，但 `R2_sh` 由 `.1123` 降到 `.0747`、`cross_sp=-.0817`，且强正交（λ=1e-4）时出现 `cross_sp=-.2578` 的过校正/负交叉。这说明校正式重标定会改变共享/私有的 gauge 与能量分配（并可能把 ridge 收缩补偿误记成私有），**readout gauge 必须在评估前冻结，不能在校准/评估折上调尺度后再声称残差中立或分解份额**；P6 的读出头必须用预注册固定方式（教师帧或冻结线性读出）报告，而不是事后重定标。作为低维稳定化尝试，RFF（M=256）特征空间正交化 + 交叉折叠（`/tmp/pgct_stage0/rff_orth_probe.py`，5 seed×4 rotation，非权威）显示：无正则投影 λ=0 仍外推爆炸（`R2_tot=-.8974`），而 λ_proj=.01 稳定且相比同探针 raw 基线把 `cross_sp .0222→.0138`、`cross_pr .0373→.0178`（`cross_sr .0177→.0261`），代价为 `R2_tot .1611→.1458`、私有增益 `.0797→.0644`（RFF 近似本身绝对 R² 低于精确 KRR，不可与 Stage-0 数值横比）。这说明**低维正则化交叉折叠正交化可行但存在与私有保留的权衡**，候选 K 需在预注册中冻结 RFF 维数/带宽/投影正则或改用等价的稳定核近似，并把 cross-term、私有能量与总 R² 联合作为门。
+
+**3. 与现有候选的比较（为何不是旧路线重开）。**
+
+| 目标/候选 | 共享部分 | 私有可预测部分 | 残差 | 非线性覆盖 | 小 batch/实现边界 |
+|---|---|---|---|---|---|
+| full-\(g\) RTA | 全教师坐标 \(\|z-g\|^2\) | 无显式项（被同一目标挤压/混入） | 写入目标（C784 80–84% MSE） | 有（但包含残差） | 已有；违 Architecture 边界 |
+| PSA / WC-RTA（§2.2.256/259） | 固定线性 CCA 投影/soft 权重 | 无显式保留；private 补空间只“不受压”但会被其他损失/漂移收缩（C795–C797） | 投影核方向不变 | 仅线性 CCA，漏 `rest>64`（C798/C800） | 已有基座/opt-in；本目标**不**重开其调参或同数据复核 |
+| 朴素条件期望 CE（C799） | 只以 \(O_m\) 的 \(\mu^{\mathrm{sh}}\) 替换 \(g\) | 无私有项，fiber margin 被平均掉（8.1%） | 目标无 \(r\)（好）但丢私有 | 依赖 KRR（有限样本） | 单折探索性诊断；不晋级 |
+| 无条件 fiber PG-JS/FCL/DO（§2.2.262/C813） | — | — | — | — | 已全负并在同构造停止；本节不复活 |
+| CG-MCE-M（§2.2.266/C821/C822） | — | 同 caption 嵌套掩码 token 软分布蒸馏（token 级） | 教师软目标边际化隐藏上下文 | 词表 softmax 级 | 已推导+Lean+opt-in；需 C817 Stage B2/C822 独立批准 |
+| **PGCT（本节）** | 非线性条件期望 \(\mu^{\mathrm{sh}}\) + 连续分级 \(W^{\mathrm{sh}}\) | 显式 \(\mu^{\mathrm{pr}}\) 与 \(W^{\mathrm{pr}}\)，仅同模态内部保留 | 三级正交分解，\(q^r\) 方向精确中立 + 软泄漏界 | 条件期望覆盖非线性（rest>64）；无硬截断 | 仅总体数学定义+有限 Lean；估计器/探针/预注册未做；不改默认 |
+
+**4. 可实现的估计器候选（未选择、未实现、未授权）。** 上述目标中 \(\mu^{\mathrm{sh}},\mu^{\mathrm{pr}},W^{\mathrm{sh}},W^{\mathrm{pr}}\) 是理想总体条件量。训练前必须固定估计器与校准口径；给出三类候选供下一阶段预注册选择，不在本节内定默认：
+
+- **候选 K（冻结核/RFF 条件均值算子）**：在独立校准集上对冻结教师对 \((g_i,g_t)\) 做交叉拟合 RBF-KRR 或固定 RFF + ridge，得到 \(\hat\mu_m^{\mathrm{sh}}(g_{\bar m})\) 的线性输出权重矩阵；同模态上下文取 masked 视图/兄弟 caption 的教师特征，再拟合残差条件均值得到 \(\hat\mu_m^{\mathrm{pr}}\)；同时由校准集方差比导出 \(q^{\mathrm{sh}},q^{\mathrm{pr}}\)（整组权重/矩阵作为 ckpt 特异物 buffer，严格与 eval 窗口隔离，路径同 C797 `wc_basis_r64` 的隔离要求）。在无正则最小二乘口径下，若共享特征张成子空间 \(V\)、上下文特征先经 \((I-P_V)\) 残差化，则校准样本空间上的共享/私有预测严格正交，正是 Lean `inner_shared_private` 等的有限样本实例；一旦引入 ridge 正则，残差正交性变为带 ridge bias 的近似，必须与交叉项一同报告；且 hold-out 样本因估计误差/采样波动仍非字面正交（见 P7）。每步前向只需固定特征映射 + 小矩阵乘（\(d=256\)，\(O(d^2)\) 或 RFF \(O(Md)\)），GPU 友善、无交叉样本统计、无量化瓶颈；风险是核近似容量/带宽/正则化与校准漂移，必须预注册冻结。
+- **候选 H（在线条件均值头 + EMA 目标）**：用小的 MLP/线性残差头 \(f_\theta^{\mathrm{sh}}(g_{\bar m})\)、\(f_\theta^{\mathrm{tot}}(g_{\bar m},c_m)\) 以 stop-grad 教师 \(G_m\) 的 MSE 训练（每个 \(B=1\) 样本即一个监督样本），目标输出 detach 后再用于 PGCT；权重 \(q\) 用 EMA 条件二阶矩/校准冻结。优点是无需离线校准、可在增量数据上持续训练；风险是有限样本过拟合残差（需权重衰减/容量约束/EMA/监控 residual R²）且头自身优化未证收敛。属于**新架构候选**，须先补专属 Lean/本地机制探针与预注册，不在本节声称可训练。
+- **候选 T（token/局部条件分布项与 PGCT 的组合）**：CG-MCE-M（§2.2.266）可视为同模态私有条件分布保持的 token 级实例，可在未来与 PGCT 的 pooled Z 项按预注册组合；但 CG-MCE-M 已有独立校准/预注册线（C821/C822、C817 Stage B2），不得因本节而被改写或自动启用。
+- **同模态上下文的在线冻结建议（待预注册裁决，不是既定实现）**：为满足 B=1 单样本在线与 Architecture 的同模态可预测私有语义，\(C_m\) 应取**同模态部分观测视图**的冻结教师特征：例如文本对同一 caption 采样掩码/span 后取 masked-view 教师特征 \(c_t^{\mathrm{mask}}\)，图像对同一图像采样 patch 掩码/crop 后取 visible-patch 聚合教师特征 \(c_i^{\mathrm{mask}}\)，目标仍为完整视图教师特征 \(G_m\)；掩码分布/比例、view 采样数、教师是否前向 masked 输入及跨模态配对方式全部在看数前冻结。该定义逐样本可计算、无兄弟 caption 依赖、与 §2.2.266 CG-MCE-M 的 token 条件分布线可衔接，但 pooled 特征层面的增量是否非零、是否保留同模态私有语义须由独立预注册探针检验。Stage-0 使用的“同图兄弟 caption 教师均值”只作为**离线可预测性上界代理**，因在线 \(K_{\mathrm{online}}=1\) 时不可表达，不能直接当作 PGCT 的在线上下文实现。
+
+**4.1 候选 K 的完整训练目标规范化（待审批、不实现）。** 将上面各条落到训练 loss 的规范化候选定义如下；它不是已批准实现，所有算子/超参/数据划分都必须在独立预注册中先冻结：
+1. 在冻结教师塔上，用预注册的掩码/部分视图定义 \(\kappa_m\) 与不重叠的校准集 \(\mathcal D_{\rm cal}\)，生成样本三元组 \((O_{m,i},C_{m,i},G_{m,i})\)；
+2. 在 \(\mathcal D_{\rm cal}\) 上 cross-fit 估计 \(\hat\mu_m^{\mathrm{sh}}(O_m)\) 与 \(\hat\mu_m^{\mathrm{tot}}(O_m,C_m)\)（候选 K：RBF-KRR/RFF-ridge 固定算子），令 \(\hat\mu_m^{\mathrm{pr,raw}}=\hat\mu_m^{\mathrm{tot}}-\hat\mu_m^{\mathrm{sh}}\)；若采用正交化/读出 gauge，则映射 \(\hat A_m\) 与 \(R_m\)（恒等教师帧或冻结线性读出）必须在与评估折隔离的校准折上拟合后冻结，且不得在校准/评估折上事后调尺度；
+3. 在独立校准折估计协方差并导出 PSD 权重 \(W_m^{\mathrm{sh}},W_m^{\mathrm{pr}}\)（以带 ridge floor \(\epsilon I\) 的 \(\hat\Sigma_m^{\mathrm{tot}}\) 白化，\(\epsilon,q\) 与是否启用逐方向 q 权重均预注册冻结；q 同时作为分解诊断报告）；
+4. 训练期对每个样本（逐样本可加、teacher/算子参数全部 stop-grad）最小化
+\[
+\mathcal L_{\mathrm{PGCT}}(\theta)=\sum_m\mathbb E_{x\sim p}\Big[\frac12(R_m z_m-\hat\mu_m^{\mathrm{sh}})^\top W_m^{\mathrm{sh}}(R_m z_m-\hat\mu_m^{\mathrm{sh}})+\frac{\lambda_p}{2}(R_m z_m-\hat\mu_m^{\mathrm{pr}})^\top W_m^{\mathrm{pr}}(R_m z_m-\hat\mu_m^{\mathrm{pr}})\Big],
+\]
+其中 \(z_m\) 为学生模态编码，教师目标/权重/读出算子均不反传；\(\lambda_p\) 与各损失组合权重预注册冻结；B=1/g=1 与 g=4 只要无跨 microbatch 统计即逐样本等价，候选 H/T 只替换 \(\hat\mu\) 的估计器而不改变此 loss 形式与降级边界。
+
+**5. 小 batch、GPU、三档与增量边界。**
+- **B=1/g=1**：PGCT 定义逐样本可加（每个样本只需当前样本的条件均值/权重），不依赖 batch 负样本、batch 协方差或跨样本队列；若估计器为候选 K（冻结 buffer）或逐样本在线头（候选 H），\(B=1,g=1\) 均有定义且无强制 batch 统计。与 g=4 的等价性要求损失按样本可加且不引入跨 microbatch 统计；任何 EMA/方差/OFF 统计必须显式声明滞后与恢复语义。
+- **三档可扩展**：目标只涉及 \(d\) 维教师/学生向量的线性加权与可能的冻结算子查表；`tiny/small` CPU 冒烟可关闭/使用同一公式，`0.3b/1b` 通过同一配置字段切换；新增参数（若候选 H）仅为与 \(d\) 线性的小头，可随三档同构缩放；无新增量化/VQ/离散码本，\(Z\) 保持连续。
+- **GPU 友善**：核心计算是逐样本加权平方误差、\(d\times d\) 固定矩阵乘或小 MLP，走 matmul/SDPA 体系，无不可向量化的串行 kernel；若采用 RFF 特征映射，\(M\) 需在预注册冻结，不把大核矩阵存进 step。显存/FLOPs 以 \(B=1\) 为基准给出（待估计器选定后按 §2.2.266 的表格口径补算）。
+- **增量训练/漂移**：教师 \(g\) 来自冻结 native 教师塔（固定 \(R\)），其条件均值算子在校准分布上的估计不随 student 训练漂移；若数据分布漂移，候选 K 的固定 buffer 需按预注册的重新校准/隔离规则更新，不能静默用全量历史。候选 H 则天然可在线更新但带来残差记忆风险，需单独预注册门。
+
+**6. 下一阶段门禁与预注册建议（未执行、需用户裁决）。** 本节不授权任何实现或训练；若继续推进，按仓库门禁建议顺序：
+1. 先完成候选 K 的**本地冻结特征可行性探针**（新 C 编号、训练前预注册，使用独立校准/eval 划分；在 C749/C753 冻结特征上估计 \(\mu^{\mathrm{sh}},\mu^{\mathrm{pr}}\) 与 \(q\) 权重，检验：nonlinear shared 在 `rest>64` 的覆盖、private 条件增量在 C780/C817 上下文下非零且与 residual 分离、residual neutrality/软泄漏界、C809 edited-token 与 C783 P0 语义是否在 private 项保留而在 shared 项不强制、C812/C785 式几何/decoder 门不退化）。**数据卫生**：Stage-0 已查看 C780 val512 的探索读数，该数据只能是开发集；正式 confirmatory 门必须使用未看过的独立图像集合（确认与 Stage-0 无图像交集），或先锁定预注册代码/阈值再在独立集合确认，不得在同一 val512 上事后定阈值并声称 confirmatory。C813 的“同冻结数据/同 fiber 构造停止调参”不禁止此新目标探针，但必须用新的预注册与独立划分，不复用 C813 作事后挑参。
+2. 探针胜出后再做候选专属数学/Lean 扩展（条件均值估计误差、交叉拟合、软权重泄漏与 residual 正交的有限样本界）与训练前预注册（两臂 control vs PGCT，冻结 \(\lambda_p\)、估计器、校准数据、权重导出与 eval 隔离方式、所有主门阈值）；不得在 C812/C817/C821/C822 未决事项上越权合并臂。
+3. 主门按 §2.2.261/current-contract §4：多 split 的 held-out \(R^2(\mu^{\mathrm{sh}})\)、\(R^2(\mu^{\mathrm{pr}})\)、\(R^2(r)\) 分离报告（须同时报 \(\mu/r/g\)），非线性与 `rest>64` 覆盖诊断，同模态编辑 token 门（C809 入口）、fiber/pair 语义仅作诊断，反塌缩/几何与 decoder/source 健康沿用；任何阈值在看数前冻结，不事后改门或扫参。
+
+**7. 证明边界与明确不做。** Lean 文件 `PredictabilityDecomposedTarget.lean` 只形式化有限维内积空间中的嵌套正交投影代数、三分量正交/方差分解、上下文增量非负、非线性可预测类残差单调与严格下降、残差方向目标不变性、分级平方损失非负/单坐标差分/零权重精确不变/软泄漏界及退化边界（截至 §2.2.275 共 34 条定理/引理，含单典型模可靠性衰减 `canonical_projection_residual_orthogonal` 与 `canonical_reliability_attenuation`、双目标冲突 `two_target_conflict`、单目标软泄漏界 `single_target_soft_leak_bound`、留出误差分解与岭残差界）；**不**形式化条件期望的存在性/可测性/估计一致性、核/RFF/学习头的误差与泛化、\(q\) 的有限样本排序（交叉拟合）、优化收敛、端到端语义/检索/decoder 收益、GPU 性能或三档缩放。另需显式保留三条边界：① PGCT 的“共享对齐”沿用现有 RTA 的共享教师帧逐模-目标形式，本节**不**证明 \(z_i\) 与 \(z_t\) 的点对点相等/配对一致性；配对对齐由现有跨模态重建/预测项与未来预注册检验承担，若需显式成对共享项必须另做坐标 gauge 与放松条件推导。② 残差中立只保证**语义对齐目标本身**不向 \(r_m\) 施压（目标不含 \(r_m\)、零权重方向精确不变）；其他损失（图像/文本 decoder、JEPA、反塌缩）仍可能把细节写入 \(Z\)，要真正实现 Architecture “不可预测细节不写入共同 \(Z\)”还需 decoder 先验/随机性补全与瓶颈约束的独立机制，本节不声称已解决该端到端问题。③ 同模态上下文 \(C_m\) 的具体选择（masked token/patch、同图兄弟 caption、编辑上下文等）未固定；不同 \(C_m\) 给出不同的私有/残差划分，必须按数据可用性与 B=1 可表达性在预注册中冻结并审计（候选 K/H/T 与 C817/C821 的 mask 上下文线衔接）。当前建议优先评估“同模态掩码/部分视图教师特征”在线上下文（见 §4 建议），兄弟 caption 仅作离线代理上界，不能混同为在线上下文。本节不实现任何生产损失、不改默认值/配置、不新增 `tests/`、不运行远程实验、不宣称任何实验裁决；C784/C785/C789/C791/C793/C797/C798/C800/C801/C803–C809/C812/C813/C819/C821/C822 旧裁决与待批状态全部保持不变。
+
+**变更记录。** 2026-12-21：新增 §2.2.267 PGCT 三分量可预测性分级条件期望目标 DEV 提案；新建 `lean-math/LeanMath/InfoTheory/PredictabilityDecomposedTarget.lean`（24 条定理/引理，注册 `LeanMath.lean`，`lake build LeanMath` 通过 19016 jobs，无 sorry/admit/新增 axiom；含 P6 单典型模可靠性衰减的有限维线性投影示意 `canonical_projection_residual_orthogonal`/`canonical_reliability_attenuation`）；仅文档与 Lean，无生产代码、无实验编号、无预注册、无默认值变更。
+
+---
+
+## <a id="sec-2.2.268"></a>§2.2.268 特征维归一化 token 均值通道 + 零和残差分解（NFM-Z，DEV 结构提案）
+
+**状态与授权边界（2026-12-21）**：DEV 结构/训练候选；仅完成数学推导与 Lean 有限代数，**未实现、无 C 编号、无预注册、未改默认配置、未运行实验**。后续若纳入训练，须依次经过：本地 B=1/g=1 冒烟、新的独立预注册（冻结结构开关/目标/阈值/数据划分）、用户审批后按 100→200→300→400… 步增量远程短训与报告；不得回滚或覆盖既有 C749/C753/C797/C807/C808/C812/C813/C819/C821/C822 产物与旧裁决。
+
+**0. 过往成功经验与当前最大问题（启动前总结）。** 已有成功证据主要分四块：① 外部坐标对齐：C620/C623 的 `W_raw` 标定帧初始化 + 96 维 protected head 行，证明 raw 坐标可读出 teacher 语义（top1 .715→.754）；② decoder/source 侧修复：C696–C713 的 SAP decoder/cross-attn 源消费修复与 `bound_out_unit`/cosine qk 单位化，输出健康、CFG 间语义顺序及源消费改善；③ 长程语义均值中心化：C746–C749/C753（`semantic_pool_token` + `semantic_pool_stopgrad_non_rta` + `z_output_center` + decoder 修复）在 s600 三个 seed 达到评估集 raw top1 .456–.554、direction top1 .534–.646，输出健康与语义保持同时成立；④ 可预测性目标线：C797/C807/C808 归一化 shared-only WC-RTA 两 seed 通过可预测性联合门；C809 在四个 ckpt 上建立同模态编辑 token 私有基线（pair 编辑位 ΔCE −.105…−.174）；但 C812 长程联合门因图像残差有效秩 `pr_img<25`、比值 .54–.57<.80 失败，C819 归因显示 μ 保留但残差收缩主导 G4 失败，C813 三 PG 候选阴性，C821 CG-MCE-M 校准已就绪而 C822 最小端到端草案仍待批。
+
+**当前最大问题**：上述“同一臂内同时成立”主要靠**结构性对齐支架**而非 encoder/decoder 自身训练学出的稳定能力：外部标定帧/冻结保护行、独立 `semantic_pool_token` 分支及其对非 RTA 损失的 stop-grad、跨 batch 的 `z_output_center` running-mean 缓冲，以及 decoder 侧的源消费/单位化修复。训练一旦正常更新无保护参数，raw 坐标语义极易被破坏；且源消费增强与输出健康、语义保持、seed 稳健性尚未平衡（如 C749→C753 源消费保持但同模态 raw/top1 读数下降）。因此首要目标不是再叠加新目标或继续调帧，而是让**原生 encoder/decoder 训练路径本身**具有稳定的对齐/反塌缩/输出几何，同时满足 B=1/g=1 小 batch 与增量训练；结构细节可在 Architecture 契约内调整，但必须有数学命题与独立证据后才能改默认。
+
+**1. 结构候选定义（NFM-Z，opt-in 候选，不是默认）。** 对每个样本、每个模态的原生 token 输出 \(u_1,\ldots,u_L\in\mathbb R^d\)（不加独立语义分支、不冻结 head、不读外部标定帧）：
+\[
+m=\frac1L\sum_{i=1}^L u_i,\qquad r_i=u_i-m,\qquad
+P_\perp=I-\frac1d\mathbf{1}\mathbf{1}^\top,\qquad \tilde m=P_\perp m,
+\]
+\[
+N_d(m)=\sqrt d\,\frac{\tilde m}{\sqrt{\|\tilde m\|^2+\epsilon}}\quad(\epsilon>0\ \text{为可微平滑项}),
+\qquad
+z_i=N_d(m)+r_i.
+\]
+其中 \(N_d\) 是特征维 LayerNorm 型均值通道（零特征均值方向、满分至 RMS=1；\(\epsilon=0\) 且 \(\tilde m\neq0\) 时与 Lean 的 `lnDir` 相差常数 \(\sqrt d\)），\(z_i\) 是送 decoder/所有损失的同一 \(Z\)；不引入非 \(Z\) 旁路、不引入固定语义槽或量化、不增加可训练参数；对齐目标仍可用与 teacher 同规范化的 `g=LN(R t)`，对齐损失直接作用于 `tokenMean(z)=N_d(m)`。所有 token/均值/残差梯度正常回传，不设 stop-grad；\(\epsilon\)、是否对两模态同时启用、与现有损失组合权重必须在新预注册中冻结。
+
+**2. 有限代数性质（对应 Lean `NormalizedMeanResidual`）。** Lean 形式化了 \(\epsilon=0\) 的 zero-aware 归一化方向 `lnDir u x` 与零和残差装配 `attachNormalizedMean`，共 14 条定理/引理：
+- **P1 特征均值/尺度规范化**：`centered_inner_u_zero`（投影后与特征均值方向正交）、`lnDir_inner_u_zero`、`lnDir_norm_one`（非退化时单位范数）、`lnDir_zero_of_centered_zero`、`lnDir_of_inner_zero`、`lnDir_add_along`（沿特征均值方向平移不变）、`lnDir_smul_pos`（正尺度缩放不变）、`centered_of_inner_zero`；乘以 \(\sqrt d\) 后均值通道与 teacher LayerNorm 的 RMS/零特征均值口径一致。
+- **P2 token 均值/残差精确分解**：`sum_tokenResidual_zero`（残差和为零）、`tokenMean_attachNormalizedMean`（输出 token 均值精确等于归一化均值通道）、`tokenResidual_attachNormalizedMean`（输出残差逐 token 不变）、`tokenMean_attach_normalized_bound`（非退化时均值通道范数有界为单位方向/退化时为零）。即：均值通道的尺度/特征常数偏移漂移被结构消除，残差通道的信息不被覆盖。
+- **P3 与旧问题的定位关系（不夸大为已解决）**：C675 失败表明原始 token-mean MSE 的 raw cos 可被样本共享均值方向撑高而中心化方差未学会（中心化误差占 raw MSE 86%）；NFM-Z 只固定均值通道的尺度与特征均值规范，**不**自动学会样本特异方向，仍依赖对齐/重建梯度；C746 的 `z_output_center` 是跨样本 running buffer 去共同均值，NFM-Z 是逐样本特征维归一化，两者数学对象不同，不可假定叠加有效。用户要求的“encoder/decoder 自身稳定学出对齐”仍需实验证据，本文不声称 NFM-Z 已达成。
+
+**3. B=1、GPU、三档与增量边界。** 每个样本独立计算 token 均值、投影、范数和残差加法，**无 batch 统计、无队列/EMA、无外部帧/保护参数**；B=1/g=1 与 B=1/g=4 逐样本完全同算子；计算量 \(O(Ld)\)（仅均值/减法/缩放，可融合，无新增参数/显存激活优化压力）；`tiny` CPU 秒级可做前向/反向/保存恢复冒烟，0.3B GPU 走常规 matmul/elementwise，1b/7b 同配置切换；支持 resume/增量训练，因为不引入跨 step 运行统计。证明不覆盖 GPU kernel 实测吞吐与三档数值稳定性。
+
+**4. 下一阶段门禁（待执行，本次不做）。** 1）先做 opt-in 实现与本地 `tiny` B=1/g=1、B=1/g=4 前向/反向/有限损失与保存恢复冒烟；2）新 C 编号预注册，至少包含：C749/C753 成功结构对照 vs 原生基线 vs NFM-Z（单因素/消融清楚，冻结 `semantic_pool_token/stopgrad/z_output_center/frame/protected_head/RTA/eps` 开关），主门包含 raw/top1 语义（跨模态与同模态）、decoder/source 健康与输出健康、反塌缩几何/有效秩、seed 复现、B=1/g=4 冒烟；阈值与停止规则看数前冻结；3）远程单卡 A800 先做 100 步增量（仅在门禁通过且必要才 200/300/400 递增，不长程盲跑），分析日志与 ckpt 参数，报告/数据只在本机 `.trae`/实验记录不入 git，并定时清理远程 CKPT；4）任何默认行为变更须待跨 seed/长程/第二规模与结构消融证据，按晋升合同另裁决。
+
+**5. 证明边界与明确不做。** Lean `NormalizedMeanResidual.lean` 只形式化有限维内积空间中的确定代数恒等式与有限样本装配性质（14 条 theorem/lemma，注册 `LeanMath.lean`，`lake build LeanMath` 通过 19018 jobs）；**不**形式化平滑 \(\epsilon\) 的 Jacobian/Lipschitz、优化动力学与收敛、样本特异语义方向学习、decoder/source 梯度冲突、反塌缩有效秩、输出健康、seed 稳健性、远程训练或 GPU 性能，也不证明相对 C749/C753 的收益。它不重新打开 closed-directions 中已关闭的外部帧/保护行/确定性 teacher pooler 接入或普通 pooled 蒸馏大方向；本候选是新的逐样本结构归一化命题，必须独立预注册验证。本次不实现生产代码、不改默认值、不新增测试/实验编号、不运行远程训练，旧裁决与待批状态保持不变。
+
+**变更记录。** 2026-12-21：新增 §2.2.268 NFM-Z DEV 结构提案；新建 `lean-math/LeanMath/InfoTheory/NormalizedMeanResidual.lean`（14 条 theorem/lemma，注册 `LeanMath.lean`，`lake build LeanMath` 通过 19018 jobs）；仅文档与 Lean，无生产代码/实验/默认变更。2026-12-21 23:35 追加 C825 首轮验证（opt-in 实现、默认关闭；本地 tiny B=1/g=1, g=4 冒烟通过；远程 westb4090 0.3B 100 步 seed42 两臂 A0/A1：G0 机械门 PASS、G1 结构/几何门 PASS（A1 val512 token-mean feature-mean abs=0、RMS=1.000、dead_dims=0、PR 7.99→8.76），但 G2 对齐/源消费门 FAIL（val256 raw semantic top1 两臂近随机、centered gap .0363→.0336、source/natural/path_split 无正向改善、loss .705→.727）；按预注册停止，不启动 200 步、不转默认；详见 `experiments/2026-12-21_c825-nfm-z-native-align-100/README.md`。该结果仅否定本 100 步清洁原生配方下 NFM-Z 的首步有效性，不否定更长程/其它组合的可能，仍保留 DEV 候选；生产代码仅增 opt-in 开关且默认 false，无默认变更。
+
+---
+
+## <a id="sec-2.2.269"></a>§2.2.269 中心化 decoder 查询路径 + 原始源 Z 通路（QCD-S：Query-Centered Decoder with Source Coupling，DEV 结构提案）
+
+**状态与授权边界（2026-12-21）**：DEV 结构候选；已完成有限代数与 Lean 证明、opt-in 实现（默认 `decoder_query_center_tokens=False`）与本地 tiny B=1/g=1、g=4 冒烟；**无新 C 编号、无预注册、未运行远程训练、未改默认**。后续若实验须先新 C 预注册（冻结单变量/阈值/停止规则），再按 100→200→300… 步增量验证。
+
+**0. 动机（来自 C825 与 C676/C683 的实证）。** C825 将 NFM-Z 应用到原生 token 均值通道后，结构不变量完全成立（val512 token-mean feature-mean=0、RMS=1.000、dead_dims=0），但两臂 raw semantic top1 仍近随机；对 C825 val512 特征做跨样本分解显示 image/text token mean 的 `mean_cos_sample_mean=.971–.991`、全局均值范数 `13.5–15.9` 而 centered RMS 仅 `.062`（>99% 能量在跨样本共同方向）。结合 C664 诊断（共模来源为冻结前端 h 固定均值被可训练 head/core 放大，bias 范数仅 ~0.3）与 C676/C683 的梯度诊断（per-token 损失通过共同平移方向污染 `semantic_pool`，RTA 梯度范数约 1.27 vs 其余项 mean 12.37，stop-grad 隔离后 centered 语义改善但 raw 共模仍在，C746 又靠 `z_output_center` running buffer 去共模），当前结构瓶颈是：
+1. 原生 token mean 在单样本内跨 token 平均会稀释样本特异方向、保留冻结前端固定均值；
+2. 即使引入 attention pooling，per-token decoder/重构损失也不是共同平移不变的，会沿共同方向污染语义均值通道，迫使使用 stop-grad 隔离；
+3. 停止 per-token 污染后，decoder/source 又无法通过正常训练共同塑造该语义通道，需要额外新分支/缓冲维持对齐。
+
+**1. 候选结构（QCD-S，opt-in）。** 在已有 mean–residual 因子化表示（encoder 可输出 `z_i = m + r_i`，`m` 为语义均值通道，`r_i` 零和残差；可配合现有 SAP pooling 或原生 token）上，把 **decoder 的 query/self 路径改为按有效 token 中心化后输入**，而 **source cross-attention 仍直接接收原始 `Z`**：
+\[
+z_i = m + r_i,\qquad \sum_i r_i=0,
+\]
+\[
+z^{q}_i = C(z)_i = z_i-\frac1{|V|}\sum_{j\in V}z_j = r_i \quad(\text{对有效 token }i),
+\]
+\[
+h_{\text{query}}=\operatorname{Decoder}_{\text{self/pm}}(z^q+\text{pos});\qquad
+h_{\text{out}}=\operatorname{CrossAttn}(h_{\text{query}},\,Z_{\text{source }}).
+\]
+直觉：query/self 路径对共同平移 `+c` 精确不变，因而 token CE/recon 的 query 路径对语义均值通道 `m` 的一阶梯度为零（无需对 `m` 做 stop-grad）；同时 source cross-attention 保留原始 `m+r_i`，decoder 仍必须学习消费源 Z 的语义均值通道，使 encoder pooling/decoder 源路径通过同一条 Z 联合训练。`SourceSkip` 若开启也只注入中心化后的 `z^q`。默认关闭时逐位保持旧路径。
+
+**2. 有限代数命题（Lean `CenteredDecoderSourceDecoupling.lean`，6 条 theorem/lemma）。**
+- **P1 token 均值平移与残差不变**：`tokenMean_add_const`（给所有 token 加共享常量 `c` 后均值平移 `+c`）、`tokenResidual_add_const`（中心化残差 `C(z+c)=C(z)` 精确不变）；对应任意 per-token decoder 输出若只依赖 `C(z)`，则对共同平移不敏感。
+- **P2 均值–残差装配恒等式**：`tokenMean_attachMean`（`z_i=m+r_i, ∑r=0 ⇒ tokenMean(z)=m`）、`tokenResidual_attachMean`（`C(attachMean m r)=r`）；这同时说明 query 中心化把 decoder query 路径中的语义均值 `m` 完全消去而保留残差 `r`。
+- **P3 query 路径与源路径解耦**：对任意抽象 decoder query 函数 `g`，`queryOutput_add_const`（`queryOutput(g,z+c)=queryOutput(g,z)`）与 `queryOutput_attachMean`（`queryOutput(g,attachMean m r)=g r`）；source cross-attention 输入仍是原始 `attachMean m r`（含 `m`），因此源路径仍可对 `m` 产生梯度，而 query 路径不直接改变 `m`。
+- **边界（不过强/过弱）**：Lean 只证明确定代数上的前向不变性/装配恒等式，**不**证明（a）query 路径经过 `m` 的间接参数共享梯度严格为零（共享 core/head 仍可能通过 residual 方向耦合），（b）source attention 梯度与 RTA 梯度的方向/幅度平衡，（c）attention pooling 能学出样本特异语义方向，（d）反塌缩有效秩、输出健康、seed 稳健性或长程收敛。QCD-S 是对 C676/C825 瓶颈的机制假设，不是已兑现的收益。
+
+**3. 与既有路线的关系与边界。** `semantic_pool_token` 仍作为可选 pooling 层使用，但 QCD-S 要求 `semantic_pool_stopgrad_non_rta=False` 且 `decoder_source_cross_attn=True`（校验强制），目标是让 decoder 源路径与 RTA 联合训练同一语义通道，而不是靠 stop-grad 隔离或 `z_output_center` running buffer；可与 NFM-Z 叠加（NFM 只处理尺度/特征均值，QCD-S 处理 query 路径共同平移与源耦合），但首轮消融应将两者分开归因。不重新打开外部标定帧/保护 head/确定性 teacher pooler 接入；不改变 Architecture 的连续 Z、无量化瓶颈与无旁路约束（中心化是 Z 上的线性变换，query 读 Z，source 也读 Z）。
+
+**4. 小 batch、GPU、三档与实现边界。** query 中心化逐样本 O(Ld) 归约/减法，无 batch 统计、无新参数、无缓冲；B=1/g=1 与 g=4 同算子；GPU 走 elementwise/归约，可与 decoder 输入相加融合；tiny CPU 快速前向/反向；0.3B/1b/7b 同配置。已实现开关 `decoder_query_center_tokens`（config/decoder/jepa/train，默认 False）；本地 tiny 验证 decoder 无源/有源共同平移前向差 ~2e-7/3.6e-7、损失有限、反向成功；未做 0.3B 训练。
+
+**5. 下一阶段门禁（待执行）。** 新 C 预注册至少对比：A0 = attention-pooled mean-residual（SAP no-stopgrad, no zoc/no frame/no protect）+ 原始 decoder（可能对应 C676 后修复配方），A1 = A0 + `decoder_query_center_tokens=1`（单变量），以及必要的历史 C749/C696 参考（不作同臂因果替代）；冻结 cfg/阈值/停止规则；100 步 B=1/g=4 seed42 先看 G0 机械、G1 语义（raw/centered top1+gap）、G2 decoder/source（source ΔCE/natural96）、G3 几何/PR/dead_dims、G4 query 共同平移数值不变量（导出统计）与梯度健康；若 A1 相对 A0 无正向或健康退化则停止，不扩 seed/步数/不转默认。
+
+**变更记录。** 2026-12-21：新增 §2.2.269 QCD-S DEV 结构提案；新建 `lean-math/LeanMath/InfoTheory/CenteredDecoderSourceDecoupling.lean`（6 条定理/引理，注册 `LeanMath.lean`，`lake build LeanMath` 通过 19020 jobs）；实现 opt-in 开关 `decoder_query_center_tokens`（默认 False）与本地 tiny 冒烟；无新 C 编号/预注册/远程训练/默认变更。2026-12-21 C827：100 步双臂（A0 SAP-no-stopgrad/no-zoc vs A1 +decoder_query_center_tokens）G0/G1 几何 PASS、G2 FAIL/证据不足（语义改善小且跨 split 不一致、natural/source own CE 变差、ca_msg_over_h 下降；ckpt 级不变性复测缺失记为证据缺口）；按预注册停在 100 步，不启动 200 步、不转默认，仍保留 DEV 候选与阴性结果记录。
+
+---
+
+## <a id="sec-2.2.270"></a>§2.2.270 跨样本坐标规范平移（zoc）与 QCD-S 的复合边界（C829 递进试验的数学锚点）
+
+**状态（2026-12-22）**：DEV 推导补充，不是新默认；C829 已按预注册完成 300 步递进双臂（A0 SAP+zoc+stopgrad=0/qcenter=0 vs A1 +qcenter=1）：每阶段 G0/G1 健康 PASS，300 步两臂 G2 FAIL（val256 raw `.039/.023` vs `.031/.043`、centered `.227/.242` vs `.246/.258`，natural CE `6.603/6.612`，source delta `+.0092/+.0044`；`z_out_mean_norm` 33.6→75.2 / 31.7→73.7）；因 zoc 保留，本轮确认 stop-grad 移除是失败主因，QCD-S 只封 query 路径无法阻挡 source cross-attention 路径的 per-token 梯度污染语义均值通道。未转默认、未扩步/seed。
+
+**1. C827 结果的归因缺口。** C827 同时在 A0/A1 中移除了 `semantic_pool_stopgrad_non_rta` 与 `z_output_center`，且只训 100 步；导出特征显示 token mean 范数 12.2 vs centered RMS 仅 .76（C825 同阶共模），raw semantic top1 被跨样本共同方向稀释；而 C746/C747/C749 的成功语义端点是在 300/600 步且保留 zoc 下达成的。因此 C827 不能区分「停止 stop-grad 失败」与「去掉 zoc 坐标规范导致 raw 共模重新占主导」两个原因；本次先修此混杂，保留 zoc 作为坐标原点规范，单独检验去掉 stop-grad（A0）及 QCD-S 联合训练（A1）能否在 100→200→300 步保持健康并达到已校准的语义/源消费门。
+
+**2. 代数补充（Lean `CenteredDecoderSourceDecoupling.lean` 新增 3 条，共 9 theorem/lemma）。** 令跨样本平移为 `z_i -> z_i - μ`，写 `z_i = m + r_i`、`∑r_i=0`：
+- `tokenMean_sub_const`：`tokenMean(z - μ) = tokenMean(z) - μ`，即 zoc 把 token 均值通道整体平移 `m -> m - μ`；它不改变残差通道。
+- `queryOutput_sub_const`：`queryOutput(g, z - μ) = queryOutput(g, z)`；zoc 与 QCD-S 的中心化 query 路径复合后，query 路径仍只看残差 `r`，不依赖 `m` 或 `μ`。
+- `queryOutput_attachMean_gauge`：`queryOutput(g, fun i => m + r_i - μ) = g r`；source cross-attention 仍接收平移后的原始 token `m - μ + r_i`，保留对残余均值通道 `m - μ` 的消费梯度。
+
+**3. 边界（不过强/过弱）。** 代数证明只说明：zoc 是对所有样本的共同平移规范（不改变样本内残差与 query 路径），QCD-S 管 query 路径的 access NOT to mean；它**不**证明（a）去掉 zoc 后 RTA 会自己学出零跨样本均值（C827 证据反而显示不会），（b）QCD-S 能替代 stop-grad 保护 source/语义通道，（c）优化动力学、源梯度平衡、反塌缩/seed 稳健性或 300 步收益。C829 保留 zoc 只是隔离变量，不声称已满足「无 buffer」最终目标；若 C829 成功，下一步仍需单独设计/证明替代 zoc 的机制（例如目标/输出端可学习的 zero-gauge 约束），不得把保留 zoc 写成最终解决。
+
+**4. C829 预先冻结的递进门。** 两臂均 `semantic_pool_token=1, lr_scale=10, stopgrad=0, z_output_center=1`，A1 仅加 `decoder_query_center_tokens=1`；按 100→200→300 步递进、每阶段探针；G0 机械、G1 健康（dead_dims=0、token mean 范数 ≤20、source delta/CE 不灾难退化），300 步 G2 采用 C746/C749 s300 校准阈值（val256 raw i2t≥.45,t2i≥.55 或 centered i2t≥.55,t2i≥.62；gap≤.10；own-other>0；natural own CE≤6.20；source delta>0.01），并冻结 A1 相对 A0 的非劣界；阶段失败立即停止，不盲目加步、不转默认。
+
+**变更记录。** 2026-12-22：新增 §2.2.270；Lean `CenteredDecoderSourceDecoupling.lean` 增加 3 条 gauge-shift 定理（总 9 条，`lake build LeanMath` 通过 19020 jobs）；新建 C829 预注册与远端脚本；完成 C829 100→200→300 步递进双臂并记录 G2 FAIL（QCD-S 不足以替代 stop-grad；source 路径污染仍在）；无默认变更。
+
+---
+
+## <a id="sec-2.2.271"></a>§2.2.271 目标规范中心化 RTA（TGC-RTA：Target-Gauge-Centered RTA，DEV 训练目标/坐标规范提案）
+
+**状态（2026-12-22，C834 seed44 复核后，已转默认）**：现行目标端中心化机制；有限代数与 Lean 证明（`TargetGaugeCentering.lean` 4 条 theorem/lemma，`lake build LeanMath` 通过 19022 jobs）已完成；C833/C834 在 seed42/seed44 连续数据流 100→200→300 步均 G2 PASS，C834 G3 seed 稳健性 PASS；`raw_teacher_mean_target_center` 已默认 `True`（仅 `raw_teacher_mean_weight>0` 生效，生效时与 `z_output_center` 互斥，显式 0 回退 full-g；旧 ckpt 缺字段迁移为 False）。C832 G2 FAIL 已查明为递进 resume 漏传 `--resume-data-skip` 的数据流重复混淆（stage2/3 重复前 400 样本；train recon 4.136 vs 连续 C746 5.374、eval natural CE 6.448 vs 5.812）。**C833（seed42，skip=0/400/800）**：两臂 G0/G1 PASS；300 步 A1 G2 PASS：val256 raw `.660/.695`、centered `.676/.703`、gap `.0117`、own−other `.346/.360`、natural96 CE `5.828`（delta +.0963）、source delta `+.0727`、dead_dims=0/PR 33.49/32.83、A1 vs A0 raw mean `+.2422`；A0 raw `.336/.535` vs centered `.672/.711`、gap `.256`；无输出 zoc 下 mean energy fraction `.665/.543→.044/.031`、mean_norm `12.36/10.62→1.88/1.75`、feat norm `15.13/14.38→8.87/9.83`、source delta `.056→.073`。**C834（seed44，同配方连续流）**：G0/G1 PASS；300 步 raw `.656/.707`、centered `.676/.727`、gap `.0195`、own−other `.348/.360`、natural96 CE `5.818`（delta +.0943）、source delta `+.0622`、dead_dims=0/PR 34.22/27.53、mean energy `.034/.031`、feat norm `8.86/9.89`、buffer 范数 `12.26/10.45` count1200；G3 对 seed42 raw mean `+.0039`、centered mean `+.0117`，两 seed 一致且无健康退化。证据：`experiments/2026-12-22_c833-c832-stream-continuous-replication/`、`experiments/2026-12-22_c834-seed44-tgc-continuous-replication/`。
+
+**0. 动机（C829 后的下一步最大问题）。** C829 确认 `semantic_pool_stopgrad_non_rta` 是隔离所有 per-token 损失污染语义均值通道的必要条件；在保留 stop-grad 的 C746/C749 成功臂中，另一个结构性支架是输出端 `z_output_center` running-mean buffer（`z_i -> z_i - μ`）。C664 已证共模主要来自冻结前端固定 token 均值被 head/core 放大；C829 的 `z_out_mean_norm` 随训练 33.6→75.2、raw token mean 范数仍 ~12，说明输出端事后减均值只是一种坐标规范，并未让 encoder 自身权重学出零跨样本均值的语义坐标，训练更新/μ 滞后会破坏 raw 坐标语义。TGC-RTA 把坐标规范从**输出端**移到**RTA 教师目标端**：冻结教师目标 `g_i` 中心化为 `g_i - μ_g`，模型权重通过正常 RTA 梯度学习零共同均值的原始语义坐标，推理时不需要输出 zoc buffer。
+
+**1. 定义（TGC-RTA，默认开启，权重>0 时生效）。** 令冻结教师全局目标（与 RTA 相同的 JL-LayerNorm 向量）为 `g_i`，维护训练期因果窗口均值 `μ_g`（`raw_teacher_mean_target_center_window=200`，以 raw `g_i` 更新，当前样本不参与自己的中心化，buffer 随 ckpt 持久化以支持 resume）：
+\[
+\tilde g_i = g_i - \mu_g,\qquad
+\mathcal L_{\text{TGC-RTA}} = \frac12\Big(\frac1d\|m_i-\tilde g_i\|^2\Big)_{\text{image}}+\frac12\Big(\frac1d\|m_t-\tilde g_t\|^2\Big)_{\text{text}}.
+\]
+与 full-g RTA 的唯一差别是目标平移 `-\mu_g`；与 zoc 的差别是平移发生在目标而不是模型输出，因此模型自身权重必须输出零均值坐标，推理前向不读取任何运行均值 buffer。保留 `semantic_pool_stopgrad_non_rta=1`（C829 已证必要）时，语义均值通道仅由 TGC-RTA 训练；后续若要去 stop-grad 还需解决 source 路径梯度（§2.2.270/269）。TGC-RTA 与 `z_output_center` 在 config 中互斥，避免双重归因。
+
+**2. 有限代数命题（Lean `TargetGaugeCentering.lean`，4 条 theorem/lemma）。**
+- **P1 目标规范平移不变**：`centerTarget_shift_invariant` 即 `tokenResidual_add_const`：若所有教师目标共享偏移 `c`（`g_i -> g_i+c`），中心化目标严格不变；共同/数据集级 target gauge 被完全消去。
+- **P2 中心化目标均值为零**：`centerTarget_mean_zero`：`tokenMean(g - mean(g)) = 0`；`exact_fit_mean_zero` 说明若模型均值通道精确拟合中心化目标，其 token 均值必为零（权重所学坐标零共同均值）。
+- **P3 损失目标对 target gauge 不变**：`mseToTarget_shift_invariant`：`mseToTarget(g+c, m)=mseToTarget(g,m)`；常数输出通道 `m_i=c` 的目标值为 `‖c‖² + (1/n)∑‖0 - centerTarget_i‖²`（正交展开 + `∑centerTarget_i=0` 的直接代数推论，文本给出；未单独 Lean 化），因此共同常数通道的极小点在 `c=0`，损失不会奖励共同偏移。
+- **边界（不过强/过弱）**：Lean 只证明确定有限样本上的目标中心化/平移不变与零均值代数；**不**证明（a）在线因果均值 `μ_g` 的收敛/滞后误差，有限 300 步/窗口 200 下 `m` 能精确拟合零均值目标，（b）非线性 attention/MLP 在 RTA 之外的其它损失下不会重新引入共模（因此 C832 仍需保持 stop-grad 隔离），（c）raw retrieval 阈值、反坍缩谱/PR、source 健康、seed 稳健性或 GPU 性能。TGC-RTA 仅替代输出 zoc 的结构假设，不是已兑现收益。
+
+**3. 小 batch、GPU、三档、实现边界。** 目标中心化逐样本 O(d) 均值更新/减法，无 batch 统计、无梯度穿过 buffer、无新可训练参数；B=1/g=4 与 B>1 同算子（窗口均值按样本均值更新，当前 B=1）；buffer `rta_target_mean_{image,text}` 与 count 仅 `target_center and raw_teacher_mean_weight>0` 时注册并持久化在 ckpt，旧 ckpt 缺失时从零初始化（`allowed_missing`）；三档 0.3B/1b/7b 同配置。实现开关 `raw_teacher_mean_target_center`（2026-12-22 起默认 True，仅 `raw_teacher_mean_weight>0` 生效；显式 False 回退 full-g）+ window；`config_from_checkpoint` 对旧 ckpt 缺字段迁移 False；生效时与 `z_output_center` 互斥。本地 `validate_cross_modal_config` 与 py_compile 通过（tiny 无 SigLIP 教师无法本地完整前向，由远程 2 步 preflight 验证）。
+
+**4. 下一阶段门禁（C833/C834 连续数据流复现，已执行，G2+G3 PASS → 默认化）。** 两臂均 `semantic_pool_token=1, semantic_pool_stopgrad_non_rta=1, z_output_center=0, qcenter=0, head_frame='', protect_rank=0, NFM=0`：A0=full-g RTA（无 target center，无 zoc）对照；A1=+TGC-RTA（window200）；100→200→300 步递进且 resume 显式 `--resume-data-skip 400/800`（每阶段 G0 机械+G1 健康），300 步 G2 用 C746/C749 校准阈值。**C833（seed42）**：两臂 G0/G1 全 PASS；A1 raw `.660/.695`、centered `.676/.703`、gap `.0117`、own−other `.346/.360`、source delta `+.0727`、natural CE `5.828≤6.20`、A1 vs A0 raw mean `+.2422`，**G2 PASS**；A0 raw `.336/.535` vs centered `.672/.711` gap `.256`。**C834（seed44 单臂同配方，skip 校验同 C833）**：G0/G1 PASS；300 步 raw `.656/.707`、centered `.676/.727`、gap `.0195`、own−other `.348/.360`、natural CE `5.818≤6.20`、source delta `+.0622>.01`、dead_dims=0/PR 34.22/27.53、mean energy `.034/.031`、feat norm `8.86/9.89`；**G2 PASS、G3 PASS**（相对 seed42 raw mean `+.0039`、centered mean `+.0117`，均≥seed42−.05，健康无退化）。按 C834 预注册与工作区规则，已将 `raw_teacher_mean_target_center` 默认设为 True（仅 `raw_teacher_mean_weight>0` 生效；显式 0 回退 full-g；旧 ckpt 缺字段迁移 False；生效时与 zoc 互斥），同步 `math/current-contract.md` 与本条；仍不扩长程/更多 seed 的盲目训练。
+
+**变更记录。** 2026-12-22：新增 §2.2.271；新增 `TargetGaugeCentering.lean` 并注册 `LeanMath.lean`（4 条 theorem/lemma，build 19022 jobs）；实现 opt-in `raw_teacher_mean_target_center`/window 与本地 config/compile 校验；C832 预注册/2 步 preflight 通过后 100→200→300 完成，但发现递进 resume 漏传 `--resume-data-skip` 致数据流重复，C832 G2 FAIL 作废为混淆取证；新建 C833 仅补 skip=0/400/800 同协议复现，300 步 G2 PASS（seed42，raw `.660/.695`、centered `.676/.703`、gap `.0117`、natural CE `5.828`、source delta `+.0727`、mean energy `.044/.031`、A1 vs A0 raw mean `+.2422`）；新建 C834 seed44 同配方连续流复核 100→200→300，G0/G1 PASS、G2 PASS（raw `.656/.707`、centered `.676/.727`、gap `.0195`、natural CE `5.818`、source delta `+.0622`、dead_dims=0/PR 34.22/27.53）与 G3 seed 稳健性 PASS（raw mean +.0039、centered mean +.0117，健康无退化）；据此将 `raw_teacher_mean_target_center` 默认设为 True（仅 weight>0 生效，旧 ckpt 缺字段迁移 False，生效时与 zoc 互斥，显式 0 可回退），同步 current-contract 与 config 校验/注释。同日 C835 seed42 100 步结构支架消融（TGC 默认配方）：`native`（去 SAP 分支）raw `.008/.008`、centered `.008/.004`、source delta `.0013`、mean energy `.872/.925`、RTA cos `.096/−.015`；`sap_nosg`（去 stopgrad）raw `.094/.148`、centered `.168/.203`、source delta `.0051`、mean energy `.434/.463`；两臂 G2_100 FAIL，按预注册停 100，确认 TGC 不替代 SAP 分支与 stop-grad 隔离（C833 A1_s100 参考 raw `.414/.426`、mean energy `.091/.074`）；不改变 TGC 默认化与 §2.2.271 边界。
+
+## <a id="sec-2.2.272"></a>§2.2.272 PGCT 候选 K 冻结核条件均值估计器探针（DEV；C836 独立确认未过全门；未实现、未训练、未改默认）
+
+**状态（2026-12-22，C836 后）**：§2.2.267 的 Step-1 本地冻结特征可行性探针已执行一次独立确认（C817 cal256，脚本 SHA256 冻结于预注册）；共享/私有/残差分解与交叉项、sum 恒等式、q 谱多数门 PASS，但**非线性 rest>64 相对线性 ridge 增量门 FAIL（−.0067 < +.01）且 q_sum 数值容差轻微 FAIL（.99848，差 .00152>.001）**，按预注册停止，不进入在线 PGCT 实现/训练；见 `experiments/2026-12-22_c836-pgct-k-frozen-probe/README.md`。
+
+**1. 候选 K 定义与冻结特征设置（预注册）。** 训练前可用的冻结教师特征 `g = LayerNorm(pool @ R^T)`（R 为 JL：Gaussian QR `[768,256]` seed=20261211，scale `sqrt(768/256)`）；文本目标 `Y=G_t`，共享条件 `O=G_i`，私有上下文 `C` 暂用同图其余 4 条 caption 教师均值（离线 sibling-mean 上界代理，**不是**在线 masked context）。按**图像**划分 4 个互斥折 A/B/D/E（每折 64 images/320 rows），5 seeds×4 rotations=20 folds：
+- A 上拟合 RBF-KRR `mu_sh=f_A(O)`（median bandwidth、λ=1e-2）→ B 上残差 `e_B=Y_B-mu_sh(O_B)` → B 上拟合私有上下文 RBF-KRR `mu_pr=f_B(C)` → 在 D 估计 q 谱 → E 上评估 `mu_tot=mu_sh+mu_pr` 与 `r=Y-mu_tot`；D/E 不参与拟合。
+- 分解（中心化 `mean_A`）：`share_sh=E||mu_sh-mean_A||²/E_tot`、`share_pr=E||mu_pr||²/E_tot`、`share_r=E||r||²/E_tot`，交叉项 `cross_sp=2E<(mu_sh-mean_A),mu_pr>/E_tot` 等；恒等式 `share_sh+share_pr+share_r+cross_* =1`。
+- q 谱：D 上 `S_sum=S_sh+S_pr+S_r`（有限样本正交和代理，顺序写为对称 PSD 和），`S_sum` 特征基下 `q_k(j)=diag(E^T S_k E)/(diag(E^T S_sum E)+eps)`，`active` 为 `diag(E^T S_sum E)>1e-6 max`，`eps=1e-4 mean(diag S_sum)`；报告 active modes 上 q 均值/中位/占比与 `q_sum_mean`；交叉项与 `tr(S_sum)/tr(S_tot_raw)` 单独报告。
+- 非线性 rest>64 诊断：A 上 CCA(rank64) 取文本 canonical 方向 QR 正交化得 `P64`，将 `Y_E, mu_sh_E, linear_ridge(O)_E, mean_A` 投影到 `(I-P64)` 后计算 `R2_rest64`；线性基线为 O 上的 ridge（λ=1e-2·n_A·tr(G)/d）。
+
+**2. 有限样本数学边界（为什么需要预注册门而非“零交叉”声明）。** 候选 K 是冻结近似算子，不是总体条件期望：`mu_sh, mu_pr` 由有限校准折拟合，跨折估计误差使总体正交 `E<mu_sh,mu_pr>=0` 在 hold-out 上只近似成立；ridge 正则使嵌套残差正交性带 bias；D 上 `S_tot_raw` 含 empirical cross 项，`q_k` 在零/小方差方向依赖 eps 与 active-mode 截断。故数学上可证的是 §2.2.267 的总体分解/零权重不变/软泄漏界（Lean 24 条），不能证候选 K 的有限样本正交、q 排序或非线性优势；这些必须由独立预注册探针与门限检验。**表述收紧**：rest>64 上“非线性跨模态可预测”在 C836 数据/估计器下未被支持；只能说 rest>64 携带可预测共享结构（R² .072–.079），其中线性 ridge 与 RBF-KRR 近似打平（linear 略高），不能将其归因为非线性，也不能宣称非线性不存在（固定 KRR 超参/样本量/方差限制）。
+
+**3. C836 独立确认结果与裁决。** 独立 cal256（256 images/1280 rows，parquet skip=512，与 Stage-0 val512 图像交集=0；dev val512 仅调试）：R²_sh `.0706±.0058`（≥.05 PASS）、R²_gain `.0724±.0075`（≥.03 PASS）、R²_tot `.1429±.0088`（≥.08 PASS）、share `.0372/.0491/.8571`（PASS）、cross_sp/sr/pr `.0165/.0168/.0233`（≤.10 PASS）、sum `1.0000`（PASS）、q finite/nonnegative PASS、q_sh/pr/r `.0546/.0583/.8855`（q_r 最大 PASS）；**R²_rest64 KRR `.0718` vs linear `.0786`，KRR−linear `−.0067`（FAIL 预注册 ≥+.01）**；**q_sum_mean `.99848`（diff `.00152 > .001`，FAIL 数值容差）**。裁决 `probe_fail_nonlinear_rest64_and_qsum_floor`：按预注册停止，不进在线实现/训练、不重跑 cal256、不改阈值/eps 事后补救；dev val512 上同一方向（KRR−linear `−.0040`）一致。下一步若要推进 PGCT，需先重新预注册“线性基线残差化后的非线性增量”定义（或明确放弃非线性归因，验证线性高秩可预测共享 + 私有上下文）与在线 B=1 可用的同模态 masked context，并在新独立集合确认；不做无数学定义的口径漂移。
+
+**变更记录。** 2026-12-22：新增 §2.2.272（C836 候选 K 冻结特征探针预注册+独立确认，未过全门，未改生产代码/默认；PGCT §2.2.267 状态仍为未实现/未训练，下一步需先收紧非线性 rest>64 数学定义与在线 context）。
+
+## <a id="sec-2.2.273"></a>§2.2.273 线性残差化非线性增量分解与 C837 预注册方案（DEV；Lean 3 条已 build；未取新数据、未实现、未改默认）
+
+**状态（2026-12-22，C837 独立确认 PASS 后）**：针对 §2.2.272/C836 的发现（rest>64 可预测但 KRR 未超线性 ridge），把共享可预测类显式拆为“最佳线性共享 → 非线性共享增量”，并与私有上下文增量/残差组成四分量；Lean `PredictabilityDecomposedTarget.lean` 新增 3 条定理并通过 `lake build LeanMath`（19022 jobs，文件共 27 条）；**C837 已按本方案在新独立 holdout（Flickr val1000 rows[768,1000) 232 images×5）完成确认，预注册全门 PASS**（见下方 §2.2.273.4 与 `experiments/2026-12-22_c837-pgct-linear-residualized-nonlinear/`）；仍未实现生产损失、未改默认、未跑训练 pilot。
+
+**1. 四分量定义与正交分解（数学推导 + Lean 边界）。** 对教师目标 `G_m` 与共享条件 `O_m`、同模态上下文 `C_m`，令
+- `V_lin(O) ⊆ W_sh(O) ⊆ W_joint(O,C)` 为 L² 中三层层嵌套闭子空间：`V_lin` 为 `O` 的线性函数闭包（含常数），`W_sh` 为 `O` 的全体可测平方可积函数闭包（条件期望），`W_joint` 为 `(O,C)` 的全体可测函数闭包；
+- `L=P_{V_lin}`, `Q=P_{W_sh}`, `R=P_{W_joint}` 为对应正交投影（自伴幂等，且嵌套 `LQ=QL=L`, `QR=RQ=Q`）。
+
+定义四分量：
+\[
+\mu^{\mathrm{lin}}_m=L G_m,\qquad
+\mu^{\mathrm{nl}}_m=Q G_m-L G_m,\qquad
+\mu^{\mathrm{pr}}_m=R G_m-Q G_m,\qquad
+r_m=G_m-R G_m .
+\]
+由嵌套正交投影性质，四分量在 L² 中两两正交，且
+\[
+G_m=\mu^{\mathrm{lin}}_m+\mu^{\mathrm{nl}}_m+\mu^{\mathrm{pr}}_m+r_m,\qquad
+\|G_m\|^2=\|\mu^{\mathrm{lin}}_m\|^2+\|\mu^{\mathrm{nl}}_m\|^2+\|\mu^{\mathrm{pr}}_m\|^2+\|r_m\|^2 .
+\]
+非线性共享增量 `\mu^{nl}` 的定义就是“线性共享预测后的残差中还能被共享条件 O 的非线性函数预测的部分”，因此 C836 的 rest>64 检验应改为检验 `R^2` 增量 `\|\mu^{nl}\|^2`（或线性残差拟合的 held-out 增益），而不是仅比较 rest64 上 KRR 与线性 ridge 的绝对 R²。退化：若 `G_m` 对 O 线性可知，则 `\mu^{nl}=0`（`L=Q`）；若模型仅用线性共享则退 WC/线性 shared-only；若无上下文则 `\mu^{pr}=0`；全上下文饱和则 `r_m=0`。
+
+**Lean 已证与未证（严格边界）**：
+- 已证（本次新增，3 条）：`linear_nonlinear_residual_orthogonal`（三层两两正交 + 三分量 Pythagoras，把 §2.2.267 的 P,Q 实例化为 L,Q）、`nonlinear_increment_on_linear_residual`（`Q(x-Lx)=Qx-Lx`，给出“对线性残差拟合非线性增量”的代数恒等）、`linear_nonlinear_private_residual_pythagoras`（四分量 Pythagoras 范数恒等式，由两个三分量分解 + 上下文增量恒等式组合）。
+- 已有 §2.2.267 24 条（文件共 27 条）覆盖相邻层正交、零权重不变、软泄漏界等；**本次未逐一 Lean 化四分量跨层 6 对内积的全部组合**（可由嵌套投影代数推出，但当前 Lean 只给出上述 3 条显式结论，不夸大）。
+- 不证：`L,Q,R` 的条件期望存在性/可测性/估计一致性、KRR/ridge 有限样本泛化与非线性优势、q 的有限样本排序、优化收敛、端到端语义/检索/decoder/反坍缩收益、GPU 性能。
+
+**2. C837 预注册方案（待新独立 holdout 导出后运行；本文件先冻结设计，不先看数据）。**
+- 数据卫生：C836 confirmatory cal256 与 dev val512 已消费；C837 使用新的独立图像集合（优先 Flickr val1000 rows [768,1000) 共 232 images×5 captions；须记录该段曾用于 C821 的 CG-MCE 令牌统计校准，但未用于 PGCT/C836 特征统计，若可取得更干净 holdout 则优先替换并在 prereg 披露）。只导出冻结教师 `image_pool/text_pool`（CPU 探针，不训练学生；若必须用远程 GPU 推理也只做前向并立即清理）。
+- 5 折按图像划分 A/B/C/D/E（约 46–47 images/230–235 rows/折，5 seeds×5 rotations=25 folds）：
+  1. A 拟合线性 ridge `mu_lin(O)`（λ=.01 scaled，按 A 中心化/标准化预注册），在 B/C/D/E 预测；
+  2. B 上拟合非线性 RBF-KRR 预测线性残差 `e_B=Y_B-mu_lin_B`（median bandwidth、λ=.01），得到 `mu_nl` 并在 C/D/E 预测；总共享 `mu_sh=mu_lin+mu_nl`；
+  3. C 上以 `e_C=Y_C-mu_sh(C)` 为残差，拟合同模态上下文（离线 sibling-mean 上界代理；在线 masked context 仍待单独实现与预注册）的 RBF-KRR 得到 `mu_pr`，在 D/E 预测；`mu_tot=mu_sh+mu_pr`，`r=Y-mu_tot`；
+  4. D 上估计四分量 q 谱（`S_sum=S_lin+S_nl+S_pr+S_r`，active modes；**对 q 先按 `S_sum` 特征基对角值做逐 mode 归一化 `q_k = s_k / Σ_l s_l` 使活动 mode 严格 `Σ_k q_k=1`**，并报告 active_frac/交叉项/迹比；修复 C836 的 eps 分母容差问题，但不回改 C836 裁决）；E 上留出评估；
+  5. 指标：`R²_lin`、`R²_nl_gain=R²(mu_sh)-R²(mu_lin)`、`R²_pr_gain=R²(mu_tot)-R²(mu_sh)`、`R²_tot`；四分量 share/cross/sum；`R²_nl_gain` 总体与 rest64 分量；permutation null（至少对 `mu_nl`/`mu_pr` 报告）；
+  6. 通过门（冻结候选，需在新实验 preregistration.json 写入后才运行）：`R²_nl_gain_mean ≥ .01`（非线性共享增量相对线性基线有实际留出增益）、`R²_pr_gain_mean ≥ .02`、`R²_tot_mean ≥ .08`、四分量 sum 恒等式误差 ≤1e-3、各 cross 绝对值均值 ≤.10、active q finite/nonnegative 且 `q_r_mean`/`q_pr_mean` 非退化、q 归一化误差 ≤1e-3；若 `R²_nl_gain` 不达标，则结论收紧为“teacher 共享可预测结构主要落在线性高秩 + 私有上下文，KRR 在该样本量/超参下无可证非线性增量”，不实现 PGCT 非线性项；若达标，再进入候选专属估计器有限样本误差界与在线 masked context/小规模 100 步 pilot 预注册。
+- 不改变 Production 代码/默认、不重开 C836、不越权合并 C812/C817/C821/C822 待批事项。
+
+**4. C837 独立确认结果（PASS）。** 数据：Flickr `flickr_val_1000.parquet` rows [768,1000) 232 images×5 captions（1160 rows），与 C780 val512、C817 cal256 图像交集均为 0；披露该段曾用于 C821 CG-MCE 令牌统计、未用于 PGCT/C836 条件期望统计。脚本 SHA256 `124cc03229...` 冻结后单次运行；dev C780 val512 仅调试。25 folds（5 seeds×5 rotations，5 折按图像 A/B/C/D/E）结果：`R²_lin .0642±.0083`、`R²_sh .0992±.0087`、`R²_nl_gain .0350±.0086`（≥.01 PASS）、`R²_tot .1296±.0092`（≥.08 PASS）、`R²_pr_gain .0304±.0072`（≥.02 PASS）；share_lin/nl/pr/r `.1175/.0501/.0478/.8704`；六项 cross 为 `−.0101/+.0072/−.0504/−.0159/+.0008/−.0174`（max |·|=.0504≤.10 PASS）；sum=1 精确；rest64 诊断 `R²_nl_gain_rest64 .0353±.0090`；q finite/nonneg=True、`q_sum max abs err=0`、`q_lin/nl/pr/r mean=.1013/.0649/.0687/.7652`（q_r 最大且≥.50 PASS，active_frac .9961，q_r median .7925）；迹比诊断 `q_raw_tot_share=1.0821±.0114`（交叉项使 S_sum 迹略大于中心化总目标迹，仅诊断）。裁决 `probe_pass_linear_residualized_nonlinear`（`all_gate_pass=true`，`experiments/2026-12-22_c837-pgct-linear-residualized-nonlinear/raw/verdict.json`）。与 C836 对照：C837 的明确非线性增量来自“先线性 ridge、再对线性残差拟合 RBF-KRR”的线性残差化估计器（C836 直接 KRR 与线性在 rest64 打平）；说明 C836 阴性主要归于估计器未残差化/容量分配，而非 rest64 无可预测非线性结构。边界仍包括：离线 sibling-mean 非在线 masked context、线性基线是 λ=.01 scaled ridge 的有限样本基线、R2_nl_gain 为相对该基线的实用留出增益（非总体纯非线性证明）、不证优化/反坍缩/端到端收益。下一步：候选专属估计器有限样本误差界 + 在线 masked context 设计，再预注册 100 步 pilot；本步不改生产代码/默认。
+
+**变更记录。** 2026-12-22：新增 §2.2.273；`PredictabilityDecomposedTarget.lean` 增加 3 条线性—非线性—私有—残差正交/Pythagoras 定理并 `lake build LeanMath` 通过（19022 jobs，共 27 条）；登记 C837 预注册方案；随后导出独立 holdout（远程仅教师前向 22.99s，无训练，远程导出文件已清，lease L0916 已释放）并完成 C837 确认运行：`R2_nl_gain .0350`、`R2_pr_gain .0304`、`R2_tot .1296`、cross max .0504、sum=1、q 归一化误差 0、`q_r .765`，**全门 PASS**（`probe_pass_linear_residualized_nonlinear`）；未实现生产损失、未改默认、未跑训练 pilot。
+
+## <a id="sec-2.2.274"></a>§2.2.274 在线可用 masked-view 同模态上下文与有限样本增量增益恒等式（DEV；C838 主门 PASS；未实现、未改默认）
+
+**状态（2026-12-22，C838 后）**：C837 的私有上下文用离线 sibling-mean，不能直接在 B=1 训练使用；本节定义 B=1 可计算的同模态 masked-view 教师上下文并完成独立冻结特征确认探针 C838（主门全 PASS）；Lean `PredictabilityDecomposedTarget.lean` 新增 `incremental_gain_identity` 并 build 通过（19022 jobs，文件共 28 条）；**仍未实现在线 masked teacher forward / 在线估计器 / 生产损失，未改默认，未跑训练 pilot**。
+
+**1. masked-view 上下文（B=1 可用定义）。** 对模态 `m` 输入 `X_m`，用与标签/模型参数独立、按 step/样本确定性播种的随机 mask `M`（文本：非 pad token 随机 50% 替换为 pad_id 且保留至少 1 token；图像：16×16 patch grid 随机保持 50% patch，遮罩值约定需显式冻结：C838 导出实际是在 `[0,1]` 原像素上乘 mask=0（随后 `_prepare_inputs` 归一化 `(x-0.5)/0.5` 使被遮 patch 为 `-1`），而非预注册文字所写的归一化均值 `0`；text 主门不受此影响，image_masked 仅诊断，后续原生 `patch_mask` 实现为归一化零点 `0`，两者都是 masked view 但分布不同），令冻结教师池化 `C_m = G_m(X_m^mask)`。总体分解仍由三层嵌套子空间给出：`V_lin(O) ⊆ W_sh(O) ⊆ W_joint(O,C_m)`，其中共享条件 `O = G_{\bar m}(X_{\bar m})` 为另一模态 full 教师池化；四分量 `mu_lin=L G_m, mu_nl=Q G_m-L G_m, mu_pr=R G_m-Q G_m, r=G_m-R G_m` 与 §2.2.273 相同，`mu_pr` 即“同模态 masked 视图可推断的私有可预测增量”。在线需要额外一次 frozen 同模态 masked forward；文本成本较低，图像 forward 成本/显存与是否需要多 view/异步复用尚待实测（不作已验证声明）。mask 的随机性使 `mu_pr` 的有限 view 估计有方差；单 view 50% mask 是 C838 预注册候选，多 view 平均/其他 mask ratio 需新预注册。
+
+**2. 有限样本增量增益恒等式（Lean 已证）与统计边界。** 对任意留出目标 `y`、基预测 `a` 与增量 `b`：
+\[
+\|y-a\|^2-\|y-(a+b)\|^2 = 2\langle y-a,b\rangle-\|b\|^2 .
+\]
+Lean `incremental_gain_identity` 已证该恒等式。其含义：held-out 增益不仅含真实分量相关 `2<mu_true,b>`，也含残差/泄漏项 `2<r,b>` 与过拟合项 `-||b||²`；若 `b` 由与评估样本独立的校准折拟合且总体残差条件均值为 0，则总体期望 `E<r,b>=0`，但有限样本实现仍随机非零，且残差化线性/非线性估计器只是总体投影的近似（ridge 正则、KRR 容量、mask 方差、train/val fold 相关性均使交叉项不恒零）。故 C837/C838 预注册门同时检查 cross 上界、sum 恒等式、q 归一化与 25-fold 均值±std，而不能把有限样本正增益表述为总体纯非线性/因果分量证明；条件期望估计一致性、在线头收敛速率与 mask-view 方差界仍未形式化。
+
+**3. C838 独立确认结果（PASS）。** 数据：Flickr `flickr_train_28000.parquet` rows `[27488,28000)` = 512 images×5 captions（2560 rows），与 C780 val512/C817 cal256/C837 val1000 图像/caption 交集 0；披露 train split 可能出现在学生训练流，但本探针只用冻结教师前向与离线标签，不改变教师条件分布/目标。独立 pack 用冻结教师 full + masked（text/image 各 ratio .5，mask_seed 20261222）导出（远程仅前向 22.71s，无训练/ckpt，导出文件已清，lease L0917 released 07:28:12）；probe 脚本 SHA256 冻结后单次运行（25 folds：5 seeds×5 rotations，A 线性 ridge→B 非线性 KRR 残差→C masked context KRR 残差→D 严格归一化 q 谱→E 评估）。**主任务 text_masked**：`R²_lin .1074±.0075`、`R²_sh .1446±.0080`、`R²_nl_gain .0373±.0036`（≥.01 PASS）、`R²_tot .2422±.0091`（≥.08 PASS）、`R²_pr_gain .0976±.0035`（≥.01 且 ≥.25×sibling PASS）、share_lin/nl/pr/r `.0675/.0335/.0383/.7578`、sum=1、六项 cross max |.0593|≤.10、`R²_nl_gain_rest64 .0370`（诊断）、q finite/nonneg=True、q_sum max abs err=0、q_lin/nl/pr/r mean `.0530/.0367/.0340/.8763`（q_r 最大且≥.40 PASS）。**诊断 text_sibling**：`R²_pr_gain .0530±.0049`、`R²_tot .1976`，masked 私有增量是其 1.84×（同 caption 部分 token 重叠使其更贴近 full teacher，非 target 泄漏）。**诊断 image_masked**（无门）：`R²_lin .1322`、`R²_nl_gain .0495`、`R²_pr_gain .1514`、`R²_tot .3331`、cross max .0790、q_r .5047、sum=1、q_sum err 0，方向一致。裁决 `probe_pass_masked_context`（`all_gate_pass=true`，`experiments/2026-12-22_c838-pgct-masked-context-probe/raw/verdict.json`）。边界：离线留出非在线训练稳定性；单 view 50% mask；image 目标诊断重复 5 caption 行；train split 披露；线性基线 λ=.01 scaled ridge；不证在线 forward 性能、估计一致性、优化/反坍缩/端到端。下一步：实测 B=1 在线 masked teacher forward 单卡性能/显存 + 候选估计器在线化/有限样本界 + Lean；过门后再预注册 100 步 pilot。
+
+**变更记录。** 2026-12-22：新增 §2.2.274 与 Lean `incremental_gain_identity`（文件共 28 条，build 19022 jobs）；C838 导出独立 train rows[27488,28000) 512 images×5 masked/full 教师 pack（远程前向 22.71s，无训练，清理 + lease L0917 released），预注册脚本 SHA 冻结后单次确认：text_masked 全门 PASS（`R2_nl_gain .0373`、`R2_pr_gain .0976`、`R2_tot .2422`、cross max .0593、sum=1、q_sum err 0、q_r .876），text_sibling/image_masked 诊断一致；未实现生产代码/默认、未跑训练 pilot。
+
+## <a id="sec-2.2.275"></a>§2.2.275 PGCT 单目标修正、候选 K 岭算子有限样本边界与 C839/C841 基准/真实算子 smoke（DEV；Lean 34 条 build；C839/C841 通过；已实现默认关闭）
+
+**状态（2026-12-22，C839 + 候选 K 实现 + C841 后）**：① 发现并修正 §2.2.267 P2 双目标冲突（同一 \(z_m\) 同时拟合 \(\mu^{\mathrm{sh}}\) 与 \(\mu^{\mathrm{pr}}\) 两不同目标）；② Lean `PredictabilityDecomposedTarget.lean` 增至 34 条（新增 `heldout_error_decomp`、`ridge_normal_residual_identity`、`ridge_normal_residual_bound`、`two_target_weighted_decomp`、`two_target_conflict`、`single_target_soft_leak_bound`），`lake build LeanMath` 通过 19022 jobs；③ 完成 C839 单卡 B=1 在线 masked 教师前向基准（预注册预算内 PASS）；④ **已实现**候选 K 固定/在线两阶段岭条件均值算子与单目标 PGCT stop-grad 损失开关（`model/pgct.py`、config/CLI、losses 接入、CPU 测试 251 passed），默认 `raw_teacher_pgct_weight=0.0` 不改变旧行为；⑤ **C841** 用真实 0.3B 教师帧在独立 train 切片 rows[26832,27344) 拟合固定算子（23MB），独立 C838 留出 R²：image `.0126→.1215→.3294`、text `.0416→.1193→.2275`，并通过远程 RTX 4090 B=1 1-step GPU smoke（fixed active/loss .0914/student grad .608/peak 5.90GB 诊断上界；online warmup 零损失；off 无回归）；**尚未跑真实训练/远程 pilot，未改旧默认。**
+
+**1. P2 修正为单目标加权 μ_tot。** 单坐标恒等式（Lean `two_target_weighted_decomp`）：
+\[
+w_s(z-m_s)^2+w_p(z-m_p)^2=(w_s+w_p)(z-\tfrac{w_s m_s+w_p m_p}{w_s+w_p})^2+\tfrac{w_s w_p}{w_s+w_p}(m_s-m_p)^2 ,
+\]
+当 \(w_s,w_p>0,m_s\neq m_p\) 时任意单一 \(z\) 损失严格大于零（Lean `two_target_conflict`），原 §2.2.267 P2 用同一个未拆分 \(z_m\) 同时拉向 \(\mu^{\mathrm{sh}},\mu^{\mathrm{pr}}\) 有定义级冲突。修正目标为
+\[
+\mathcal L_{\mathrm{PGCT}}^{\mathrm{corr}}=\frac12\sum_{m\in\{i,t\}}\mathbb E[(z_m-\mu_m^{\mathrm{tot}})^\top W_m^{\mathrm{pred}}(z_m-\mu_m^{\mathrm{tot}})],\quad
+\mu^{\mathrm{tot}}=\mu^{\mathrm{sh}}+\mu^{\mathrm{nl}}+\mu^{\mathrm{pr}},\quad
+W^{\mathrm{pred}}=W^{\mathrm{sh}}+W^{\mathrm{nl}}+\lambda_p W^{\mathrm{pr}}.
+\]
+它只有一个目标 \(\mu^{\mathrm{tot}}=\mathbb E[G_m|O_m,C_m]\)，在同时对角化四分量协方差的基下坐标权重为 \(q^{\mathrm{sh}}+q^{\mathrm{nl}}+\lambda_p q^{\mathrm{pr}}\)；纯残差方向权重 0（精确中立），\(\lambda_p=1\) 时 \(W^{\mathrm{pred}}=I-W^{\mathrm{r}}\)（白化坐标）。单目标软泄漏界由新增 Lean `single_target_soft_leak_bound` 给出：\(0\le w\le\epsilon\Rightarrow|w((z+h-\mu)^2-(z-\mu)^2)|\le\epsilon(2|z-\mu||h|+h^2)\)。边界：这仍是一个未拆分 single-Z 目标，共享/私有只在权重中区分；若未来需要分别约束 shared/private 子空间，必须显式通道拆分/独立读出头并另做数学与预注册，不在本节声称已解决。
+
+**2. 候选 K 两阶段岭条件均值算子与有限样本边界。** 以冻结教师特征 \(G_m=\mathrm{LN}(R\,\mathrm{pool}_m(X_m))\) 与 masked 上下文 \(C_m=\mathrm{LN}(R\,\mathrm{pool}_m(X_m^{\mathrm{mask}}))\) 为输入，C837/C838 的两阶段估计器为：
+1. \(\hat\mu^{\mathrm{lin}}=\arg\min_W\|\Phi_{\mathrm{lin}}(O)W-G_m\|_F^2+\lambda\|W\|_F^2\)（\(\Phi_{\mathrm{lin}}(O)=[1,O]\)）；
+2. \(e^{\mathrm{lin}}=G_m-\hat\mu^{\mathrm{lin}}\)，\(\hat\mu^{\mathrm{nl}}\) 为 RFF/RBF-KRR 对 \(O\to e^{\mathrm{lin}}\) 的拟合；
+3. \(e^{\mathrm{tot}}=e^{\mathrm{lin}}-\hat\mu^{\mathrm{nl}}\)，\(\hat\mu^{\mathrm{pr}}\) 为 RFF/RBF-KRR 对 \(C_m\to e^{\mathrm{tot}}\) 的拟合；\(\hat\mu^{\mathrm{tot}}=\hat\mu^{\mathrm{lin}}+\hat\mu^{\mathrm{nl}}+\hat\mu^{\mathrm{pr}}\)。
+部署候选：固定校准包/冻结教师特征上拟合一次，存特征与 dual/权重矩阵（512×256 级别，很小；在线每步 kernel eval \(O(n_{\mathrm{cal}}d+d^2)\) 可忽略），或扩展为训练流上的在线充分统计量（需另证稳定性与漂移界）；训练目标/权重全部 stop-grad 且不反传。
+
+**有限样本恒等式与边界（Lean 已证代数）**：
+- 留出误差分解 `heldout_error_decomp`：
+\[
+\|y-\hat\mu\|^2=\|y-\mu^*\|^2+\|\hat\mu-\mu^*\|^2-2\langle y-\mu^*,\hat\mu-\mu^*\rangle .
+\]
+只有交叉项总体期望为 0（如校准折独立、残差条件均值为 0）时，后两项才可解释为纯泛化误差；有限样本单个实现交叉项不必为 0，C837/C838 的 25-fold 门禁只控制其实测幅度（≤.10），不是总体正交证明。
+- 岭法方程残差恒等式 `ridge_normal_residual_identity`：若 \(\forall h,\langle Bh,Bw-y\rangle+\lambda\langle h,w\rangle=0\)，则 \(\langle Bh,Bw-y\rangle=-\lambda\langle h,w\rangle\)；故 `ridge_normal_residual_bound` 给出
+\[
+|\langle Bh,Bw-y\rangle|\le\lambda\|h\|\|w\|.
+\]
+\(\lambda=0\) 时标定集上残差与特征预测精确正交；\(\lambda>0\) 时正交偏离显式由 \(\lambda\|w\|\) 控制。它不证明留出残差正交或总体 \(\mu^{\mathrm{pr}}\) 无泄漏，也不证明 RFF/KRR 容量、带宽、有效维度或估计一致性；这些依赖额外谱/分布假设，当前未形式化，必须在 pilot 中把交叉项、q 份额、rest64 与残差 R² 分离监控。
+
+**3. C839 在线 masked 教师前向基准（B=1，RTX 4090 24GB，fp32）**：按预注册（预算 combined masked median ≤150ms/step 且 delta peak ≤2048MB）完成，加载 `p0h_s400.pt`（model_allocated 4.29GB、param_count 1,120,715,328 原始计数）后：
+- image masked frontend (`SigLIP2Frontend._prepare_inputs` 原生 `patch_mask` 50%)：7.39ms，delta_peak 9.75MB；full 7.24ms/9.75MB。
+- text masked frontend（50% non-pad→pad + `attention_mask=None`）：6.12ms，delta_peak 2.69MB；full 6.12ms/2.69MB。
+- **combined masked（image+text）：13.58ms median（预算 150ms PASS），delta_peak 9.75MB（预算 2048MB PASS）**；combined full 13.40ms；bf16 autocast 诊断 combined 12.47ms/11.63MB；baseline full `image_target`/`text_target` 前向 10.68/11.18ms。
+结论：B=1 在线额外 masked 教师前向延迟/显存极低，不是 PGCT pilot 的瓶颈；瓶颈转为候选 K 算子/权重导出、在线推理实现与训练稳定性。
+**C838 遮罩值勘误**：C838 导出把 `[0,1]` 原像素乘 0，`_prepare_inputs` 归一化后遮罩值为 `-1`（非预注册文字所述归一化均值 0）；text 主门完全一致不受影响，image_masked 仅诊断；C839 测的是训练路径原生 `patch_mask`（归一化 0），二者延迟相同但特征分布不同，pilot 前必须冻结一种约定。
+
+**4. 实现映射（2026-12-22 候选 K 落地；默认关闭）。**
+- **模块**：`model/pgct.py` 提供纯函数拟合/预测（`fit_pgct_operator`、`load_pgct_operator_file`、`save_pgct_operator_file`）、固定/在线 `PGCTOperator`、masked-view 构造（`masked_image_for_pgct` 为 C838 同构 raw-pixel×0；`masked_text_for_pgct` 为 non-pad 50%→pad 保留≥1，按 `mask_seed + 1000003*micro_step + 17*row` 确定性）与 `pgct_loss_from_operator`。
+- **fixed 模式**（`raw_teacher_pgct_mode=fixed`）：加载 schema `jepa-pgct-operator/v1` 的 `.pt`（image/text 各含 `lin` 线性 ridge，`nl` RBF-KRR 对线性残差，`pr` RBF-KRR 对 masked 上下文残差，及 `W_lin/W_nl/W_pr` 对称半正定矩阵；加载时校验 dim/形状/有限性/symmetry/PSD）。算子 buffer 为 non-persistent，不写 ckpt；`raw_teacher_pgct_basis` 缺失或 weight=0 时校验拒绝。
+- **online 模式**（`raw_teacher_pgct_mode=online`）：持久化配对 FIFO `q_{g_image,g_text,c_image,c_text}`（容量 `raw_teacher_pgct_online_capacity`），每次训练 forward 在计算当前样本目标后因果写入（`observe`，eval 不写）；队列达到 `online_min_fit` 且新增样本数到 `online_refit_every` 时用队列上同一 `fit_pgct_operator` 重拟合（n_folds=2 OOF 预测估计分量权重），全部 `no_grad`；若无初始 basis，达到 min_fit 前 `ready=False` 损失为 0（warmup），之后激活。推荐设置 `raw_teacher_pgct_basis` 作为初始算子。在线 FIFO/算子/计数 buffer 持久化支持 resume；旧 ckpt 缺失 `pgct.` 键通过 `allowed_missing` 从空队列初始化。
+- **单目标损失实现**：对每个模态 \(m\)（valid rows），`r=z_m-μ_tot`（若 TGC `raw_teacher_mean_target_center` 开启则先减去 prior running mean），`W_pred=W_lin+W_nl+λ_p W_pr`，损失 `L_m = mean_valid( (r W_pred r) sum_d / dim )`，总项 `0.5*(L_i+L_t)` 再乘 `raw_teacher_pgct_weight`（默认 0）进入 total/contrib；`parts`/stats 记录 `raw_teacher_pgct`、active/ready、逐模态 cos/loss/W trace。
+- **stop-grad 开关**：`raw_teacher_pgct_stopgrad`（默认 True）在目标/算子预测侧 `no_grad + detach`；学生 `z_m` 仍通过 `semantic_pool`/masked-token 路径获得 PGCT 梯度；若沿用 `semantic_pool_token`，`semantic_pool_stopgrad_non_rta` 仍按 RTA 相同语义隔离非 RTA 分支（PGCT 作为语义目标使用 attached `semantic_pool` 路径）。另 `raw_teacher_pgct_stopgrad=0` 仅保留计算图供未来可训练算子/诊断，不改变冻结教师权重不更新。
+- **CLI/config**：新增 `--raw-teacher-pgct-{weight,mode,basis,private-weight,stopgrad,mask-seed,mask-ratio,online-capacity,online-min-fit,online-refit-every,ridge,cov-ridge}`；默认 weight=0 时模型不创建 `pgct`、旧路径/旧 ckpt 逐字不变；resume 仅允许显式 CLI 覆盖纯损失标量/掩码参数，不覆盖 mode/basis/capacity/min_fit 以避免形状错配。
+- **验证**：本地 CPU `tests/test_memory_and_losses.py` + `tests/test_checkpoint_and_visual.py` 92 passed，完整测试 `251 passed, 27 subtests passed`（含 PGCT 固定拟合/PSD/在线 warmup-refit-state roundtrip/stopgrad DummyOp 梯度阻断/模型 forward parts+contrib+backward/旧 ckpt 缺键兼容）；C841 已在真实 0.3B 教师帧与 GPU 完成校准/独立留出评估/1-step smoke。**注意**：当前实现是候选 K 代码与数学边界落地，尚未证明训练收益、B=1 梯度/反坍缩/语义/seed 稳健性；下一步需预注册 100 步 pilot。
+
+**4b. C841 真实固定算子校准与 B=1 GPU smoke（2026-12-22，已清理，lease L0919 released）。**
+- 教师帧核对：`p0h_s400`（dim=256, seed=20261211）模型 `teacher_global_proj` 与 C837 `jl_r` 参考 `max_diff=0.0`；`image_online` vs `image_target`、`text_online` vs `text_target` 前端 `pooler_output` 对同一 B=1 输入 `max_diff=0.0`。
+- 校准数据：Flickr train rows `[26832,27344)`（512 images×5 captions=2560 行，C838 同构 raw-pixel×0 mask / text 50%→pad / teacher_pool_nomask，mask_seed=20261222），独立于 C838 rows `[27488,28000)`；在 CPU 16 线程上用 `fit_pgct_operator` 2.76s 拟合固定算子（23.09MB, schema `jepa-pgct-operator/v1`，nl/pr 各 2560 support）；W trace image `3.098/3.816/9.270`、text `3.751/4.669/2.481`（W_lin/W_nl/W_pr）。
+- 独立 C838 留出：image R² `lin .01256 → lin+nl .12148 (gain .10892) → tot .32937 (pr gain .20789)`；text `lin .04162 → .11931 (gain .07769) → .22749 (gain .10818)`；两阶段增益方向与 C838 探针一致；不证明总体条件期望一致/泛化界。
+- RTX 4090 B=1 fp32 单步训练 forward+backward（同 ckpt/同合成 batch）：off loss 2.652505 / grad_norm 12.1189 / peak 5851.1MB / fwd+bwd 1.265s；fixed loss 2.743884 / grad_norm 12.1330 / peak 5896.1MB（含额外 PGCT-only 诊断 `autograd.grad` 图的上界）/ 1.301s，PGCT part/contrib 均 .091378，PGCT student grad norm .6084 覆盖 67 个可训练张量；online warmup loss 2.652505、PGCT 0、q_count=1、not ready。三臂 finite/关键检查全部 PASS。
+- 边界：synthetic 单步、无 optimizer step/Adam 状态/dataloader/长程显存；未证训练稳定性、反坍缩、语义/decoder/seed 稳健性；C841 仅作 smoke，pilot 需预注册冻结 λ_p/weight/mask/校准隔离/评估门。
+
+**5. 边界与下一步。** C839 只测教师 frontend 前向，不含 dataloader/优化器状态/梯度/完整 loss，不证明训练叠加峰值显存（需 1-step smoke），不是优化/反坍缩/语义结果；PGCT 实现默认关闭，未改旧默认/旧实验裁决。在线 FIFO 是跨样本持久状态，重拟合使用自身流队列的 OOF 2-fold 权重，不是外部分离校准集；固定模式依赖外部标定包，其与 eval 窗口隔离/pre-registration 必须在 pilot 前冻结。未覆盖 multi-rank DDP 同步（单卡 B=1 目标）、mask view 方差、lambda_p 扫描；下一步：预注册 100 步 pilot（fixed PGCT 对照 TGC-RTA，冻结 λ_p、mask 值约定、校准隔离、评估门与远程清理），分析 train log/events/ckpt 参数后再考虑递进；不盲目长训、不扩 B。
+
+**变更记录。** 2026-12-22：新增 §2.2.275；修正 §2.2.267 P2 双目标冲突为单目标 \(\mu^{\mathrm{tot}}\) 加权形式；Lean 新增 6 条（`heldout_error_decomp`、`ridge_normal_residual_identity`、`ridge_normal_residual_bound`、`two_target_weighted_decomp`、`two_target_conflict`、`single_target_soft_leak_bound`，文件共 34 条，build 19022 jobs）；完成 C839 在线 masked 教师前向基准（RTX 4090 B=1 combined 13.58ms/9.75MB，预注册预算内 PASS，远程清理 + lease L0918 released）；修正 C838 image mask 值文字勘误；实现候选 K fixed/online PGCT 算子与 stop-grad 单目标损失（默认 weight=0，不改旧行为；CPU tests 251 passed）；C841 完成真实 0.3B 教师帧固定算子拟合/独立 C838 留出验证与 RTX 4090 B=1 1-step smoke PASS（远程清理，lease L0919 released）；未跑真实训练/pilot。

@@ -621,3 +621,220 @@ class MaskAndHealthTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class PGCTOperatorTests(unittest.TestCase):
+    def _toy(self, n=48, d=8, seed=0):
+        g = torch.Generator().manual_seed(seed)
+        z = torch.randn(n, d, generator=g)
+        gt = z * 0.5 + torch.randn(n, d, generator=g) * 0.1
+        gi = z[:, torch.randperm(d, generator=g)] * 0.4 + torch.randn(n, d, generator=g) * 0.1
+        ct = gt * 0.7 + torch.randn(n, d, generator=g) * 0.3
+        ci = gi * 0.7 + torch.randn(n, d, generator=g) * 0.3
+        return gi, gt, ci, ct
+
+    def test_fixed_fit_roundtrip_psd_and_stopgrad_loss(self):
+        import os
+        from types import SimpleNamespace
+        from model.pgct import (fit_pgct_operator, save_pgct_operator_file,
+                                load_pgct_operator_file, PGCTOperator,
+                                pgct_loss_from_operator)
+        gi, gt, ci, ct = self._toy(48, 8)
+        op_dict = fit_pgct_operator(gi, ci, gt, ct, ridge=1e-2, cov_ridge=1e-4, n_folds=2)
+        self.assertEqual(op_dict['schema'], 'jepa-pgct-operator/v1')
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, 'op.pt')
+            save_pgct_operator_file(path, op_dict)
+            loaded = load_pgct_operator_file(path, 8)
+            cfg = SimpleNamespace(
+                dim=8, raw_teacher_pgct_mode='fixed', raw_teacher_pgct_basis=path,
+                raw_teacher_pgct_private_weight=1.0, raw_teacher_pgct_ridge=1e-2,
+                raw_teacher_pgct_cov_ridge=1e-4, raw_teacher_pgct_online_capacity=16,
+                raw_teacher_pgct_online_min_fit=8, raw_teacher_pgct_online_refit_every=4)
+            op = PGCTOperator(cfg)
+        self.assertTrue(op.ready)
+        self.assertTrue(all(not b.requires_grad for b in op.buffers()))
+        for mod in ('image', 'text'):
+            for key in ('W_lin', 'W_nl', 'W_pr'):
+                W = getattr(op, f'{mod}_{key}')
+                self.assertTrue(torch.allclose(W, W.t(), atol=1e-5))
+                self.assertGreaterEqual(float(torch.linalg.eigvalsh(W).min()), -1e-4)
+        zi = torch.randn(48, 8, requires_grad=True)
+        zt = torch.randn(48, 8, requires_grad=True)
+        loss, info = pgct_loss_from_operator(
+            op, gi, gt, ci, ct, zi, zt, training=False, stopgrad=True)
+        self.assertTrue(info['active'])
+        self.assertTrue(torch.isfinite(loss))
+        loss.backward()
+        self.assertGreater(float(zi.grad.norm()), 0.0)
+        self.assertGreater(float(zt.grad.norm()), 0.0)
+        with torch.no_grad():
+            for mod in ('image', 'text'):
+                _, _, _, mu, W = op.predict(mod, gt if mod == 'image' else gi,
+                                            ci if mod == 'image' else ct)
+                self.assertEqual(tuple(mu.shape), (48, 8))
+                self.assertEqual(tuple(W.shape), (8, 8))
+        self.assertAlmostEqual(loaded['dim'], 8)
+
+    def test_stopgrad_switch_blocks_operator_parameter_gradient(self):
+        from model.pgct import pgct_loss_from_operator
+        class DummyOp:
+            def __init__(self, d):
+                self.ready = True
+                self.mode = 'fixed'
+                self.mu = torch.nn.Parameter(torch.randn(2, d))
+                self.I = torch.eye(d)
+            def predict(self, modality, O, C):
+                mu = self.mu.to(O.device)
+                return mu, torch.zeros_like(mu), torch.zeros_like(mu), mu, self.I.to(O.device)
+            def observe(self, *args, **kwargs):
+                raise AssertionError('fixed dummy must not observe')
+        d = 4
+        gi = torch.randn(2, d); gt = torch.randn(2, d)
+        ci = torch.randn(2, d); ct = torch.randn(2, d)
+        for stopgrad in (True, False):
+            op = DummyOp(d)
+            zi = torch.randn(2, d, requires_grad=True)
+            zt = torch.randn(2, d, requires_grad=True)
+            loss, _ = pgct_loss_from_operator(
+                op, gi, gt, ci, ct, zi, zt, training=False, stopgrad=stopgrad)
+            loss.backward()
+            if stopgrad:
+                self.assertIsNone(op.mu.grad)
+            else:
+                self.assertIsNotNone(op.mu.grad)
+                self.assertGreater(float(op.mu.grad.norm()), 0.0)
+            self.assertIsNotNone(zi.grad)
+            self.assertIsNotNone(zt.grad)
+
+    def test_online_warmup_refit_and_state_roundtrip(self):
+        from types import SimpleNamespace
+        from model.pgct import PGCTOperator, pgct_loss_from_operator
+        gi, gt, ci, ct = self._toy(16, 8, seed=3)
+        cfg = SimpleNamespace(
+            dim=8, raw_teacher_pgct_mode='online', raw_teacher_pgct_basis='',
+            raw_teacher_pgct_private_weight=1.0, raw_teacher_pgct_ridge=1e-2,
+            raw_teacher_pgct_cov_ridge=1e-4, raw_teacher_pgct_online_capacity=12,
+            raw_teacher_pgct_online_min_fit=8, raw_teacher_pgct_online_refit_every=4)
+        op = PGCTOperator(cfg); op.train()
+        self.assertFalse(op.ready)
+        zi = torch.randn(16, 8); zt = torch.randn(16, 8)
+        for i in range(8):
+            loss, info = pgct_loss_from_operator(
+                op, gi[i:i + 1], gt[i:i + 1], ci[i:i + 1], ct[i:i + 1],
+                zi[i:i + 1], zt[i:i + 1], training=True, stopgrad=True)
+            self.assertEqual(float(loss), 0.0)
+            self.assertFalse(info['active'])
+        self.assertTrue(op.ready)
+        loss, info = pgct_loss_from_operator(
+            op, gi[8:9], gt[8:9], ci[8:9], ct[8:9], zi[8:9], zt[8:9],
+            training=True, stopgrad=True)
+        self.assertTrue(info['active'])
+        self.assertTrue(torch.isfinite(loss))
+        for i in range(9, 16):
+            pgct_loss_from_operator(
+                op, gi[i:i + 1], gt[i:i + 1], ci[i:i + 1], ct[i:i + 1],
+                zi[i:i + 1], zt[i:i + 1], training=True, stopgrad=True)
+        self.assertLessEqual(int(op.q_count.item()), 12)
+        self.assertTrue(all(torch.isfinite(x).all() for x in op.buffers()))
+        restored = PGCTOperator(cfg)
+        result = restored.load_state_dict(op.state_dict(), strict=False)
+        self.assertTrue(restored.ready)
+        self.assertEqual(result.unexpected_keys, [])
+        self.assertAlmostEqual(float(restored.q_count.item()), float(op.q_count.item()))
+        with torch.no_grad():
+            pred_a = op.predict('text', gi[:1], ct[:1])
+            pred_b = restored.predict('text', gi[:1], ct[:1])
+        for a, b in zip(pred_a, pred_b):
+            torch.testing.assert_close(a.cpu(), b.cpu(), atol=1e-6, rtol=1e-6)
+
+    def test_masked_view_helpers_deterministic_and_keep_content(self):
+        from model.pgct import masked_text_for_pgct, masked_image_for_pgct
+        txt = torch.tensor([[1, 2, 3, 4, 5, 6, 0, 0], [7, 8, 0, 0, 0, 0, 0, 0]])
+        a = masked_text_for_pgct(txt, 0, 0.5, 123)
+        b = masked_text_for_pgct(txt, 0, 0.5, 123)
+        self.assertTrue(torch.equal(a, b))
+        self.assertGreaterEqual(int((a != 0).sum(dim=1).min()), 1)
+        self.assertTrue(torch.equal(txt, torch.tensor([[1, 2, 3, 4, 5, 6, 0, 0], [7, 8, 0, 0, 0, 0, 0, 0]])))
+        img = torch.rand(2, 3, 32, 32)
+        ma = masked_image_for_pgct(img, 16, 0.5, 777)
+        mb = masked_image_for_pgct(img, 16, 0.5, 777)
+        self.assertTrue(torch.equal(ma, mb))
+        self.assertEqual(tuple(ma.shape), tuple(img.shape))
+        self.assertTrue((ma <= img + 1e-6).all())
+        self.assertGreater(float((ma < img - 1e-6).float().mean()), 0.0)
+
+    def test_fixed_pgct_model_forward_parts_contrib_and_backward(self):
+        import os
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from model.config import build_config
+        from model.jepa import MultimodalJEPA
+        from model.pgct import fit_pgct_operator, save_pgct_operator_file
+
+        class DummyVision(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.config = SimpleNamespace(hidden_size=16, patch_size=16)
+                self.embeddings = SimpleNamespace(
+                    patch_embedding=torch.nn.Linear(3 * 16 * 16, 16))
+                self.scale = torch.nn.Parameter(torch.tensor(0.1))
+
+            def forward(self, pixel_values, **kwargs):
+                if pixel_values.ndim == 4:
+                    b, c, h, w = pixel_values.shape
+                    x = pixel_values.reshape(b, c, h // 16, 16, w // 16, 16)
+                    x = x.permute(0, 2, 4, 1, 3, 5).reshape(b, -1, 3 * 16 * 16)
+                else:
+                    x = pixel_values
+                out = self.embeddings.patch_embedding(x) * self.scale
+                return SimpleNamespace(last_hidden_state=out, pooler_output=out.mean(1))
+
+        class DummyText(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.config = SimpleNamespace(hidden_size=16, max_position_embeddings=8)
+                self.embed = torch.nn.Embedding(32, 16)
+                self.scale = torch.nn.Parameter(torch.tensor(0.1))
+
+            def forward(self, input_ids, attention_mask=None):
+                h = self.embed(input_ids) * self.scale + 0.01
+                return SimpleNamespace(last_hidden_state=h, pooler_output=h[:, -1])
+
+        gi, gt, ci, ct = self._toy(48, 16)
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, 'op.pt')
+            save_pgct_operator_file(path, fit_pgct_operator(gi, ci, gt, ct))
+            cfg = build_config(
+                'tiny', image_size=32, patch_size=16, dim=16, hidden_dim=16,
+                depth=1, heads=4, flow_heads=2, flow_depth=1, text_max_len=4,
+                psi_enabled=False, anchor_frozen=True, cross_mask=False,
+                flow_enabled=False, score_enabled=False, gram_anchor_weight=0.0,
+                token_spectral_weight=0.0, escape_loss_weight=0.0,
+                higher_order_weight=0.0, curriculum_enabled=False,
+                pac_enabled=False, image_frontend='siglip2', freeze_vision=True,
+                text_frontend='siglip2_text', freeze_text_tower=True,
+                teacher_global_token=True, raw_teacher_mean_weight=0.0,
+                raw_teacher_pgct_weight=1.0, raw_teacher_pgct_mode='fixed',
+                raw_teacher_pgct_basis=path)
+            with patch('transformers.AutoConfig.from_pretrained',
+                       return_value=SimpleNamespace(model_type='siglip')), \
+                 patch('transformers.SiglipVisionModel.from_pretrained',
+                       return_value=DummyVision()), \
+                 patch('transformers.AutoModel.from_pretrained',
+                       return_value=SimpleNamespace(text_model=DummyText())):
+                model = MultimodalJEPA(cfg, 32)
+            model.train()
+            img = torch.rand(1, 3, 32, 32)
+            txt = torch.tensor([[2, 7, 8, 3]])
+            loss, parts, stats, contrib = model(
+                img, txt, pad_id=0, mask_id=4, step=1, return_contrib=True)
+            self.assertTrue(torch.isfinite(loss))
+            self.assertTrue(torch.isfinite(parts['raw_teacher_pgct']))
+            self.assertEqual(parts['raw_teacher_pgct_active'], 1.0)
+            self.assertIn('loss_contrib_raw_teacher_pgct', contrib)
+            self.assertAlmostEqual(
+                float(contrib['loss_contrib_raw_teacher_pgct']),
+                float(parts['raw_teacher_pgct'].detach()), places=5)
+            loss.backward()
+            self.assertTrue(all(not b.requires_grad for b in model.pgct.buffers()))

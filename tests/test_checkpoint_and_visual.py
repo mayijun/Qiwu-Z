@@ -224,6 +224,19 @@ class CheckpointTests(unittest.TestCase):
         self.assertTrue(cfg.freeze_frontend_txt); self.assertFalse(cfg.freeze_frontend_img); old = dataclasses.asdict(build_config('tiny'))
         del old['freeze_frontend_txt']; del old['freeze_frontend_img']; restored = config_from_checkpoint(old); self.assertFalse(restored.freeze_frontend_txt)
         self.assertFalse(restored.freeze_frontend_img)
+    def test_c834_tgc_rta_default_active_validation_and_old_ckpt_migration(self):
+        cfg = build_config('tiny')
+        self.assertTrue(cfg.raw_teacher_mean_target_center)
+        self.assertEqual(cfg.raw_teacher_mean_weight, 0.0)
+        old = dataclasses.asdict(cfg); old.pop('raw_teacher_mean_target_center', None)
+        self.assertFalse(config_from_checkpoint(old).raw_teacher_mean_target_center)
+        active = build_config('tiny', teacher_global_token=True, raw_teacher_mean_weight=1.0)
+        self.assertTrue(active.raw_teacher_mean_target_center)
+        with self.assertRaises(ValueError):
+            build_config('tiny', teacher_global_token=True, raw_teacher_mean_weight=1.0, z_output_center=True)
+        self.assertTrue(build_config('tiny', z_output_center=True).raw_teacher_mean_target_center)
+        self.assertFalse(build_config('tiny', teacher_global_token=True, raw_teacher_mean_weight=1.0,
+                                     z_output_center=True, raw_teacher_mean_target_center=False).raw_teacher_mean_target_center)
 
 class VisualGridTests(unittest.TestCase):
     def test_siglip_config_uses_16px_decoder_grid(self):
@@ -300,6 +313,73 @@ class VisualGridTests(unittest.TestCase):
         with patch('transformers.AutoConfig.from_pretrained', return_value=SimpleNamespace(model_type='siglip')), patch('transformers.SiglipVisionModel.from_pretrained', return_value=vision) as load:
             front = SigLIP2Frontend('fixed-siglip2', hidden_dim=32, image_size=32); front(torch.zeros(1, 3, 32, 32))
         load.assert_called_once_with('fixed-siglip2', use_kernels=False); self.assertIs(front.vision, vision); self.assertTrue(vision.last_interpolate)
+
+
+class PGCTConfigCheckpointTests(unittest.TestCase):
+    def test_pgct_config_defaults_validation_and_old_ckpt_migration(self):
+        cfg = tiny_cfg()
+        self.assertEqual(cfg.raw_teacher_pgct_weight, 0.0)
+        self.assertEqual(cfg.raw_teacher_pgct_mode, 'fixed')
+        self.assertTrue(cfg.raw_teacher_pgct_stopgrad)
+        self.assertEqual(cfg.raw_teacher_pgct_private_weight, 1.0)
+        old = dataclasses.asdict(cfg)
+        for key in list(old):
+            if key.startswith('raw_teacher_pgct_'):
+                del old[key]
+        migrated = config_from_checkpoint(old)
+        self.assertEqual(migrated.raw_teacher_pgct_weight, 0.0)
+        self.assertTrue(migrated.raw_teacher_pgct_stopgrad)
+        with self.assertRaises(ValueError):
+            tiny_cfg(teacher_global_token=True, raw_teacher_pgct_weight=1.0,
+                     raw_teacher_pgct_mode='fixed')
+        with self.assertRaises(ValueError):
+            tiny_cfg(raw_teacher_pgct_basis='some.pt', raw_teacher_pgct_weight=0.0)
+        with self.assertRaises(ValueError):
+            tiny_cfg(teacher_global_token=True, raw_teacher_pgct_weight=1.0,
+                     raw_teacher_pgct_mode='online', raw_teacher_mean_target_center=True,
+                     z_output_center=True)
+        ok = tiny_cfg(teacher_global_token=True, raw_teacher_pgct_weight=1.0,
+                      raw_teacher_pgct_mode='online', raw_teacher_pgct_online_capacity=16,
+                      raw_teacher_pgct_online_min_fit=8, semantic_pool_token=True,
+                      native_text_no_mask=True,
+                      image_frontend='siglip2', text_frontend='siglip2_text')
+        self.assertEqual(ok.raw_teacher_pgct_mode, 'online')
+
+    def test_pgct_online_buffers_save_resume_and_old_ckpt_missing_allowed(self):
+        from types import SimpleNamespace
+        from model.pgct import PGCTOperator
+        cfg = tiny_cfg()
+        op_cfg = SimpleNamespace(
+            dim=cfg.dim, raw_teacher_pgct_mode='online', raw_teacher_pgct_basis='',
+            raw_teacher_pgct_private_weight=1.0, raw_teacher_pgct_ridge=1e-2,
+            raw_teacher_pgct_cov_ridge=1e-4, raw_teacher_pgct_online_capacity=16,
+            raw_teacher_pgct_online_min_fit=8, raw_teacher_pgct_online_refit_every=8)
+        model = MultimodalJEPA(cfg, 11)
+        model.pgct = PGCTOperator(op_cfg)
+        model.cfg.raw_teacher_pgct_weight = 1.0
+        d = int(cfg.dim)
+        g = torch.Generator().manual_seed(5)
+        gi = torch.randn(8, d, generator=g); gt = torch.randn(8, d, generator=g)
+        ci = torch.randn(8, d, generator=g); ct = torch.randn(8, d, generator=g)
+        model.pgct.train()
+        with torch.no_grad():
+            model.pgct.observe(gi, gt, ci, ct)
+        self.assertTrue(model.pgct.ready)
+        saved = model.state_dict_for_save()
+        restored = MultimodalJEPA(cfg, 11)
+        restored.pgct = PGCTOperator(op_cfg)
+        restored.cfg.raw_teacher_pgct_weight = 1.0
+        result = restored.load_state_dict_for_restore(saved)
+        self.assertEqual(result.unexpected_keys, [])
+        self.assertTrue(restored.pgct.ready)
+        self.assertEqual(int(restored.pgct.q_count), int(model.pgct.q_count))
+        old_saved = {k: v for k, v in saved.items() if not k.startswith('pgct.')}
+        fresh = MultimodalJEPA(cfg, 11)
+        fresh.pgct = PGCTOperator(op_cfg)
+        fresh.cfg.raw_teacher_pgct_weight = 1.0
+        result_old = fresh.load_state_dict_for_restore(old_saved)
+        self.assertEqual(result_old.unexpected_keys, [])
+        self.assertFalse(fresh.pgct.ready)
 
 
 if __name__ == '__main__':

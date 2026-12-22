@@ -61,6 +61,10 @@ class MJEPAConfig:
     # DEV §2.2.198 / M4：text_decoder 目标 query → 源 Z token 的 cross-attention 残差。
     # 2026-12-17 起作为默认配置（C614/C616–C621：自然 caption 源消费正结果）。
     decoder_source_cross_attn: bool = True
+    # DEV §2.2.269：decoder query/self 路径先按有效 token 中心化（去掉共同平移），
+    # source cross-attention 仍消费原始 Z；使 per-token 损失对语义均值通道 m 的
+    # query 路径梯度为零，同时保留 decoder→source 对 m 的消费梯度。默认 False=旧路径。
+    decoder_query_center_tokens: bool = False
     # C613：cross-attn 新分支专属学习率倍数（相对基础 lr；默认 25.0 = C614–C621 配方）。
     decoder_cross_attn_lr_scale: float = 25.0
     # C616：cross-attn 残差 gate 是否可学习（默认 False = 固定 gate；可学习 gate 在 C615/C616 200 步会塌缩到 ~.056 并关闭源消费）。
@@ -449,6 +453,11 @@ class MJEPAConfig:
     #（online/target 同步、anchor 自更新；eval 只读 ckpt buffer），结构性去共模。
     z_output_center: bool = False
     z_output_center_window: int = 200
+    # DEV §2.2.268 NFM-Z（默认关闭）：逐样本特征维归一化 token 均值通道 + 零和残差。
+    # 使用原生 encoder tokens，不引入外部帧/保护行/stop-grad/running buffer；
+    # 与 z_output_center/semantic_pool/protected/adaptive_frame 等互斥，需独立预注册。
+    z_mean_feature_norm: bool = False
+    z_mean_feature_norm_eps: float = 1e-6
     # DEV §2.2.218 B2（默认关闭）：全局均值能量占比平方铰链势垒。
     z_mean_energy_barrier_weight: float = 0.0
     z_mean_energy_barrier_max_ratio: float = 0.5
@@ -585,6 +594,13 @@ class MJEPAConfig:
     # §2.2.226 raw token-mean teacher-anchor regression：干净 token 均值直接
     # 回归到固定 JL-LN 教师 g；依赖 teacher_global_token=True；默认 0 不改变旧路径。
     raw_teacher_mean_weight: float = 0.0
+    # §2.2.271 TGC-RTA：RTA 目标 g 按冻结教师目标共同均值因果中心化
+    # （g - μ_g），使模型自身权重学习零跨样本均值语义坐标，替代输出 zoc buffer。
+    # C833/C834（seed42/seed44 连续数据流）G2+G3 PASS 后默认 True；仅
+    # raw_teacher_mean_weight>0 时生效，显式 False 回退 full-g RTA 旧路径；
+    # 生效时与 z_output_center 互斥。
+    raw_teacher_mean_target_center: bool = True
+    raw_teacher_mean_target_center_window: int = 200
     # §2.2.256 PSA：固定教师 CCA 共享子空间基文件（.pt，键 basis_image/basis_text，
     # 形状 (d,k) 且列正交）。非空时 RTA 只约束共享投影；默认空保持 full-g 旧路径。
     raw_teacher_shared_proj: str = ""
@@ -594,6 +610,20 @@ class MJEPAConfig:
     # 默认空/0 不改变旧路径。
     raw_teacher_wc_basis: str = ""
     raw_teacher_wc_weight: float = 0.0
+    # §2.2.275 候选 K 单目标 PGCT：冻结教师条件均值算子（fixed=加载标定 .pt；
+    # online=训练流配对 FIFO 周期两阶段岭重拟合）。默认 weight=0 不建模块。
+    raw_teacher_pgct_weight: float = 0.0
+    raw_teacher_pgct_mode: str = "fixed"
+    raw_teacher_pgct_basis: str = ""
+    raw_teacher_pgct_private_weight: float = 1.0
+    raw_teacher_pgct_stopgrad: bool = True
+    raw_teacher_pgct_mask_seed: int = 20261222
+    raw_teacher_pgct_mask_ratio: float = 0.5
+    raw_teacher_pgct_online_capacity: int = 128
+    raw_teacher_pgct_online_min_fit: int = 32
+    raw_teacher_pgct_online_refit_every: int = 20
+    raw_teacher_pgct_ridge: float = 1e-2
+    raw_teacher_pgct_cov_ridge: float = 1e-4
     # §2.2.227 SAP：冻结塔原始 hidden token 上训练单查询注意力池化，得到语义
     # 池化 token m；用 z_i = m + (u_i - mean u) 替换旧样本均值通道（保留零和
     # 残差）。依赖冻结 SigLIP2 双塔、native_text_no_mask 与 RTA 监督；默认关。
@@ -1182,6 +1212,21 @@ class MJEPAConfig:
     token_direct_ctx_weight: float = 0.0
     # C14： masked context 经现有 decoder 重建被替换原始像素/token，默认关闭。
     token_ctx_recon_weight: float = 0.0
+    # DEV §2.2.266：CG-MCE-M 同 caption 嵌套掩码上下文条件 token 软分布蒸馏（opt-in，
+    # 默认关闭；关闭时不创建教师拷贝/不新增 state_dict 键/不改变旧损失）。
+    # 启用时创建冻结 EMA `txt_from_img_target`/`text_decoder_target`，复用已有
+    # `image_target`/`text_target`；目标位置 E⊆学生掩码位置，教师只掩 E（多看到
+    # A=M_S\E 同 caption 上下文），在学生/教师词表分布间算软 CE。
+    cg_mce_enabled: bool = False
+    cg_mce_weight: float = 0.0
+    # E 占学生掩码位置的比例 ρ∈(0,1]；1.0 时 M_T=M_S（无上下文富集，初始梯度可为零）。
+    cg_mce_target_ratio: float = 0.5
+    cg_mce_tau_teacher: float = 1.0
+    cg_mce_tau_student: float = 1.0
+    # M10 硬锚定混合教师 q_α=(1−α)p_T+α e_y；0 为纯软教师，1 退化为硬 CE。
+    cg_mce_hard_anchor: float = 0.0
+    # 分块词表 softmax/CE 的行块大小（仅前向临时峰值控制，不改变损失值）。
+    cg_mce_chunk_rows: int = 256
     # C15：context Z 与冻结 anchor Z 逐序列去均值后的 replaced 余弦。
     token_center_cos_weight: float = 0.0
     token_center_cos_img_weight: float = 0.0
@@ -2586,6 +2631,19 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
         raise ValueError("raw_teacher_mean_weight 必须为有限非负数")
     if _rtm_w > 0.0 and not bool(getattr(cfg, "teacher_global_token", False)):
         raise ValueError("raw_teacher_mean_weight>0 需要 teacher_global_token=True")
+    _rtm_tc = bool(getattr(cfg, "raw_teacher_mean_target_center", False))
+    _rtm_tc_win = int(getattr(cfg, "raw_teacher_mean_target_center_window", 200))
+    if _rtm_tc_win < 1:
+        raise ValueError("raw_teacher_mean_target_center_window 必须 >=1")
+    _pgct_w = float(getattr(cfg, "raw_teacher_pgct_weight", 0.0) or 0.0)
+    if not math.isfinite(_pgct_w) or _pgct_w < 0.0:
+        raise ValueError("raw_teacher_pgct_weight 必须为有限非负数")
+    if (_rtm_tc and (_rtm_w > 0.0 or _pgct_w > 0.0)
+            and bool(getattr(cfg, "z_output_center", False))):
+        raise ValueError(
+            "raw_teacher_mean_target_center 与 z_output_center 互斥："
+            "目标规范中心化用于替代输出端 running-mean buffer；"
+            "显式 --raw-teacher-mean-target-center 0 可回退 full-g RTA")
     _rtm_shared_proj = str(getattr(cfg, "raw_teacher_shared_proj", "") or "")
     _rtm_shared_mode = str(getattr(cfg, "raw_teacher_shared_mode", "proj") or "proj").lower()
     if _rtm_shared_mode not in ("proj", "remove"):
@@ -2603,6 +2661,68 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
             raise ValueError("raw_teacher_wc_weight>0 需要 raw_teacher_wc_basis 非空")
     if _wc_basis and _wc_w <= 0.0:
         raise ValueError("raw_teacher_wc_basis 非空需要 raw_teacher_wc_weight>0")
+    _pgct_mode = str(getattr(cfg, "raw_teacher_pgct_mode", "fixed") or "fixed").lower()
+    if _pgct_mode not in ("fixed", "online"):
+        raise ValueError("raw_teacher_pgct_mode 只支持 fixed|online")
+    _pgct_basis = str(getattr(cfg, "raw_teacher_pgct_basis", "") or "")
+    _pgct_priv = float(getattr(cfg, "raw_teacher_pgct_private_weight", 1.0) or 0.0)
+    if not math.isfinite(_pgct_priv) or _pgct_priv <= 0.0:
+        raise ValueError("raw_teacher_pgct_private_weight 必须为有限正数")
+    _pgct_ratio = float(getattr(cfg, "raw_teacher_pgct_mask_ratio", 0.5) or 0.0)
+    if not math.isfinite(_pgct_ratio) or not (0.0 < _pgct_ratio < 1.0):
+        raise ValueError("raw_teacher_pgct_mask_ratio 必须在 (0,1)")
+    _pgct_cap = int(getattr(cfg, "raw_teacher_pgct_online_capacity", 128) or 0)
+    _pgct_min = int(getattr(cfg, "raw_teacher_pgct_online_min_fit", 32) or 0)
+    _pgct_refit = int(getattr(cfg, "raw_teacher_pgct_online_refit_every", 20) or 0)
+    if _pgct_cap < 8 or _pgct_min < 8 or _pgct_min > _pgct_cap:
+        raise ValueError(
+            "raw_teacher_pgct_online_capacity/min_fit 需满足 capacity>=min_fit>=8")
+    if _pgct_refit < 1:
+        raise ValueError("raw_teacher_pgct_online_refit_every 必须 >=1")
+    if not math.isfinite(float(getattr(cfg, "raw_teacher_pgct_ridge", 1e-2))) \
+            or float(getattr(cfg, "raw_teacher_pgct_ridge", 1e-2)) <= 0.0:
+        raise ValueError("raw_teacher_pgct_ridge 必须为有限正数")
+    if not math.isfinite(float(getattr(cfg, "raw_teacher_pgct_cov_ridge", 1e-4))) \
+            or float(getattr(cfg, "raw_teacher_pgct_cov_ridge", 1e-4)) < 0.0:
+        raise ValueError("raw_teacher_pgct_cov_ridge 必须为有限非负数")
+    if _pgct_w > 0.0:
+        if not bool(getattr(cfg, "teacher_global_token", False)):
+            raise ValueError("raw_teacher_pgct_weight>0 需要 teacher_global_token=True")
+        if _pgct_mode == "fixed" and not _pgct_basis:
+            raise ValueError(
+                "raw_teacher_pgct_weight>0 且 mode=fixed 需要 raw_teacher_pgct_basis 非空")
+    if _pgct_basis and _pgct_w <= 0.0:
+        raise ValueError("raw_teacher_pgct_basis 非空需要 raw_teacher_pgct_weight>0")
+    _q_center = bool(getattr(cfg, "decoder_query_center_tokens", False))
+    if _q_center:
+        if bool(getattr(cfg, "semantic_pool_token", False)) and bool(
+                getattr(cfg, "semantic_pool_stopgrad_non_rta", False)):
+            raise ValueError(
+                "decoder_query_center_tokens 与 semantic_pool_stopgrad_non_rta 同时开启会隔离源路径训练，"
+                "联合 encoder/decoder 学习须设置 semantic_pool_stopgrad_non_rta=0")
+        if bool(getattr(cfg, "semantic_pool_token", False)) and not bool(
+                getattr(cfg, "decoder_source_cross_attn", False)):
+            raise ValueError(
+                "decoder_query_center_tokens + semantic_pool_token 需要 decoder_source_cross_attn=1 保留源消费")
+    _z_mfn = bool(getattr(cfg, "z_mean_feature_norm", False))
+    _z_mfn_eps = float(getattr(cfg, "z_mean_feature_norm_eps", 1e-6))
+    if not math.isfinite(_z_mfn_eps) or _z_mfn_eps <= 0.0:
+        raise ValueError("z_mean_feature_norm_eps 必须为有限正数")
+    if _z_mfn:
+        if bool(getattr(cfg, "z_output_center", False)):
+            raise ValueError("z_mean_feature_norm 与 z_output_center 不可同时开启")
+        if bool(getattr(cfg, "semantic_pool_token", False)):
+            raise ValueError("z_mean_feature_norm 与 semantic_pool_token 不可同时开启")
+        if int(getattr(cfg, "pooled_protect_rank", 0) or 0) > 0:
+            raise ValueError("z_mean_feature_norm 与 pooled_protect_rank 不可同时开启")
+        if str(getattr(cfg, "adaptive_frame", "off") or "off") != "off":
+            raise ValueError("z_mean_feature_norm 仅支持 adaptive_frame=off")
+        if bool(getattr(cfg, "frontend_z_bypass", False)):
+            raise ValueError("z_mean_feature_norm 与 frontend_z_bypass 不可同时开启")
+        if bool(getattr(cfg, "image_gauge_fix", False)):
+            raise ValueError("z_mean_feature_norm 与 image_gauge_fix 不可同时开启")
+        if float(getattr(cfg, "token_spectral_floor_rel", 0.0) or 0.0) > 0.0:
+            raise ValueError("z_mean_feature_norm 与 token_spectral_floor_rel 不可同时开启")
     _sem_pool = bool(getattr(cfg, "semantic_pool_token", False))
     _sem_pool_lr = float(getattr(cfg, "semantic_pool_lr_scale", 1.0) or 1.0)
     if not math.isfinite(_sem_pool_lr) or _sem_pool_lr <= 0.0:
@@ -2618,8 +2738,8 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
         if (not bool(getattr(cfg, "freeze_vision", True))
                 or not bool(getattr(cfg, "freeze_text_tower", True))):
             raise ValueError("semantic_pool_token 需要冻结 siglip2 双塔（保证 raw hidden 协议稳定）")
-        if (_rtm_w <= 0.0 and _wc_w <= 0.0) or not bool(getattr(cfg, "teacher_global_token", False)):
-            raise ValueError("semantic_pool_token 需要 raw_teacher_mean_weight>0 或 raw_teacher_wc_weight>0 且 teacher_global_token=True")
+        if (_rtm_w <= 0.0 and _wc_w <= 0.0 and _pgct_w <= 0.0) or not bool(getattr(cfg, "teacher_global_token", False)):
+            raise ValueError("semantic_pool_token 需要 raw_teacher_mean_weight>0、raw_teacher_wc_weight>0 或 raw_teacher_pgct_weight>0 且 teacher_global_token=True")
         # C746：允许 semantic_pool_token + z_output_center；此时仅 online 语义均值
         # 通道做因果 running-mean 平移，target/anchor 保持 C696 旧残差行为
         # （math/dev.md §2.2.243）。
@@ -2920,6 +3040,23 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
             raise ValueError("cross_text_content_only_ce=True 要求 cross_text_dense_ce=True")
         if require_content_ids and not getattr(cfg, "text_special_token_ids", ()):
             raise ValueError("cross_text_content_only_ce=True 需要非空 text_special_token_ids")
+    _cg_mce_w = float(getattr(cfg, "cg_mce_weight", 0.0) or 0.0)
+    if not math.isfinite(_cg_mce_w) or _cg_mce_w < 0.0:
+        raise ValueError("cg_mce_weight 必须为有限非负数")
+    if _cg_mce_w > 0.0 and not bool(getattr(cfg, "cg_mce_enabled", False)):
+        raise ValueError("cg_mce_weight>0 需要 cg_mce_enabled=True")
+    _cg_mce_ratio = float(getattr(cfg, "cg_mce_target_ratio", 0.5))
+    if not math.isfinite(_cg_mce_ratio) or not (0.0 < _cg_mce_ratio <= 1.0):
+        raise ValueError("cg_mce_target_ratio 必须在 (0,1] 内")
+    for _cg_tau_name in ("cg_mce_tau_teacher", "cg_mce_tau_student"):
+        _cg_tau = float(getattr(cfg, _cg_tau_name, 1.0))
+        if not math.isfinite(_cg_tau) or _cg_tau <= 0.0:
+            raise ValueError(f"{_cg_tau_name} 必须为正有限数")
+    _cg_anchor = float(getattr(cfg, "cg_mce_hard_anchor", 0.0))
+    if not math.isfinite(_cg_anchor) or not (0.0 <= _cg_anchor <= 1.0):
+        raise ValueError("cg_mce_hard_anchor 必须在 [0,1] 内")
+    if int(getattr(cfg, "cg_mce_chunk_rows", 256)) < 1:
+        raise ValueError("cg_mce_chunk_rows 必须 >=1")
     return cfg
 
 
@@ -3034,6 +3171,10 @@ def config_from_checkpoint(raw_cfg):
         values["decoder_source_content_line"] = False
     if "decoder_source_content_alpha" not in values:
         values["decoder_source_content_alpha"] = 0.5
+    if "raw_teacher_mean_target_center" not in values:
+        # 2026-12-22 起新配置默认启用 TGC-RTA；旧 ckpt 缺字段时其历史
+        # 实际路径是 full-g RTA，必须恢复 False 以免加载时静默改变目标规范。
+        values["raw_teacher_mean_target_center"] = False
     if "encoder_co_train_guard" not in values:
         values["encoder_co_train_guard"] = "off"
     if "co_train_pr_backend" not in values:
