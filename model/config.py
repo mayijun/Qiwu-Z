@@ -207,7 +207,14 @@ class _TrunkConfig:
     jepa_weight: float = 1.0
     # JEPA 逐 token 目标：cosine=旧行为；ln_l1/ln_l2=V-JEPA 式先 LayerNorm
     # 再 L1/L2，去掉尺度自由方向。默认 cosine。
-    jepa_loss_kind: str = "cosine"  # cosine | ln_l1 | ln_l2
+    jepa_loss_kind: str = "cosine"  # cosine | ln_l1 | ln_l2 | uncertainty | uncertainty_feedback
+    # DEV §2.2.294（默认关闭）：逐 token 置信度加权 JEPA 目标。
+    # loss = w * (1 - cos) - prior * log(w)，w ∈ (exp(-s_max), 1)。
+    # uncertainty=预测器标量头学习 w；uncertainty_feedback=逐 token 闭式负反馈
+    # w=clip(prior/(1-cos), exp(-s_max), 1)（无额外参数/头）。
+    jepa_uncertainty_prior: float = 0.25
+    jepa_uncertainty_s_max: float = 4.0
+    jepa_uncertainty_init_bias: float = 8.0
     # P0 最小 JEPA 阶梯（默认 full=现行完整配方）：
     #   image → text → shared → cross → decoder。
     # 非 full 时只保留对应阶段的自监督/重建项，其余辅助损失整体关闭。
@@ -947,6 +954,98 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
         if str(getattr(cfg, "decoder_cross_attn_qk_norm", "none")) != "cosine":
             raise ValueError(
                 "decoder_source_content_line 需要 decoder_cross_attn_qk_norm=cosine")
+    _dsvr = bool(getattr(cfg, "decoder_source_value_residual", False))
+    if _dsvr:
+        if not bool(getattr(cfg, "decoder_source_cross_attn", False)):
+            raise ValueError(
+                "decoder_source_value_residual 需要 decoder_source_cross_attn=True")
+        if bool(getattr(cfg, "decoder_source_content_line", False)):
+            raise ValueError(
+                "decoder_source_value_residual 与 decoder_source_content_line 互斥")
+        if _ca_cap > 0.0:
+            raise ValueError(
+                "decoder_source_value_residual 与 msg_ratio_cap>0 互斥（保持 V 残差线性边界）")
+        if bool(getattr(cfg, "decoder_cross_attn_bounded_linear", False)):
+            raise ValueError(
+                "decoder_source_value_residual 与 bounded_linear 互斥（逐 token V RMSNorm 破坏线性边界）")
+        if bool(getattr(cfg, "reader_source_residual", False)):
+            raise ValueError(
+                "decoder_source_value_residual 与 reader_source_residual 互斥")
+    _dskr = bool(getattr(cfg, "decoder_source_key_residual", False))
+    if _dskr:
+        if not bool(getattr(cfg, "decoder_source_cross_attn", False)):
+            raise ValueError(
+                "decoder_source_key_residual 需要 decoder_source_cross_attn=True")
+        if str(getattr(cfg, "decoder_cross_attn_qk_norm", "none")) != "cosine":
+            raise ValueError(
+                "decoder_source_key_residual 需要 decoder_cross_attn_qk_norm=cosine"
+                "（none 下与完整 K 等价 no-op）")
+        if _dsvr:
+            raise ValueError(
+                "decoder_source_key_residual 与 decoder_source_value_residual 互斥")
+        if bool(getattr(cfg, "decoder_source_content_line", False)):
+            raise ValueError(
+                "decoder_source_key_residual 与 decoder_source_content_line 互斥")
+        if _ca_cap > 0.0:
+            raise ValueError(
+                "decoder_source_key_residual 与 msg_ratio_cap>0 互斥（保持 K 残差线性边界）")
+        if bool(getattr(cfg, "decoder_cross_attn_bounded_linear", False)):
+            raise ValueError(
+                "decoder_source_key_residual 与 bounded_linear 互斥（逐 token V RMSNorm 破坏线性边界）")
+    _dskm = bool(getattr(cfg, "decoder_source_key_mix", False))
+    if _dskm:
+        if not bool(getattr(cfg, "decoder_source_cross_attn", False)):
+            raise ValueError(
+                "decoder_source_key_mix 需要 decoder_source_cross_attn=True")
+        if str(getattr(cfg, "decoder_cross_attn_qk_norm", "none")) != "cosine":
+            raise ValueError(
+                "decoder_source_key_mix 需要 decoder_cross_attn_qk_norm=cosine"
+                "（none 下两端权重相同，门梯度为 0 的 no-op）")
+        if _dskr:
+            raise ValueError(
+                "decoder_source_key_mix 与 decoder_source_key_residual 互斥")
+        if _dsvr:
+            raise ValueError(
+                "decoder_source_key_mix 与 decoder_source_value_residual 互斥")
+        if bool(getattr(cfg, "decoder_source_content_line", False)):
+            raise ValueError(
+                "decoder_source_key_mix 与 decoder_source_content_line 互斥")
+        if _ca_cap > 0.0:
+            raise ValueError(
+                "decoder_source_key_mix 与 msg_ratio_cap>0 互斥（保持凸混合均值边界）")
+        if bool(getattr(cfg, "decoder_cross_attn_bounded_linear", False)):
+            raise ValueError(
+                "decoder_source_key_mix 与 bounded_linear 互斥（逐 token V RMSNorm 破坏线性边界）")
+    _dscg = bool(getattr(cfg, "decoder_source_cos_gate", False))
+    if _dscg:
+        if not bool(getattr(cfg, "decoder_source_cross_attn", False)):
+            raise ValueError(
+                "decoder_source_cos_gate 需要 decoder_source_cross_attn=True")
+        if str(getattr(cfg, "decoder_cross_attn_qk_norm", "none")) != "cosine":
+            raise ValueError(
+                "decoder_source_cos_gate 需要 decoder_cross_attn_qk_norm=cosine")
+        if not bool(getattr(cfg, "decoder_cross_attn_bound_out_unit", False)):
+            raise ValueError(
+                "decoder_source_cos_gate 需要 decoder_cross_attn_bound_out_unit=True"
+                "（消息幅度上界依赖 unit-Frobenius out_proj）")
+        if bool(getattr(cfg, "decoder_cross_attn_gate_learnable", False)):
+            raise ValueError(
+                "decoder_source_cos_gate 需要固定 gate（gate_learnable=False）")
+        if _dsvr or _dskr or _dskm:
+            raise ValueError(
+                "decoder_source_cos_gate 与 DSVR/DSKR/LARM 互斥")
+        if bool(getattr(cfg, "decoder_source_content_line", False)):
+            raise ValueError(
+                "decoder_source_cos_gate 与 decoder_source_content_line 互斥")
+        if _ca_cap > 0.0:
+            raise ValueError(
+                "decoder_source_cos_gate 与 msg_ratio_cap>0 互斥")
+        if bool(getattr(cfg, "decoder_cross_attn_bounded_linear", False)):
+            raise ValueError(
+                "decoder_source_cos_gate 与 bounded_linear 互斥")
+        if bool(getattr(cfg, "decoder_cross_attn_bound_out_norm", False)):
+            raise ValueError(
+                "decoder_source_cos_gate 与 bound_out_norm 互斥")
     _ca_alpha = float(getattr(cfg, "decoder_source_content_alpha", 0.5))
     if not (0.0 <= _ca_alpha <= 1.0):
         raise ValueError("decoder_source_content_alpha 必须在 [0,1] 内")
@@ -1844,13 +1943,75 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
     _cdnrd_w = float(getattr(cfg, "raw_teacher_cdnrd_weight", 0.0) or 0.0)
     if not math.isfinite(_cdnrd_w) or _cdnrd_w < 0.0:
         raise ValueError("raw_teacher_cdnrd_weight 必须为有限非负数")
+    _cdnrd_soft = int(getattr(cfg, "raw_teacher_cdnrd_soft_weight", 0) or 0)
+    if _cdnrd_soft not in (0, 1):
+        raise ValueError("raw_teacher_cdnrd_soft_weight 只支持 0/1")
+    _cdnrd_wmin = float(getattr(cfg, "raw_teacher_cdnrd_w_min", 0.5))
+    _cdnrd_wmax = float(getattr(cfg, "raw_teacher_cdnrd_w_max", 1.5))
+    _cdnrd_eps = float(getattr(cfg, "raw_teacher_cdnrd_soft_eps", 0.25))
+    _cdnrd_fast = float(getattr(cfg, "raw_teacher_cdnrd_fast_ema_beta", 0.20))
+    if (not math.isfinite(_cdnrd_wmin) or _cdnrd_wmin <= 0.0
+            or not math.isfinite(_cdnrd_wmax) or _cdnrd_wmax < _cdnrd_wmin):
+        raise ValueError(
+            "raw_teacher_cdnrd_w_min/w_max 必须有限且 0<w_min<=w_max")
+    if not math.isfinite(_cdnrd_eps) or _cdnrd_eps <= 0.0:
+        raise ValueError("raw_teacher_cdnrd_soft_eps 必须为有限正数")
+    if not math.isfinite(_cdnrd_fast) or not (0.0 < _cdnrd_fast <= 1.0):
+        raise ValueError("raw_teacher_cdnrd_fast_ema_beta 必须在 (0,1]")
+    if _cdnrd_soft and _cdnrd_w <= 0.0:
+        raise ValueError(
+            "raw_teacher_cdnrd_soft_weight=1 需要 raw_teacher_cdnrd_weight>0")
+    _cdnrd_sp = int(getattr(cfg, "raw_teacher_cdnrd_rta_sp", 0) or 0)
+    if _cdnrd_sp not in (0, 1):
+        raise ValueError("raw_teacher_cdnrd_rta_sp 只支持 0/1")
+    _cdnrd_sp_lam = float(
+        getattr(cfg, "raw_teacher_cdnrd_rta_sp_lambda", 0.0) or 0.0)
+    if not math.isfinite(_cdnrd_sp_lam) or _cdnrd_sp_lam < 0.0:
+        raise ValueError(
+            "raw_teacher_cdnrd_rta_sp_lambda 必须为有限非负数")
+    if _cdnrd_sp:
+        if _cdnrd_w > 0.0:
+            raise ValueError(
+                "raw_teacher_cdnrd_rta_sp=1 与 raw_teacher_cdnrd_weight>0 互斥"
+                "（RTA-SP 主锚点为 TGC-RTA，不叠加旧 CD-NRD 总损失）")
+        if _cdnrd_soft:
+            raise ValueError(
+                "raw_teacher_cdnrd_rta_sp=1 当前阶段要求 "
+                "raw_teacher_cdnrd_soft_weight=0（w_S≡1）")
+        if not bool(getattr(cfg, "teacher_global_token", False)):
+            raise ValueError(
+                "raw_teacher_cdnrd_rta_sp=1 需要 teacher_global_token=True")
+        if not _rtm_tc:
+            raise ValueError(
+                "raw_teacher_cdnrd_rta_sp=1 需要 "
+                "raw_teacher_mean_target_center=True")
+        if abs(_rtm_w - 1.0) > 1e-9:
+            raise ValueError(
+                "raw_teacher_cdnrd_rta_sp=1 需要 raw_teacher_mean_weight=1.0"
+                "（主锚点系数恒为 1，不乘概率或权重）")
+        _wc_w_pre = float(
+            getattr(cfg, "raw_teacher_wc_weight", 0.0) or 0.0)
+        if (_wc_w_pre > 0.0 or _pgct_w > 0.0 or _bltca_w > 0.0
+                or _obdc_w > 0.0):
+            raise ValueError(
+                "raw_teacher_cdnrd_rta_sp=1 只允许 RTA 主锚点 + RTA-SP 辅助项；"
+                "raw_teacher_wc/pgct/bltca/obdc_weight 必须为 0")
+    _obdc_zoc_early = int(getattr(
+        cfg, "raw_teacher_obdc_output_center", 0) or 0)
+    _obdc_zoc_allow = (
+        _obdc_zoc_early == 1
+        and _obdc_w > 0.0
+        and int(getattr(cfg, "raw_teacher_obdc_block_split_pool", 0) or 0) == 1
+        and _rtm_w <= 0.0)
     if (_rtm_tc and (_rtm_w > 0.0 or _pgct_w > 0.0 or _bltca_w > 0.0
                      or _obdc_w > 0.0 or _cdnrd_w > 0.0)
-            and bool(getattr(cfg, "z_output_center", False))):
+            and bool(getattr(cfg, "z_output_center", False))
+            and not _obdc_zoc_allow):
         raise ValueError(
             "raw_teacher_mean_target_center 与 z_output_center 互斥："
             "目标规范中心化用于替代输出端 running-mean buffer；"
-            "显式 --raw-teacher-mean-target-center 0 可回退 full-g RTA")
+            "显式 --raw-teacher-mean-target-center 0 可回退 full-g RTA；"
+            "DC-BSP 输出规范固定须显式 raw_teacher_obdc_output_center=1")
     _rtm_shared_proj = str(getattr(cfg, "raw_teacher_shared_proj", "") or "")
     _rtm_shared_mode = str(getattr(cfg, "raw_teacher_shared_mode", "proj") or "proj").lower()
     if _rtm_shared_mode not in ("proj", "remove"):
@@ -1974,6 +2135,7 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
         raise ValueError(
             "raw_teacher_obdc_operator 非空需要 raw_teacher_obdc_weight>0")
     _bsp = int(getattr(cfg, "raw_teacher_obdc_block_split_pool", 0) or 0)
+    _obdc_zoc = int(getattr(cfg, "raw_teacher_obdc_output_center", 0) or 0)
     if _bsp not in (0, 1):
         raise ValueError(
             f"raw_teacher_obdc_block_split_pool={_bsp!r} 不支持（0|1）")
@@ -1992,10 +2154,11 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
             raise ValueError(
                 "raw_teacher_obdc_block_split_pool=1 需要 "
                 "semantic_pool_stopgrad_non_rta=True（OBDC 使用 attached 分块语义通道）")
-        if bool(getattr(cfg, "z_output_center", False)):
+        if bool(getattr(cfg, "z_output_center", False)) and _obdc_zoc != 1:
             raise ValueError(
                 "raw_teacher_obdc_block_split_pool=1 与 z_output_center 互斥"
-                "（保持块保持参数化与精确块读出）")
+                "（保持块保持参数化与精确块读出；§2.2.285 OGC 需显式 "
+                "raw_teacher_obdc_output_center=1）")
         for _mix_key in ("z_mean_feature_norm", "frontend_z_bypass"):
             if bool(getattr(cfg, _mix_key, False)):
                 raise ValueError(
@@ -2032,6 +2195,35 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
         raise ValueError(
             "raw_teacher_obdc_private_shrink_raw_loss=1 需要 "
             "raw_teacher_obdc_private_shrink=1")
+    if _obdc_zoc not in (0, 1):
+        raise ValueError(
+            f"raw_teacher_obdc_output_center={_obdc_zoc!r} 不支持（0|1）")
+    if _obdc_zoc == 1:
+        if _obdc_w <= 0.0:
+            raise ValueError(
+                "raw_teacher_obdc_output_center=1 需要 "
+                "raw_teacher_obdc_weight>0")
+        if _bsp != 1:
+            raise ValueError(
+                "raw_teacher_obdc_output_center=1 需要 "
+                "raw_teacher_obdc_block_split_pool=1（§2.2.285 DC-BSP 臂）")
+        if _rtm_w > 0.0:
+            raise ValueError(
+                "raw_teacher_obdc_output_center=1 仅用于 OBDC/BSP 臂，"
+                "不能与 raw_teacher_mean_weight>0 同用")
+        if not _rtm_tc:
+            raise ValueError(
+                "raw_teacher_obdc_output_center=1 需要 "
+                "raw_teacher_mean_target_center=True（目标规范不变）")
+        if not bool(getattr(cfg, "z_output_center", False)):
+            raise ValueError(
+                "raw_teacher_obdc_output_center=1 需要 z_output_center=True"
+                "（实际输出端因果去均值开关）")
+        if (not bool(getattr(cfg, "semantic_pool_token", False))
+                or not bool(getattr(cfg, "semantic_pool_stopgrad_non_rta", False))):
+            raise ValueError(
+                "raw_teacher_obdc_output_center=1 需要 semantic_pool_token=True "
+                "且 semantic_pool_stopgrad_non_rta=True")
     # §2.2.281 CD-NRD：条件 dropout 单条件预测器。概率、EMA、swap 均须显式合法；
     # 默认关闭时不校验（旧配置/旧 ckpt 逐位不变）。
     _cdnrd_probs = [
@@ -2098,8 +2290,26 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
     _sem_pool_lr = float(getattr(cfg, "semantic_pool_lr_scale", 1.0) or 1.0)
     if not math.isfinite(_sem_pool_lr) or _sem_pool_lr <= 0.0:
         raise ValueError("semantic_pool_lr_scale 必须为有限正数")
+    _rsr = bool(getattr(cfg, "reader_source_residual", False))
+    if _rsr:
+        if str(getattr(cfg, "cross_txt_reader", "attention") or "attention") != "attention":
+            raise ValueError("reader_source_residual 仅支持 cross_txt_reader=attention")
+        if str(getattr(cfg, "cross_text_source_view", "off") or "off") != "off":
+            raise ValueError("reader_source_residual 与 cross_text_source_view 非 off 互斥")
+    _sem_pool_q_lr = float(getattr(cfg, "semantic_pool_query_lr_scale", 0.0) or 0.0)
+    if not math.isfinite(_sem_pool_q_lr) or _sem_pool_q_lr < 0.0:
+        raise ValueError("semantic_pool_query_lr_scale 必须为有限非负数（0 关闭）")
+    if _sem_pool_q_lr > 0.0 and not _sem_pool:
+        raise ValueError("semantic_pool_query_lr_scale>0 需要 semantic_pool_token=True")
     if bool(getattr(cfg, "semantic_pool_stopgrad_non_rta", False)) and not _sem_pool:
         raise ValueError("semantic_pool_stopgrad_non_rta 需要 semantic_pool_token=True")
+    if bool(getattr(cfg, "semantic_core_residual", False)):
+        if not _sem_pool:
+            raise ValueError("semantic_core_residual 需要 semantic_pool_token=True")
+        if not bool(getattr(cfg, "semantic_pool_stopgrad_non_rta", False)):
+            raise ValueError("semantic_core_residual 需要 semantic_pool_stopgrad_non_rta=True")
+        if int(getattr(cfg, "raw_teacher_obdc_block_split_pool", 0) or 0) > 0:
+            raise ValueError("semantic_core_residual 与 BSP 分块双头互斥")
     if _sem_pool:
         if (str(getattr(cfg, "image_frontend", "")) != "siglip2"
                 or str(getattr(cfg, "text_frontend", "")) != "siglip2_text"):

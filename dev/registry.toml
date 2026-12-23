@@ -88,6 +88,11 @@ family = "metrics"
 why = "任意兼容 JEPA ckpt 的 PSCO/Ψ_h 只读诊断：从 ckpt 读取 psi_layer 权重，在真实 Z 文件或合成 Z 分布上统计 a_h 谱夹层分布、g/b/h、首步位移、闭式与状态依赖迭代不动点残差、扫描-顺序数值误差和读出头/反塌缩指标；ckpt、Z 来源、分布、样本数、seed、dtype 均参数化，不绑定 run、维度或实验编号"
 
 [[tool]]
+name = "probe:screen"
+family = "metrics"
+why = "任意 pre-pilot 筛选规格（jepa-pre-pilot-screen/v1）+ 诊断指标 JSON 的通用判据求值：按冻结 checks（四类 category、阈值/范围/绝对值/finite）输出 PASS/FAIL/INCOMPLETE 报告，支持从 preregistration.json 的 pre_pilot_screen 读取并校验 path/sha256；逻辑在 dev/common/pre_pilot_screen.py，不绑定实验编号、模型结构、ckpt 或数据集；PASS 仅必要非充分，不替代 Lean/CPU 单测/GPU smoke/G0-G3"
+
+[[tool]]
 name = "probe:ce_triple"
 family = "metrics"
 why = "反例三元组 (A, θ_bad, M) CPU 冒烟推荐提前判别工具（advisory，非强制门禁；默认退出码 0，不阻断可能路线）：spec 驱动前提台账（grad_path/state_compat/tap_mask_consistency/manual）、通用退化见证（constant/mean/class_prior/common_mode/rank1/source_shuffle/source_constant/single_key）与门禁负见证；特征/ckpt/preset/eval 全部参数化，不绑定 run、维度或实验编号；逻辑在 dev/common/ce_triple.py 可被其他脚本直接 import"

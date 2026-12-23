@@ -39,6 +39,7 @@
 | 现行数学契约、默认配置与证明边界 | [math/current-contract.md](math/current-contract.md) |
 | 目标架构与设计原则 | [Architecture.md](Architecture.md) |
 | 快速定位实验/数学章节、检查索引与未索引本地实验（只读） | `python3 scripts/repo_tool.py exp status` / `math find <keywords>`（可选本地工具，用法见同目录 `SKILL.md`） |
+| 新机制进 GPU pilot 前的 pre-pilot 筛选门与 `pre_pilot_screen` 字段 | [hypotheses.md §4.8](docs/experiments/hypotheses.md#pre-pilot-screen)（工具：`dev/probe.py screen`） |
 
 ## 维护规则（保持默认阅读路径短）
 

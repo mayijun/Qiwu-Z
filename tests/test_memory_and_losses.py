@@ -2023,6 +2023,84 @@ class OBDCConfigCheckpointTests(unittest.TestCase):
             teacher_global_token=True, raw_teacher_mean_target_center=True)
         self.assertEqual(off.raw_teacher_obdc_block_split_pool, 0)
 
+    def test_bsp_cli_kwargs_forward_dc_raw_loss_flag(self):
+        """C862 回归：CLI 开关必须经 optin_config_kwargs 进入 cfg。
+
+        C861/C862 曾因该字段未列入 optin_config_kwargs 而被 build_config
+        静默丢弃（None 覆盖不生效），导致 DC-BSP 训练实际按 raw_loss=0 运行。
+        """
+        import argparse
+        from training.optin.cli import add_optin_arguments, optin_config_kwargs
+        parser = argparse.ArgumentParser()
+        add_optin_arguments(parser)
+        args, _ = parser.parse_known_args([
+            '--raw-teacher-obdc-block-split-pool', '1',
+            '--raw-teacher-obdc-private-shrink', '1',
+            '--raw-teacher-obdc-private-shrink-warmup', '40',
+            '--raw-teacher-obdc-private-shrink-raw-loss', '1',
+            '--raw-teacher-obdc-output-center', '1'])
+
+        class _DefaultNone:
+            def __init__(self, ns):
+                self._ns = ns
+
+            def __getattr__(self, name):
+                return getattr(self._ns, name, None)
+
+        kw = optin_config_kwargs(_DefaultNone(args))
+        self.assertEqual(kw.get('raw_teacher_obdc_block_split_pool'), 1)
+        self.assertEqual(kw.get('raw_teacher_obdc_private_shrink'), 1)
+        self.assertEqual(kw.get('raw_teacher_obdc_private_shrink_warmup'), 40)
+        self.assertEqual(kw.get('raw_teacher_obdc_private_shrink_raw_loss'), 1)
+        self.assertIn('raw_teacher_obdc_private_shrink_raw_loss', kw)
+        self.assertEqual(kw.get('raw_teacher_obdc_output_center'), 1)
+        self.assertIn('raw_teacher_obdc_output_center', kw)
+
+
+    def test_ogc_dc_bsp_output_center_optin_config_migration(self):
+        """§2.2.285 OGC：DC-BSP 输出规范固定显式 opt-in 默认/迁移/正负校验。"""
+        import dataclasses
+        from model.config import config_from_checkpoint
+        cfg = build_config('tiny', dim=16)
+        self.assertEqual(cfg.raw_teacher_obdc_output_center, 0)
+        old = dataclasses.asdict(cfg)
+        old.pop('raw_teacher_obdc_output_center', None)
+        self.assertEqual(
+            config_from_checkpoint(old).raw_teacher_obdc_output_center, 0)
+        common = dict(
+            teacher_global_token=True, raw_teacher_mean_target_center=True,
+            semantic_pool_token=True, semantic_pool_stopgrad_non_rta=True,
+            native_text_no_mask=True, image_frontend='siglip2',
+            text_frontend='siglip2_text',
+            raw_teacher_obdc_weight=1.0, raw_teacher_obdc_loss_mode='euclidean',
+            raw_teacher_obdc_basis='b.pt', raw_teacher_obdc_operator='o.pt',
+            raw_teacher_obdc_block_split_pool=1,
+            raw_teacher_obdc_private_shrink=1,
+            raw_teacher_obdc_private_shrink_raw_loss=1)
+        ok = build_config(
+            'tiny', dim=16, **common, z_output_center=True,
+            raw_teacher_obdc_output_center=1)
+        self.assertEqual(ok.raw_teacher_obdc_output_center, 1)
+        self.assertTrue(ok.z_output_center)
+        self.assertTrue(ok.raw_teacher_mean_target_center)
+        bads = [
+            {'z_output_center': True},
+            {'raw_teacher_obdc_output_center': 1},
+            {'raw_teacher_obdc_output_center': 2},
+            {'raw_teacher_obdc_output_center': 1, 'z_output_center': True,
+             'raw_teacher_obdc_block_split_pool': 0},
+            {'raw_teacher_obdc_output_center': 1, 'z_output_center': True,
+             'raw_teacher_obdc_weight': 0.0},
+            {'raw_teacher_obdc_output_center': 1, 'z_output_center': True,
+             'raw_teacher_mean_weight': 1.0},
+            {'raw_teacher_obdc_output_center': 1, 'z_output_center': True,
+             'semantic_pool_stopgrad_non_rta': False},
+        ]
+        for patch in bads:
+            kw = dict(common)
+            kw.update(patch)
+            with self.assertRaises(ValueError, msg=str(patch)):
+                build_config('tiny', dim=16, **kw)
 
 
     def test_cas_bsp_scalar_calibration_block_invariance_and_checkpoint(self):
@@ -2165,6 +2243,771 @@ class OBDCConfigCheckpointTests(unittest.TestCase):
                     block_split_private_shrink=True,
                     block_split_shrink_warmup=-1)
 
+    def test_core_ms_config_migration_validation_and_cli(self):
+        """§2.2.287 CORE-MS：默认关、旧 ckpt 迁移、互斥校验与 CLI 透传。"""
+        import argparse
+        import dataclasses
+        from model.config import config_from_checkpoint
+        from training.optin.cli import add_optin_arguments, optin_config_kwargs
+        cfg = build_config('tiny', dim=16)
+        self.assertFalse(cfg.semantic_core_residual)
+        old = dataclasses.asdict(cfg)
+        old.pop('semantic_core_residual', None)
+        self.assertFalse(config_from_checkpoint(old).semantic_core_residual)
+        common = dict(
+            teacher_global_token=True, raw_teacher_mean_target_center=True,
+            semantic_pool_token=True, semantic_pool_stopgrad_non_rta=True,
+            native_text_no_mask=True, image_frontend='siglip2',
+            text_frontend='siglip2_text', raw_teacher_mean_weight=1.0)
+        ok = build_config('tiny', dim=16, **common, semantic_core_residual=True)
+        self.assertTrue(ok.semantic_core_residual)
+        for patch in ({'semantic_pool_token': False},
+                      {'semantic_pool_stopgrad_non_rta': False}):
+            kw = dict(common)
+            kw.update(patch)
+            with self.assertRaises(ValueError, msg=str(patch)):
+                build_config('tiny', dim=16, **kw, semantic_core_residual=True)
+        parser = argparse.ArgumentParser()
+        add_optin_arguments(parser)
+        args, _ = parser.parse_known_args(['--semantic-core-residual', '1'])
+
+        class _DefaultNone:
+            def __init__(self, ns):
+                self._ns = ns
+
+            def __getattr__(self, name):
+                return getattr(self._ns, name, None)
+
+        kw = optin_config_kwargs(_DefaultNone(args))
+        self.assertIn('semantic_core_residual', kw)
+        self.assertTrue(kw.get('semantic_core_residual'))
+
+    def test_qlr_sap_config_migration_validation_cli_and_lr_groups(self):
+        """§2.2.288 QLR-SAP：默认关、迁移/校验/CLI 与 query 独立 lr 组。"""
+        import argparse
+        import dataclasses
+        from types import SimpleNamespace
+        from model.config import config_from_checkpoint
+        from training.optin.cli import add_optin_arguments, optin_config_kwargs
+        from training.train import make_optimizer
+        cfg = build_config('tiny', dim=16)
+        self.assertEqual(cfg.semantic_pool_query_lr_scale, 0.0)
+        old = dataclasses.asdict(cfg)
+        old.pop('semantic_pool_query_lr_scale', None)
+        self.assertEqual(
+            config_from_checkpoint(old).semantic_pool_query_lr_scale, 0.0)
+        common = dict(
+            teacher_global_token=True, raw_teacher_mean_target_center=True,
+            semantic_pool_token=True, semantic_pool_stopgrad_non_rta=True,
+            native_text_no_mask=True, image_frontend='siglip2',
+            text_frontend='siglip2_text', raw_teacher_mean_weight=1.0)
+        ok = build_config('tiny', dim=16, **common,
+                          semantic_pool_query_lr_scale=50.0)
+        self.assertEqual(ok.semantic_pool_query_lr_scale, 50.0)
+        with self.assertRaises(ValueError):
+            build_config('tiny', dim=16, **common,
+                         semantic_pool_query_lr_scale=-1.0)
+        kw_no_pool = dict(common)
+        kw_no_pool['semantic_pool_token'] = False
+        with self.assertRaises(ValueError):
+            build_config('tiny', dim=16, **kw_no_pool,
+                         semantic_pool_query_lr_scale=50.0)
+        parser = argparse.ArgumentParser()
+        add_optin_arguments(parser)
+        args, _ = parser.parse_known_args(
+            ['--semantic-pool-query-lr-scale', '50'])
+
+        class _DefaultNone:
+            def __init__(self, ns):
+                self._ns = ns
+
+            def __getattr__(self, name):
+                return getattr(self._ns, name, None)
+
+        kw = optin_config_kwargs(_DefaultNone(args))
+        self.assertIn('semantic_pool_query_lr_scale', kw)
+        self.assertEqual(kw.get('semantic_pool_query_lr_scale'), 50.0)
+
+        class _FakePool(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.query = torch.nn.Parameter(torch.ones(4))
+                self.head = torch.nn.Linear(4, 2)
+
+        class _FakeModel:
+            def __init__(self, q_scale):
+                self.cfg = SimpleNamespace(
+                    pac_enabled=False, semantic_pool_lr_scale=10.0,
+                    semantic_pool_query_lr_scale=q_scale,
+                    decoder_cross_attn_lr_scale=1.0)
+                self._pool_i = _FakePool()
+                self._pool_t = _FakePool()
+                self.image_online = SimpleNamespace(
+                    semantic_pool=self._pool_i,
+                    semantic_core_residual=None)
+                self.text_online = SimpleNamespace(
+                    semantic_pool=self._pool_t,
+                    semantic_core_residual=None)
+                self.text_decoder = None
+
+            def parameters(self):
+                return iter(list(self._pool_i.parameters()) +
+                            list(self._pool_t.parameters()))
+
+        m = _FakeModel(50.0)
+        opt = make_optimizer(m, lr=2e-4, optim='adamw', weight_decay=0.0)
+        groups = {g.get('name'): g for g in opt.param_groups}
+        self.assertIn('semantic_pool_query', groups)
+        self.assertEqual(groups['semantic_pool_query']['lr'], 2e-4 * 50.0)
+        self.assertEqual(groups['semantic_pool']['lr'], 2e-4 * 10.0)
+        q_ids = {id(m._pool_i.query), id(m._pool_t.query)}
+        q_group_ids = {id(p) for p in groups['semantic_pool_query']['params']}
+        self.assertEqual(q_group_ids, q_ids)
+        sp_group_ids = {id(p) for p in groups['semantic_pool']['params']}
+        self.assertFalse(q_ids & sp_group_ids)
+        self.assertIn(id(m._pool_i.head.weight), sp_group_ids)
+        m0 = _FakeModel(0.0)
+        opt0 = make_optimizer(m0, lr=2e-4, optim='adamw', weight_decay=0.0)
+        names0 = {g.get('name') for g in opt0.param_groups}
+        self.assertNotIn('semantic_pool_query', names0)
+        g0 = {g.get('name'): g for g in opt0.param_groups}
+        self.assertEqual(g0['semantic_pool']['lr'], 2e-4 * 10.0)
+
+    def test_rsra_reader_source_residual_config_migration_cli_and_invariance(self):
+        """§2.2.289 RSRA：默认关、迁移/校验/CLI、零新参数与源平移不变。"""
+        import argparse
+        import dataclasses
+        from model.config import config_from_checkpoint
+        from model.representation import CrossModalReader
+        from training.optin.cli import add_optin_arguments, optin_config_kwargs
+        cfg = build_config('tiny', dim=16)
+        self.assertFalse(cfg.reader_source_residual)
+        old = dataclasses.asdict(cfg)
+        old.pop('reader_source_residual', None)
+        self.assertFalse(
+            config_from_checkpoint(old).reader_source_residual)
+        ok = build_config('tiny', dim=16, reader_source_residual=True)
+        self.assertTrue(ok.reader_source_residual)
+        with self.assertRaises(ValueError):
+            build_config(
+                'tiny', dim=16, reader_source_residual=True,
+                cross_txt_reader='relation_field')
+        with self.assertRaises(ValueError):
+            build_config(
+                'tiny', dim=16, reader_source_residual=True,
+                cross_text_source_view='centered')
+        parser = argparse.ArgumentParser()
+        add_optin_arguments(parser)
+        args, _ = parser.parse_known_args(['--reader-source-residual', '1'])
+
+        class _DefaultNone:
+            def __init__(self, ns):
+                self._ns = ns
+
+            def __getattr__(self, name):
+                return getattr(self._ns, name, None)
+
+        kw = optin_config_kwargs(_DefaultNone(args))
+        self.assertIn('reader_source_residual', kw)
+        self.assertTrue(kw.get('reader_source_residual'))
+
+        torch.manual_seed(11)
+        off = CrossModalReader(16, 4, mlp_ratio=2).eval()
+        torch.manual_seed(11)
+        on = CrossModalReader(
+            16, 4, mlp_ratio=2, source_residual=True).eval()
+        self.assertEqual(set(off.state_dict()), set(on.state_dict()))
+        self.assertEqual(
+            sum(p.numel() for p in off.parameters()),
+            sum(p.numel() for p in on.parameters()))
+        on.load_state_dict(off.state_dict())
+        torch.manual_seed(12)
+        q = torch.randn(2, 3, 16)
+        src = torch.randn(2, 5, 16)
+        sv = torch.tensor(
+            [[1, 1, 1, 0, 0], [1, 1, 0, 0, 0]], dtype=torch.bool)
+        qv = torch.ones(2, 3, dtype=torch.bool)
+        c = torch.randn(1, 1, 16)
+        w = sv.float().unsqueeze(-1)
+        mean = (src * w).sum(1, keepdim=True) / w.sum(
+            dim=1, keepdim=True).clamp_min(1.0)
+        with torch.no_grad():
+            y_off = off(q, src, q_valid=qv, source_valid=sv)
+            y_on = on(q, src, q_valid=qv, source_valid=sv)
+            y_on_shift = on(q, src + c, q_valid=qv, source_valid=sv)
+            y_ref = off(q, src - mean, q_valid=qv, source_valid=sv)
+            y_off_shift = off(q, src + c, q_valid=qv, source_valid=sv)
+            self.assertTrue(torch.allclose(y_on, y_on_shift, atol=2e-5, rtol=2e-5))
+            self.assertTrue(torch.allclose(y_on, y_ref, atol=2e-5, rtol=2e-5))
+            self.assertFalse(torch.allclose(y_off, y_off_shift, atol=1e-6))
+            y_none = on(q, src, q_valid=qv, source_valid=None)
+            y_ref_none = off(
+                q, src - src.mean(1, keepdim=True),
+                q_valid=qv, source_valid=None)
+            self.assertTrue(
+                torch.allclose(y_none, y_ref_none, atol=2e-5, rtol=2e-5))
+            y0 = on(q, src, q_valid=qv, source_valid=torch.zeros_like(sv))
+            self.assertTrue(torch.isfinite(y0).all())
+            self.assertEqual(float(y0.abs().max()), 0.0)
+        on.train()
+        y = on(q, src, q_valid=qv, source_valid=sv)
+        y.pow(2).mean().backward()
+        for p in on.parameters():
+            self.assertIsNotNone(p.grad)
+            self.assertTrue(torch.isfinite(p.grad).all())
+
+    def test_dskr_decoder_source_key_residual_config_migration_cli_and_invariance(self):
+        """§2.2.291 DSKR：默认关、迁移/校验/CLI、零新参数、K 残差平移与 none no-op。"""
+        import argparse
+        import dataclasses
+        from model.config import config_from_checkpoint
+        from model.decoder import SourceCrossAttention, TextDecoder
+        from training.optin.cli import add_optin_arguments, optin_config_kwargs
+        cfg = build_config('tiny', dim=16)
+        self.assertFalse(cfg.decoder_source_key_residual)
+        old = dataclasses.asdict(cfg)
+        old.pop('decoder_source_key_residual', None)
+        self.assertFalse(
+            config_from_checkpoint(old).decoder_source_key_residual)
+        ok = build_config(
+            'tiny', dim=16, decoder_source_key_residual=True,
+            decoder_source_cross_attn=True, decoder_cross_attn_qk_norm='cosine')
+        self.assertTrue(ok.decoder_source_key_residual)
+        with self.assertRaises(ValueError):
+            build_config(
+                'tiny', dim=16, decoder_source_key_residual=True,
+                decoder_source_cross_attn=False, decoder_cross_attn_qk_norm='cosine')
+        with self.assertRaises(ValueError):
+            build_config(
+                'tiny', dim=16, decoder_source_key_residual=True,
+                decoder_source_cross_attn=True, decoder_cross_attn_qk_norm='none')
+        with self.assertRaises(ValueError):
+            build_config(
+                'tiny', dim=16, decoder_source_key_residual=True,
+                decoder_source_cross_attn=True, decoder_cross_attn_qk_norm='cosine',
+                decoder_source_value_residual=True)
+        with self.assertRaises(ValueError):
+            build_config(
+                'tiny', dim=16, decoder_source_key_residual=True,
+                decoder_source_cross_attn=True, decoder_cross_attn_qk_norm='cosine',
+                decoder_source_content_line=True)
+        with self.assertRaises(ValueError):
+            build_config(
+                'tiny', dim=16, decoder_source_key_residual=True,
+                decoder_source_cross_attn=True, decoder_cross_attn_qk_norm='cosine',
+                decoder_cross_attn_msg_ratio_cap=0.1)
+        with self.assertRaises(ValueError):
+            build_config(
+                'tiny', dim=16, decoder_source_key_residual=True,
+                decoder_source_cross_attn=True, decoder_cross_attn_qk_norm='cosine',
+                decoder_cross_attn_bounded_linear=True)
+        parser = argparse.ArgumentParser()
+        add_optin_arguments(parser)
+        args, _ = parser.parse_known_args([
+            '--decoder-source-key-residual', '1'])
+
+        class _DefaultNone:
+            def __init__(self, ns):
+                self._ns = ns
+
+            def __getattr__(self, name):
+                return getattr(self._ns, name, None)
+
+        kw = optin_config_kwargs(_DefaultNone(args))
+        self.assertIn('decoder_source_key_residual', kw)
+        self.assertTrue(kw.get('decoder_source_key_residual'))
+
+        torch.manual_seed(31)
+        off = SourceCrossAttention(
+            16, 4, gate_init=0.5, out_std=0.02, qk_norm='cosine',
+            bound_out_unit=True).eval()
+        torch.manual_seed(31)
+        on = SourceCrossAttention(
+            16, 4, gate_init=0.5, out_std=0.02, qk_norm='cosine',
+            bound_out_unit=True, key_residual=True).eval()
+        self.assertEqual(set(off.state_dict()), set(on.state_dict()))
+        self.assertEqual(
+            sum(p.numel() for p in off.parameters()),
+            sum(p.numel() for p in on.parameters()))
+        self.assertFalse(off.key_residual)
+        self.assertTrue(on.key_residual)
+        on.load_state_dict(off.state_dict())
+        torch.manual_seed(32)
+        h = torch.randn(2, 3, 16)
+        src = torch.randn(2, 5, 16)
+        sv = torch.tensor(
+            [[1, 1, 1, 0, 0], [1, 1, 0, 0, 0]], dtype=torch.bool)
+        c = torch.randn(1, 1, 16)
+        with torch.no_grad():
+            y_off = off(h, src, sv)
+            y_on = on(h, src, sv)
+            y_on_shift = on(h, src + c, sv)
+            y_off_shift = off(h, src + c, sv)
+            self.assertFalse(torch.allclose(
+                y_on, y_off, atol=1e-6))
+            self.assertFalse(torch.allclose(
+                y_off, y_off_shift, atol=1e-6))
+            # DSKR 下余弦 K 残差平移不变→权重不变，V 完整→输出平移为常量
+            # gate*O(W_v c)；按构造计算 W_v c 并对全部 query 行/batch 比较。
+            _, v0 = on.kv_proj(src).chunk(2, dim=-1)
+            _, v1 = on.kv_proj(src + c).chunk(2, dim=-1)
+            wv_c = (v1 - v0)[0, 0]
+            wo = on.out_proj.weight.float()
+            wo = wo / wo.norm().clamp_min(1e-6)
+            expected_shift = on.gate.float() * torch.nn.functional.linear(
+                wv_c.float().unsqueeze(0), wo).squeeze(0)
+            got_shift = y_on_shift.float() - y_on.float()
+            self.assertTrue(torch.allclose(
+                got_shift,
+                expected_shift.view(1, 1, -1).expand_as(got_shift),
+                atol=2e-5, rtol=2e-5))
+            # source_valid=None（全有效）同样满足 K 残差平移不变/常量等变
+            y_none = on(h, src, None)
+            y_none_shift = on(h, src + c, None)
+            got_none_shift = y_none_shift.float() - y_none.float()
+            self.assertTrue(torch.allclose(
+                got_none_shift,
+                expected_shift.view(1, 1, -1).expand_as(got_none_shift),
+                atol=2e-5, rtol=2e-5))
+            y0 = on(h, src, torch.zeros_like(sv))
+            self.assertTrue(torch.isfinite(y0).all())
+            self.assertTrue(torch.allclose(y0, h, atol=1e-6, rtol=1e-6))
+        # qk_norm='none' 下 K 去均值只平移 logits，attention 权重/输出与默认相同
+        off_none = SourceCrossAttention(
+            16, 4, gate_init=0.5, out_std=0.02, qk_norm='none').eval()
+        on_none = SourceCrossAttention(
+            16, 4, gate_init=0.5, out_std=0.02, qk_norm='none',
+            key_residual=True).eval()
+        on_none.load_state_dict(off_none.state_dict())
+        with torch.no_grad():
+            y_off_none = off_none(h, src, sv)
+            y_on_none = on_none(h, src, sv)
+            self.assertTrue(torch.allclose(
+                y_off_none, y_on_none, atol=1e-6, rtol=1e-6))
+        # TextDecoder 接线与 state_dict/参数量不变
+        torch.manual_seed(33)
+        dec_off = TextDecoder(
+            11, 4, 16, 4, depth=1, backbone='transformer', attn_layers=1,
+            source_cross_attn=True, source_qk_norm='cosine',
+            source_bound_out_unit=True)
+        torch.manual_seed(33)
+        dec_on = TextDecoder(
+            11, 4, 16, 4, depth=1, backbone='transformer', attn_layers=1,
+            source_cross_attn=True, source_qk_norm='cosine',
+            source_bound_out_unit=True, source_key_residual=True)
+        self.assertFalse(dec_off.source_cross_attn.key_residual)
+        self.assertTrue(dec_on.source_cross_attn.key_residual)
+        self.assertEqual(set(dec_off.state_dict()), set(dec_on.state_dict()))
+        self.assertEqual(
+            sum(p.numel() for p in dec_off.parameters()),
+            sum(p.numel() for p in dec_on.parameters()))
+        on.train()
+        y = on(h, src, sv)
+        y.pow(2).mean().backward()
+        for p in on.parameters():
+            self.assertIsNotNone(p.grad)
+            self.assertTrue(torch.isfinite(p.grad).all())
+
+    def test_dskr_decoder_source_key_residual_config_migration_cli_and_invariance(self):
+        """§2.2.291 DSKR：默认关、迁移/校验/CLI、零新参数、K 残差平移与 none no-op。"""
+        import argparse
+        import dataclasses
+        from model.config import config_from_checkpoint
+        from model.decoder import SourceCrossAttention, TextDecoder
+        from training.optin.cli import add_optin_arguments, optin_config_kwargs
+        cfg = build_config('tiny', dim=16)
+        self.assertFalse(cfg.decoder_source_key_residual)
+        old = dataclasses.asdict(cfg)
+        old.pop('decoder_source_key_residual', None)
+        self.assertFalse(
+            config_from_checkpoint(old).decoder_source_key_residual)
+        ok = build_config(
+            'tiny', dim=16, decoder_source_key_residual=True,
+            decoder_source_cross_attn=True, decoder_cross_attn_qk_norm='cosine')
+        self.assertTrue(ok.decoder_source_key_residual)
+        with self.assertRaises(ValueError):
+            build_config(
+                'tiny', dim=16, decoder_source_key_residual=True,
+                decoder_source_cross_attn=False, decoder_cross_attn_qk_norm='cosine')
+        with self.assertRaises(ValueError):
+            build_config(
+                'tiny', dim=16, decoder_source_key_residual=True,
+                decoder_source_cross_attn=True, decoder_cross_attn_qk_norm='none')
+        with self.assertRaises(ValueError):
+            build_config(
+                'tiny', dim=16, decoder_source_key_residual=True,
+                decoder_source_cross_attn=True, decoder_cross_attn_qk_norm='cosine',
+                decoder_source_value_residual=True)
+        with self.assertRaises(ValueError):
+            build_config(
+                'tiny', dim=16, decoder_source_key_residual=True,
+                decoder_source_cross_attn=True, decoder_cross_attn_qk_norm='cosine',
+                decoder_source_content_line=True)
+        with self.assertRaises(ValueError):
+            build_config(
+                'tiny', dim=16, decoder_source_key_residual=True,
+                decoder_source_cross_attn=True, decoder_cross_attn_qk_norm='cosine',
+                decoder_cross_attn_msg_ratio_cap=0.1)
+        with self.assertRaises(ValueError):
+            build_config(
+                'tiny', dim=16, decoder_source_key_residual=True,
+                decoder_source_cross_attn=True, decoder_cross_attn_qk_norm='cosine',
+                decoder_cross_attn_bounded_linear=True)
+        parser = argparse.ArgumentParser()
+        add_optin_arguments(parser)
+        args, _ = parser.parse_known_args([
+            '--decoder-source-key-residual', '1'])
+
+        class _DefaultNone:
+            def __init__(self, ns):
+                self._ns = ns
+
+            def __getattr__(self, name):
+                return getattr(self._ns, name, None)
+
+        kw = optin_config_kwargs(_DefaultNone(args))
+        self.assertIn('decoder_source_key_residual', kw)
+        self.assertTrue(kw.get('decoder_source_key_residual'))
+
+        torch.manual_seed(31)
+        off = SourceCrossAttention(
+            16, 4, gate_init=0.5, out_std=0.02, qk_norm='cosine',
+            bound_out_unit=True).eval()
+        torch.manual_seed(31)
+        on = SourceCrossAttention(
+            16, 4, gate_init=0.5, out_std=0.02, qk_norm='cosine',
+            bound_out_unit=True, key_residual=True).eval()
+        self.assertEqual(set(off.state_dict()), set(on.state_dict()))
+        self.assertEqual(
+            sum(p.numel() for p in off.parameters()),
+            sum(p.numel() for p in on.parameters()))
+        self.assertFalse(off.key_residual)
+        self.assertTrue(on.key_residual)
+        on.load_state_dict(off.state_dict())
+        torch.manual_seed(32)
+        h = torch.randn(2, 3, 16)
+        src = torch.randn(2, 5, 16)
+        sv = torch.tensor(
+            [[1, 1, 1, 0, 0], [1, 1, 0, 0, 0]], dtype=torch.bool)
+        c = torch.randn(1, 1, 16)
+        with torch.no_grad():
+            y_off = off(h, src, sv)
+            y_on = on(h, src, sv)
+            y_on_shift = on(h, src + c, sv)
+            y_off_shift = off(h, src + c, sv)
+            self.assertFalse(torch.allclose(
+                y_on, y_off, atol=1e-6))
+            self.assertFalse(torch.allclose(
+                y_off, y_off_shift, atol=1e-6))
+            # DSKR 下余弦 K 残差平移不变→权重不变，V 完整→输出平移为常量
+            # gate*O(W_v c)；按构造计算 W_v c 并对全部 query 行/batch 比较。
+            _, v0 = on.kv_proj(src).chunk(2, dim=-1)
+            _, v1 = on.kv_proj(src + c).chunk(2, dim=-1)
+            wv_c = (v1 - v0)[0, 0]
+            wo = on.out_proj.weight.float()
+            wo = wo / wo.norm().clamp_min(1e-6)
+            expected_shift = on.gate.float() * torch.nn.functional.linear(
+                wv_c.float().unsqueeze(0), wo).squeeze(0)
+            got_shift = y_on_shift.float() - y_on.float()
+            self.assertTrue(torch.allclose(
+                got_shift,
+                expected_shift.view(1, 1, -1).expand_as(got_shift),
+                atol=2e-5, rtol=2e-5))
+            # source_valid=None（全有效）同样满足 K 残差平移不变/常量等变
+            y_none = on(h, src, None)
+            y_none_shift = on(h, src + c, None)
+            got_none_shift = y_none_shift.float() - y_none.float()
+            self.assertTrue(torch.allclose(
+                got_none_shift,
+                expected_shift.view(1, 1, -1).expand_as(got_none_shift),
+                atol=2e-5, rtol=2e-5))
+            y0 = on(h, src, torch.zeros_like(sv))
+            self.assertTrue(torch.isfinite(y0).all())
+            self.assertTrue(torch.allclose(y0, h, atol=1e-6, rtol=1e-6))
+        # qk_norm='none' 下 K 去均值只平移 logits，attention 权重/输出与默认相同
+        off_none = SourceCrossAttention(
+            16, 4, gate_init=0.5, out_std=0.02, qk_norm='none').eval()
+        on_none = SourceCrossAttention(
+            16, 4, gate_init=0.5, out_std=0.02, qk_norm='none',
+            key_residual=True).eval()
+        on_none.load_state_dict(off_none.state_dict())
+        with torch.no_grad():
+            y_off_none = off_none(h, src, sv)
+            y_on_none = on_none(h, src, sv)
+            self.assertTrue(torch.allclose(
+                y_off_none, y_on_none, atol=1e-6, rtol=1e-6))
+        # TextDecoder 接线与 state_dict/参数量不变
+        torch.manual_seed(33)
+        dec_off = TextDecoder(
+            11, 4, 16, 4, depth=1, backbone='transformer', attn_layers=1,
+            source_cross_attn=True, source_qk_norm='cosine',
+            source_bound_out_unit=True)
+        torch.manual_seed(33)
+        dec_on = TextDecoder(
+            11, 4, 16, 4, depth=1, backbone='transformer', attn_layers=1,
+            source_cross_attn=True, source_qk_norm='cosine',
+            source_bound_out_unit=True, source_key_residual=True)
+        self.assertFalse(dec_off.source_cross_attn.key_residual)
+        self.assertTrue(dec_on.source_cross_attn.key_residual)
+        self.assertEqual(set(dec_off.state_dict()), set(dec_on.state_dict()))
+        self.assertEqual(
+            sum(p.numel() for p in dec_off.parameters()),
+            sum(p.numel() for p in dec_on.parameters()))
+        on.train()
+        y = on(h, src, sv)
+        y.pow(2).mean().backward()
+        n_grad = 0
+        for p in on.parameters():
+            if not p.requires_grad or p.grad is None:
+                continue
+            n_grad += 1
+            self.assertTrue(torch.isfinite(p.grad).all())
+        self.assertGreaterEqual(n_grad, 4)
+
+    def test_dsvr_decoder_source_value_residual_config_migration_cli_and_invariance(self):
+        """§2.2.290 DSVR：默认关、迁移/校验/CLI、零新参数、V 残差与常量差。"""
+        import argparse
+        import dataclasses
+        from model.config import config_from_checkpoint
+        from model.decoder import SourceCrossAttention, TextDecoder
+        from training.optin.cli import add_optin_arguments, optin_config_kwargs
+        cfg = build_config('tiny', dim=16)
+        self.assertFalse(cfg.decoder_source_value_residual)
+        old = dataclasses.asdict(cfg)
+        old.pop('decoder_source_value_residual', None)
+        self.assertFalse(
+            config_from_checkpoint(old).decoder_source_value_residual)
+        ok = build_config(
+            'tiny', dim=16, decoder_source_value_residual=True)
+        self.assertTrue(ok.decoder_source_value_residual)
+        with self.assertRaises(ValueError):
+            build_config(
+                'tiny', dim=16, decoder_source_value_residual=True,
+                decoder_source_cross_attn=False)
+        with self.assertRaises(ValueError):
+            build_config(
+                'tiny', dim=16, decoder_source_value_residual=True,
+                decoder_source_content_line=True,
+                decoder_cross_attn_bounded_linear=True,
+                decoder_cross_attn_qk_norm='cosine')
+        with self.assertRaises(ValueError):
+            build_config(
+                'tiny', dim=16, decoder_source_value_residual=True,
+                decoder_cross_attn_msg_ratio_cap=0.1)
+        with self.assertRaises(ValueError):
+            build_config(
+                'tiny', dim=16, decoder_source_value_residual=True,
+                decoder_cross_attn_bounded_linear=True)
+        with self.assertRaises(ValueError):
+            build_config(
+                'tiny', dim=16, decoder_source_value_residual=True,
+                reader_source_residual=True)
+        parser = argparse.ArgumentParser()
+        add_optin_arguments(parser)
+        args, _ = parser.parse_known_args([
+            '--decoder-source-value-residual', '1'])
+
+        class _DefaultNone:
+            def __init__(self, ns):
+                self._ns = ns
+
+            def __getattr__(self, name):
+                return getattr(self._ns, name, None)
+
+        kw = optin_config_kwargs(_DefaultNone(args))
+        self.assertIn('decoder_source_value_residual', kw)
+        self.assertTrue(kw.get('decoder_source_value_residual'))
+
+        torch.manual_seed(21)
+        off = SourceCrossAttention(
+            16, 4, gate_init=0.5, out_std=0.02, qk_norm='none').eval()
+        torch.manual_seed(21)
+        on = SourceCrossAttention(
+            16, 4, gate_init=0.5, out_std=0.02, qk_norm='none',
+            value_residual=True).eval()
+        self.assertEqual(set(off.state_dict()), set(on.state_dict()))
+        self.assertEqual(
+            sum(p.numel() for p in off.parameters()),
+            sum(p.numel() for p in on.parameters()))
+        on.load_state_dict(off.state_dict())
+        torch.manual_seed(22)
+        h = torch.randn(2, 3, 16)
+        src = torch.randn(2, 5, 16)
+        sv = torch.tensor(
+            [[1, 1, 1, 0, 0], [1, 1, 0, 0, 0]], dtype=torch.bool)
+        c = torch.randn(1, 1, 16)
+        with torch.no_grad():
+            y_off = off(h, src, sv)
+            y_on = on(h, src, sv)
+            y_on_shift = on(h, src + c, sv)
+            y_off_shift = off(h, src + c, sv)
+            self.assertTrue(torch.allclose(
+                y_on, y_on_shift, atol=2e-5, rtol=2e-5))
+            self.assertFalse(torch.allclose(
+                y_off, y_off_shift, atol=1e-6))
+            # DSVR 与默认路径对同一 K/attn 权重之差为每 batch 行常量 -gate*O(v_mean)
+            _, v = off.kv_proj(src).chunk(2, dim=-1)
+            vf = v.float()
+            w = sv.float().unsqueeze(-1)
+            v_mean = (vf * w).sum(1, keepdim=True) / w.sum(
+                dim=1, keepdim=True).clamp_min(1.0)
+            expected_delta = -off.gate.float() * off.out_proj(v_mean)
+            got_delta = (y_on.float() - y_off.float())
+            self.assertTrue(torch.allclose(
+                got_delta,
+                expected_delta.expand_as(got_delta),
+                atol=2e-5, rtol=2e-5))
+            y_none = on(h, src, None)
+            y_none_shift = on(h, src + c, None)
+            self.assertTrue(torch.allclose(
+                y_none, y_none_shift, atol=2e-5, rtol=2e-5))
+            y0 = on(h, src, torch.zeros_like(sv))
+            self.assertTrue(torch.isfinite(y0).all())
+            self.assertTrue(torch.allclose(y0, h, atol=1e-6, rtol=1e-6))
+        # TextDecoder 接线与 state_dict/参数量不变
+        torch.manual_seed(23)
+        dec_off = TextDecoder(
+            11, 4, 16, 4, depth=1, backbone='transformer', attn_layers=1,
+            source_cross_attn=True, source_bound_out_unit=True)
+        torch.manual_seed(23)
+        dec_on = TextDecoder(
+            11, 4, 16, 4, depth=1, backbone='transformer', attn_layers=1,
+            source_cross_attn=True, source_bound_out_unit=True,
+            source_value_residual=True)
+        self.assertFalse(dec_off.source_cross_attn.value_residual)
+        self.assertTrue(dec_on.source_cross_attn.value_residual)
+        self.assertEqual(set(dec_off.state_dict()), set(dec_on.state_dict()))
+        self.assertEqual(
+            sum(p.numel() for p in dec_off.parameters()),
+            sum(p.numel() for p in dec_on.parameters()))
+        on.train()
+        y = on(h, src, sv)
+        y.pow(2).mean().backward()
+        for p in on.parameters():
+            self.assertIsNotNone(p.grad)
+            self.assertTrue(torch.isfinite(p.grad).all())
+
+    def test_core_ms_zero_init_equivalence_gradient_isolation_and_text_valid(self):
+        """§2.2.287 CORE-MS：W=0 退化 ctrl、残差不变、梯度隔离与文本 valid 均值。"""
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from model.encoder import ImageEncoder, TextEncoder, masked_token_mean
+
+        class DummyVision(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.config = SimpleNamespace(hidden_size=16)
+                self.dummy = torch.nn.Parameter(torch.zeros(1))
+
+            def forward(self, pixel_values, interpolate_pos_encoding=False):
+                feat = torch.arange(64, dtype=pixel_values.dtype).view(1, 4, 16) / 16.0
+                return SimpleNamespace(
+                    last_hidden_state=feat.expand(pixel_values.size(0), -1, -1).clone())
+
+        class DummyText(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.config = SimpleNamespace(
+                    hidden_size=16, max_position_embeddings=8)
+                self.embed = torch.nn.Embedding(32, 16)
+                self.scale = torch.nn.Parameter(torch.tensor(0.1))
+
+            def forward(self, input_ids, attention_mask=None):
+                h = self.embed(input_ids) * self.scale + 0.01
+                return SimpleNamespace(last_hidden_state=h, pooler_output=h[:, -1])
+
+        base_kw = dict(
+            image_size=32, patch_size=16, channels=3, dim=16, heads=4,
+            depth=1, mlp_ratio=4.0, hidden_dim=16, image_frontend='siglip2',
+            semantic_pool_token=True, semantic_pool_stopgrad_non_rta=True)
+        with patch('transformers.AutoConfig.from_pretrained',
+                   return_value=SimpleNamespace(model_type='siglip2')), \
+             patch('transformers.Siglip2VisionModel.from_pretrained',
+                   return_value=DummyVision()), \
+             patch('transformers.AutoModel.from_pretrained',
+                   return_value=SimpleNamespace(text_model=DummyText())):
+            torch.manual_seed(7)
+            enc_cm = ImageEncoder(**base_kw, semantic_core_residual=True).train()
+            torch.manual_seed(7)
+            enc_base = ImageEncoder(**base_kw).eval()
+            enc_base.load_state_dict({
+                k: v for k, v in enc_cm.state_dict().items()
+                if not k.startswith('semantic_core_residual.')})
+            img = torch.randn(2, 3, 32, 32, generator=torch.Generator().manual_seed(3))
+            z_cm, v_cm = enc_cm(img)
+            z_base, v_base = enc_base(img)
+            self.assertTrue(torch.allclose(z_cm, z_base, atol=1e-6))
+            self.assertTrue(torch.allclose(
+                enc_cm._last_semantic_pool, enc_base._last_semantic_pool, atol=1e-6))
+            self.assertEqual(
+                float(enc_cm.semantic_core_residual.weight.detach().abs().sum()), 0.0)
+            target = torch.randn(2, 16, generator=torch.Generator().manual_seed(5))
+            # W=0：RTA 对 W 一阶梯度非零，对 core 的一阶梯度为零（Lean exists_W_first_order_pos）。
+            enc_cm.zero_grad(set_to_none=True)
+            s0 = enc_cm._last_semantic_pool
+            (s0 - target).pow(2).mean().backward()
+            self.assertGreater(float(enc_cm.semantic_core_residual.weight.grad.norm()), 0.0)
+            core_g0 = sum(float(p.grad.norm()) for p in enc_cm.core.parameters()
+                          if p.grad is not None)
+            self.assertAlmostEqual(core_g0, 0.0, places=7)
+            # 非 RTA 损失只经 detached 语义通道：不得给 W 梯度。
+            enc_cm.zero_grad(set_to_none=True)
+            z, v = enc_cm(img)
+            (z * torch.linspace(-1.0, 1.0, z.numel()).view_as(z)).sum().backward()
+            self.assertTrue(enc_cm.semantic_core_residual.weight.grad is None)
+            # W≠0：残差逐 token 不变、token 均值 = s⁺、RTA 可反传到 core 与 W。
+            with torch.no_grad():
+                enc_cm.semantic_core_residual.weight.copy_(torch.eye(16) * 0.05)
+            enc_cm.zero_grad(set_to_none=True)
+            z_cm, v_cm = enc_cm(img)
+            s_cm = enc_cm._last_semantic_pool
+            self.assertTrue(torch.allclose(
+                masked_token_mean(z_cm, v_cm), s_cm, atol=1e-5))
+            res_cm = z_cm - masked_token_mean(z_cm, v_cm).unsqueeze(1)
+            res_base = z_base - masked_token_mean(z_base, v_base).unsqueeze(1)
+            self.assertTrue(torch.allclose(res_cm, res_base, atol=1e-5))
+            self.assertFalse(torch.allclose(s_cm, enc_cm._last_semantic_pool_base,
+                                            atol=1e-6))
+            (s_cm - target).pow(2).mean().backward()
+            self.assertGreater(float(enc_cm.semantic_core_residual.weight.grad.norm()), 0.0)
+            core_g = sum(float(p.grad.norm()) for p in enc_cm.core.parameters()
+                         if p.grad is not None)
+            self.assertGreater(core_g, 0.0)
+            # 文本侧：valid mask 下的均值通道与语义替换一致。
+            txt_kw = dict(
+                vocab_size=32, max_len=8, dim=16, heads=4, depth=1,
+                mlp_ratio=4.0, hidden_dim=16, backbone='transformer',
+                attn_layers=1, frontend_depth=1, core_depth=1,
+                text_frontend='siglip2_text', freeze_text_tower=True,
+                native_text_no_mask=True, semantic_pool_token=True,
+                semantic_pool_stopgrad_non_rta=True, semantic_core_residual=True)
+            torch.manual_seed(11)
+            tenc = TextEncoder(**txt_kw).train()
+            ids = torch.tensor([[2, 7, 8, 3, 0, 0]])
+            valid = torch.tensor([[1, 1, 1, 1, 0, 0]], dtype=torch.bool)
+            zt, vt = tenc(ids, valid=valid)
+            st = tenc._last_semantic_pool
+            self.assertEqual(tuple(st.shape), (1, 16))
+            mu = (zt * vt.unsqueeze(-1)).sum(1) / vt.sum(1, keepdim=True).float()
+            self.assertTrue(torch.allclose(mu, st.detach(), atol=1e-5))
+            self.assertFalse(torch.allclose(st, torch.zeros_like(st), atol=1e-6))
+            (st - target[:1]).pow(2).mean().backward()
+            self.assertGreater(float(tenc.semantic_core_residual.weight.grad.norm()), 0.0)
+            core_gt0 = sum(float(p.grad.norm()) for p in tenc.core.parameters()
+                           if p.grad is not None)
+            self.assertAlmostEqual(core_gt0, 0.0, places=7)
+            with torch.no_grad():
+                tenc.semantic_core_residual.weight.copy_(torch.eye(16) * 0.05)
+            tenc.zero_grad(set_to_none=True)
+            zt2, vt2 = tenc(ids, valid=valid)
+            st2 = tenc._last_semantic_pool
+            mu2 = (zt2 * vt2.unsqueeze(-1)).sum(1) / vt2.sum(1, keepdim=True).float()
+            self.assertTrue(torch.allclose(mu2, st2.detach(), atol=1e-5))
+            (st2 - target[:1]).pow(2).mean().backward()
+            core_gt = sum(float(p.grad.norm()) for p in tenc.core.parameters()
+                          if p.grad is not None)
+            self.assertGreater(core_gt, 0.0)
+
 
 class CDNRDTests(unittest.TestCase):
     def _head_cfg(self, **kw):
@@ -2178,6 +3021,11 @@ class CDNRDTests(unittest.TestCase):
             raw_teacher_cdnrd_ema_beta=0.05,
             raw_teacher_cdnrd_swap_prob=0.25,
             raw_teacher_cdnrd_donor_capacity=64,
+            raw_teacher_cdnrd_soft_weight=0,
+            raw_teacher_cdnrd_w_min=0.5,
+            raw_teacher_cdnrd_w_max=1.5,
+            raw_teacher_cdnrd_soft_eps=0.25,
+            raw_teacher_cdnrd_fast_ema_beta=0.20,
         )
         base.update(kw)
         return SimpleNamespace(**base)
@@ -2195,6 +3043,11 @@ class CDNRDTests(unittest.TestCase):
         self.assertEqual(cfg.raw_teacher_cdnrd_p_j, 0.25)
         self.assertEqual(cfg.raw_teacher_cdnrd_swap_prob, 0.25)
         self.assertEqual(cfg.raw_teacher_cdnrd_donor_capacity, 64)
+        self.assertEqual(cfg.raw_teacher_cdnrd_soft_weight, 0)
+        self.assertEqual(cfg.raw_teacher_cdnrd_w_min, 0.5)
+        self.assertEqual(cfg.raw_teacher_cdnrd_w_max, 1.5)
+        self.assertEqual(cfg.raw_teacher_cdnrd_soft_eps, 0.25)
+        self.assertEqual(cfg.raw_teacher_cdnrd_fast_ema_beta, 0.20)
         old = dataclasses.asdict(cfg)
         for key in list(old):
             if key.startswith('raw_teacher_cdnrd_'):
@@ -2202,11 +3055,22 @@ class CDNRDTests(unittest.TestCase):
         migrated = config_from_checkpoint(old)
         self.assertEqual(migrated.raw_teacher_cdnrd_weight, 0.0)
         self.assertEqual(migrated.raw_teacher_cdnrd_ema_beta, 0.05)
+        self.assertEqual(migrated.raw_teacher_cdnrd_soft_weight, 0)
+        self.assertEqual(migrated.raw_teacher_cdnrd_w_min, 0.5)
+        self.assertEqual(migrated.raw_teacher_cdnrd_w_max, 1.5)
+        self.assertEqual(migrated.raw_teacher_cdnrd_soft_eps, 0.25)
+        self.assertEqual(migrated.raw_teacher_cdnrd_fast_ema_beta, 0.20)
         ok = build_config(
             'tiny', dim=16, teacher_global_token=True,
             raw_teacher_mean_target_center=True,
             raw_teacher_cdnrd_weight=1.0)
         self.assertEqual(ok.raw_teacher_cdnrd_weight, 1.0)
+        ok_soft = build_config(
+            'tiny', dim=16, teacher_global_token=True,
+            raw_teacher_mean_target_center=True,
+            raw_teacher_cdnrd_weight=1.0,
+            raw_teacher_cdnrd_soft_weight=1)
+        self.assertEqual(ok_soft.raw_teacher_cdnrd_soft_weight, 1)
         bad = [
             dict(raw_teacher_cdnrd_weight=-0.1),
             dict(raw_teacher_cdnrd_weight=1.0, teacher_global_token=False),
@@ -2218,6 +3082,14 @@ class CDNRDTests(unittest.TestCase):
             dict(raw_teacher_cdnrd_ema_beta=0.0),
             dict(raw_teacher_cdnrd_ema_beta=1.5),
             dict(raw_teacher_cdnrd_donor_capacity=0),
+            dict(raw_teacher_cdnrd_soft_weight=2),
+            dict(raw_teacher_cdnrd_soft_weight=1),
+            dict(raw_teacher_cdnrd_w_min=0.0),
+            dict(raw_teacher_cdnrd_w_min=2.0,
+                 raw_teacher_cdnrd_w_max=1.0),
+            dict(raw_teacher_cdnrd_soft_eps=0.0),
+            dict(raw_teacher_cdnrd_fast_ema_beta=0.0),
+            dict(raw_teacher_cdnrd_fast_ema_beta=1.5),
         ]
         for patch in bad:
             kw = dict(teacher_global_token=True,
@@ -2240,6 +3112,204 @@ class CDNRDTests(unittest.TestCase):
                 raw_teacher_bltca_weight=1.0,
                 raw_teacher_bltca_basis='b.pt',
                 raw_teacher_bltca_operator='o.pt')
+
+    def test_cdnrd_soft_weight_bounds_state_and_checkpoint(self):
+        from model.optin.cdnrd import CDNRDHead, cdnrd_loss_from_head
+        cfg_soft = self._head_cfg(
+            dim=16, raw_teacher_cdnrd_soft_weight=1,
+            raw_teacher_cdnrd_w_min=0.5, raw_teacher_cdnrd_w_max=1.5,
+            raw_teacher_cdnrd_soft_eps=0.25,
+            raw_teacher_cdnrd_fast_ema_beta=0.20,
+            raw_teacher_cdnrd_donor_capacity=4)
+        cfg_off = self._head_cfg(
+            dim=16, raw_teacher_cdnrd_donor_capacity=4)
+        head = CDNRDHead(cfg_soft)
+        off = CDNRDHead(cfg_off)
+        self.assertTrue(head.soft_weight)
+        self.assertFalse(off.soft_weight)
+        self.assertIn('risk_fast_ema', head.state_dict())
+        self.assertNotIn('risk_fast_ema', off.state_dict())
+        self.assertFalse(any(b.requires_grad for b in head.buffers()))
+        # 初始（prior 风险全 0）中性权重 = (wmin+wmax)/2 = 1.0。
+        w0 = head.soft_weights()
+        self.assertFalse(w0.requires_grad)
+        self.assertTrue(torch.allclose(w0, torch.ones(4)))
+        # 直接按 Lean B1 公式验证：m=1,f=0 -> 1.4；m=0,f=1 -> 0.6。
+        with torch.no_grad():
+            head.risk_ema.copy_(torch.tensor([1.0, 0.0, 1.0, 0.0]))
+            head.risk_fast_ema.copy_(torch.tensor([0.0, 1.0, 0.0, 1.0]))
+        w = head.soft_weights()
+        expected = 1.0 + 0.5 * torch.tensor(
+            [1.0, -1.0, 1.0, -1.0]) / 1.25
+        self.assertTrue(torch.allclose(w, expected, atol=1e-6))
+        self.assertTrue(bool((w >= 0.5).all() and (w <= 1.5).all()))
+        # 相同参数/初始零风险下，soft=0 与 soft=1(权重=1) 的 loss 完全相同。
+        with torch.no_grad():
+            head.risk_ema.zero_()
+            head.risk_fast_ema.zero_()
+            off.self_proj.weight.copy_(head.self_proj.weight)
+            off.cross_proj.weight.copy_(head.cross_proj.weight)
+            off.bias.copy_(head.bias)
+        torch.manual_seed(7)
+        z_i = torch.randn(1, 16)
+        z_t = torch.randn(1, 16)
+        g_i = torch.randn(1, 16)
+        g_t = torch.randn(1, 16)
+        valid = torch.ones(1, dtype=torch.bool)
+        loss_off, info_off = cdnrd_loss_from_head(
+            off, z_i.clone(), z_t.clone(), g_i, g_t,
+            valid=valid, training=True, seed=123)
+        loss_on, info_on = cdnrd_loss_from_head(
+            head, z_i.clone(), z_t.clone(), g_i, g_t,
+            valid=valid, training=True, seed=123)
+        self.assertTrue(torch.allclose(loss_off, loss_on, atol=1e-7))
+        self.assertNotIn('soft_weight_enabled', info_off)
+        self.assertTrue(info_on['soft_weight_enabled'])
+        for key in ('soft_weight_empty', 'soft_weight_m',
+                    'soft_weight_o', 'soft_weight_j'):
+            self.assertAlmostEqual(info_on[key], 1.0, places=6)
+        self.assertEqual(int(head.risk_count.item()), 1)
+        self.assertTrue(torch.allclose(head.risk_ema,
+                                       head.risk_fast_ema))
+        loss_on.backward()
+        self.assertIsNotNone(head.bias.grad)
+        self.assertTrue(torch.isfinite(head.bias.grad).all())
+        self.assertTrue(torch.isfinite(head.self_proj.weight.grad).all())
+        self.assertTrue(torch.isfinite(head.cross_proj.weight.grad).all())
+        # 第二次/第三次更新后慢/快 EMA 分离，权重偏离中性但仍在下界内。
+        for _ in range(2):
+            _l, _info = cdnrd_loss_from_head(
+                head, torch.randn(1, 16), torch.randn(1, 16),
+                torch.randn(1, 16), torch.randn(1, 16),
+                valid=valid, training=True, seed=456)
+        self.assertFalse(torch.allclose(head.risk_ema,
+                                        head.risk_fast_ema))
+        w2 = head.soft_weights()
+        self.assertTrue(bool((w2 >= 0.5).all() and (w2 <= 1.5).all()))
+        self.assertFalse(torch.allclose(w2, torch.ones(4)))
+        # state_dict 保存/恢复 risk_fast_ema 与 risk_ema。
+        saved = head.state_dict()
+        fresh = CDNRDHead(cfg_soft)
+        fresh.load_state_dict(saved)
+        self.assertTrue(torch.allclose(fresh.risk_ema, head.risk_ema))
+        self.assertTrue(torch.allclose(fresh.risk_fast_ema,
+                                       head.risk_fast_ema))
+        self.assertEqual(int(fresh.risk_count.item()),
+                         int(head.risk_count.item()))
+
+    def test_cdnrd_soft_weight_step_snapshot_and_ema_invariants(self):
+        from model.optin.cdnrd import CDNRDHead, cdnrd_loss_from_head
+        cfg_soft = self._head_cfg(
+            dim=16, raw_teacher_cdnrd_soft_weight=1,
+            raw_teacher_cdnrd_w_min=0.5, raw_teacher_cdnrd_w_max=1.5,
+            raw_teacher_cdnrd_soft_eps=0.25,
+            raw_teacher_cdnrd_ema_beta=0.05,
+            raw_teacher_cdnrd_fast_ema_beta=0.20,
+            raw_teacher_cdnrd_donor_capacity=4)
+        head = CDNRDHead(cfg_soft)
+        g = 4
+        valid = torch.ones(1, dtype=torch.bool)
+        weight_keys = ('soft_weight_empty', 'soft_weight_m',
+                       'soft_weight_o', 'soft_weight_j')
+        cur_keys = ('risk_empty_cur', 'risk_m_cur',
+                    'risk_o_cur', 'risk_j_cur')
+        self.assertTrue(torch.allclose(head.soft_weights(), torch.ones(4)))
+        for step in range(3):
+            ema_before = head.risk_ema.clone()
+            fast_before = head.risk_fast_ema.clone()
+            w_before = head.soft_weights().clone()
+            self.assertEqual(int(head.risk_count.item()), step)
+            if step == 2:
+                # 经 step1/step2 各一次 EMA 更新后慢/快已分离，权重偏离中性。
+                self.assertFalse(torch.allclose(w_before, torch.ones(4)))
+                self.assertTrue(bool((w_before >= 0.5).all()
+                                     and (w_before <= 1.5).all()))
+            cur_rows = []
+            for micro in range(g):
+                gen = torch.Generator(device='cpu').manual_seed(
+                    7000 + step * 100 + micro)
+                scale = (1.0, 1.6, 0.7)[step]
+                z_i = torch.randn(1, 16, generator=gen) * scale
+                z_t = torch.randn(1, 16, generator=gen) * scale
+                g_i = torch.randn(1, 16, generator=gen)
+                g_t = torch.randn(1, 16, generator=gen)
+                loss, info = cdnrd_loss_from_head(
+                    head, z_i, z_t, g_i, g_t,
+                    valid=valid, training=True,
+                    seed=9000 + step * 100 + micro,
+                    micro_index=micro, grad_accum=g)
+                self.assertTrue(torch.isfinite(loss))
+                self.assertEqual(info['risk_count'], step + 1)
+                # 同一步内所有微批复用同一个 prior-step 权重快照。
+                for key, expected in zip(weight_keys, w_before.tolist()):
+                    self.assertAlmostEqual(info[key], expected, places=7)
+                if micro < g - 1:
+                    # 最后微批前 EMA/risk_count 保持不变。
+                    self.assertTrue(torch.allclose(head.risk_ema, ema_before))
+                    self.assertTrue(
+                        torch.allclose(head.risk_fast_ema, fast_before))
+                    self.assertEqual(int(head.risk_count.item()), step)
+                else:
+                    self.assertEqual(int(head.risk_count.item()), step + 1)
+                cur_rows.append([info[k] for k in cur_keys])
+            step_risk = torch.tensor(cur_rows, dtype=torch.float32).mean(dim=0)
+            if step == 0:
+                self.assertTrue(torch.allclose(
+                    head.risk_ema, step_risk, atol=1e-6, rtol=1e-6))
+                self.assertTrue(torch.allclose(
+                    head.risk_fast_ema, step_risk, atol=1e-6, rtol=1e-6))
+                # n=1 时 slow/fast 都 direct-copy，下一步 prior 状态仍中性。
+                self.assertTrue(torch.allclose(
+                    head.soft_weights(), torch.ones(4)))
+            else:
+                exp_slow = (1.0 - 0.05) * ema_before + 0.05 * step_risk
+                exp_fast = (1.0 - 0.20) * fast_before + 0.20 * step_risk
+                self.assertTrue(torch.allclose(
+                    head.risk_ema, exp_slow, atol=1e-6, rtol=1e-6))
+                self.assertTrue(torch.allclose(
+                    head.risk_fast_ema, exp_fast, atol=1e-6, rtol=1e-6))
+                self.assertFalse(torch.allclose(
+                    head.risk_ema, head.risk_fast_ema))
+        # 非持久化步内累积 buffer 不进入 state_dict；旧路径仍按 microbatch 更新。
+        st = head.state_dict()
+        self.assertNotIn('_risk_step_sum', st)
+        self.assertNotIn('_risk_step_count', st)
+        off = CDNRDHead(self._head_cfg(
+            dim=16, raw_teacher_cdnrd_donor_capacity=4))
+        for micro in range(2):
+            cdnrd_loss_from_head(
+                off, torch.randn(1, 16), torch.randn(1, 16),
+                torch.randn(1, 16), torch.randn(1, 16),
+                valid=valid, training=True, seed=123 + micro,
+                micro_index=micro, grad_accum=g)
+        self.assertEqual(int(off.risk_count.item()), 2)
+
+    def test_cdnrd_soft_weight_cli_kwargs(self):
+        import argparse
+        from training.optin.cli import add_optin_arguments, optin_config_kwargs
+        parser = argparse.ArgumentParser()
+        add_optin_arguments(parser)
+        args, _ = parser.parse_known_args([
+            '--raw-teacher-cdnrd-soft-weight', '1',
+            '--raw-teacher-cdnrd-w-min', '0.5',
+            '--raw-teacher-cdnrd-w-max', '1.5',
+            '--raw-teacher-cdnrd-soft-eps', '0.25',
+            '--raw-teacher-cdnrd-fast-ema-beta', '0.20'])
+
+        class _DefaultNone:
+            def __init__(self, ns):
+                self._ns = ns
+
+            def __getattr__(self, name):
+                return getattr(self._ns, name, None)
+
+        kw = optin_config_kwargs(_DefaultNone(args))
+        self.assertEqual(kw.get('raw_teacher_cdnrd_soft_weight'), 1)
+        self.assertEqual(kw.get('raw_teacher_cdnrd_w_min'), 0.5)
+        self.assertEqual(kw.get('raw_teacher_cdnrd_w_max'), 1.5)
+        self.assertEqual(kw.get('raw_teacher_cdnrd_soft_eps'), 0.25)
+        self.assertEqual(kw.get('raw_teacher_cdnrd_fast_ema_beta'), 0.20)
+        self.assertIn('raw_teacher_cdnrd_soft_weight', kw)
 
     def test_cdnrd_model_forward_parts_contrib_and_checkpoint(self):
         from types import SimpleNamespace
@@ -2316,6 +3386,48 @@ class CDNRDTests(unittest.TestCase):
         self.assertEqual(int(model.cdnrd.risk_count.item()), 1)
         self.assertEqual(int(model.cdnrd.donor_count.item()), 1)
         self.assertEqual(int(model.rta_target_mean_count.item()), 1)
+        # soft_weight=1：模型前向/日志/state_dict 集成，旧路径日志键不出现。
+        cfg_soft = build_config(
+            'tiny', image_size=32, patch_size=16, dim=16, hidden_dim=16,
+            depth=1, heads=4, flow_heads=2, flow_depth=1, text_max_len=4,
+            psi_enabled=False, anchor_frozen=True, cross_mask=False,
+            flow_enabled=False, score_enabled=False, gram_anchor_weight=0.0,
+            token_spectral_weight=0.0, escape_loss_weight=0.0,
+            higher_order_weight=0.0, curriculum_enabled=False,
+            pac_enabled=False, image_frontend='siglip2', freeze_vision=True,
+            text_frontend='siglip2_text', freeze_text_tower=True,
+            teacher_global_token=True, raw_teacher_mean_weight=0.0,
+            raw_teacher_mean_target_center=True,
+            raw_teacher_cdnrd_weight=1.0,
+            raw_teacher_cdnrd_soft_weight=1,
+            raw_teacher_cdnrd_donor_capacity=4)
+        with patch('transformers.AutoConfig.from_pretrained',
+                   return_value=SimpleNamespace(model_type='siglip')), \
+             patch('transformers.SiglipVisionModel.from_pretrained',
+                   return_value=DummyVision()), \
+             patch('transformers.AutoModel.from_pretrained',
+                   return_value=SimpleNamespace(text_model=DummyText())):
+            soft_model = MultimodalJEPA(cfg_soft, 32)
+        soft_model.train()
+        loss_s, parts_s, stats_s, contrib_s = soft_model(
+            img, txt, pad_id=0, mask_id=4, step=1, return_contrib=True)
+        self.assertTrue(torch.isfinite(loss_s))
+        self.assertEqual(parts_s['raw_teacher_cdnrd_soft_weight_enabled'], 1.0)
+        for key in ('raw_teacher_cdnrd_soft_weight_empty',
+                    'raw_teacher_cdnrd_soft_weight_m',
+                    'raw_teacher_cdnrd_soft_weight_o',
+                    'raw_teacher_cdnrd_soft_weight_j',
+                    'raw_teacher_cdnrd_weighted_loss_image',
+                    'raw_teacher_cdnrd_weighted_loss_text',
+                    'raw_teacher_cdnrd_cond_eff_empty_count'):
+            self.assertIn(key, parts_s)
+            self.assertTrue(torch.isfinite(
+                torch.as_tensor(parts_s[key])).all())
+        self.assertIn('risk_fast_ema', soft_model.cdnrd.state_dict())
+        loss_s.backward()
+        self.assertTrue(torch.isfinite(soft_model.cdnrd.bias.grad).all())
+        self.assertTrue(torch.isfinite(
+            soft_model.cdnrd.self_proj.weight.grad).all())
         # 默认关闭：无 cdnrd 模块、无 cdnrd state_dict 键。
         off = MultimodalJEPA(build_config('tiny', dim=16), 11)
         self.assertIsNone(off.cdnrd)
@@ -2352,3 +3464,546 @@ class CDNRDTests(unittest.TestCase):
         self.assertEqual(int(same.cdnrd.donor_count.item()), 3)
         self.assertTrue(torch.allclose(same.cdnrd.risk_ema,
                                        off.cdnrd.risk_ema))
+
+    def test_cdnrd_rta_sp_config_migration_validation_cli(self):
+        import argparse
+        import dataclasses
+        from model.config import config_from_checkpoint
+        from training.optin.cli import add_optin_arguments, optin_config_kwargs
+        cfg = build_config('tiny', dim=16)
+        self.assertEqual(cfg.raw_teacher_cdnrd_rta_sp, 0)
+        self.assertEqual(cfg.raw_teacher_cdnrd_rta_sp_lambda, 0.0)
+        old = dataclasses.asdict(cfg)
+        for key in ('raw_teacher_cdnrd_rta_sp',
+                    'raw_teacher_cdnrd_rta_sp_lambda'):
+            old.pop(key, None)
+        migrated = config_from_checkpoint(old)
+        self.assertEqual(migrated.raw_teacher_cdnrd_rta_sp, 0)
+        self.assertEqual(migrated.raw_teacher_cdnrd_rta_sp_lambda, 0.0)
+        base_kw = dict(
+            dim=16, teacher_global_token=True,
+            raw_teacher_mean_target_center=True,
+            raw_teacher_mean_weight=1.0,
+            raw_teacher_cdnrd_rta_sp=1,
+            raw_teacher_cdnrd_rta_sp_lambda=1.0)
+        ok = build_config('tiny', **base_kw)
+        self.assertEqual(ok.raw_teacher_cdnrd_rta_sp, 1)
+        self.assertAlmostEqual(ok.raw_teacher_cdnrd_rta_sp_lambda, 1.0)
+        ok0 = build_config(
+            'tiny', **{**base_kw, 'raw_teacher_cdnrd_rta_sp_lambda': 0.0})
+        self.assertEqual(ok0.raw_teacher_cdnrd_rta_sp_lambda, 0.0)
+        bad = [
+            dict(raw_teacher_cdnrd_rta_sp=2),
+            dict(raw_teacher_cdnrd_rta_sp_lambda=-0.1),
+            dict(raw_teacher_cdnrd_rta_sp_lambda=float('inf')),
+            dict(raw_teacher_cdnrd_weight=1.0),
+            dict(raw_teacher_cdnrd_soft_weight=1),
+            dict(raw_teacher_mean_weight=0.0),
+            dict(raw_teacher_mean_weight=0.5),
+            dict(raw_teacher_mean_target_center=False),
+            dict(teacher_global_token=False),
+            dict(raw_teacher_obdc_weight=0.1),
+        ]
+        for patch in bad:
+            kw = dict(base_kw)
+            kw.update(patch)
+            with self.assertRaises(ValueError, msg=str(patch)):
+                build_config('tiny', **kw)
+        parser = argparse.ArgumentParser()
+        add_optin_arguments(parser)
+        args, _ = parser.parse_known_args([
+            '--raw-teacher-cdnrd-rta-sp', '1',
+            '--raw-teacher-cdnrd-rta-sp-lambda', '1.0'])
+
+        class _DefaultNone:
+            def __init__(self, ns):
+                self._ns = ns
+
+            def __getattr__(self, name):
+                return getattr(self._ns, name, None)
+
+        kw = optin_config_kwargs(_DefaultNone(args))
+        self.assertEqual(kw.get('raw_teacher_cdnrd_rta_sp'), 1)
+        self.assertEqual(kw.get('raw_teacher_cdnrd_rta_sp_lambda'), 1.0)
+
+    def test_cdnrd_rta_sp_schedule_stopgrad_and_risk_invariants(self):
+        from model.optin.cdnrd import CDNRDHead, rta_sp_cdnrd_loss_from_head
+        cfg = self._head_cfg(
+            dim=16, raw_teacher_cdnrd_rta_sp=1,
+            raw_teacher_cdnrd_rta_sp_lambda=1.0,
+            raw_teacher_cdnrd_donor_capacity=4,
+            raw_teacher_cdnrd_swap_prob=0.25,
+            raw_teacher_cdnrd_ema_beta=0.05)
+        head = CDNRDHead(cfg)
+        self.assertTrue(head.rta_sp)
+        self.assertFalse(head.soft_weight)
+        st = head.state_dict()
+        for key in ('risk_ema', 'risk_count', 'donor_image', 'donor_text',
+                    'donor_count', 'donor_cursor'):
+            self.assertIn(key, st)
+        self.assertNotIn('risk_fast_ema', st)
+        self.assertNotIn('_risk_step_sum', st)
+        self.assertNotIn('_risk_step_count', st)
+        # 确定性循环 C=(m,o,j,empty)：g=4 每步 [m,o,j,empty] 各一次。
+        for t in (1, 2):
+            self.assertEqual(
+                [head.rta_sp_condition(t, r, 4)[0] for r in range(4)],
+                [1, 2, 3, 0])
+            self.assertEqual(
+                [head.rta_sp_condition(t, r, 4)[1] for r in range(4)],
+                [4 * t + r for r in range(4)])
+        # g=1 任意连续 4 步恰有 2 个 self (cond in {m=1, j=3})。
+        conds1 = [head.rta_sp_condition(t, 0, 1)[0] for t in range(1, 5)]
+        self.assertEqual(sum(c in (1, 3) for c in conds1), 2)
+        # g>=2 每步至少 1 个 self。
+        for t in range(1, 5):
+            cs = [head.rta_sp_condition(t, r, 2)[0] for r in range(2)]
+            self.assertGreaterEqual(sum(c in (1, 3) for c in cs), 1)
+        gen = torch.Generator().manual_seed(11)
+        z_i = torch.randn(1, 16, generator=gen, requires_grad=True)
+        z_t = torch.randn(1, 16, generator=gen, requires_grad=True)
+        g_i = torch.randn(1, 16, generator=gen)
+        g_t = torch.randn(1, 16, generator=gen)
+        valid = torch.ones(1, dtype=torch.bool)
+        losses = []
+        infos = []
+        cur_rows = []
+        for r in range(4):
+            loss, info = rta_sp_cdnrd_loss_from_head(
+                head, z_i, z_t, g_i, g_t, valid=valid, training=True,
+                seed=500 + r, step=1, micro_index=r, grad_accum=4)
+            self.assertTrue(torch.isfinite(loss))
+            losses.append(loss)
+            infos.append(info)
+            cur_rows.append([
+                info[f'risk_{k}_cur'] for k in ('empty', 'm', 'o', 'j')])
+        self.assertEqual(
+            [x['rta_sp_schedule_cond_label'] for x in infos],
+            ['m', 'o', 'j', 'empty'])
+        self.assertEqual([x['rta_sp_schedule_q'] for x in infos],
+                         [4, 5, 6, 7])
+        for info in infos:
+            self.assertTrue(info['rta_sp_enabled'])
+            self.assertAlmostEqual(info['rta_sp_lambda'], 1.0)
+            self.assertEqual(info['risk_count'], 1)
+            # step1 所有 micro 记录 prior-step EMA 快照（全 0）。
+            for k in ('empty', 'm', 'o', 'j'):
+                self.assertEqual(info[f'risk_{k}_ema'], 0.0)
+        # RTA-SP 干净风险按 step 聚合：step1 直接复制四条平均风险。
+        step_risk = torch.tensor(cur_rows, dtype=torch.float32).mean(dim=0)
+        self.assertTrue(torch.allclose(
+            head.risk_ema, step_risk, atol=1e-6, rtol=1e-6))
+        self.assertEqual(int(head.risk_count.item()), 1)
+        # 变体 A：z_image/z_text stop-grad；预测器参数接收梯度。
+        sum(losses).backward()
+        self.assertIsNone(z_i.grad)
+        self.assertIsNone(z_t.grad)
+        for name, p in head.named_parameters():
+            self.assertIsNotNone(p.grad, msg=name)
+            self.assertTrue(torch.isfinite(p.grad).all(), msg=name)
+        self.assertGreater(float(head.bias.grad.abs().sum()), 0.0)
+        self.assertGreater(float(head.self_proj.weight.grad.abs().sum()), 0.0)
+        self.assertGreater(float(head.cross_proj.weight.grad.abs().sum()), 0.0)
+        # step2：慢 EMA 用本 step 四条平均风险与 beta=0.05 更新，risk_count=2。
+        ema1 = head.risk_ema.clone()
+        rows2 = []
+        for r in range(4):
+            _l, info = rta_sp_cdnrd_loss_from_head(
+                head, z_i.detach(), z_t.detach(),
+                torch.randn(1, 16, generator=gen),
+                torch.randn(1, 16, generator=gen),
+                valid=valid, training=True, seed=600 + r,
+                step=2, micro_index=r, grad_accum=4)
+            self.assertEqual(info['risk_count'], 2)
+            # step2 所有 micro 记录 prior-step EMA (=step1 更新后的 ema1)。
+            for j, k in enumerate(('empty', 'm', 'o', 'j')):
+                self.assertAlmostEqual(
+                    info[f'risk_{k}_ema'], float(ema1[j]), places=6)
+            rows2.append([
+                info[f'risk_{k}_cur'] for k in ('empty', 'm', 'o', 'j')])
+        step_risk2 = torch.tensor(rows2, dtype=torch.float32).mean(dim=0)
+        expected = 0.95 * ema1 + 0.05 * step_risk2
+        self.assertTrue(torch.allclose(
+            head.risk_ema, expected, atol=1e-6, rtol=1e-6))
+        self.assertEqual(int(head.risk_count.item()), 2)
+        # B=1 边界与必需 step。
+        with self.assertRaises(ValueError):
+            rta_sp_cdnrd_loss_from_head(
+                head, torch.randn(2, 16), torch.randn(2, 16),
+                torch.randn(2, 16), torch.randn(2, 16),
+                valid=torch.ones(2, dtype=torch.bool), training=True,
+                step=1, micro_index=0, grad_accum=4)
+        with self.assertRaises(ValueError):
+            rta_sp_cdnrd_loss_from_head(
+                head, z_i.detach(), z_t.detach(), g_i, g_t,
+                valid=valid, training=True, step=None,
+                micro_index=0, grad_accum=4)
+
+    def test_cdnrd_rta_sp_model_forward_parts_and_isolated_clip_params(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        class DummyVision(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.config = SimpleNamespace(hidden_size=16, patch_size=16)
+                self.embeddings = SimpleNamespace(
+                    patch_embedding=torch.nn.Linear(3 * 16 * 16, 16))
+                self.scale = torch.nn.Parameter(torch.tensor(0.1))
+            def forward(self, pixel_values, **kwargs):
+                if pixel_values.ndim == 4:
+                    b, c, h, w = pixel_values.shape
+                    x = pixel_values.reshape(b, c, h // 16, 16, w // 16, 16)
+                    x = x.permute(0, 2, 4, 1, 3, 5).reshape(b, -1, 3 * 16 * 16)
+                else:
+                    x = pixel_values
+                out = self.embeddings.patch_embedding(x) * self.scale
+                return SimpleNamespace(last_hidden_state=out,
+                                       pooler_output=out.mean(1))
+        class DummyText(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.config = SimpleNamespace(hidden_size=16,
+                                              max_position_embeddings=8)
+                self.embed = torch.nn.Embedding(32, 16)
+                self.scale = torch.nn.Parameter(torch.tensor(0.1))
+            def forward(self, input_ids, attention_mask=None):
+                h = self.embed(input_ids) * self.scale + 0.01
+                return SimpleNamespace(last_hidden_state=h,
+                                       pooler_output=h[:, -1])
+        cfg = build_config(
+            'tiny', image_size=32, patch_size=16, dim=16, hidden_dim=16,
+            depth=1, heads=4, flow_heads=2, flow_depth=1, text_max_len=4,
+            psi_enabled=False, anchor_frozen=True, cross_mask=False,
+            flow_enabled=False, score_enabled=False, gram_anchor_weight=0.0,
+            token_spectral_weight=0.0, escape_loss_weight=0.0,
+            higher_order_weight=0.0, curriculum_enabled=False,
+            pac_enabled=False, image_frontend='siglip2', freeze_vision=True,
+            text_frontend='siglip2_text', freeze_text_tower=True,
+            teacher_global_token=True, raw_teacher_mean_weight=1.0,
+            raw_teacher_mean_target_center=True,
+            raw_teacher_cdnrd_weight=0.0,
+            raw_teacher_cdnrd_rta_sp=1,
+            raw_teacher_cdnrd_rta_sp_lambda=1.0,
+            raw_teacher_cdnrd_donor_capacity=4)
+        with patch('transformers.AutoConfig.from_pretrained',
+                   return_value=SimpleNamespace(model_type='siglip')), \
+             patch('transformers.SiglipVisionModel.from_pretrained',
+                   return_value=DummyVision()), \
+             patch('transformers.AutoModel.from_pretrained',
+                   return_value=SimpleNamespace(text_model=DummyText())):
+            model = MultimodalJEPA(cfg, 32)
+        self.assertIsNotNone(model.cdnrd)
+        self.assertTrue(model.cdnrd.rta_sp)
+        self.assertNotIn('risk_fast_ema', model.cdnrd.state_dict())
+        model.train()
+        img = torch.rand(1, 3, 32, 32)
+        txt = torch.tensor([[2, 7, 8, 3]])
+        loss, parts, stats, contrib = model(
+            img, txt, pad_id=0, mask_id=4, step=1,
+            micro_index=0, grad_accum=4, return_contrib=True)
+        self.assertTrue(torch.isfinite(loss))
+        self.assertEqual(parts['raw_teacher_cdnrd_rta_sp'], 1.0)
+        self.assertAlmostEqual(parts['raw_teacher_cdnrd_rta_sp_lambda'], 1.0)
+        self.assertEqual(parts['raw_teacher_cdnrd_active'], 1.0)
+        self.assertEqual(parts['raw_teacher_cdnrd_risk_count'], 1.0)
+        self.assertEqual(parts['raw_teacher_cdnrd_donor_count'], 1.0)
+        self.assertNotIn('raw_teacher_cdnrd_soft_weight_enabled', parts)
+        self.assertIn('loss_contrib_raw_teacher_mean', contrib)
+        self.assertIn('loss_contrib_raw_teacher_cdnrd', contrib)
+        self.assertAlmostEqual(
+            float(contrib['loss_contrib_raw_teacher_cdnrd'].detach()),
+            float((parts['raw_teacher_cdnrd_rta_sp_lambda']
+                   * parts['raw_teacher_cdnrd']).detach()), places=5)
+        loss.backward()
+        self.assertIsNotNone(model.cdnrd.bias.grad)
+        self.assertTrue(torch.isfinite(model.cdnrd.bias.grad).all())
+        self.assertTrue(all(not b.requires_grad
+                            for b in model.cdnrd.buffers()))
+        # P8：clip 参数集排除预测器参数，optimizer 仍能看到全部预测器参数。
+        from training.train import rta_sp_clip_params
+        trainable = [p for p in model.parameters() if p.requires_grad]
+        clip_params, excluded = rta_sp_clip_params(cfg, model, trainable)
+        cdnrd_ids = {id(p) for p in model.cdnrd.parameters()}
+        self.assertEqual(excluded, len(cdnrd_ids))
+        self.assertTrue(cdnrd_ids.isdisjoint({id(p) for p in clip_params}))
+        self.assertTrue(cdnrd_ids.issubset({id(p) for p in trainable}))
+        # 默认关闭时逐项原样返回，不改变旧路径 clip 参数集。
+        off_model = MultimodalJEPA(build_config('tiny', dim=16), 11)
+        same, off_excluded = rta_sp_clip_params(
+            build_config('tiny', dim=16), off_model, trainable)
+        self.assertEqual(off_excluded, 0)
+        self.assertEqual(len(same), len(trainable))
+
+
+class SourceKeyMixTests(unittest.TestCase):
+    def test_larm_decoder_source_key_mix_config_migration_cli_and_invariance(self):
+        """§2.2.292 LARM-SCA：默认关、迁移/冲突/CLI、逐头门参数、凸混合与梯度。"""
+        import argparse
+        import dataclasses
+        from model.config import config_from_checkpoint
+        from model.decoder import SourceCrossAttention, TextDecoder
+        from training.optin.cli import add_optin_arguments, optin_config_kwargs
+
+        cfg = build_config('tiny', dim=16)
+        self.assertFalse(cfg.decoder_source_key_mix)
+        old = dataclasses.asdict(cfg)
+        old.pop('decoder_source_key_mix', None)
+        self.assertFalse(config_from_checkpoint(old).decoder_source_key_mix)
+        ok = build_config(
+            'tiny', dim=16, decoder_source_key_mix=True,
+            decoder_source_cross_attn=True, decoder_cross_attn_qk_norm='cosine')
+        self.assertTrue(ok.decoder_source_key_mix)
+        invalid = [
+            dict(decoder_source_cross_attn=False,
+                 decoder_cross_attn_qk_norm='cosine'),
+            dict(decoder_source_cross_attn=True,
+                 decoder_cross_attn_qk_norm='none'),
+            dict(decoder_source_cross_attn=True,
+                 decoder_cross_attn_qk_norm='cosine',
+                 decoder_source_key_residual=True),
+            dict(decoder_source_cross_attn=True,
+                 decoder_cross_attn_qk_norm='cosine',
+                 decoder_source_value_residual=True),
+            dict(decoder_source_cross_attn=True,
+                 decoder_cross_attn_qk_norm='cosine',
+                 decoder_source_content_line=True),
+            dict(decoder_source_cross_attn=True,
+                 decoder_cross_attn_qk_norm='cosine',
+                 decoder_cross_attn_msg_ratio_cap=0.1),
+            dict(decoder_source_cross_attn=True,
+                 decoder_cross_attn_qk_norm='cosine',
+                 decoder_cross_attn_bounded_linear=True),
+        ]
+        for kw in invalid:
+            with self.assertRaises(ValueError):
+                build_config('tiny', dim=16, decoder_source_key_mix=True, **kw)
+
+        parser = argparse.ArgumentParser()
+        add_optin_arguments(parser)
+        args, _ = parser.parse_known_args(['--decoder-source-key-mix', '1'])
+
+        class _DefaultNone:
+            def __init__(self, ns):
+                self._ns = ns
+
+            def __getattr__(self, name):
+                return getattr(self._ns, name, None)
+
+        kw = optin_config_kwargs(_DefaultNone(args))
+        self.assertIn('decoder_source_key_mix', kw)
+        self.assertTrue(kw.get('decoder_source_key_mix'))
+
+        torch.manual_seed(51)
+        off = SourceCrossAttention(
+            16, 4, gate_init=0.2041241452319315, out_std=0.02,
+            qk_norm='cosine', bound_out_unit=True).eval()
+        torch.manual_seed(51)
+        mix = SourceCrossAttention(
+            16, 4, gate_init=0.2041241452319315, out_std=0.02,
+            qk_norm='cosine', bound_out_unit=True, key_mix=True).eval()
+        torch.manual_seed(51)
+        res = SourceCrossAttention(
+            16, 4, gate_init=0.2041241452319315, out_std=0.02,
+            qk_norm='cosine', bound_out_unit=True, key_residual=True).eval()
+        self.assertFalse(off.key_mix)
+        self.assertTrue(mix.key_mix)
+        self.assertIsNotNone(mix.key_mix_logits)
+        self.assertEqual(mix.key_mix_logits.shape, (4,))
+        self.assertTrue(torch.equal(mix.key_mix_logits, torch.zeros(4)))
+        shared = {k: v for k, v in mix.state_dict().items()
+                  if k != 'key_mix_logits'}
+        off.load_state_dict(shared)
+        res.load_state_dict(shared)
+        self.assertEqual(
+            sum(p.numel() for p in mix.parameters())
+            - sum(p.numel() for p in off.parameters()), 4)
+        self.assertEqual(
+            set(mix.state_dict()) - set(off.state_dict()), {'key_mix_logits'})
+
+        torch.manual_seed(52)
+        h = torch.randn(2, 3, 16)
+        src = torch.randn(2, 5, 16)
+        sv = torch.tensor(
+            [[1, 1, 1, 0, 0], [1, 1, 0, 0, 0]], dtype=torch.bool)
+        with torch.no_grad():
+            y_off = off(h, src, sv)
+            y_res = res(h, src, sv)
+            y_mix = mix(h, src, sv)
+            self.assertTrue(torch.isfinite(y_mix).all())
+            self.assertGreater(float((y_mix - y_off).abs().max()), 1e-6)
+            # alpha=1/2 的凸线性恒等式：h+gate*O(0.5 M_F+0.5 M_R)
+            # = 0.5(h+gate*O M_F)+0.5(h+gate*O M_R)。
+            expected_half = 0.5 * (y_off + y_res)
+            self.assertTrue(torch.allclose(
+                y_mix, expected_half, atol=2e-5, rtol=2e-5))
+            # 门趋近端点可恢复完整/残差 K 路由。
+            mix.key_mix_logits.data.fill_(-100.0)
+            y_low = mix(h, src, sv)
+            self.assertTrue(torch.allclose(y_low, y_off, atol=2e-5, rtol=2e-5))
+            mix.key_mix_logits.data.fill_(100.0)
+            y_high = mix(h, src, sv)
+            self.assertTrue(torch.allclose(y_high, y_res, atol=2e-5, rtol=2e-5))
+            mix.key_mix_logits.data.zero_()
+            y_none_mask = mix(h, src, None)
+            self.assertTrue(torch.isfinite(y_none_mask).all())
+            y0 = mix(h, src, torch.zeros_like(sv))
+            self.assertTrue(torch.isfinite(y0).all())
+            self.assertTrue(torch.allclose(y0, h, atol=1e-6, rtol=0.0))
+        mix.train()
+        out = mix(h, src, sv)
+        out.pow(2).mean().backward()
+        self.assertIsNotNone(mix.key_mix_logits.grad)
+        self.assertTrue(torch.isfinite(mix.key_mix_logits.grad).all())
+        self.assertGreater(float(mix.key_mix_logits.grad.abs().sum()), 0.0)
+        for p in mix.parameters():
+            if p.grad is not None:
+                self.assertTrue(torch.isfinite(p.grad).all())
+
+        dec_off = TextDecoder(
+            32, 8, 16, 4, 1, backbone='hybrid', attn_layers=1,
+            source_cross_attn=True, source_qk_norm='cosine',
+            source_bound_out_unit=True)
+        dec_on = TextDecoder(
+            32, 8, 16, 4, 1, backbone='hybrid', attn_layers=1,
+            source_cross_attn=True, source_qk_norm='cosine',
+            source_bound_out_unit=True, source_key_mix=True)
+        self.assertFalse(dec_off.source_cross_attn.key_mix)
+        self.assertTrue(dec_on.source_cross_attn.key_mix)
+        self.assertEqual(
+            set(dec_on.state_dict()) - set(dec_off.state_dict()),
+            {'source_cross_attn.key_mix_logits'})
+
+
+class SourceCosGateTests(unittest.TestCase):
+    def test_cag_sm_decoder_source_cos_gate_config_migration_cli_and_invariance(self):
+        """§2.2.293 CAG-SM：默认关、迁移/冲突/CLI、恒等提升、门梯度与 all-invalid 边界。"""
+        import argparse
+        import dataclasses
+        from model.config import config_from_checkpoint
+        from model.decoder import SourceCrossAttention, TextDecoder
+        from training.optin.cli import add_optin_arguments, optin_config_kwargs
+
+        cfg = build_config('tiny', dim=16)
+        self.assertFalse(cfg.decoder_source_cos_gate)
+        old = dataclasses.asdict(cfg)
+        old.pop('decoder_source_cos_gate', None)
+        self.assertFalse(config_from_checkpoint(old).decoder_source_cos_gate)
+        ok = build_config(
+            'tiny', dim=16, decoder_source_cos_gate=True,
+            decoder_source_cross_attn=True, decoder_cross_attn_qk_norm='cosine',
+            decoder_cross_attn_bound_out_unit=True)
+        self.assertTrue(ok.decoder_source_cos_gate)
+        base = dict(
+            decoder_source_cross_attn=True,
+            decoder_cross_attn_qk_norm='cosine',
+            decoder_cross_attn_bound_out_unit=True)
+        invalid = [
+            dict(decoder_source_cross_attn=False),
+            dict(decoder_cross_attn_qk_norm='none'),
+            dict(decoder_cross_attn_bound_out_unit=False),
+            dict(decoder_cross_attn_gate_learnable=True),
+            dict(decoder_source_value_residual=True),
+            dict(decoder_source_key_residual=True),
+            dict(decoder_source_key_mix=True,
+                 decoder_cross_attn_qk_norm='cosine'),
+            dict(decoder_source_content_line=True,
+                 decoder_cross_attn_bounded_linear=True,
+                 decoder_cross_attn_bound_out_unit=False),
+            dict(decoder_cross_attn_msg_ratio_cap=0.1),
+            dict(decoder_cross_attn_bounded_linear=True,
+                 decoder_cross_attn_bound_out_unit=False),
+            dict(decoder_cross_attn_bound_out_norm=True,
+                 decoder_cross_attn_bound_out_unit=False),
+        ]
+        for kw in invalid:
+            merged = dict(base)
+            merged.update(kw)
+            with self.assertRaises(ValueError):
+                build_config('tiny', dim=16, decoder_source_cos_gate=True,
+                             **merged)
+
+        parser = argparse.ArgumentParser()
+        add_optin_arguments(parser)
+        args, _ = parser.parse_known_args(
+            ['--decoder-source-cos-gate', '1'])
+
+        class _DefaultNone:
+            def __init__(self, ns):
+                self._ns = ns
+
+            def __getattr__(self, name):
+                return getattr(self._ns, name, None)
+
+        kw = optin_config_kwargs(_DefaultNone(args))
+        self.assertIn('decoder_source_cos_gate', kw)
+        self.assertTrue(kw.get('decoder_source_cos_gate'))
+
+        torch.manual_seed(61)
+        off = SourceCrossAttention(
+            16, 4, gate_init=0.2041241452319315, out_std=0.02,
+            qk_norm='cosine', bound_out_unit=True).eval()
+        torch.manual_seed(61)
+        cg = SourceCrossAttention(
+            16, 4, gate_init=0.2041241452319315, out_std=0.02,
+            qk_norm='cosine', bound_out_unit=True, cos_gate=True).eval()
+        self.assertFalse(off.cos_gate)
+        self.assertTrue(cg.cos_gate)
+        self.assertIsNotNone(cg.cos_gate_logits)
+        self.assertEqual(cg.cos_gate_logits.shape, (2,))
+        self.assertTrue(torch.equal(cg.cos_gate_logits, torch.zeros(2)))
+        shared = {k: v for k, v in cg.state_dict().items()
+                  if k != 'cos_gate_logits'}
+        off.load_state_dict(shared)
+        self.assertEqual(
+            sum(p.numel() for p in cg.parameters())
+            - sum(p.numel() for p in off.parameters()), 2)
+        self.assertEqual(
+            set(cg.state_dict()) - set(off.state_dict()),
+            {'cos_gate_logits'})
+
+        torch.manual_seed(62)
+        h = torch.randn(2, 3, 16)
+        src = torch.randn(2, 5, 16)
+        sv = torch.tensor(
+            [[1, 1, 1, 0, 0], [1, 1, 0, 0, 0]], dtype=torch.bool)
+        with torch.no_grad():
+            y_off = off(h, src, sv)
+            y_cg = cg(h, src, sv)
+            self.assertTrue(torch.isfinite(y_cg).all())
+            # a=b=0 恒等提升：2*sigmoid(0)=1，逐位退化基线。
+            self.assertTrue(torch.allclose(y_cg, y_off, atol=1e-7, rtol=0.0))
+            # 非零 a/b 改变门但保持有限。
+            cg.cos_gate_logits.data.copy_(torch.tensor([2.0, 0.5]))
+            y_mod = cg(h, src, sv)
+            self.assertTrue(torch.isfinite(y_mod).all())
+            self.assertGreater(float((y_mod - y_off).abs().max()), 1e-7)
+            cg.cos_gate_logits.data.zero_()
+            # 无 mask / 全零 mask 边界。
+            self.assertTrue(torch.isfinite(cg(h, src, None)).all())
+            y0 = cg(h, src, torch.zeros_like(sv))
+            self.assertTrue(torch.isfinite(y0).all())
+            self.assertTrue(torch.allclose(y0, h, atol=1e-6, rtol=0.0))
+        cg.train()
+        out = cg(h, src, sv)
+        out.pow(2).mean().backward()
+        self.assertIsNotNone(cg.cos_gate_logits.grad)
+        self.assertTrue(torch.isfinite(cg.cos_gate_logits.grad).all())
+        self.assertGreater(
+            float(cg.cos_gate_logits.grad.abs().sum()), 0.0)
+        for p in cg.parameters():
+            if p.grad is not None:
+                self.assertTrue(torch.isfinite(p.grad).all())
+
+        dec_off = TextDecoder(
+            32, 8, 16, 4, 1, backbone='hybrid', attn_layers=1,
+            source_cross_attn=True, source_qk_norm='cosine',
+            source_bound_out_unit=True)
+        dec_on = TextDecoder(
+            32, 8, 16, 4, 1, backbone='hybrid', attn_layers=1,
+            source_cross_attn=True, source_qk_norm='cosine',
+            source_bound_out_unit=True, source_cos_gate=True)
+        self.assertFalse(dec_off.source_cross_attn.cos_gate)
+        self.assertTrue(dec_on.source_cross_attn.cos_gate)
+        self.assertEqual(
+            set(dec_on.state_dict()) - set(dec_off.state_dict()),
+            {'source_cross_attn.cos_gate_logits'})

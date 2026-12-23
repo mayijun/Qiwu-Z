@@ -299,6 +299,8 @@ def add_optin_arguments(parser):
                         help="§2.2.283 CAS-BSP 幅度校准热身更新次数（默认 40；期间保持 s=1）")
     parser.add_argument("--raw-teacher-obdc-private-shrink-raw-loss", type=int, default=None,
                         help="§2.2.284 DC-BSP raw-space 私有损失开关（0/1，默认 0；需 shrink=1+euclidean）")
+    parser.add_argument("--raw-teacher-obdc-output-center", type=int, default=None,
+                        help="§2.2.285 DC-BSP 输出端因果均值规范固定（OGC/ZOC）显式 opt-in（0/1，默认 0；需 z_output_center=1+BSP+raw_mean_weight=0）")
     parser.add_argument("--raw-teacher-obdc-basis", type=str, default=None,
                         help="§2.2.279 OBDC 正交基 .pt（schema jepa-bltca-basis/v1，k*=109）")
     parser.add_argument("--raw-teacher-obdc-operator", type=str, default=None,
@@ -331,12 +333,40 @@ def add_optin_arguments(parser):
                         help="§2.2.281 CD-NRD 跨模态 swap 概率（默认 0.25）")
     parser.add_argument("--raw-teacher-cdnrd-donor-capacity", type=int, default=None,
                         help="§2.2.281 CD-NRD B=1 donor 历史缓冲容量（默认 64）")
+    parser.add_argument("--raw-teacher-cdnrd-soft-weight", type=int, default=None,
+                        help="§2.2.281 §11 B1-B4 阶段 3 学习进度软权重开关（0/1，默认 0）")
+    parser.add_argument("--raw-teacher-cdnrd-w-min", type=float, default=None,
+                        help="§2.2.281 软权重下界（默认 0.5）")
+    parser.add_argument("--raw-teacher-cdnrd-w-max", type=float, default=None,
+                        help="§2.2.281 软权重上界（默认 1.5）")
+    parser.add_argument("--raw-teacher-cdnrd-soft-eps", type=float, default=None,
+                        help="§2.2.281 软权重比值平滑 eps（默认 0.25）")
+    parser.add_argument("--raw-teacher-cdnrd-fast-ema-beta", type=float, default=None,
+                        help="§2.2.281 软权重快 EMA 系数（默认 0.20）")
+    parser.add_argument("--raw-teacher-cdnrd-rta-sp", type=int, default=None,
+                        help="§2.2.286 RTA-SP-CDNRD 变体 A 开关（0/1，默认 0；需 raw_teacher_mean_weight=1）")
+    parser.add_argument("--raw-teacher-cdnrd-rta-sp-lambda", type=float, default=None,
+                        help="§2.2.286 RTA-SP-CDNRD 辅助项系数 λ（默认 0.0；冻结前不得调参）")
     parser.add_argument("--semantic-pool-token", type=int, default=None,
                         help="§2.2.227 SAP 语义注意力池化均值通道开关（0/1，默认 0）")
     parser.add_argument("--semantic-pool-stopgrad-non-rta", type=int, default=None,
                         help="Stage 1：非 RTA 损失看到 detached 语义通道，仅 RTA 反传到 semantic_pool（0/1，默认 0）")
+    parser.add_argument("--semantic-core-residual", type=int, default=None,
+                        help="§2.2.287 CORE-MS：每模态零初始化 W_m，s⁺=s+W_m c（0/1，默认 0）")
     parser.add_argument("--semantic-pool-lr-scale", type=float, default=None,
                         help="§2.2.227 SAP 参数 lr 倍率（默认 1.0）")
+    parser.add_argument("--semantic-pool-query-lr-scale", type=float, default=None,
+                        help="§2.2.288 QLR-SAP：query 独立 lr 倍率（默认 0 关闭；>0 时 query lr=base_lr×scale）")
+    parser.add_argument("--reader-source-residual", type=int, default=None,
+                        help="§2.2.289 RSRA：reader K/V 源去有效 token 均值，仅注意力读零和残差（0/1，默认 0）")
+    parser.add_argument("--decoder-source-value-residual", type=int, default=None,
+                        help="§2.2.290 DSVR：decoder 直连源 V 投影去有效 token 均值（0/1，默认 0）")
+    parser.add_argument("--decoder-source-key-residual", type=int, default=None,
+                        help="§2.2.291 DSKR：decoder 直连源 K 投影去有效 token 均值，V 读完整 Z（0/1，默认 0）")
+    parser.add_argument("--decoder-source-key-mix", type=int, default=None,
+                        help="§2.2.292 LARM-SCA：decoder 直连源逐头学习完整/残差 K 路由凸混合（0/1，默认 0）")
+    parser.add_argument("--decoder-source-cos-gate", type=int, default=None,
+                        help="§2.2.293 CAG-SM：decoder 直连源逐 token 余弦对齐幅度门（0/1，默认 0）")
     parser.add_argument("--cross-pred-target-weights", type=str, default=None,
                         help='JSON 对象，如 {"image":1,"text":1}；空=全部 1')
     parser.add_argument("--stat-pred-weight", type=float, default=None,
@@ -1365,6 +1395,8 @@ def optin_config_kwargs(args, _scon_ids=(), _scon_prior=(), _scon_bias=(), _wp_h
         raw_teacher_obdc_block_split_pool=args.raw_teacher_obdc_block_split_pool,
         raw_teacher_obdc_private_shrink=args.raw_teacher_obdc_private_shrink,
         raw_teacher_obdc_private_shrink_warmup=args.raw_teacher_obdc_private_shrink_warmup,
+        raw_teacher_obdc_private_shrink_raw_loss=args.raw_teacher_obdc_private_shrink_raw_loss,
+        raw_teacher_obdc_output_center=args.raw_teacher_obdc_output_center,
         raw_teacher_obdc_basis=args.raw_teacher_obdc_basis,
         raw_teacher_obdc_operator=args.raw_teacher_obdc_operator,
         raw_teacher_obdc_private_weight=args.raw_teacher_obdc_private_weight,
@@ -1381,12 +1413,37 @@ def optin_config_kwargs(args, _scon_ids=(), _scon_prior=(), _scon_bias=(), _wp_h
         raw_teacher_cdnrd_p_j=args.raw_teacher_cdnrd_p_j,
         raw_teacher_cdnrd_swap_prob=args.raw_teacher_cdnrd_swap_prob,
         raw_teacher_cdnrd_donor_capacity=args.raw_teacher_cdnrd_donor_capacity,
+        raw_teacher_cdnrd_soft_weight=args.raw_teacher_cdnrd_soft_weight,
+        raw_teacher_cdnrd_w_min=args.raw_teacher_cdnrd_w_min,
+        raw_teacher_cdnrd_w_max=args.raw_teacher_cdnrd_w_max,
+        raw_teacher_cdnrd_soft_eps=args.raw_teacher_cdnrd_soft_eps,
+        raw_teacher_cdnrd_fast_ema_beta=args.raw_teacher_cdnrd_fast_ema_beta,
+        raw_teacher_cdnrd_rta_sp=args.raw_teacher_cdnrd_rta_sp,
+        raw_teacher_cdnrd_rta_sp_lambda=args.raw_teacher_cdnrd_rta_sp_lambda,
         semantic_pool_token=(None if args.semantic_pool_token is None
                              else bool(args.semantic_pool_token)),
         semantic_pool_stopgrad_non_rta=(
             None if args.semantic_pool_stopgrad_non_rta is None
             else bool(args.semantic_pool_stopgrad_non_rta)),
+        semantic_core_residual=(
+            None if args.semantic_core_residual is None
+            else bool(args.semantic_core_residual)),
         semantic_pool_lr_scale=args.semantic_pool_lr_scale,
+        semantic_pool_query_lr_scale=args.semantic_pool_query_lr_scale,
+        reader_source_residual=(None if args.reader_source_residual is None
+                                else bool(args.reader_source_residual)),
+        decoder_source_value_residual=(
+            None if getattr(args, "decoder_source_value_residual", None) is None
+            else bool(args.decoder_source_value_residual)),
+        decoder_source_key_residual=(
+            None if getattr(args, "decoder_source_key_residual", None) is None
+            else bool(args.decoder_source_key_residual)),
+        decoder_source_key_mix=(
+            None if getattr(args, "decoder_source_key_mix", None) is None
+            else bool(args.decoder_source_key_mix)),
+        decoder_source_cos_gate=(
+            None if getattr(args, "decoder_source_cos_gate", None) is None
+            else bool(args.decoder_source_cos_gate)),
         cross_pred_center_weight=args.cross_pred_center_weight,
         cross_pred_pool_residual_weight=args.cross_pred_pool_residual_weight,
         cross_pred_pool_queue=args.cross_pred_pool_queue,

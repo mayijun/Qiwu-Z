@@ -5,7 +5,7 @@
 > **相关实验方向**：[损失目标、蒸馏与训练目标设计](../../docs/experiments/experiment-index/loss-objective.md) · [训练、优化器、调度与恢复](../../docs/experiments/experiment-index/training-optimizer.md)
 > **相关功能页**：[损失与跨模态诊断（§2.2.16 C 系列及证据）](loss-diagnostics.md) · [Decoder、源消费、Flow Matching 与生成](decoder-flow.md) · [训练课程、优化器、数据与评测协议](training-protocol.md) · [语义对齐、坐标帧与源接口](alignment-coordinate.md)
 > 返回 [功能索引](README.md) · [math.md](../../math.md) · [全量章节路由](../section-index.md) · [现行契约](../current-contract.md)
-> 共 **42** 条（现行 4 / DEV 31 / 归档 7 / 混合 0）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
+> 共 **44** 条（现行 4 / DEV 33 / 归档 7 / 混合 0）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
 
 | 章节 | 功能 / 主题（检索关键词） | 状态 | Lean 证明（lean-math） |
 |---|---|---|---|
@@ -13,6 +13,7 @@
 | [§2.2.6](../dev.md#sec-2.2.6) | 潜预测损失的备选度量（含 GPU 友好性） | DEV | — |
 | [§2.2.18](../active.md#sec-2.2.18) | 样本级对比头与 B=1 FIFO 队列反塌缩（P1）：InfoNCE 默认/SigLIP 可选、队列负样本、样本级无偏方差/相关、当前 step 窗口防历史掩盖、`N>=d+1`… | 现行 | [PairedContrastive.lean](../../lean-math/LeanMath/Encoder/PairedContrastive.lean) · [SampleSigLIP.lean](../../lean-math/LeanMath/Encoder/SampleSigLIP.lean) |
 | [§2.2.24](../active.md#sec-2.2.24) | JEPA LN 后 L1/L2 目标：逐 token 无仿射 LayerNorm 后 L1/L2，target detach，B=1 有定义 | 现行 | — |
+| [§2.2.294](../dev.md#sec-2.2.294) | 逐 token 置信度加权 JEPA（opt-in 默认 cosine）：C870 单掩码残差→`w(1-cos)-λ log w`、w∈(e^-smax,1)，预测器标量置信度头；C883 学习头 uncertainty 100 步 `pilot_fail_stop_100` 关闭（fixed shared +0.06%、bf16 bias 学习门 FAIL）；Lean 29 条：非负/零集/单调/logistic 严格界/clip 最优权重与内点闭式/误差 Lipschitz/导数闭式/闭式负反馈 `w*=clip(prior/e,wmin,1)` 单调与最优；默认关闭；uncertainty_feedback 独立未验证 | DEV（学习头关闭） | [UncertaintyWeightedJepa.lean](../../lean-math/LeanMath/InfoTheory/UncertaintyWeightedJepa.lean) |
 | [§2.2.32](../archive.md#sec-2.2.32) | 跨模态全局预测：掩码内容池化 → 共享 predictor → 配对模态干净教师 g；无泄漏、B=1；精确命中继承对齐 | 归档 | — |
 | [§2.2.36](../archive.md#sec-2.2.36) | 教师键控的样本级对比：冻结教师 \(g\) 作队列 key、掩码内容池化作 query，中心化 + SigLIP/InfoNCE；不改主干 | 归档 | — |
 | [§2.2.41](../active.md#sec-2.2.41) | 共享 caption 内容 token 袋辅助预测：干净文本多热目标、图文 pooled Z 共享线性头与全词表 BCE；B=1 可算 | 现行 | [CaptionBagObjective.lean](../../lean-math/LeanMath/Reasoning/CaptionBagObjective.lean) |
@@ -51,3 +52,4 @@
 | [§3.19.10](../dev.md#sec-3.19.10) | frontend→Z 零初始化线性残差旁路：P1 零值等价、P2 梯度通路、P3 秩边界… | DEV | — |
 | [§2.2.242](../dev.md#sec-2.2.242) | 训练期原型辅助目标在 B=1 下的塌缩与可估计性：均匀/one-hot 塌缩驻点、EMA 中心不足、批内中心化/边际退化、结构防塌缩必要条件；Lean `PrototypeObjective`；C742 预注册未运行 | DEV | [PrototypeObjective.lean](../../lean-math/LeanMath/Encoder/PrototypeObjective.lean) |
 | [§2.2.244](../dev.md#sec-2.2.244) | 无固定 K 的动态原型集：分位数新奇度出生、对偶价格 margin 校正、one-hot 非驻点、近重复合并误差界；Lean `PrototypeObjective`；CPU 冒烟 | DEV | [PrototypeObjective.lean](../../lean-math/LeanMath/Encoder/PrototypeObjective.lean) |
+| [§2.2.286](../dev.md#sec-2.2.286) | RTA-SP-CDNRD：RTA 主锚点 + CD-NRD 辅助项 `λ w_S ℓ_S`、循环 `m,o,j,∅` 分层条件调度、stop-grad 变体 A；Lean 8 条 PASS；opt-in 变体 A 默认关闭；C868 100 步全门 PASS；C873 独立 200 步扩展 `extension_fail_stop_200`（G0/G1/G2 PASS，唯一 G3 shared mean +0.3235% 超 1.00× FAIL） | DEV（已实现 opt-in 默认关；C873 200 strict FAIL 停止） | [PredictabilityDecomposedTarget.lean](../../lean-math/LeanMath/InfoTheory/PredictabilityDecomposedTarget.lean)（8 条） |

@@ -5,7 +5,7 @@
 > **相关实验方向**：[Decoder 源消费、reader 与源条件通路](../../docs/experiments/experiment-index/decoder-source.md) · [Decoder 文本输出、LM Head 与生成解码](../../docs/experiments/experiment-index/decoder-output-head.md) · [动力学、Flow/Score、动作与轨迹](../../docs/experiments/experiment-index/dynamics-flow-action.md)
 > **相关功能页**：[语义对齐、坐标帧与源接口](alignment-coordinate.md) · [读出、探针、检索与文本输出头](readout-probe.md) · [区域—短语 Grounding 与区域源选择性](region-grounding.md) · [损失目标、跨模态 CE、对比与蒸馏](loss-objective.md)
 > 返回 [功能索引](README.md) · [math.md](../../math.md) · [全量章节路由](../section-index.md) · [现行契约](../current-contract.md)
-> 共 **51** 条（现行 7 / DEV 40 / 归档 3 / 混合 1）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
+> 共 **52** 条（现行 7 / DEV 41 / 归档 3 / 混合 1）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
 
 | 章节 | 功能 / 主题（检索关键词） | 状态 | Lean 证明（lean-math） |
 |---|---|---|---|
@@ -60,3 +60,9 @@
 | [§4.4](../dev.md#sec-4.4) | 噪声作为熵源：为什么后验采样必须从噪声出发 | DEV | — |
 | [§4.5](../dev.md#sec-4.5) | 关系 vs 通路的计算复杂度分离 | DEV | — |
 | [§4.6](../dev.md#sec-4.6) | 一致性约束：后验采样不漂出纤维（plan P1） | DEV | — |
+| [§2.2.289](../archive.md#sec-2.2.289) | 读者源残差注意力（RSRA，ARCHIVE）：CrossModalReader._attend 对有效源 token 去均值，只读 Z=sg(s)+r 的零和残差；decoder 直连源与 CE 源仍读完整 Z；无新参数/state，默认关；Lean 9 条；C875 100 步 PASS 67/67、C876 独立 200 步 `extension_fail_stop_200`（唯一 G2 zeroattn−own −0.05286<0，reader 残差注意力贡献转负；fit/语义/shared 改善）；关闭归档，不重试 | ARCHIVE（关闭；默认关） | [ReaderSourceResidual.lean](../../lean-math/LeanMath/Encoder/ReaderSourceResidual.lean)（9 条） |
+| [§2.2.290](../archive.md#sec-2.2.290) | 解码器直连源值残差化（DSVR）：只对 SourceCrossAttention 的 V 投影按有效源 token 去均值（K/权重、reader、CE 源不变）；无新参数/state，默认关；Lean 9 条通过；C878 100 步 `pilot_fail_stop_100` 关闭 | ARCHIVE（C878 关闭；默认关；禁止重试） | [DecoderSourceValueResidual.lean](../../lean-math/LeanMath/Encoder/DecoderSourceValueResidual.lean)（9 条） |
+| [§2.2.291](../archive.md#sec-2.2.291) | 解码器直连源键残差化（DSKR）：只对 SourceCrossAttention 的 K 投影按有效源 token 去均值，V/reader/CE 保留完整 Z；要求 cosine qk；无新参数/state，默认关；Lean 11 条；C879 screen 26/26 PASS；C880 100 步 `pilot_fail_stop_100`（G2 own CE +0.03747 超门）关闭 | ARCHIVE（C880 关闭；默认关；禁止重试） | [DecoderSourceKeyResidual.lean](../../lean-math/LeanMath/Encoder/DecoderSourceKeyResidual.lean)（11 条） |
+| [§2.2.292](../archive.md#sec-2.2.292) | 可学习逐头凸混合源注意力路由（LARM-SCA，ARCHIVE）：decoder 直连 SourceCrossAttention 每头 gate logit 将完整 K 与有效 token 去均值残差 K 两路消息（同完整 V）凸混合；保 V 均值系数 1；Lean 17 条；CPU 287；C881 screen 30/30；C881 100 步 `pilot_fail_stop_100`（G2 own CE +0.0948、zeroattn−own −.0368 FAIL）关闭 | ARCHIVE（C881 关闭；默认关；禁止重试） | [DecoderSourceKeyMix.lean](../../lean-math/LeanMath/Encoder/DecoderSourceKeyMix.lean)（17 条） |
+| [§2.2.293](../archive.md#sec-2.2.293) | 余弦对齐门控的源消息幅度残差（CAG-SM，ARCHIVE）：`g_t=2σ(a cos(h_t,m_t)+b)` 缩放 out_proj 后消息，`a=b=0` 恒等基线，不改 K/V/注意力；Lean 30 条；CPU 288；C882 screen 33/33、100 步 `pilot_fail_stop_100`（G2 own CE +0.1194、zeroattn−own −.0873；G3 shared +0.31%；a≈.008,b=−.161）关闭 | ARCHIVE（C882 关闭；默认关；禁止重试） | [DecoderSourceCosGate.lean](../../lean-math/LeanMath/Encoder/DecoderSourceCosGate.lean)（30 条） |
+| [§2.2.295](../dev.md#sec-2.2.295) | 算子不确定性下的 decoder source 读出（OUSR，DEV 草案）：源读出算子 op-norm ball Δ≤ρ，worst-case 残差=‖r‖+ρ‖x‖、残差—信号交叉项、零源边界 a_eff≤ρ 与 rank-one 径向收缩；条件候选 OUSR-RC 残差耦合正则（默认关闭设想）；仅数学草案，未 Lean/未实现/未预注册 | DEV（草案；未实现） | — |

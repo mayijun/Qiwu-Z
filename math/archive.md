@@ -7238,3 +7238,557 @@ L_{\mathrm{PGCT}}^{\mathrm{trace}}=\frac12(\alpha_i^{-1}L_i+\alpha_t^{-1}L_t)
   - **读出参数化（独立通道但共享 Z 的边界）**：共享通道 `shared_readout: d→k*` 跨模态共用同一线性权重，初始化 \(Q_{k^*}^\top\)（在公共教师坐标直接读出，保持两模态公共坐标一致）；私有通道 `private_readout_{image,text}: d→d` 按模态独立、零初始化（初始输出 0、零输出损失约 \(1+\lambda_p\)），均无 bias、无量化。所有读出头可学习且只从 pooled Z 读出；`basis_Q`、固定算子、双通道目标与校准 α 全部 stop-grad。注意 Lean `bltca_dual_channel_separable` 的前提是通道变量/参数独立；本实现中两通道读出入共享同一编码器 Z，因此**端点联合优化仍共享编码器梯度**，该定理不声称一般网络端到端无冲突；需在 pilot 中审计读出头秩/共享梯度/串扰（证据只到冻结标量/线性读出头分离，不越界）。
   - **C848 GPU smoke**：远程 westb4090 RTX 4090 24GB，0.3B p0h_s400，B=1 单微步前向+反向，`k*`=109，basis 正交误差 4.77e-7，operator ready，active=1/valid_rows=1，`raw_teacher_bltca`=2.7507（shared image/text 3.2256/1.1845、private .3187/.7726、cos shared -.0389/.1674、private 0/0），读出头梯度范数 2.906/2.240/2.230，`private_mean_count`=1，TGC count=1，峰值显存 5885.5 MB，forward .676s / fwd+bwd 1.218s，所有检查 PASS。该 smoke 只证明模块接通/有梯度/B=1 可行，不证明训练收益；初始 cos 低是因为 p0h_s400 上 semantic_pool 为新参数随机初始化。下一步新预注册 100 步两臂 pilot（TGC-RTA 对照 vs BL-TCA 替换），不自动加长。
 - **9. C849 100 步两臂 pilot（2026-12-22，预注册冻结，单变量 TGC-RTA 对照 vs BL-TCA 替换）→ `pilot_fail_stop_100`**：seed42/B=1/g=4/100 步（各 400 样本），G0 PASS（两臂 100 步无 NaN、TGC buffer count 400 且范数一致、bltca ckpt 6 键/private_mean_count 400/校准 α 匹配）、G1 PASS（dead_dims 0/0、PR 正、norm≤20、source delta>0、bltca active/valid 全程 1、训练日志有限）；训练日志 `raw_teacher_bltca` 3.4247→0.9058（-73.6%）、shared cos image/text -.039→.768/-.043→.757、private cos 0→.839/.568。**G2 FAIL**（相对 ctrl 非劣失败）：val256 raw mean ctrl **.4414**→bltca **.3340**（-10.74pp>5pp 门），centered mean **.4492→.3516**（-9.77pp>5pp 门），绝对阈值/own-other/gap/source balance 均过但不足。**G3 FAIL**（val512 固定 C841 中心/基/算子、固定共享 Q_k^T z 读出 + 私有 2 折 held-out ridge）：shared fixed loss .61445→.69816（**-13.62%**，image +26.3%、text +1.8%），private ridge loss .55467→.58710（**-5.85%**，text +7.7%）；配对 bltca 更低比例 shared image 2.34%、private text 38.09%。结构审计：shared head rank 109/109、相对 Q_k^T 漂移仅 4.34%（Q 子空间重叠 min .99751）→ 退化来自 Z 本身；private heads rank 254 但有效秩仅 18.86/18.04、条件数高，训练私有 loss 下降未转化为 held-out 私有 target 对齐改善。**边界结论**：实验证实 §2.2.277 的警告——两通道共用同一 pooled Z 时，Lean 的独立通道可分离性不覆盖共享 encoder 梯度耦合；去掉全 d TGC-RTA 后仅共享子空间锚 + 私有线性读出头在 100 步内失守语义与 hold-out 目标；不事后调 λ_p/α/读出头/权重、不扩 200、不扩 seed、不换名重试当前定义。详见 `experiments/2026-12-22_c849-bltca-100-pilot/README.md`；下一步须先给新数学/Lean 提案再另立预注册。
+
+## <a id="sec-2.2.287"></a>§2.2.287 核心均值语义残差（CORE-MS，ARCHIVE：C872 100 步预注册 pilot FAIL，关闭；默认关闭）
+
+**状态与授权边界（2026-12-22，已归档）**：`lean-math/LeanMath/InfoTheory/CoreMeanSemanticResidual.lean`（11 条 theorem，单文件 `lake env lean` 与 `lake build LeanMath` PASS、无 `sorry`/`admit`/新公理）保留；opt-in 实现 `semantic_core_residual` 已加入且**默认 False**；独立预注册 C872 100 步两臂 pilot 已执行并裁决 **`pilot_fail_stop_100`**（G0/G1 PASS，G2 source zero-attn 与 G3 固定目标 FAIL）。按预注册停止规则，本方向**关闭**：不调参、不改门、不扩 200 步、不换名重试，不移除现有默认路径；后续若重新研究须有新的数学提案/新证据并另立预注册。本归档不覆盖 C833/C834/C835/C868/C869/C870 的任何结论。
+
+### 0. 动机（C833/C834/C835/C869/C870 证据与当前最大问题）
+
+- 默认 0.3B 配方（C833/C834 连续流 300 步 G2+G3 PASS 后 `raw_teacher_mean_target_center` 默认化）中 `semantic_pool_token=1` + `semantic_pool_stopgrad_non_rta=1` 的实际 Z 构造为：在线 encoder core 输出 `u_i` 后，`s = SAP(frozen tower hidden)` 在 core 之外计算，`Z_i = sg(s) + (u_i - c)`（`c = mean_i u_i`），RTA 只读取 attached `_last_semantic_pool = s`。因此：(i) RTA 语义对齐梯度只进入 SAP 头（约 3.97e5 参数），不经过 encoder core；(ii) 零和残差 `r_i = u_i - c` 对非 RTA 损失完全屏蔽了 core 均值通道 `c`（所有 token 同加常数不改变 `r_i`），`c` 没有任何损失梯度、是闲置通道；(iii) core 自身不产生语义均值，共享主干未被语义对齐端到端训练。
+- C835 结构支架消融（100 步）：`native`（去 SAP 分支）raw/centered ≈ `.008` 近随机，`sap_nosg`（去 stop-grad）raw `.094/.148`、centered `.168/.203`，两臂均 FAIL。说明 100 步预算下不能直接移除支架；但当前成功依赖外部支架而非 encoder/decoder 自身训练学出的语义对齐（与 §2.2.268 记录一致）。
+- C869 200 步根因诊断（只读）：固定 109/147 硬分块截断 full-g 共享语义（ctrl raw `.625` vs dc `.5625`；ctrl `Q_p` 单独 top1 `.309`、`dc_z+P_Qp(ctrl_z)` 恢复 `.523`）→ **共享语义锚不得被任何固定子空间投影截断**。CORE-MS 因此不改 full-g TGC-RTA 锚、不改 SAP/stop-grad、不改现有损失与门，只在语义均值通道增加一条从 core 均值 `c` 出发的零初始化可学习残差路径。
+- C870 单掩码文本探针（修正版，content n=38683）：单 token 细节主要不可由同位置 masked-view 线性预测（`tok_pos_resid` R² `.0618`、cos `.334`），可预测的是位置/全局统计（`pos_prior` R² `.628`）。因此 CORE-MS 不声称学到单 token 细节，只探索完整语义均值通道的端到端梯度路径。
+
+### 1. 候选结构定义（CORE-MS，opt-in，不是默认）
+
+对模态 \(m\in\{i,t\}\)，记在线 encoder core 输出的有效 token 为 \(u_1,\dots,u_L\in\mathbb R^d\)（即当前插入 SAP 之前的 core 输出），定义
+\[
+c_m:=\frac1L\sum_{i=1}^L u_i,\qquad r_{m,i}:=u_i-c_m,\qquad
+s_m:=\mathrm{SAP}_m(\text{frozen tower hidden})\in\mathbb R^d,
+\]
+并新增每模态零初始化线性映射 \(W_m\in\mathbb R^{d\times d}\)（权重全零初始化，不消耗初始化 RNG）：
+\[
+s_m^{+}:=s_m+W_m c_m,\qquad
+z_{m,i}:=\mathrm{sg}(s_m^{+})+r_{m,i}.
+\]
+- RTA（TGC-RTA 默认目标）仍读取 attached \(s_m^{+}\)（即替换 `_last_semantic_pool`）；非 RTA 损失只看 `sg(s_m⁺)+r_{m,i}`，与现行 `semantic_pool_stopgrad_non_rta=1` 的 stop-grad 隔离完全同构：不新增对 residual 通道的梯度，也不放开 non-RTA 对语义均值的梯度。
+- 所有其它结构、损失、教师、TGC buffer、decoder、门与数据协议保持不变；不新增 token 长度、不改 full-g teacher 目标、不切除任何共享坐标、不引入固定共享/私有分块。
+- \(W_m=0\) 时 \(s_m^{+}=s_m\) 且 \(z_{m,i}=\mathrm{sg}(s_m)+r_{m,i}\)，与现行默认逐值一致（相同初始化下 ctrl 严格退化），因此本候选是“保留成功支架 + 新增一条端到端语义梯度路径”的增量结构，而不是替换支架。
+- 与已关闭 `frontend_z_bypass`（core 前 hidden 零初始化旁路进 Z，C63 代阴性）的区别：本路径起点是 **core 输出均值通道**（经过 core），终点是语义均值残差而非 residual token，不绕过 core、不替代 SAP、不改变 non-RTA 损失可见内容。
+
+### 2. 有限代数命题（`CoreMeanSemanticResidual.lean`，11 条 theorem）
+
+Lean 形式化对象为有限维实内积空间 \(E\) 上的 token 序列 `u : Fin n → E`、均值 `c`、零和残差 `r`、语义向量 `s`/`g` 与线性映射 `W : E →L[ℝ] E`、二次损失 `rtaLoss wt sm g = wt * ‖sm - g‖^2`：
+
+| 定理 | 内容 |
+|---|---|
+| `sum_coreResidual_zero` | \(\sum_i r_i=0\) |
+| `coreMean_inner_residual_sum_zero` | \(\sum_i\langle c,r_i\rangle=0\) |
+| `token_energy_split` | \(\sum_i\|u_i\|^2=n\|c\|^2+\sum_i\|r_i\|^2\)（均值通道与残差通道在 token 和内积下正交、能量可加） |
+| `tokenMean_const_add` | 若 \(\sum_i r_i=0\)，则 `tokenMean (m+r) = m` |
+| `zTokens_mean` | `tokenMean(zTokens)=s⁺`（Z 的 token 均值仍精确是语义均值通道） |
+| `semMean_zero` | \(W=0\Rightarrow s^+=s\) |
+| `zTokens_zero_eq_ctrl` | \(W=0\Rightarrow Z\) 与旧 ctrl 构造逐 token 相等 |
+| `zTokens_residual_eq_core` | `tokenResidual(Z)=r`（\(W\) 不改变零和残差通道） |
+| `rtaLoss_zero_W_indep_c` | \(W=0\Rightarrow\) RTA 损失与 \(c\) 无关（旧结构 core 均值无 RTA 梯度） |
+| `rta_loss_expand` | `rtaLoss(s+x,g)=wt*(‖s-g‖²+2⟪s-g,x⟫+‖x‖²)`，x=Wc |
+| `exists_W_first_order_pos` | \(s\ne g\land c\ne0\Rightarrow\exists W,\ 0<\langle s-g,Wc\rangle\)（\(W=0\) 处存在一阶下降方向） |
+
+对应梯度（欧氏矩阵微积分，文本说明，不是 Lean 形式化对象）：对 \(L(W)=\frac{w}{d}\|s+Wc-g\|^2\)，有 \(\partial L/\partial W=\frac{2w}{d}(s+Wc-g)c^\top\)、\(\partial L/\partial c=\frac{2w}{d}W^\top(s+Wc-g)\)。在 \(W=0\)：\(\partial L/\partial W=\frac{2w}{d}(s-g)c^\top\)（当 \(s\ne g,c\ne0\) 非零，Lean 以秩一映射给出正内积见证），而 \(\partial L/\partial c=0\)；因此**第一步只更新 \(W\)，\(W\ne0\) 之后 RTA 梯度才经 \(c\) 回传到 core 全部参数**（“一步延迟耦合”）。
+
+### 3. 小 batch、GPU、三档与证明边界（过强/过弱反思）
+
+- **B=1 与三档**：\(c\) 为逐样本 token 均值，\(W_m\) 为共享参数；无 batch 统计、无队列/EMA、无新增跨步状态；B=1/g=1 与 B=1/g=4 同算子，g 只累积梯度。参数量 \(+2d^2\)（d=256 时 +131,072，约 0.3B 的 0.04%）；算力/显存只增加 O(Ld) 均值与一次 d×d 矩阵乘；不改序列长度，GPU 友善，tiny/small/0.3b/1b 同字段切换，支持 ckpt 保存恢复（`W_m` 随模型 state_dict，旧 ckpt 缺失时零初始化并记录）。
+- **过强风险（不声称）**：Lean 只证有限维代数恒等式与一阶项存在性；**不**证明 100 步内 \(W\) 学到有效方向、不证明 core 有足够容量/优化速度、不证明 AdamW 权重衰减不压小 \(W\)、不证明语义 top1/反坍缩/健康/source/decoder 消费/seed 稳健性收益或 GPU 性能。\(W=0\) 的“一步延迟”意味着若 \(W\) 更新过小实验可能接近 null，需要审计 \(W\) 与 \(\delta=Wc\) 范数及贡献。
+- **过弱风险（不声称）**：本候选只增加端到端梯度路径，不承诺把语义对齐从 SAP 转移到 core；\(s^+=s+Wc\) 的加性分解在 \(s\) 与 \(Wc\) 之间不可辨识，RTA 只约束和 \(s^+\)，没有显式压力让 core 接管语义职责；若要最终去除/退火 SAP 支架，须另立数学/Lean 与预注册，不在本节范围。
+- **与 C835/C869 的边界**：不改 stop-grad 隔离（C835 证明去掉会失败），不替换全 d TGC-RTA（C869 证明截断会失败），不引入固定基/离线 operator；仅复用目前的“闲置” core 均值通道 \(c\)。
+
+### 4. 门禁与实现状态（2026-12-22 opt-in 已实现，默认关）
+
+1. **独立冻结特征探针（零训练，必要非充分）**：固定 ckpt（如 `p0h_s400` 或 C869 `ctrl_s200`）与独立校准/评估划分，导出逐样本 `(s, c, g̃)`（TGC 目标口径），OOF ridge（图像分组 5 折×5 rotations）从 \(c\) 预测残差 \(g̃-s\)，报告 held-out R²/cos/RMS、残差能量可解释比例、`c` 与 `s` 相关及 dead_dims；若残差不可线性预测（R²≤0）则停止候选进入训练，不调阈值/换划分重试。
+2. **opt-in 实现（默认关闭）**：新增开关（默认 0 走旧路径逐位不变）、`W_m` 零初始化不消耗 RNG、旧 ckpt 缺键零初始化与显式迁移；CPU `tiny` B=1/g=1 与 g=4 前反有限、W=0 时与 ctrl 输出逐值一致、W≠0 时 `W` 梯度非零且一步更新后 core 参数经 `c` 的语义梯度非零、保存/恢复一致。
+3. **B=1 GPU 1-step smoke**：检查 `W` 形状/梯度/范数、`δ=Wc` 有限、显存/延迟增量、ckpt 键审计。
+4. **独立预注册 100 步两臂 pilot**：ctrl = 现行 TGC-RTA 不变 vs cms = +CORE-MS（B=1/g=4/seed42/同 init/同数据/同门），除沿用 G0–G3 严格门（含语义 raw/centered 非劣、source、健康/反坍缩、固定目标）外，新增审计：W=0 初始化等价、`‖W‖`/`‖δ‖` 轨迹、`cos(δ, s-g̃)`、RTA 损失中 SAP 与 core 项分解、core 语义路径梯度范数非零；全门通过才可另立独立 200 步扩展，任何 FAIL 按预注册停在 100 步、不调参/不扩步/不换名，也不改写默认。
+
+**实现状态（2026-12-22，opt-in 默认关）**：新增 `semantic_core_residual`（默认 False，需 `semantic_pool_token=True` 且 `semantic_pool_stopgrad_non_rta=True`；与 BSP 分块双头互斥），每模态零初始化 `nn.Linear(dim, dim, bias=False)` 作为 `W_m`，旧 ckpt 缺键零初始化、target/anchor 不携带 `W_m`；`W_m` 与 `semantic_pool` 同用 `semantic_pool_lr_scale` 组；只记录 `semantic_core_residual_{w_norm,delta_norm,base_norm,cos_delta_teacher_resid}_{image,text}` 诊断，不改默认路径。CPU 全量 `tests`: 282 passed（含 W=0 逐值退化、残差不变、W=0 时 RTA 对 core 一阶梯度为 0 且对 W 非零、非 RTA 不反传 W、W≠0 时 core/W 梯度非零、文本 valid 均值不变、配置互斥/迁移/CLI 测试）；Lean 11 定理单文件与 `lake build LeanMath` 通过（无 sorry/admit/新公理）。独立预注册见 `experiments/2026-12-22_c872-corems-two-arm-pilot/`（先 smoke 后 pilot）。
+
+**C872 独立预注册 100 步两臂 pilot（2026-12-22，已执行）→ `pilot_fail_stop_100`**：ctrl=`semantic_core_residual=0`，corems=`1`（B=1/g=4/seed42/p0h_s400/同数据/同 TGC-RTA+SAP 配方）。冻结前 Lean 11 定理与 CPU `tests` 282 passed；GPU 1-step smoke 两臂 PASS（attempt 1 曾因 losses 诊断读取被 masked forward 覆盖的 `_last_semantic_pool_base` 失败，修复为与 `_sem_pool_i` 同步捕获 base 后重冻并重跑：ctrl 12/12、corems 21/21）。100 步结果：G0 PASS（两臂 100 步有限；ctrl 无 corems state/日志；corems state 恰为两个 `semantic_core_residual.weight`、2 键/131072 参数、target/anchor 无键；step1 W/delta=0；step100 W norm 2.476/2.744、delta norm 3.851/2.835、base norm 9.524/8.255、cos(delta,teacher resid) .263/.096；raw_teacher_mean_mse ctrl .250/.329 vs corems .248/.351）；G1 PASS（features finite、dead_dims 0/0、PR 正、norm≤20、source delta>0、grad_norm 100 步有限）；G2 val256 raw mean `.4219→.4297`（+0.78pp）、centered `.4570→.4727`（+1.56pp）均非劣且 top1 略升，但 source zeroattn−own `+.05259→−.01182` FAIL（own−other delta `.01680→.01671` 保留）；G3 固定目标 val512 shared mean `.11912→.12686`（+6.50%>1.00×，text +9.14%>1.05×）、private mean `.13723→.15264`（+11.23%>1.05×，image +12.12%/text +10.47% 均>1.10×）FAIL。结论：core 均值端到端注入在 100 步内使语义 top1 小升但破坏固定目标与 source 校准，未通过预注册非劣门；按规则停止/归档，不调参扩 200；`semantic_core_residual` 保持默认关。详见 `experiments/2026-12-22_c872-corems-two-arm-pilot/report.md` 与 `raw/verdict.json`。
+
+**探索性预探针（非门禁；2026-12-22，23:43 修正后本机只读分析）**：在远端冻结 ckpt（C749 step600 seed44：`semantic_pool_token=1`、`semantic_pool_stopgrad_non_rta=1`、`z_output_center=1`、raw RTA 目标）上导出 `c = mean valid core tokens`、`s = SAP`、`g = LN(pool @ Rᵀ)`（按 `teacher_global_token_seed=20261211` 重建；val1024 验证 `cos(s,g)=.934/.925` 与 C749 训练日志 late cos .948/.934 同量级）。**修正记录**：首版导出脚本（`.trae/corems_probe/corems_export.py`）在 image/text 共享同一 core 模块时，两侧 forward hook 互相覆盖，`image_core_mean` 实际读到 text core 输出均值（旧 image 数字作废）；已改为单一共享 core hook 按调用顺序分别捕获（`corems_export_fixed_core.py`），重新导出 `feats_c749_val1024_corefix.pt`（验证 image/text core 原始配对 cos=-0.105、`cos(s,c)=.047/-.012`）。在 `val1024`（`rows=1024, skip=0, seed=123`）上做 OOF ridge（5 folds×5 rotations，lam sweep .1/.3/1/3，shuffled-c 对照）：
+- image：`c→Y`（`Y=g−s`，RTA 残差）R² `.069–.088`、cos `.371–.393`；`s→Y` R² `.116–.151`；`[s,c]→Y` R² `.128–.161`（lam=1 时 s `.142` → `[s,c]` `.161`，+`.019`）；shuffle-c 对照 R² `<0`；
+- text：`c→Y` R² `.067–.095`、cos `.365–.408`；`s→Y` R² `.115–.187`；`[s,c]→Y` R² `.141–.203`（lam=0.1 时 s `.187`→`[s,c]` `.203` +`.016`；lam=0.3 `.175→.193` +`.018`）；shuffle-c 对照 R² `<0`；
+- 直接读出 `g←c` OOF R² `.353–.415`（image）、`.292–.382`（text），cos `.853–.869/.771–.804`；`g←s` R² `.632–.733/.660–.780`；`g←[s,c]` 仅比 s 高约 +`.002–.018` R²；跨模态居中检索（OOF 读出）：teacher g `.643/.671`、student s `.539/.584`、OOF `s` 读出 `.542/.572`（lam .1）、`c` 读出仅 `.117/.131`（lam .1），`[s,c]` 读出 `.556/.574`（相对 s +1.4pp/+0.2pp）。
+- **判定与边界**：core 均值 `c` 本身含线性可读的 teacher 语义信息（`g←c` R² .35–.42）且残差可线性预测 R² 约 7–10%（两模态均非零、显著高于 shuffled 对照），但相对 `s` 的残差增量仅 +.016–.019 R²，且 `c` 单独读出的判别性跨模态检索仅 ~.12；综合判定为**弱阳性**（残差 R² 约 7–10% 且两模态均显著高于 shuffled 对照）；按 §4 停止规则（残差不可线性预测 R²≤0 才停止）未触发停止，故作为锚定式低风险增量进入 opt-in 实现与独立 100 步 C872 预注册；预期效应量小，不承诺 100 步内通过或带来语义收益，若 FAIL 按预注册停在 100 步且不调参。本探针不等价于 G0–G3 门禁，只检验固定 ckpt 上线性 `W c` 的泛化可预测性，不等于端到端训练演化、core 容量或语义收益；C749 为旧配方（`z_output_center=1`、raw 目标）且 OOF 样本 n=1024 对 256 维线性映射的统计功效有限，不能外推为“核心均值无信息”或“CORE-MS 证伪”。结果与脚本存 `.trae/corems_probe/`（本地记录，不进 Git）。
+
+**变更记录（2026-12-22）**：新增 §2.2.287 CORE-MS DEV 提案与 `CoreMeanSemanticResidual.lean`（11 条 theorem，Lean PASS，无 sorry/admit/新公理）；完成冻结特征探针、opt-in 实现（默认关）与 CPU 282 passed；C872 预注册 100 步两臂 pilot 裁决 `pilot_fail_stop_100`（G0/G1 PASS、G2 source zeroattn FAIL、G3 固定目标 FAIL）；按预注册停止并迁入 `math/archive.md`，默认不变。
+
+## <a id="sec-2.2.288"></a>§2.2.288 语义池化查询—头学习率解耦（QLR-SAP，ARCHIVE：C874 100 步预注册 pilot `pilot_fail_stop_100`；数学+Lean 5 条通过；opt-in 默认关、CPU 283 passed）
+
+> 状态（2026-12-23）：数学推导、5 条有限代数 Lean 定理、冻结特征代理筛选、opt-in 实现/CPU 不变量、pre-pilot screen（C874，16/16 PASS）与 GPU smoke（两臂 26/26 PASS）+ 独立预注册 100 步两臂 pilot（C874）均已完成。C874 预注册裁决 **`pilot_fail_stop_100`**：G0 22/22、G1 14/14、G3 8/8 PASS，G2 23/24 仅 `qlr_s100_zeroattn_noninferior_0.02` FAIL（source zeroattn delta `.06664→.03668`，仍为正但低于 ctrl−0.02=.04664）；RTA fit cos/MSE、val256 centered、固定目标 shared/private 均改善，但按冻结门禁停止，不扩 200/不调参/不扩 seed/不改门/不换名重试。本节迁入 archive；默认路径与默认数值不变（`semantic_pool_query_lr_scale=0.0` 关闭）。本地实验目录 `experiments/2026-12-23_c874-qlr-sap-screen/`、`experiments/2026-12-23_c874-qlr-sap-100-pilot/`（不入 GIT）。
+
+### 1. 出发点：成功经验与当前最大问题
+
+**已成功且稳定的默认支架**（C833 seed42 / C834 seed44 连续流 300 步 G2+G3 PASS；C873 ctrl 200 步 G0/G1/G2 PASS）：TGC-RTA（`raw_teacher_mean_weight=1`、`raw_teacher_mean_target_center=1`、window200、`teacher_global_token=1`）直接读取 attached 语义池化 token `s`，非 RTA 损失只看到 `sg(s)`，`Z_i = sg(s) + r_i`，`r_i` 为零和残差；decoder 使用余弦 qk/门控/`bound_out_unit`。该支架把“语义均值通道”和“per-token 内容/源消费”隔开，避免 per-token 损失通过共同模污染语义均值（C835 的 `native` 与 `sap_nosg` 失败均说明 stop-grad 隔离必要）。
+
+**当前最大问题**：
+
+1. 语义通道 `s` 对冻结教师目标 `g` 的拟合仍明显未饱和：C833 A1 在 300 步的 centered RTA cos 仅 `.791/.778`、MSE `.155/.261`；固定目标探针 shared cos 约 `.74`。同时，近几轮所有“改对齐目标/加通道/事后校准”尝试（PGCT/OBDC/E-OBDC/CD-NRD/BSP/CAS/DC-BSP+OGC/CORE-MS/RTA-SP-CDNRD）要么在 100 步即失败，要么 100 步 PASS 后在 200 步出现 shared 固定目标或 raw 语义退化；继续给目标加分解/估计器很可能新增方差而非信号（见 §2.2.281 与 §2.2.287）。
+2. 完整目标（Architecture §2.3：跨模态可预测部分对齐、同模态可预测部分保留、不可预测不写入 Z）仍缺少训练层面的统一实现；但本节的定位不是再改目标，而是先处理**稳定支架自身的可验证优化瓶颈**：SAP 只由 RTA 梯度训练、输入是冻结塔 hidden；其单查询注意力 `q` 与线性 head `W` 共用同一学习率，而查询的 logit 演化显著偏慢（C833/C873 日志 300 步 `qnorm` 仅约 `2.8–3.7`，而从初始化 `‖q‖=1` 到 logit 标准差 ~O(1) 需要 `‖q‖≈√D/σ_x≈15.6`；见下文）。
+3. 用平方损失对齐完整教师目标在总体上是一个 proper scoring rule：若 `g` 是固定教师特征、`s` 是可训练预测，则总体最小化 `E‖s-g‖²` 的驻点满足一阶条件 `s=E[g|输入]`（对确定性教师即 `g` 本身；若按另一模态条件化则给出跨模态条件均值），不可预测残差只以零均值噪声进入有限步梯度，不产生估计偏差。因此，在**不动目标、不动 Z 构造、不破坏 stop-grad 隔离**的前提下，修复语义池化的拟合/优化瓶颈与完整目标不冲突，且风险显著低于再加一层 target 分解。
+
+### 2. 机制与推导：查询—头梯度尺度失配
+
+设 SAP 输入冻结 token hidden `x_j ∈ ℝ^D`（`j=1..L`，`D=tower_dim=768`），查询 `q ∈ ℝ^D`，logit 与注意力权重为
+
+\[
+z_j = \frac{\langle q, x_j\rangle}{\sqrt D},\qquad
+a_j=\frac{e^{z_j}}{\sum_k e^{z_k}},\qquad
+p=\sum_j a_j x_j,\qquad
+s = W p + b,\quad W\in\mathbb R^{d\times D}.
+\]
+
+TGC-RTA 目标记为 `g̃ = g - μ_run`（窗口 200），损失 `L = (1/(2d))‖s-g̃‖²`（与 `raw_teacher_mean` 一致；对查询/头分别求导）。由于 `p` 是 token 的凸组合，
+
+\[
+\frac{\partial a_j}{\partial q}
+ = \frac{a_j}{\sqrt D}(x_j-p),
+\qquad
+\nabla_q L = \frac{1}{d\sqrt D}\sum_j a_j\,\langle W^\top(s-\tilde g),x_j\rangle\,(x_j-p),
+\]
+
+而 head 梯度为
+
+\[
+\nabla_W L = \frac{1}{d}(s-\tilde g)p^\top .
+\]
+
+关键事实：
+
+- 查询梯度落在**中心化 token 张成空间**内，并带 `1/√D` 因子；当注意力近均匀时 `(x_j-p)` 的协方差约等于 token 经验协方差，查询有效梯度尺度约为 head 梯度的 `O(‖x‖/(√D‖p‖))`。
+- 记 token 每坐标标准差为 `σ_x`（本仓库冻结 SigLIP2 视觉/文本 hidden 实测约 `1.7–1.8`），则对 `‖q‖=1`，logit 标准差约为
+  `σ_x/(√D) ≈ 1.77/27.7 ≈ 0.064`；`z_j` 的实测范围仅约 `[-0.12,0.15]`，softmax 权重接近均匀（`max a_j` 很小）。查询在 300 步后 `‖q‖≈3.3–3.7` 时 logit 标准差仍仅约 `0.21–0.24`，注意力仍非常软。
+- Adam/AdamW 的每坐标步长约由 `lr` 决定；查询参数要在 100–300 步内进入选择性区域，提高查询学习率比提高 head 学习率更直接。若把 head 学习率也同步提高，会放大输出层方差并破坏已有拟合（本地代理 `h5x` 明显退化），因此需要**查询与 head 解耦**：保持 head/SAP 其他参数 `lr = base_lr × semantic_pool_lr_scale`，只把 query 参数放入独立组 `lr = base_lr × semantic_pool_query_lr_scale`。
+
+### 3. 数学命题（Lean 5 条；`lean-math/LeanMath/Encoder/SemanticPoolQueryLR.lean`）
+
+Lean 文件只证明有限、确定性代数边界，不形式化随机初始化分布、Adam 真实更新、梯度范数或泛化：
+
+1. `softmaxAttnWeight_eq_inv_sum_shift`：`w_i = 1/Σ_j exp(s_j - s_i)`（平移不变写法，是温度比较的基础）。
+2. `softmaxAttnWeight_scale_max_mono`：若 `m` 是 logit 最大者且 `β ≥ 1`，则 `w_m(s) ≤ w_m(β·s)`；即升高温度只会使最大权重不降，严格单调需要非平凡 spread（本命题只给非严格上界，避免过强表述）。
+3. `softmaxAttnWeight_max_le_of_spread`：若 `s_m - s_j ≤ δ` 对所有 `j`，则 `w_m ≤ 1/(1+(n-1)e^{-δ})`；结合当前 `‖q‖` 可给出“近均匀”定量上界。注意这是上界，不证明注意力越尖越好或泛化单调。
+4. `softmaxAttnWeight_eq_inv_card_of_const`：所有 logit 相等时 `w_i=1/n`（退化均匀；与既有 §2.2.229 `sap_attention_uniform_if_query_orthogonal` 一致）。
+5. `logit_drift_bound_of_coord_step`：若每坐标 query 总漂移 `|q_T,i-q_0,i| ≤ Tη`，且每坐标 `|x_i| ≤ M`，则未缩放内积漂移 `|⟨q_T-q_0,x⟩| ≤ D·T·η·M`；说明在其余条件不变时，查询学习率加倍只线性放大可达 logit 漂移，不改变目标/几何。
+
+未形式化（诚实边界）：真实 Adam 坐标步长是否恒 `≤ lr_q`（weight decay、amsgrad、梯度裁剪会修正）、`D·T·η·M` 界很松（仅方向性）、token 特征跨样本分布、SAP 查询越尖是否导致对 400 样本过拟合、以及任何 GPU 端到端收益。P2/P3 只是温度—集中关系，不声称“越集中越好”。
+
+### 4. 冻结特征本地代理（必要非充分筛选）
+
+数据：`/tmp/probe_feats256.pt`（512 条验证样本的冻结 SigLIP2 视觉/文本 hidden 与教师 pooler 输出：`VI[512,256,768]`、`TT[512,64,768]`、`PI/PT`）。目标 `g = LN(P @ Rᵀ)`，`R` 为 seed `20261211` 的正交 QR 投影（`768→256`、`×√3`）；训练/验证按 `seed%2` 固定划分 400/112；按训练管道设置 TGC running-mean（window 200，每 microbatch 更新一次，loss 用更新前 buffer）、每 optimizer step 4 个 microbatch（等价 `B=1,g=4`）、AdamW 无 weight decay、head/其余 SAP 参数 `lr=2e-3`（对应真实 `base_lr=2e-4 × semantic_pool_lr_scale=10`）。评估在验证集上对预测与目标都做同一验证集中心化后报告 MSE / cos / centered retrieval top1（`i2t/t2i` 平均）。5 个 seed（0..4）结果如下（均值；标准差从略）：
+
+| 设置（head lr / query lr） | 100 步 MSE / cos / ctr | 300 步 MSE / cos / ctr | 600 步 MSE / cos / ctr | 300 步 qnorm |
+|---|---:|---:|---:|---:|
+| base（2e-3 / 2e-3） | .2583 / .6961 / .594 | .1963 / .7798 / .696 | .1728 / .8092 / .723 | 3.26 |
+| q2×（2e-3 / 4e-3） | .2535 / .7011 / .591 | .1849 / .7925 / .716 | .1563 / .8269 / .746 | 5.15 |
+| **q5×（2e-3 / 1e-2）** | **.2482 / .7082 / .591** | **.1696 / .8096 / .751** | **.1451 / .8400 / .769** | **8.06** |
+| q10×（2e-3 / 2e-2） | .2471 / .7106 / .592 | .1636 / .8178 / .754 | .1459 / .8414 / .767 | 10.15 |
+
+对照（300 步，5 seed 均值）：`both2x`（q与head都 4e-3）`.1920/.7856/.696`；`both5x`（都 1e-2）`.2034/.7775/.691`；`h5x`（head 1e-2、q 保持2e-3）`.3135/.6897/.560`；`q5x_h2x`（q 1e-2、head 4e-3）`.1771/.8029/.728`。`q5x` 在 300/600 步一致改善 fit 与 centered retrieval 而不损害 100 步；单独提高 head 或同步提高全体 SAP lr 均变差。代理的 base `qnorm=3.26@300` 与真实日志 `2.8–3.7` 吻合，说明代理至少捕获了 SAP 的查询优化动力学；但代理不含 encoder core/decoder/反塌缩/源 CE 交互，**不能替代端到端 pilot**。
+
+### 5. 实现与预注册计划（默认关闭，待冻结）
+
+- 新增 opt-in 字段 `semantic_pool_query_lr_scale`（默认 `0.0`：关闭，完全沿用旧分组/旧路径；`>0`：把 `semantic_pool` 中名字以 `query` 开头的可训练参数从原组拆到 `semantic_pool_query` 组，`lr=base_lr×semantic_pool_query_lr_scale`，其余 head/`semantic_core_residual` 参数仍在 `semantic_pool` 组使用 `semantic_pool_lr_scale`）。不改变参数量/state_dict/前向/损失/Z 构造/stop-grad，旧 checkpoint 可无缝加载。
+- 候选臂（仅作计划，不在此文预注册数值门）：`ctrl` = 当前 TGC-RTA+SAP+stopgrad 配方；`qlr` = 仅加 `semantic_pool_query_lr_scale=50.0`（即 query lr `1e-2`，head 仍 `2e-3`），B=1/g=4/seed42、从 `p0h_s400.pt` 独立起跑；先按 §4.8 完成定理/CPU/代理 `pre_pilot_screen`，再做 100 步 GPU smoke 与独立预注册 100 步两臂 pilot；G0 必须审计 query/head 实际 lr 与分组、状态字段与默认路径不变；G1 健康；G2/G3 保留现有严格非劣与停止规则，不因本机制放宽门。只有 100 步 PASS 才另立 200 步独立扩展，不调参、不扩 seed、不换名重试。
+- 需要重点观察：query/head 的优化轨迹与注意力熵（是否按预期进入选择性区域）、RTA centered MSE/cos 与 val256 raw/centered、固定目标 shared/private、source other−own/zeroattn、dead_dims/PR/feat norm、natural CE、以及是否出现验证集过拟合（更高 query lr 使注意力更尖可能过拟合 400 样本）。
+
+### 6. 证明边界与反思（过强/过弱）
+
+- **过强风险**：本地代理 `q5x` 的 300/600 步提升是冻结教师拟合口径；端到端中 SAP 与 decoder/源消费/反塌缩通过共享 Z 交互，query 变尖可能改变 attention 对语义 token 的选择，进而改变 shared 固定目标与 source zeroattn；不能用代理结果宣称端到端语义/固定目标必过。也没有证明 `q5x` 是最优倍率（`q10x` 在 300 步 fit 略好、600 步接近平台），`50.0` 只是冻结特征代理上简单未饱和的选择，不得在 pilot 后事后调倍率。
+- **过弱风险**：本节只覆盖查询优化的一个尺度瓶颈；即使 pilot PASS，也只说明在相同步数内 SAP 拟合更好，不解决完整目标的同模态可预测保留/不可预测排除，也不解决 encoder core 的语义梯度问题；完整目标仍需后续独立数学提案。Lean 的 P2/P3 仅为温度单调/集中上界，不能推出检索或泛化提升；P5 的漂移界很松，只用于说明“不改参数化时提高 query lr 线性增加可达 logit 漂移”。
+- **不重开已关闭方向**：不把 QLR 解释为 CORE-MS/DC-BSP/CD-NRD 的目标/通道改造；目标仍为完整 `g̃`，Z 仍为 `sg(s)+r`，stop-grad 不变，不引入任何固定基/算子/私有块/辅助预测器；若 pilot 失败按预注册停止并归档，不调 head lr/倍率/门重试。
+
+### 7. 本轮实现/测试/筛选记录（2026-12-23）
+
+- 代码：`model/optin/config.py` 新增 `semantic_pool_query_lr_scale: float = 0.0`；`model/config.py` 非负有限校验并要求 `semantic_pool_token=True`（0 关闭不要求）；`training/train.py::make_optimizer` 仅在 `q_scale>0` 时把 `query*` 参数从原组拆到 `semantic_pool_query` 组（`lr=base_lr×q_scale`），head/`semantic_core_residual` 留在 `semantic_pool` 组；`training/optin/cli.py` 增加 `--semantic-pool-query-lr-scale` 并接线；不改前向/损失/参数量/state_dict/Z 构造。
+- 测试：新增 `tests/test_memory_and_losses.py::test_qlr_sap_config_migration_validation_cli_and_lr_groups`（默认 0、旧 ckpt 迁移、负值/无池化校验、CLI 转发、q_scale=50 分组 lr `1e-2` 与 head `2e-3`/q_scale=0 无新组）；全量 `.venv/bin/python -m pytest -q`：**283 passed, 10 warnings, 27 subtests passed**。
+- Lean：`lean-math/LeanMath/Encoder/SemanticPoolQueryLR.lean` 已加入 `LeanMath.lean` 并 `lake build` 通过；5 条定理无 `sorry`/`admit`/新公理（只形式化温度单调/集中上界、常数均匀、query 步长→内积漂移上界；其余边界见 §3/§6）。
+- Pre-pilot screen：`experiments/2026-12-23_c874-qlr-sap-screen/pre_pilot_screen.json`（sha256 `33ca9aef…`）+ `raw/diagnostics.json`（sha256 `02ef16d7…`）+ `raw/screen_report.json`：16/16 PASS，`pilot_decision=screen_pass_proceed_to_smoke_then_pilot`；仅证明冻结特征代理与实现审计达到预冻结阈值，不是 GPU/端到端证据。
+- C874 GPU 1-step smoke（westb4090，§4.8）：两臂 26/26 PASS；实际 optimizer 分组审计 ctrl 无 `semantic_pool_query`（query+head 均在 `semantic_pool` lr=0.002），qlr `semantic_pool_query` 仅 query lr=0.01、`semantic_pool` 仅 head lr=0.002；参数总数/状态结构一致、query/head 梯度有限正、4 micro 后 `rta_target_mean_count=4`、无 optimizer update。
+- C874 预注册 100 步两臂 pilot（`experiments/2026-12-23_c874-qlr-sap-100-pilot/`，冻结 `design_lock.json`/`preregistration_smoke.json`/`preregistration.json`，本地仅存）：裁决 **`pilot_fail_stop_100`**；G0 22/22、G1 14/14、G2 23/24（仅 `qlr_s100_zeroattn_noninferior_0.02` FAIL）、G3 8/8；不扩 200、不调参/扩 seed/改门/换名重试；按规则迁入 `math/archive.md`。
+
+### 8. C874 独立 100 步两臂 pilot 结果与关闭结论（2026-12-23）
+
+- 配方：`ctrl_s100` = 旧 SAP 分组（query/head lr=2e-3）；`qlr_s100` = 仅 `semantic_pool_query_lr_scale=50.0`（query lr=1e-2，head 仍 2e-3）；B=1/g=4/seed42/100 步/schedule300，从 `p0h_s400.pt` 独立起跑；目标、Z、stop-grad、参数量、state_dict 均与 ctrl 相同。
+- 处理审计：query norm image `2.2643→5.5024`（2.43×）、text `2.4035→4.4540`（1.85×）；head norm image `10.7399→11.1547`、text `12.2676→12.6564`；query/head 梯度有限正；smoke 已证实际 optimizer group lr/成员。
+- RTA fit（step81–100 均值）：cos image `.62441→.65697`、text `.66085→.66413`、两模态均值 `.64263→.66055`（+0.01792，过 +0.004 门）；MSE image `.27667→.23946`、text `.34298→.34064`、两模态均值 `.30983→.29005`（−0.01978，过 ≤ ctrl 门）。
+- val256：raw mean `.4297→.4277`（−0.20pp，过 5pp 非劣；i2t `.4297→.4023`、t2i `.4297→.4531`），centered mean `.4492→.4629`（+1.37pp）；own−other raw `.27595→.30010`、centered `.30589→.32437`；mean_gap `.01953→.03516≤.15`。
+- source：own CE `6.09494→6.09343`；other−own delta `.018088→.017512`（>0 且 ≥ctrl−.02 通过）；**zeroattn−own delta `.066644→.036675`**（仍 >0，但门槛要求 ≥ctrl−.02=.046644，差 −.009969 → **G2 唯一 FAIL**）。
+- 健康/反塌缩：val feats finite、dead_dims 0/0、PR image `26.87→21.49`/text `18.14→17.62`、norm per sample image `8.85→7.31`/text `8.53→8.50`（≤20）；grad_norm 100 步有限正；均 PASS。
+- 固定目标 val512：shared mean `.120107→.110895`（−7.67%，≤1.00× PASS；image −15.70%、text +0.15% 各≤1.05× PASS）；private mean `.139414→.113100`（−18.88%，≤1.05× PASS；image −40.16%、text −0.06% 各≤1.10× PASS）。
+- 结论：预注册裁决 **`pilot_fail_stop_100`**（非 `pilot_pass_continue_200`）；尽管拟合、centered 与固定目标显著改善，source zeroattn 非劣门按冻结规则否决。按规则停止/归档，不扩 200、不调参、不扩 seed、不改门、不换名重试；默认行为不变（opt-in 默认 0 关闭）。边界：单 seed 100 步筛选；冻结特征代理不含 decoder/source/共享 Z 交互，故未预见 zeroattn 缺口；下一步需新独立数学提案解释并处理“语义拟合加速 vs decoder 源消费”耦合，不得复用本定义调参重试。远端 ckpt/临时目录已清理，租约 L0960 已释放。
+
+
+## <a id="sec-2.2.289"></a>§2.2.289 读者源残差注意力（Reader Source Residual Attention, RSRA，ARCHIVE：C875 100 步 pilot `pilot_pass_continue_200`；C876 独立 200 步扩展 `extension_fail_stop_200`（唯一 G2 `rsrc_s200_zeroattn_pos` FAIL）；关闭，默认关闭）
+
+> 状态（2026-12-23，ARCHIVE）：数学推导 + Lean 9 条有限代数/内积定理通过（`LeanMath/Encoder/ReaderSourceResidual.lean`，无 sorry/admit）；opt-in 已实现（`reader_source_residual` 默认 `False`，关闭逐位不变；无新参数/state 键）；CPU 全套 `284 passed, 10 warnings, 27 subtests passed`；C875 screen 22/22、smoke 两臂 31/31 PASS；C875 独立 100 步两臂 pilot `pilot_pass_continue_200`（67/67 全 PASS：fit cos +0.00749、val256 raw +1.17pp/centered +1.95pp、source own CE −0.0937、fixed shared −6.25%/private −1.99%）；**C876 独立 200 步扩展 `extension_fail_stop_200`：G0 23/23、G1 14/14、G3 8/8 PASS，唯一 G2 `rsrc_s200_zeroattn_pos` FAIL（rsrc zeroattn−own delta `−0.05286` <0），按预注册停止、不扩 300/不调参/不改门/不换名重试；关闭归档，默认仍关闭。**
+
+### 1. 成功经验与当前最大问题
+
+- 稳定默认支架（历史 G2/G3 PASS）：TGC-RTA（`raw_teacher_mean_weight=1.0`、`raw_teacher_mean_target_center=1`、window=200、`teacher_global_token=1`、seed=20261211）+ SAP（`semantic_pool_token=1`、`semantic_pool_lr_scale=10.0`、`semantic_pool_stopgrad_non_rta=1`）+ decoder source cross-attn（cosine qk、gate=0.2041241452319315、`bound_out_unit=1`）+ `z_output_center=0`；C833/C834 300 步 G2+G3 PASS。
+- 上一轮 §2.2.288 QLR-SAP（C874）按预注册裁 `pilot_fail_stop_100`：G0/G1/G3 PASS，G2 仅 `qlr_s100_zeroattn_noninferior_0.02` FAIL；但处理生效（query norm image 2.43×、text 1.85×），RTA fit cos `.6426→.6606`、MSE `.3098→.2901`，val256 centered `.4492→.4629`，fixed shared/private `−7.67%/−18.88%` 均改善；唯一失败是 source zeroattn delta `.06664→.03668`（仍正，门槛 ≥`.04664`）。这暴露出当前最大问题：**语义均值 s 变好会同时改善 decoder 直连源路径，使 reader 注意力 `_attend` 的边际 CE 贡献下降；语义拟合收益与 reader 源消费度量耦合。**
+- 已关闭方向不得重开：C364b `cross_text_source_view=centered` 是把**所有**源视图（含 decoder 源与 CE 源）一起去均值后训练裸 CE，导致模型放弃源（`zero_ce` 反而低、own−other delta 高但整体源使用崩塌）；§2.2.287 CORE-MS 与 §2.2.288 QLR-SAP 当前定义均已关闭。RSRA 新在：只在 reader 的 K/V 注意力内部残差化源，**decoder 直连源与 CE 源保持完整 Z（含语义均值 s）不变**；语义对齐目标、Z 构造、SAP、stop-grad、参数与 state_dict 全部不变。
+
+### 2. 机制定义（唯一变量）
+
+当前共同表示 `Z_i = sg(s) + r_i`，其中 `s = SAP(tower_feat)` 为逐样本语义均值，`r_i` 为有效 token 上的零和残差（`∑_{i∈valid} r_i = 0`，`mean_valid(r)=0`）。默认 `CrossModalReader._attend(q, source, source_valid)` 的 K/V 直接读取完整 `source`（`Z` token）；在 `reader_source_residual=True` 时仅在此处对有效源 token 去均值：
+
+\[
+m = \frac{1}{|V|}\sum_{j\in V} X_j,\qquad
+\tilde X_j = X_j - m \quad (j\in V),
+\]
+
+再把 `\tilde X` 送入 `qkv` 的 K/V 投影；无效位置仍按原 `source_valid` 掩码排除；`source_valid=None` 视为全有效；`|V|=0` 时 `m=0` 且 `has_source=0` 输出零。**唯一改动**是 `model/representation.py::CrossModalReader._attend` + 配置/CLI 接线（默认关闭）；`model/encoder.py`（SAP、Z 构造、stop-grad）、`training/losses.py`（reader/decoder 源选择、CE 源、目标）均不引用该字段。
+
+### 3. 数学推导与边界
+
+设有限源 token `X_j = m + r_j`（`j∈V`，|V|=n），Q/K 线性投影为 `W_k`（含偏置常量项），V/out 复合线性映射为 `T`。
+
+1. **注意力权重对源均值平移不变**：`k_j ∝ W_k(m+r_j)`。对任意 query q，`q·k_j = q·W_k r_j + q·W_k m`；第二项与 j 无关，softmax 权重只依赖 `q·W_k r_j`，故去掉 m 不改变权重 `a_j`（仅影响 value 内容）。Lean：`dot_add_const` + `softmaxAttnWeight_add_const` + `readerLogits_add_const_invariant`。
+2. **消息分解**：`Σ_j a_j X_j = (Σ_j a_j) m + Σ_j a_j r_j`。当 `Σ a_j = 1`，`T(Σ_j a_j X_j) = T(m) + T(Σ_j a_j r_j)`；去均值后 reader 消息精确等于 `T(Σ_j a_j r_j)`，即只移除**与 query 和注意力权重无关**的源均值消息 `T(m)`，保留全部权重加权的零和残差消息。Lean：`weighted_centered_message_decomp` + `attention_message_mean_removed`。
+3. **零和与能量正交分解**：去均值残差满足 `Σ_j r_j=0`、`mean(r)=0`（Lean：`readerResidual_sum_zero`、`readerMean_residual_zero`）；源平移 `X_j ↦ X_j+c` 时残差逐 token 不变（`tokenResidual_add_const`）；总能量分解 `Σ||X_j||² = n||m||² + Σ||r_j||²`（`reader_energy_split`，复用 `CoreMeanSemanticResidual.token_energy_split`）。
+4. **与 decoder 直连源互补**：decoder 直连源路径与 CE 源保持完整 `Z=s+r`，仍可读取语义均值 s 与残差；RSRA 让 reader 注意力专门建模零和残差 `r`，避免它与 decoder 直连路径重复读取常量语义均值，从而在不关闭语义均值通路的前提下降低两者冗余。该互补性只是结构假设，**不证明**有限 100 步内 decoder 能补偿 reader 消息移除或产生净收益。
+
+**证明边界（过强/过弱表述）**：
+- 已证：有限维、线性 QK、sum-to-one 加权、有效位置均值定义下的精确代数恒等式（无泛化/性能声称）。
+- 未证：PyTorch 非等长 valid mask 的浮点数值误差、bfloat16/Adam 动力学、100/200 步收敛、G0–G3 门达标、跨 seed 稳健性、decoder 直连源补偿速度、reader 注意力是否真的更偏向残差内容、语义对齐/反塌缩收益。实现按 valid 权重计算均值，CPU 测试与 smoke 另行审计 mask/NaN/零除边界。
+- 过强风险：不能声称 RSRA 提高语义对齐（SAP 与目标不变）；不能声称零attn delta 一定上升（其幅度定义因前向移除常量消息而变化）。过弱风险：代数恒等式对任意线性 reader 都成立，不能区分好坏 reader；作用依赖当前 `Z=sg(s)+r` 构造与 decoder 直连源配置。
+
+### 4. 冻结证据（C875 screen 前）
+
+- C874 val512 `text_z`（同构造 `Z_i=sg(s)+r_i`；image token 未导出，性质由 Lean 与 CPU reader 不变量覆盖）：
+  - 共同均值能量占比：ctrl `.855854`、qlr `.855729`（约 85.6% 源 token 能量在 query 无关均值）；
+  - 零和残差能量占比：`.144146` / `.144272`；残差 rms `.220129` / `.220282`；残差 token 协方差 PR `4.7888` / `4.8661`（非单方向塌缩）；
+  - 残差有效均值范数最大 `4.5e-7`；能量分解恒等式相对误差 `8.9e-8`。
+- CPU `CrossModalReader` 实测：源整体加常量向量时 RSRA 输出最大差 `5.4e-7`；RSRA 与显式去均值旧 reader 输出差 `0.0`；`source_valid=None` 等价误差 `0`；默认关闭路径对平移敏感差范数 `8.13`（证明默认路径未被改动）；全 invalid 输出 `0.0`；开关前后 state_dict 键差 0、参数 numel 差 0；两种非法配置组合均 `ValueError` 拒绝。
+- C875 screen：22/22 PASS，`screen_pass_proceed_to_smoke_then_pilot`；spec sha256 `0dc81b19dfe88a7c04746ce752fd4b47a9a4d4a3892cbe5ed460d40a92a8451b`；diagnostics sha256 `e761019c07a0bd99670c64e962df377951e3f9a029ecf8ef04786845a6b2d4fd`。
+
+### 5. 实现与预注册计划
+
+- 配置字段：`model/optin/config.py::reader_source_residual: bool = False`；CLI `--reader-source-residual 0/1` 经 `training/optin/cli.py::optin_config_kwargs` 转发；`model/config.py` 校验：开启时须 `cross_txt_reader=attention` 且 `cross_text_source_view=off`（互斥报错）；默认关闭路径无任何额外算子，保持逐位不变。
+- `CrossModalReader(..., source_residual=False)` 新增参数；`model/jepa.py` 将开关传给 `img_from_txt` 与 `txt_from_img` 两个 CrossModalReader（对称）；不传 RelationField/LinearSourceReader/flow reader。
+- 计划 C875 smoke（GPU 1-step，ctrl flag=0 vs rsrc flag=1）：验证 cfg 开关、`img_from_txt.source_residual/txt_from_img.source_residual` 真实为 0/1、state_dict keys/param count 相同、query/gradients finite、4 micro `rta_target_mean_count=4`、无 optimizer update；默认路径输出/审计不变；峰值显存与单步延迟。
+- 计划 C875 100 步两臂 pilot：`ctrl_s100`（`reader_source_residual=0`）vs `rsrc_s100`（`=1`），其余同默认 TGC-RTA+SAP 配方；B=1/g=4/seed42、steps=100、schedule_steps=300、从 `p0h_s400.pt` 独立起跑，无 resume。
+- 预注册门草案（须在 GPU 前冻结为 JSON）：
+  - G0：两臂 scalars 1..100 完整有限；cfg 基线一致；ctrl/rsrc 开关 0/1；state keys/param numel 相同；smoke 两臂 PASS 且 `source_residual` 审计正确；`rta_target_mean_count=400`；无 corems/cdnrd/bltca/obdc。
+  - G1：val feats finite、dead_dims=0、PR>0、norm≤20；source other−own delta>0；grad_norm step100 finite positive。
+  - G2：语义绝对下限与 ctrl 非劣（raw/centered mean ≥ ctrl−0.05、train ≥ ctrl−0.10、mean_gap≤0.15、own−other>0）；source own CE 非劣（`rsrc mean_own_ce ≤ ctrl mean_own_ce`）；source other−own delta >0 且 ≥ ctrl−0.02；**因 RSRA 改动 `_attend` 消息定义，zeroattn delta 只要求 >0（不再要求幅度 ≥ ctrl−0.02，避免与移除常量均值消息后的定义冲突；此门为 RSRA 预注册专用，不回溯修改 §2.2.288）**；另记录 reader zeroattn absdiff/logits 尺度作解释性读数，不作硬门。
+  - G3：fixed target shared mean ≤1.00× ctrl、每模态 ≤1.05×；private mean ≤1.05×、每模态 ≤1.10×（与 C874 同严格度保护语义）。
+  - 裁决：G0–G3 全 PASS → `pilot_pass_continue_200`（需另立独立 200 步预注册）；否则 `pilot_fail_stop_100`；缺失/非有限 → incomplete no verdict；不调参/不扩 seed/不改门/不换名重试。
+
+### 6. 边界与未声明
+
+- RSRA 只改变 reader K/V 源的零和归一化方式，不改变目标 `g̃`、Z 构造、SAP、stop-grad、参数量、state_dict 或 decoder 直连源/CE 源；不声称提升语义对齐或解决可预测/半可预测/不可预测完整边界。
+- 默认保持 `reader_source_residual=False`，直到有独立 100/200 步证据与跨 seed/长程验证支持再考虑默认化。
+- C875 screen 只验证结构非退化、几何分解与 CPU/Lean 不变量，不证明端到端收益；GPU gate 预先冻结，结果出来后不得事后调门。
+
+### 7. 本轮实现/测试/筛选记录（2026-12-23）
+
+- 实现：`model/optin/config.py` 新增 `reader_source_residual: bool = False`；`model/representation.py::CrossModalReader` 新增 `source_residual` 参数并在 `_attend` 中对有效源去均值（`source_valid=None` 全有效；all-invalid 安全）；`model/jepa.py` 向 `img_from_txt`/`txt_from_img` 传递；`model/config.py` 配置互斥校验；`training/optin/cli.py` 新增 `--reader-source-residual` 并转发。
+- Lean：`lean-math/LeanMath/Encoder/ReaderSourceResidual.lean` 9 条定理（softmax 平移不变、QK 线性平移常量、reader logits 平移不变、残差总和零、残差均值零、残差平移不变、加权中心化消息分解、权重和 1 时只移除均值消息、能量正交分解）；`lake build` 通过，无 sorry/admit/新公理；已加入 `LeanMath.lean` import。
+- CPU：`tests/test_memory_and_losses.py::test_rsra_reader_source_residual_config_migration_cli_and_invariance` PASS；全套 `pytest -q tests` = `284 passed, 10 warnings, 27 subtests passed`。
+- Screen：`experiments/2026-12-23_c875-rsra-screen/pre_pilot_screen.json` 冻结；`raw/diagnostics.json`；`raw/screen_report.json` = PASS 22/22；**待** C875 GPU smoke 与独立预注册 100 步两臂 pilot。
+
+### 8. C875 100 步两臂 pilot 结果（2026-12-23，pilot_pass_continue_200）
+
+- 冻结：pre-pilot screen `0dc81b19…`（22/22 PASS）、design_lock `a35a0d12…`、smoke_prereg `36197343…`、主 prereg `fb38db45…`；独立从 `p0h_s400.pt` 起跑，B=1/g=4/seed42/steps=100/schedule_steps=300；两臂仅差 `reader_source_residual=0/1`。
+- Smoke：`ctrl`/`rsrc` 各 31/31 PASS；两臂同 `model_param_count`、state key count/sha 相同、无新增参数/无 query 分组；`ctrl` 全模型 reader 平移敏感度范数 28.74，`rsrc` 平移不变性误差 `1.77e-6`；4 micro loss 有限、RTA contrib 正、`rta_target_mean_count=4`。
+- 裁决：**`pilot_pass_continue_200`**（`raw/verdict.json`，67/67 门 PASS）。
+- 关键读数（ctrl → rsrc）：
+  - RTA fit last20（steps81–100 均值）：cos image `.61582→.62354`、text `.65174→.65900`，均值 `.63378→.64127`（+0.00749）；MSE image `.28189→.27476`、text `.35009→.34444`，均值 `.31599→.30960`（−0.00639）。
+  - val256 语义：raw mean `.40820→.41992`（+1.17pp；i2t `.38281→.40234`、t2i `.43359→.43750`）；centered mean `.41797→.43750`（+1.95pp；i2t `.38672→.41016`、t2i `.44922→.46484`）；mean_gap `.00977→.01758≤.15`；own−other raw `.26652→.28334`、centered `.29904→.30862`。
+  - source：own CE `6.26987→6.17619`（−0.09368）；other−own delta `.02359→.01663`（>0 且 ≥ ctrl−0.02）；zeroattn delta `.14989→.09984`（仅要求 >0；按 RSRA 专属预注册不比较幅度，因 reader 前向定义移除了常量语义均值消息）。
+  - val512 反塌缩：feats finite、dead_dims 0/0；PR image `27.07→26.43`、text `18.63→17.90`（>0）；norm per sample image `8.75→8.63`、text `8.39→8.44`（≤20）。
+  - 固定目标：shared mean `.12586→.11800`（−6.25%；image `.12336→.11298`、text `.12836→.12302`，各 ≤1.05×）；private mean `.13612→.13342`（−1.99%；image `.12729→.12180`、text `.14495→.14503`，各 ≤1.10×）；paired 512 行显示 shared image 83.8% 更低、shared text 73.8% 更低、private image 69.7% 更低。
+  - 处理指纹：query norm image `2.1359→2.1583`、text `2.3967→2.2856`（两臂极接近，因为 RSRA 不改 SAP query 优化，只改 reader 源消息）；state keys/numel 两臂相同（1492 / 746,387,269）；`rta_target_mean_count=400`。
+- 解释与边界：在 100 步单 seed 上，RSRA 同时改善 RTA centered fit、val256 raw/centered 语义与 fixed shared/private，且 source own CE 更低、other-own 仍正/非劣、zeroattn 仍正；说明“reader 只读零和残差、decoder 直连/CE 仍读完整 Z”可以降低 reader 与 decoder 直连路径对公共语义均值的冗余，没有出现 C874 的语义拟合/源消费非劣冲突。仍为单 seed 100 步筛选，不证明 200/长程保持、跨 seed 稳健、最优训练动力学或完整可预测/半可预测/不可预测目标；按预注册必须另立独立 200 步扩展后再判断。
+- 清理：远端 ckpt 已删、`/root/jepa_c875_repo` 与 `/root/autodl-tmp/jepa_c875_out` 已清理、租约 L0961 已释放。
+
+### 9. C876 独立 200 步扩展结果（2026-12-23，extension_fail_stop_200，关闭）
+
+- 冻结：C876 `design_lock.json` sha256 `7dcca14f4803e897133b2372332d564ade7f361d9dacd9c4890a594987ad1e63`、`preregistration_smoke.json` sha256 `9039a1fe53dc6233c50853247fea8fa1eeab5e0aa795d58b4b4a2034ae5a17f1`、`preregistration.json` sha256 `ac8cc4a312c0a5881cdfc6c990db82d930ec0ad92d4a8d29c26211ec862844ba`；与 C875 同配方，仅 steps 100→200、target mean count 400→800、臂名 `ctrl_s200`/`rsrc_s200`，从 `p0h_s400.pt` 独立起跑，B=1/g=4/seed42/schedule_steps=300。
+- Smoke：两臂各 31/31 PASS，state schema/param count 相同、无新增参数、reader 平移审计通过（rsrc `1.77e-6`）。
+- 裁决：**`extension_fail_stop_200`**（`raw/verdict.json`）；G0 **23/23**、G1 **14/14**、G2 **21/22**（唯一失败 `rsrc_s200_zeroattn_pos`）、G3 **8/8**。
+- 关键读数（ctrl_s200 → rsrc_s200）：
+  - RTA fit last20（steps181–200 均值）：cos image `.71963→.73320`、text `.74570→.75807`，均值 `.73266→.74564`（+0.01297）；MSE image `.22001→.21051`、text `.25135→.24085`，均值 `.23577→.22568`（−0.01009）。
+  - val256 语义：raw mean `.58203→.61914`（+3.71pp；i2t `.53906→.59375`、t2i `.62500→.64453`）；centered mean `.60352→.63672`（+3.32pp；i2t `.57422→.61719`、t2i `.63281→.65625`）；mean_gap `.02148→.01758≤.15`；own−other raw `.32582→.32767`、centered `.34172→.34722`。
+  - train256：raw mean `.58984→.61523`、centered `.59180→.61523`；own−other 正。
+  - source：own CE `6.15394→6.06801`（−0.08593，≤ ctrl PASS）；**other−own delta `.02976→.03646`（>0 且 ≥ctrl−0.02 PASS，反而增强）**；**zeroattn−own delta `.04247→−0.05286`（FAIL，唯一失败）**：在 200 步，将 reader `_attend` 置零反而使 CE 降低约 .0529，说明 reader 残差注意力输出在该步已对 CE 呈负贡献；但 decoder 直连源仍被使用（other−own 正且上升）。
+  - val512 反塌缩：feats finite、dead_dims 0/0；PR image `30.11→31.19`、text `22.88→24.07`（>0）；norm per sample image `8.65→8.72`、text `9.18→9.32`（≤20）。
+  - 固定目标：shared mean `.093838→.092062`（−1.89%，≤1.00× PASS；image `.093075→.092101`、text `.094602→.092024`，各≤1.05×）；private mean `.147704→.152755`（+3.42%，≤1.05× PASS；image `.121513→.124411`、text `.173895→.181099`，各≤1.10×）；paired 512 行 shared text 71.5% 更低、shared image 55.3% 更低，private image/text 仅 30.7%/15.8% 更低（private 均值变差）。
+  - 处理指纹：query norm image `2.8809→3.0615`、text `2.6973→2.8791`（rsrc 稍高 +6.3%/+6.7%）；两臂 state keys `1492`、numel `746,387,269` 相同；`rta_target_mean_count=800`。
+- 解读（假设，不是已证因果）：RSRA 在 100 步让 reader 注意力只读零和残差、decoder 直连/CE 保留完整 Z，出现了 fit/语义/fixed shared/own CE 的同向改善；但 200 步时 reader `_attend` 自身的残差消息边际 CE 贡献转为负（zeroattn 置零更好），而 decoder 直连源消费仍增强、语义也继续改善，说明收益主要来自 decoder/direct source 与整体表示，而不是 reader 残差注意力被有效消费；RSRA 没有保证 reader 注意力训练路径在 200 步仍为正向贡献，因此按冻结门禁停止，不再扩展 300，不调参/不改门/不扩 seed/不换名重试。
+- 边界：这是单 seed 200 步预注册筛查结论，不证明所有数据集、seed 或更长程行为；但按预注册已关闭该机制定义。默认 `reader_source_residual=False` 不变，所有 opt-in 仍关闭。
+- 清理：远端 ckpt 已删、`/root/jepa_c876_repo`、`/root/autodl-tmp/jepa_c876_out`、C876 日志已清理；租约 L0962 释放。
+
+
+
+## <a id="sec-2.2.290"></a>§2.2.290 解码器直连源值残差化（Decoder Source Value Residualization, DSVR，C878 关闭）
+
+### 1. 原假设与机制
+
+- 背景：C876（§2.2.289 RSRA）200 步唯一失败为 `rsrc_s200_zeroattn_pos`，reader 残差注意力在 200 步贡献转负，而 decoder 直连源消费仍正。DSVR 假设：让 reader 保留完整 `Z`（含语义均值 `s`），只从 decoder 直连 `SourceCrossAttention` 的 **V** 投影中移除有效源 token 均值消息，解除 decoder 直连旁路对语义均值的重复消费，使 reader 负责语义均值、直连路径补零和残差。
+- 唯一变量：`decoder_source_value_residual=True` 时，在 `TextDecoder` 直连 `SourceCrossAttention` 中 `q=LN(h)W_q`，`k,v=kv_proj(Z).chunk(2)` 后计算有效源 V 均值
+  `m_v = (1/|V|) Σ_{j∈V} v_j`，用 `ṽ_j = v_j - m_v` 作为 attention V；**K 仍由完整 `Z` 投影**，`qk_norm='cosine'` 与注意力权重不变；reader `img_from_txt`/`txt_from_img` 与 CE 源仍读完整 `Z`。
+- 配置边界：开启必须 `decoder_source_cross_attn=True`；与 `decoder_source_content_line`、`decoder_cross_attn_msg_ratio_cap>0`、`decoder_cross_attn_bounded_linear`、`reader_source_residual=True` 互斥（保持公式边界）。默认 False，关闭逐位不变，零新参数/state 键。
+
+### 2. 数学推导与证明边界（Lean 9 条）
+
+- 对有效源均匀权重、`∑_i a_i=1`、线性 V 投影 `v_i=W_v Z_i + b_v`、线性 out 投影 `O` 与标量 gate：`∑_i a_i(v_i-m_v)=∑_i a_i v_i-m_v`；`O(∑ a_i ṽ_i)=O(∑a_i v_i)-O(m_v)`；因此 `h_out^DSVR = h_out^default - gate·O(m_v)`，差向量与 query hidden `h` 和注意力权重无关（本实验 `msg_ratio_cap=0`、`content_line=False` 保证无逐 token 非线性缩放）。
+- 源零和残差经线性 V 投影后总和/样本均值严格为零；源整体平移 `Z_i↦Z_i+c` 时 V 残差逐 token 不变；V 投影后能量满足 `∑||v_i||² = n||mean v||² + ∑||residual v||²`。
+- 但代码用 `qk_norm='cosine'` 且 K 读完整源，源平移会改变 K 方向/注意力权重，**不声称完整 DSVR 输出平移不变**；Lean 仅证明 V 残差及给定权重下消息的平移不变性，以及同权重下 DSVR 相对 default 的常量差。
+- 证明边界：只证明有限维实内积空间中线性 V/O、固定权重、均匀有效均值的代数恒等式；不覆盖 PyTorch 非等长 mask 浮点误差、bf16、all-invalid clamp 数值、Adam 动力学、损失下降或 100/200 步收益；代数恒等式不保证性能收益（过强风险：把常量差当作性能保证；过弱风险：不区分好坏模型，且若 reader 未被训练成可靠语义通道仍可能失败）。
+- Lean 文件：`lean-math/LeanMath/Encoder/DecoderSourceValueResidual.lean` 9 条定理（`valueResidual_weighted_sum`、`attention_value_message_minus_mean`、`out_projected_message_constant_shift`、`projected_residual_sum_zero`、`projectedResidual_sum_zero`、`projectedResidual_mean_zero`、`projectedResidual_shift_invariant`、`centered_message_shift_invariant`、`decoder_value_energy_split`）；`lake build` 通过（19030 jobs），无 sorry/admit；已加入 `LeanMath.lean` import。
+
+### 3. 实现与 C877 pre-pilot screen
+
+- 实现：`model/decoder.py::SourceCrossAttention` 新增 `value_residual=False` 并在 `kv_proj(source)` 后仅对 V 按 `source_valid` 去有效均值；`TextDecoder` 新增 `source_value_residual` 并传递；`model/jepa.py` 构造 `text_decoder` 时传 `cfg.decoder_source_value_residual`；`model/optin/config.py` 新增 `decoder_source_value_residual: bool = False`；`model/config.py` 增加互斥校验；`training/optin/cli.py` 新增 `--decoder-source-value-residual` 并转发。
+- CPU：`tests/test_memory_and_losses.py::test_dsvr_decoder_source_value_residual_config_migration_cli_and_invariance` PASS；全套 `pytest -q tests` = `285 passed, 10 warnings, 27 subtests passed`。审计：默认 False/旧 ckpt migration/5 种非法组合 ValueError/CLI 转发/state keys & param numel 不变/cosine+bound_out_unit 常量差误差 8.2e-8/行内常量方差 8.0e-8/`qk_none` 平移不变 1.2e-7/`source_valid=None` 平移不变 6.0e-8/default off 平移敏感度 .198/all-invalid 输出等于 h/反向梯度有限。
+- C877 screen：`experiments/2026-12-23_c877-dsvr-screen/`，`pre_pilot_screen.json` sha256 `3615c05693122b15e68c7f9ee0b721249fc319f413d8d74f120dac4cc839e638`，`raw/diagnostics.json` sha256 `e02e76ce36f4655410633da5b826927d6e434df568eb99730850456a9f735f52`，`raw/screen_report.json` sha256 `849f1a433ef9bd949b0ddb193b7979ea371b4b12a3707b091a1197d0904c3bca`；24/24 PASS，`screen_pass_proceed_to_smoke_then_pilot`。几何来自 C876 val512 `text_z`：均值能量占比 ctrl `.892137`/rsrc `.888672`、残差 rms `.200704/.207276`、残差 PR `4.78096/5.0529`、残差均值范数最大 `4.47e-7`；CPU SourceCrossAttention 平移/常量差/全 invalid 审计通过；screen 仅证明非退化与代数不变量，不证明收益。
+
+### 4. C878 100 步两臂 pilot 结果（2026-12-23，pilot_fail_stop_100）
+
+- 冻结（`experiments/2026-12-23_c878-dsvr-100-pilot/`）：`design_lock.json` sha256 `d4a082b8476d26437ad79a3c6153e640da13daeac45cc73a2734c6cb35614439`、`preregistration_smoke.json` sha256 `812209485d339f375df8472049a098d1529af427940e8470bafae0f2bb8bfc5c`、`preregistration.json` sha256 `05667c3fe6dd78a9f271e045acf43660ed444509b28a365176a18d642e6d71d9`。
+- 协议：westb4090 RTX 4090，`ctrl_s100`（`decoder_source_value_residual=0`）vs `dsvr_s100`（`=1`）；其余同 TGC-RTA+SAP 配方，`reader_source_residual=False`、`semantic_core_residual=False`、query LR scale 0、`decoder_source_cross_attn=1`、gate 固定 `0.2041241452319315`、`qk_norm=cosine`、`bound_out_unit=1`；B=1/g=4/seed42/100 步/schedule_steps=300，从 `p0h_s400.pt` 独立起跑无 resume。
+- GPU smoke：两臂各 36/36 PASS；模型参数 `1,121,374,273`、state key count `3023`、keys sha `d2d1f130…` 相同；`text_decoder.source_cross_attn.value_residual` 分臂 0/1、reader 两臂 False；DSVR 常量差误差 `3.066e-7`、行内常量方差 `2.037e-7`、全 invalid 差 `0.0`；4 micro loss/grad finite、`rta_target_mean_count=4`、无 optimizer update。
+- 裁决：**`pilot_fail_stop_100`**（`raw/verdict.json`；G0 **23/23**、G1 **14/14**、G2 **22/23**、G3 **7/8**）。预注册 verifier 首轮把 smoke `checks{}` 内三个 audit 布尔误当 top-level 读取造成 G0 两个假阴性；仅修正只读 key 路径（不改门/阈值/训练），修正后 G0 23/23，G2/G3 失败与裁决不变；见 `raw/verdict_audit_note.json`。
+- 关键读数（ctrl → dsvr）：
+  - val256 语义：raw mean `.42969→.41797`（−1.17pp，仍 ≥ ctrl−5pp）；centered mean `.46484→.44531`（−1.95pp，仍 ≥ ctrl−5pp）；mean_gap `.03516→.02734≤.15`；own−other raw `.28432→.28017`、centered `.31022→.30789`（>0）。
+  - train256：raw mean `.47266→.45508`、centered `.46484→.46680`（均过非劣），own−other 正。
+  - source：**own CE `6.073326→6.093416`（+0.020090，超 `≤ ctrl+0.02` 门槛 0.000090，唯一 G2 FAIL）**；other−own delta `.014946→.003739`（>0 且 ≥ ctrl−.02 PASS）；zeroattn−own delta `.009767→.010554`（>0 且 ≥ ctrl−.02 PASS；保留 reader 完整 Z 的零 attention 边际仍正，但仅 100 步，未测 200）。
+  - val512 反塌缩：feats finite、dead_dims 0/0；PR img `26.47→26.98`、txt `18.10→18.16`；norm per sample img `8.66→8.70`、txt `8.49→8.48`（均 ≤20）；mean_energy_fraction img `.0840→.0937`、txt `.0697→.0733`。
+  - 固定目标：**shared mean `.11725599→.11883695`（+1.349%，超 ≤1.00×，唯一 G3 FAIL）**；shared image `.113570→.115389`（+1.60%≤1.05×）、text `.120942→.122285`（+1.11%≤1.05×）；private mean `.13476057→.13592909`（+0.867%≤1.05×）；private image `.122643→.124847`（+1.80%≤1.10×）、text `.146878→.147011`（+0.09%≤1.10×）。
+  - RTA fit last20（仅记录）：cos mean `.646903→.643107`（−0.003796；img `.62867→.62332`、txt `.66513→.66289`）；MSE mean `.305410→.308382`（+0.002972）。处理指纹：query norm img `2.1667→2.2037`（×1.017）、txt `2.2911→2.3047`（×1.006）；train log step100 loss `7.3859→7.2428`。
+
+### 5. 关闭依据与禁止重试
+
+- 按冻结预注册：G2 own CE 非劣（≤ ctrl+0.02）刚超阈值 0.000090，且 G3 fixed shared mean 退化 +1.349% 超 ≤1.00×；同时 val256 语义 raw/centered 均略降（−1.17pp/−1.95pp）、RTA centered fit 略差。G1 反塌缩、语义绝对门、source other−own/zeroattn 非劣均通过，但不足以抵消预注册 G2/G3 失败。
+- 解释边界（假设非已证因果）：在 100 步单 seed 下，移除 decoder 直连 V 的常量均值消息没有被 reader 完整 Z 路径补回，反而略损 shared fixed target 与 own CE；DSVR 的代数常量差/能量分解成立，但未转化为训练收益。此结果不证明所有 seed/更长程都无收益，但按预注册停止：不扩 200/300、不调参、不扩 seed、不改门、不换名重试当前 DSVR 定义。
+- 默认保持 `decoder_source_value_residual=False`，opt-in 代码与 Lean 证明保留但关闭；跨模态语义对齐、反塌缩与可预测/半可预测/不可预测完整目标仍未完成。
+- 清理：远端 ckpt 已删、`/root/jepa_c878_repo`、`/root/autodl-tmp/jepa_c878_out`、C878 日志已清理；租约 L0963 已释放。
+
+## <a id="sec-2.2.291"></a>§2.2.291 解码器直连源键残差化（Decoder Source Key Residualization, DSKR，C880 关闭）
+
+### 1. 原假设与机制
+
+- 背景：C878 DSVR（§2.2.290）100 步失败（G2 own CE +0.02009 超门、G3 fixed shared +1.349% 超 1.00×，语义 raw/centered 均略降）说明移除 decoder 直连 V 的语义均值消息会损伤 shared fixed 目标/own CE；C876 RSRA（§2.2.289）200 步 reader 残差注意力贡献转负。DSKR 假设：移除 decoder 直连 `SourceCrossAttention` 的 **K** 均值而 **V 保持完整 Z**，让 cosine 注意力路由由零和残差方向决定（源平移不变），同时完整保留 V 的语义均值消息与 reader/CE 完整源，试图在不牺牲 shared fixed/own CE 的前提下提升 source token 选择性。
+- 唯一变量：`decoder_source_key_residual=True` 时，在 `TextDecoder` 直连 `SourceCrossAttention` 中 `kv_proj(Z)` 拆出 `k,v` 后对 **K** 按有效源 token 去均值：`m_k=(1/|V|)∑_{j∈V} k_j`，`k̃_j=k_j-m_k`；**V 仍读完整 Z**；reader `img_from_txt`/`txt_from_img` 与 CE 源仍读完整 Z。
+- 配置边界：要求 `decoder_source_cross_attn=True` 且 `decoder_cross_attn_qk_norm='cosine'`（`qk_norm='none'` 下 K 去均值只给 logits 加 token 无关常量，softmax 权重与完整 K 相同，可证 no-op）；与 `decoder_source_value_residual=True`、`decoder_source_content_line=True`、`decoder_cross_attn_msg_ratio_cap>0`、`decoder_cross_attn_bounded_linear=True` 互斥。默认 False，关闭逐位不变，零新参数/state 键。
+
+### 2. 数学推导与证明边界（Lean 11 条）
+
+- 设有效源 token `i∈V`，`k_i=W_k Z_i+b_k`、`v_i=W_v Z_i+b_v`，`Z_i=sg(s)+r_i` 且 `∑r_i=0`。`k̃_i=k_i-m_k=W_k r_i`（bias 抵消）：`∑k̃_i=0`、`mean(k̃)=0`；源整体平移 `Z_i↦Z_i+c` 时 `k̃_i` 逐 token 不变；cosine `cos(q,k̃_i)` 在平移下不变（非零范数边界；PyTorch `F.normalize eps=1e-6` 数值不在 Lean 范围），故 cosine attention 权重对源整体平移不变。
+- V 仍读完整 Z：给定权重 `∑w_i=1`、线性 V/out 映射下，源平移使输出产生常量等变项 `O(W_v c)`（`gate·O(W_v c)`），即 DSKR 不删语义均值消息；这与 DSVR（移 V 均值，差 `-gate·O(m_v)`、输出丢失均值消息）本质不同。
+- `qk_norm='none'` 边界：K 去均值使 logits 变化 `-⟪q,m_k⟫`（对所有 token 相同），softmax 权重与完整 K 完全相同（no-op），故配置强制 cosine。
+- 能量分解：K 投影后 `∑||k_i||² = n||mean k||² + ∑||k̃_i||²`。
+- Lean 文件：`lean-math/LeanMath/Encoder/DecoderSourceKeyResidual.lean` 11 条定理：辅助 `tokenMean_map_linear`、`projectedKeyResidual_eq_tokenResidual`；主定理 `projectedKeyResidual_shift_invariant`、`projectedKeyResidual_sum_zero`、`projectedKeyResidual_mean_zero`、`cosine_key_shift_invariant`、`normalizedKeyResidual_shift_invariant`、`key_residual_logit_constant_shift`、`softmax_key_residual_weights_eq_full`、`full_value_message_shift_equivariant`、`decoder_key_energy_split`；`lake build` 成功（19032 jobs），无 sorry/admit；已加入 `LeanMath.lean` import。
+- 证明边界：仅证明有限维实内积空间中线性 K/V/out 映射、均匀有效均值、给定权重和的代数恒等式与平移性质；不证明训练收益、100/200 步门、Attention 熵/尖峰、非等长 mask、all-invalid 数值、bf16、Adam 动力学。不能把「cosine 权重平移不变」说成「完整输出平移不变」（V 完整导致输出等变）；也不能把注意力分布改变当作收益保证。
+
+### 3. 实现、CPU 与 C879 screen
+
+- 实现：`model/decoder.py::SourceCrossAttention` 末尾新增 `key_residual=False`，在 `kv_proj(source)` 后仅对 K 按 `source_valid` 去有效均值；`TextDecoder` 新增 `source_key_residual`；`model/jepa.py` 传 `cfg.decoder_source_key_residual`；`model/optin/config.py` 新增 `decoder_source_key_residual: bool = False`；`model/config.py` 校验（需 cross_attn + cosine，与 DSVR/content_line/cap>0/bounded_linear 互斥）；`training/optin/cli.py` 新增 `--decoder-source-key-residual`。默认关闭逐位不变，零新参数/state。
+- CPU：`tests/test_memory_and_losses.py::test_dskr_decoder_source_key_residual_config_migration_cli_and_invariance` PASS；全套 `286 passed, 10 warnings, 27 subtests passed`。覆盖默认/迁移/6 冲突 ValueError/CLI/state&param 不变/cosine 平移常量等变 `gate·O(W_v c)`/`source_valid=None` 等变/`qk_norm=none` 与默认相同 no-op/all-invalid=h/反向梯度有限。
+- C879 screen：`experiments/2026-12-23_c879-dskr-screen/`，26/26 PASS，`screen_pass_proceed_to_smoke_then_pilot`；`pre_pilot_screen.json` sha256 `b75e9223c395c04d28662f574ff1f0ae99982f0bddaf0364aa78067be54495e0`，`raw/diagnostics.json` sha256 `0d53129b1b48a7a2a137816336e5693aafd2b7534e551324c5373db939d71650`，`raw/screen_report.json` sha256 `965e1b0a110e7eedbb3f07440fd0b79b7c41d8dff7a9f5611a2d918732fb4c7a`。核心：`none_noop=2.98e-8`、cosine 平移等变 `1.94e-7`、行内常量方差 `1.43e-7`、default shift `.316`、treatment effect `.0462`、all-invalid `0`；C876 val512 token 几何均值能量 `.892/.889`、残差 rms `.201/.207`、PR `4.78/5.05`；screen 必要非充分。
+
+### 4. C880 100 步两臂 pilot 结果（2026-12-23，pilot_fail_stop_100）
+
+- 冻结（`experiments/2026-12-23_c880-dskr-100-pilot/`）：`design_lock.json` sha256 `91238d31d32035d8a7888945fc4264b5bca032fd879a98505fa52436eeacb535`、`preregistration_smoke.json` sha256 `882937caef1cdae1aa70e8992f3b5b0a56a8c72222f8ea38ee4ffe2114629192`、`preregistration.json` sha256 `71253b0377b2f47ca35897d729f00e1c384355e8a904a1cc1c31f105210a37b8`。
+- 协议：westb4090 RTX 4090，`ctrl_s100`（`decoder_source_key_residual=0`）vs `dskr_s100`（`=1`）；`decoder_source_value_residual=False`、`reader_source_residual=False` 两臂；query LR scale 0；其余同 TGC-RTA+SAP 配方、gate 固定 `0.2041241452319315`、`qk_norm=cosine`、`bound_out_unit=1`；B=1/g=4/seed42/100 步/schedule_steps=300，从 `p0h_s400.pt` 独立起跑无 resume。
+- GPU smoke：两臂各 37/37 PASS（实际 smoke 因新增 `sca_treatment_effect_ok` 为 37 项；预注册文字写 36 项，G0 只查 all_checks_pass/checks 与关键审计项，见 `raw/verdict_audit_note.json`）；模型参数 `1,121,374,273`、state key count `3023`、keys sha 两臂相同；`text_decoder.source_cross_attn.key_residual` 0/1、`value_residual=False` 两臂、reader False 两臂；常量平移等变误差 `1.630e-7`、行内常量方差 `1.295e-7`、all-invalid `0.0`；4 micro finite、`rta_target_mean_count=4`、无 optimizer update。
+- 裁决：**`pilot_fail_stop_100`**（G0 **25/25** PASS、G1 **14/14** PASS、G2 **22/23** FAIL、G3 **8/8** PASS）。
+- 关键读数（ctrl → dskr）：
+  - val256 语义：raw mean `.41992→.41406`（−0.59pp，在 ctrl−5pp 内），centered mean `.44336→.44922`（**+0.59pp**）；mean_gap `.02344→.03516≤.15`；own−other raw `.28066→.28340`、centered `.30940→.30884`（>0）。
+  - train256：raw mean `.46875→.44531`、centered `.48633→.46875`（均过非劣），own−other 正。
+  - source：**own CE `6.068333→6.105801`（+0.037468 > `≤ ctrl+0.02`，唯一 G2 FAIL）**；other−own delta `.013087→.018195`（>0 且 ≥ ctrl−.02 PASS，改善）；zeroattn−own delta `.000461→.015144`（>0 且 ≥ ctrl−.02 PASS，改善）。
+  - val512 反塌缩：feats finite、dead_dims 0/0；PR img `26.83→26.31`、txt `18.14→18.32`；norm per sample img `8.75→8.61`、txt `8.50→8.38`（≤20）；mean_energy_fraction img `.0970→.0803`、txt `.0728→.0723`。
+  - 固定目标：shared mean `.119105→.118282`（**−0.69% ≤1.00× PASS**）；shared img `.116588→.114157`（−2.09%≤1.05×）、txt `.121622→.122408`（+0.65%≤1.05×）；private mean `.136728→.131524`（**−3.81%≤1.05× PASS**）；private img `.125837→.120526`（−4.22%≤1.10×）、txt `.147619→.142522`（−3.45%≤1.10×）。
+  - RTA fit last20（仅记录）：cos mean `.643803→.643160`（−0.000643；img `.623675→.625257`、txt `.663930→.661062`）；MSE mean `.308109→.308496`（+0.000386）。查询范数 `img 2.1964→2.1220`（×0.966）、`txt 2.3161→2.3029`（×0.994）；train log step100 loss `7.3439→7.3461`。
+
+### 5. 关闭依据与禁止重试
+
+- 按冻结预注册：G2 `dskr_s100_own_ce_noninferior_ctrl_0.02` FAIL（own CE `6.068333→6.105801`，+0.037468 > +0.02）；尽管 G0/G1/G3 全过、fixed shared/private 与 source other−own/zeroattn 均改善、centered 语义 +0.59pp，预注册要求全部门通过，故 `pilot_fail_stop_100`。
+- 解释边界（假设非已证因果）：K 残差化改变了注意力路由方向，可能让 decoder source 注意力更偏离 CE 目标 token 对齐，导致 own CE 退化；也可能 100 步 own CE 对源注意力扰动普遍敏感（DSVR +0.0201、DSKR +0.0375 均超门）。单 seed 100 步不能证明所有 seed/长程无收益，但按规则停止：不扩 200/300、不调参、不改门、不扩 seed、不换名重试当前 DSKR 定义。
+- 默认保持 `decoder_source_key_residual=False`；opt-in 代码与 Lean 保留但关闭；跨模态语义对齐、反塌缩与完整可预测/半可预测/不可预测目标仍未完成。
+- 清理：远端 ckpt 已删、`/root/jepa_c880_repo`、`/root/autodl-tmp/jepa_c880_out`、C880 日志已清理；租约 L0964 已释放。
+
+## <a id="sec-2.2.292"></a>§2.2.292 可学习逐头凸混合源注意力路由（LARM-SCA，C881 关闭）
+
+**1. 动机与经验边界。** C878 DSVR（§2.2.290）与 C880 DSKR（§2.2.291）说明：对 decoder 直连 `SourceCrossAttention` 的源消息做固定残差化会同时产生收益与代价。DSVR 去掉 V 投影有效均值后，100 步 G2 own CE 由 `6.073326→6.093416`（+0.020090，门槛 `ctrl+0.02`，差 0.000090）且 G3 shared fixed mean 变差；DSKR 保留 V 完整、只把 K 投影按有效源 token 去均值后，G0/G1/G3 全过且 source other−own 与 zeroattn 改善、fixed shared −0.69%/private −3.81%，但 G2 `own_ce_noninferior` 仍失败（`6.068333→6.105801`，+0.037468）。C876 RSRA（§2.2.289）则把 reader K/V 源残差化，100 步 own CE 改善、200 步 source zeroattn 转负。三条已关闭方向的共同实验事实是：**源 token 的语义均值通道 `s` 对 own CE/fixed 目标重要，而零和残差通道对 token 选择性与源消费重要；固定删掉任一路都由一个固定前/后约束替代了本应由训练决定的取舍。** 因此本节不再引入一个“删均值”的固定定义，而是构造一个**端到端可学习的逐头凸混合路由**：保留默认完整源路径与残差源路径，用可训练门决定每个头读多少完整 K 路由、多少残差 K 路由，并证明在任意混合系数下 V 语义均值消息的系数恒为 1。
+
+**2. 结构定义。** 记 decoder `SourceCrossAttention` 的输入为 `h∈R^{B×Lq×d}`、源 `Z∈R^{B×Ls×d}`、有效源掩码 `m_i∈{0,1}`，head 数 `H`、每头维度 `d_h=d/H`。沿用当前默认的投影与归一化：`q=W_q LN(h)`、`(k,v)=W_{kv}Z` 按头切分为 `q_h,k_h,v_h`，`qk_norm='cosine'` 时对 `q_h,k_h` 做逐 token ℓ2 归一化。对每个样本、每个头、每个有效源 token 定义
+\[
+\bar k_h=\frac{\sum_i m_i k_{h,i}}{\sum_i m_i},\qquad
+k^{R}_{h,i}=k_{h,i}-\bar k_h .
+\tag{1}
+\]
+（`sum_i m_i=0` 的整行无有效源时按实现取 `clamp_min(1)` 并使 message 置零；见边界。）两支注意力权重为
+\[
+a^{F}_{h,i}=\operatorname{softmax}_i\!\bigl(\langle \hat q_h,\hat k_{h,i}\rangle\bigr),\qquad
+a^{R}_{h,i}=\operatorname{softmax}_i\!\bigl(\langle \hat q_h,\widehat{k^{R}_{h,i}}\rangle\bigr),
+\tag{2}
+\]
+其中 `\hat x=x/\max(\|x\|,\epsilon)`（与默认 cosine 归一化相同），无效源 token 的 logit 被 mask 掉。对每个头引入可训练标量 gate logit `\gamma_h`，令
+\[
+\alpha_h=\sigma(\gamma_h)\in(0,1),\qquad
+a^{\alpha}_{h,i}=(1-\alpha_h)a^{F}_{h,i}+\alpha_h a^{R}_{h,i}.
+\tag{3}
+\]
+注意力消息取线性插值
+\[
+M^{\alpha}_h=(1-\alpha_h)M^{F}_h+\alpha_h M^{R}_h
+=\sum_i a^{\alpha}_{h,i} v_{h,i},
+\qquad
+M^{F}_h=\sum_i a^{F}_{h,i}v_{h,i},\quad
+M^{R}_h=\sum_i a^{R}_{h,i}v_{h,i}.
+\tag{4}
+\]
+第二等号由注意力对 V 的线性性与 `a^F,a^R` 均为概率分布直接得到；因此式 (3) 的权重混合与式 (4) 的消息凸混合**严格等价**。随后仍走默认的 `bound_out_unit` 投影与固定 gate `\rho`：
+\[
+h_{\rm out}=h+\rho\cdot O_{\rm unit}\bigl(\operatorname{concat}_h M^{\alpha}_h\bigr),
+\qquad O_{\rm unit}=O/\max(\|O\|_F,\epsilon)\ \text{（默认 bound\_out\_unit）}.
+\tag{5}
+\]
+初始化取 `\gamma_h=0`，即 `\alpha_h=1/2` 对所有头相同：这是完整路由与残差路由之间的**最大熵对称先验**（无偏向任何一支；不是把某一支当默认而把另一支当微调）。`\gamma_h` 由训练损失端到端学习；当 `\gamma_h\to-\infty` 时 `\alpha_h\to0`，式 (4) 精确退化为完整 K 注意力（C880 ctrl 路径）；当 `\gamma_h\to+\infty` 时 `\alpha_h\to1`，退化为 DSKR 的残差 K 路由（但 V 仍完整且每头可独立取值）；任意中间值对应端到端学到的凸混合。为了保持证明边界，开启本机制时要求 `decoder_source_cross_attn=True` 与 `decoder_cross_attn_qk_norm='cosine'`（`none` 下见命题 P2：残差 K 只给 logits 加与 token 无关常量，两支权重恒等，机制成为可证 no-op）；并与固定的 `decoder_source_key_residual`、`decoder_source_value_residual`、`decoder_source_content_line`、`msg_ratio_cap>0`、`bounded_linear` 互斥（避免同时改写 V、限制 message 或叠加第二条内容线而破坏下列边界）。
+
+**3. 核心代数命题（证明义务，待 Lean 归档）。**
+
+- **P1（语义均值消息系数恒为 1）.** 对任意概率权重 `a_i`（`a_i≥0, ∑a_i=1`），定义有效源 token 的 V 均值 `\bar v = (1/n_v)\sum_i v_i`（有效 token 数 `n_v>0`）与零和残差 `\tilde v_i=v_i-\bar v`，则
+  \[
+  \sum_i a_i v_i=\bar v+\sum_i a_i\tilde v_i .
+  \tag{6}
+  \]
+  因为 `\sum_i a_i=1`。式 (4) 的混合权重 `a^\alpha` 仍是概率分布，故对任意 `\alpha_h∈[0,1]`、任意头、任意样本：
+  \[
+  M^{\alpha}_h=\bar v_h+\sum_i a^{\alpha}_{h,i}\tilde v_{h,i},
+  \tag{7}
+  \]
+  V 语义均值项 `\bar v_h` 的系数恒为 1，不会像 DSVR 那样被删除，也不会随 `\alpha_h` 缩放。注意 `\bar v_h` 为 V 投影后有效 token 均值（含 `kv_proj` bias 常数项）；式 (6) 对任意 `\bar v_h` 定义均成立，只需 `\sum a_i=1`。
+- **P2（`qk_norm='none'` 的 no-op 边界）.** 若注意力 logits 取线性内积而非 cosine 归一化，则对每个 token
+  \[
+  \langle q_h,k_{h,i}-\bar k_h\rangle
+  =\langle q_h,k_{h,i}\rangle-\langle q_h,\bar k_h\rangle,
+  \tag{8}
+  \]
+  第二项与 `i` 无关，softmax 对全部 logits 加同一常数不变，故 `a^R=a^F`；于是 `a^\alpha=a^F`、`M^\alpha=M^F` 对任意 `\alpha` 严格成立，且 `\partial L/\partial \gamma_h=0`。因此实现必须要求 cosine；这也把“学习门是否有定义”的边界写清楚。
+- **P3（端点与凸性）.** `\alpha_h=0⇒M^\alpha_h=M^F_h`，`\alpha_h=1⇒M^\alpha_h=M^R_h`；`0≤\alpha_h≤1` 时 `a^\alpha` 是两概率分布的凸组合，故 `M^\alpha_h` 位于 `{v_{h,i}}` 的凸包内，`\|M^\alpha_h\|≤\max_{i:m_i=1}\|v_{h,i}\|`（在有效源集合上）。因此混合不会把 message 范数放大到超过任一单支注意力消息的凸包上界；对任意 `\alpha_h`，`M^F,M^R,M^\alpha` 三者范数都不超过有效源 `V` token 的最大范数。该结论不声称比完整路径更小，也不证明 `out_proj` 后的 RMS 上界（见边界）。
+- **P4（逐头门梯度）.** 对单头损失 `L_h`，由式 (3)–(4)：
+  \[
+  \frac{\partial L_h}{\partial \gamma_h}
+  =\alpha_h(1-\alpha_h)\left\langle
+  \frac{\partial L_h}{\partial M^\alpha_h},\,
+  M^{R}_h-M^{F}_h
+  \right\rangle .
+  \tag{9}
+  \]
+  因此当两支消息不同且上游梯度不全正交时门有非零梯度；当 `\alpha_h\in(0,1)` 时 `\alpha_h(1-\alpha_h)>0`，门可双向学习；若 `M^R_h=M^F_h`（如 `qk_norm='none'`）或梯度与差正交，门梯度为 0。该式只证明局部可学习性，不证明训练一定学到改善目标的 `\alpha_h`，也不证明门的非退化/非饱和。
+- **P5（有效掩码/全 invalid 与消息为零边界）.** 若第 `b` 行全部 `m_i=0`，式 (1) 的均值以 `clamp_min(1)` 置零，两支注意力在 safe mask 下计算后由现有 `has_source` 掩码把 message 乘 0，故 `h_out=h`；若 `m_i` 部分有效，均值只对有效位置求和（无效位置 `m_i=0`）。混合不改变该既有边界。该命题是有限代数对现有实现掩码逻辑的约束，不含 eps 数值误差界。
+- **P6（初始化与参数/状态边界）.** 开启时新增 `H` 个标量 gate logit 参数；初始化 `\gamma_h=0⇒\alpha_h=1/2`，因此初始前向不是默认路径的逐位副本（与 §2.2.291 DSKR 的无新参数/初始即改路由不同，是本机制“从对称混合开始端到端学习”的定义特征）。关闭时不得创建/读取该参数，`key_mix=False` 路径必须逐位保持默认行为（由 CPU 回归与 state/param 检查覆盖）；旧 ckpt 缺字段迁移为 `False`。开启时只改变 decoder 直连 `SourceCrossAttention` 的两支注意力权重混合；reader、encoder、CE 源与所有损失定义保持完整 Z，不新增辅助损失或 teacher/target。
+
+**4. 与已关闭方向的区别（避免换名重试）.** 本节不是 §2.2.290 DSVR（删 V 均值）、§2.2.291 DSKR（所有头固定仅残差 K、无完整路径、无新参数）或 §2.2.289 RSRA（改 reader K/V）的改名重试：固定残差化的自由参数为 0，而本节的每个头有 **端到端学习** 的凸混合系数 `\alpha_h`，同时保留完整 K 路径与残差 K 路径、通过式 (3)–(4) 的概率凸性保持 V 语义均值系数 1。它直接回应当前最大问题（固定路由在 own CE 与 source 选择性之间取舍），把取舍交给训练目标而不是预注册前固定一个删均值定义。但仍受预注册门与单 seed 100 步筛选边界约束；若 100 步失败，不得通过调 `\alpha_h` 初值、改门或换名重开来规避。
+
+**5. 待验证假设与预注册终点（尚未执行，不预判结果）.**
+- H1（own CE 保护）：完整路径权重 `1-\alpha_h` 与 V 均值系数 1 保留，期望 own CE 非劣于 ctrl（按冻结门 `ctrl+0.02`），但这是待验证假设，不由代数恒等式推出。
+- H2（源消费）：若部分头学习到残差路由 `\alpha_h` 增大，期望 source other−own 与 zeroattn 正效应保持/改善；若门学到 `\alpha_h→0`，可能退化为 ctrl 行为（同样需审计门分布，不能把 ctrl 等号当作机制成功）。
+- H3（fixed/反坍缩）：期望 fixed shared/private 与 G1 反坍缩不退化；但 encoder 轨迹会通过 CE/重建梯度变化，不声称自动非劣。
+- H4（稳定步数）：只做独立预注册 100 步两臂 pilot（ctrl TGC-RTA+SAP vs larm）；只有全部 G0–G3 门 PASS 才允许另立独立 200 步扩展，不调参、不改门、不扩 seed、不换名重试。
+- 预注册需记录：门 logit 初始化 `0`、每头独立、`lr_scale` 沿用 decoder cross-attn 参数组（或明确单列规则）、smoke 必须审计处理臂 `\gamma_h` 梯度非零/参数存在/前向非退化、初始化 `\alpha_h=1/2` 与关闭路径逐位一致、冲突配置拒绝、以及 source/own CE/fixed/反坍缩门槛不变。
+
+**6. 证明边界与明确不声称（Lean 已完成，C881 关闭）.**
+- 本节的 P1–P5 是有限维线性代数、softmax 归一化与链式求导恒等式；P6 是参数/开关/迁移边界。它们**不证明**：训练损失下降、own CE/source/fixed 指标改善、100→200 步不反转、门不饱和、优化收敛、Adam 动力学、bf16/数值误差、eps 下的精确等号、all-invalid 数值 NaN、梯度有界、B>1 或持续训练收益。
+- 式 (7) 的 `\bar v_h` 是 V 投影后有效 token 算术均值，不是 `Z` 的语义 token `s` 的投影本身；二者关系依赖 `kv_proj` 与 token 分布，因此不能把 P1 误读为“语义 token 在注意力中完整保留”，只能读作“V 均值消息系数守恒”。
+- 该机制只作用于 decoder 直连源交叉注意力的路由权重；不改变 reader 的源消费因果路径，因此 source zeroattn 若已由 reader 决定，LARM 可能无法单独改善它；这是待实验验证的边界，不应夸大。
+- 与 §2.2.286 的 CD-NRD 无关：本机制不引入 conditional predictor、teacher donor、stop-grad 辅助损失或 new target；也不解决“完整目标/可预测边界”问题，只改进 decoder 源路由的端到端学习自由度。
+
+**7. 实现、Lean、CPU 与冻结屏幕（2026-12-23 完成）.** Lean 文件 `lean-math/LeanMath/Encoder/DecoderSourceKeyMix.lean` 17 条定理（无 sorry/admit，`lake build LeanMath` 19034 jobs 通过）并已加入 `LeanMath.lean` import；默认关闭 opt-in `decoder_source_key_mix=False` 已实现（`SourceCrossAttention` 每头 gate logit，初始 0/α=0.5，完整 K 与有效 token 去均值残差 K 两支同完整 V 的凸混合；`decoder_cross_attn_lr_scale` 组 lr=0.005；与 DSKR/DSVR/content_line/msg_ratio_cap/bounded_linear 等互斥）；CPU 全套 `287 passed, 10 warnings, 27 subtests passed`；C881 screen `experiments/2026-12-23_c881-larm-screen/` 30/30 PASS（`screen_pass_proceed_to_smoke_then_pilot`）；实际 decoder 头数 `H=_decoder_heads(cfg.dim)=4`（dim 256/64），`gate_param_numel=4`（预注册文字误写 H=16，属元数据笔误，见 `raw/verdict_audit_note.json`，不影响门定义）。默认未改，关闭时逐位不变。
+
+**8. C881 100 步两臂 pilot 结果（2026-12-23，pilot_fail_stop_100）.**
+
+- 冻结（`experiments/2026-12-23_c881-larm-100-pilot/`）：`design_lock.json` sha256 `634205111e860606abbfdb6535b6c56010466c8c91d8ac6c6c3c91b8703e0510`、`preregistration_smoke.json` sha256 `039de7cb18248e003c71b64e261c644476850c2abc1077aa6251790d96577d15`、`preregistration.json` sha256 `d55f1067049a332892a539fb47f32ebe59e9fd24f5a98cc986494ebaaa2f6c5b`。
+- 协议：westb4090 RTX 4090，`ctrl_s100`（`decoder_source_key_mix=0`）vs `larm_s100`（`=1`）；`decoder_source_key_residual=False`、`decoder_source_value_residual=False`、`reader_source_residual=False` 两臂、query LR scale 0；其余同 TGC-RTA+SAP 配方、`decoder_source_cross_attn=1`、gate 固定 `0.2041241452319315`、`qk_norm=cosine`、`bound_out_unit=1`；B=1/g=4/seed42/100 步/schedule_steps=300，从 `p0h_s400.pt` 独立起跑无 resume。
+- GPU smoke：修复 smoke 审计配置后两臂各 44/44 PASS（首次 ctrl 42/43 仅 `sca_treatment_effect_ok` 因沿用 DSKR 1e-3 阈值而失败，实际 α=0.5 中点效应 9.18e-4 恰为 DSKR 1.84e-3 一半；同时补 `decoder_cross_attn_lr_scale=25` 以镜像 pilot 配置；记录于 `smoke_fix_note.json` 与 `raw/smoke_failed_first/`，未启动训练、未改机制/门）。smoke 模型参数 ctrl `1,121,374,273` / larm `1,121,374,277`（+4 gate logits，H=4）；state key count +1；`sca_half_identity_max_err=2.38e-7`、端点误差 0、all-invalid `0`、gate 初始 α=0.5、larm gate grad `5.02e-8` 非零有限、LR 组 `decoder_cross_attn` lr=0.005；无 optimizer update；`rta_target_mean_count=4`。
+- 裁决：**`pilot_fail_stop_100`**（G0 **25/25** PASS、G1 **14/14** PASS、G2 **20/23** FAIL、G3 **8/8** PASS）。
+- 关键读数（ctrl → larm）：
+  - val256 语义：raw mean `.41797→.43164`（**+1.37pp**），centered mean `.44922→.45703`（**+0.78pp**）；mean_gap `.03125→.02539≤.15`；own−other raw `.28294→.28086`、centered `.30786→.30900`（>0）。train256 raw `.45313→.46484`、centered `.46484→.47656`（均过非劣）。
+  - source：**own CE `6.093329→6.188155`（+0.094826 > `≤ ctrl+0.02`，FAIL）**；**zeroattn−own delta `.047629→−.036759`（<0 且低于 ctrl−.02，FAIL）**；other−own delta `.019131→.015531`（>0 且 ≥ ctrl−.02 PASS，但较 ctrl 下降）。
+  - val512 反塌缩：feats finite、dead_dims 0/0；centered PR img `26.86→26.67`、txt `18.31→18.13`；norm per sample img `8.69→8.72`、txt `8.45→8.53`（≤20）；mean_energy_fraction img `.0780→.0932`、txt `.0731→.0753`。
+  - 固定目标：shared mean `.118384→.118137`（−0.21%≤1.00× PASS）；shared img `+.46%`、txt `−.83%`（≤1.05× PASS）；private mean `.134329→.137042`（+2.02%≤1.05× PASS）；private img `+2.01%`、txt `+2.03%`（≤1.10× PASS）。
+  - RTA fit last20（仅记录）：cos mean `.640097→.645405`（**+0.005307**；img `.62123→.62747`、txt `.65897→.66334`）；MSE mean `.310814→.306759`（−0.004055，改善）。查询范数 `img 2.1731→2.2274`（×1.025）、`txt 2.3220→2.3122`（×0.996）；train log step100 loss `7.6927→7.4688`。
+  - 门训练行为：larm gate logits norm `.1313`，α=`[0.4942, 0.4729, 0.5165, 0.5062]`（未饱和，相对初始 0.5 仅小幅移动）；端到端新参数确实获得梯度。
+- 关闭依据：G2 `larm_s100_own_ce_noninferior_ctrl_0.02` 与 `larm_s100_zeroattn_pos`/`zeroattn_noninferior_0.02` FAIL；尽管 fixed shared/private、val256/train256 语义与 RTA fit 均非劣/改善，且 other−own 为正，预注册要求全部门通过，故 `pilot_fail_stop_100`。
+- 解释边界（假设非已证因果）：逐头可学习凸门在 100 步虽未饱和且带来 fixed/semantic/fit 收益，但 decoder 直连源注意力对 own CE 的扰动强度反而高于固定 DSKR（own CE +0.0948、zeroattn delta 转负），说明端到端门并未自动学到对 own CE 安全的取舍；相反方向的自适应路由并未解决问题。单 seed/100 步不能证明所有 seed/长程无收益；按规则停止：不扩 200/300、不调参、不改初值、不改门、不扩 seed、不换名重试当前 LARM-SCA 定义。
+- 默认保持 `decoder_source_key_mix=False`；opt-in 代码与 Lean 保留但关闭；跨模态语义对齐、反坍缩与完整可预测/半可预测/不可预测目标仍未完成。
+
+## <a id="sec-2.2.293"></a>§2.2.293 余弦对齐门控的源消息幅度残差（CAG-SM，C882 关闭）
+
+**1. 动机与最大问题。** C878 DSVR（只去 V 均值）own CE `+0.0201`、C880 DSKR（只去 K 均值）own CE `+0.0375`、C881 LARM-SCA（逐头完整/残差 K 消息凸混合，初始 α=1/2）own CE `+0.0948` 且 zeroattn−own 转负，三者都改写了 decoder 直连 `SourceCrossAttention` 的 K/V 路由或注意力权重，并在 p0h_s400 稳定工作点附近引入了非恒等初始化扰动；虽然 C881 保留 val256 语义/fixed/RTA fit 收益并真实训练了新门，但未保护 own CE。另一方面，C696/C698 的 unit-Frobenius out_proj + cosine qk + 固定 gate `γ=0.2041241452319315` 已证明是健康基线：消息幅度有上界且 `delta_no_cross_attn` 为正。因此当前首要问题不是继续改 K/V 内容，而是：**让源消息的幅度能够按 token 端到端适应，同时在不改变基线消息方向、且在初始化时精确保持基线行为的情况下保护 own CE 与源消费。**
+
+**2. 结构定义（默认关闭 opt-in）。** 在现有 `SourceCrossAttention` 基线消息
+
+\[
+m_t = O_{\rm unit}\!\left(\mathrm{Attn}\big(\mathrm{LN}(h_t), K(Z_{\rm src}), V(Z_{\rm src})\big)\right)\in\mathbb R^d,
+\qquad \gamma=0.2041241452319315,
+\]
+
+与残差输出 \(h'_t=h_t+\gamma m_t\) 之间，引入逐 token 余弦对齐门：
+
+\[
+c_t = \frac{\langle h_t,m_t\rangle}{\|h_t\|_2\|m_t\|_2+\varepsilon},\qquad
+z_t = a\,c_t + b,\qquad
+g_t = 2\,\sigma(z_t)=\frac{2}{1+e^{-z_t}},
+\]
+
+\[
+\tilde m_t = g_t\, m_t,\qquad h'_t = h_t + \gamma\,\tilde m_t ,
+\]
+
+其中 \(a,b\in\mathbb R\) 为仅有的两个可学习标量（零初始化 `cos_gate_logits=torch.zeros(2)`，`a=logits[0], b=logits[1]`）；\(\sigma\) 为 logistic sigmoid。仅在 `decoder_source_cos_gate=True` 时创建该参数/状态键；要求 `decoder_source_cross_attn=True`、`decoder_cross_attn_qk_norm='cosine'`、`decoder_cross_attn_bound_out_unit=True`、`decoder_cross_attn_gate_learnable=False`，并与 DSVR/DSKR/LARM/content_line/msg_ratio_cap/bounded_linear/bound_out_norm 互斥；关闭时不创建参数、路径逐位不变。
+
+**3. 命题（Lean `lean-math/LeanMath/Encoder/DecoderSourceCosGate.lean`）。**
+
+- **P1（初等恒等提升 / identity lift）.** 当 \(a=b=0\) 时，对任意 \(c_t\)（含实现中的余弦边界）有 \(z_t=0\)、\(\sigma(0)=1/2\)、\(g_t=2\cdot(1/2)=1\)，因此 \(\tilde m_t=m_t\)、\(h'_t=h_t+\gamma m_t\) 精确退化为基线；不改变 K/V/注意力分布/消息方向。Lean：`gate_zero_weights_eq_one`、`effective_message_at_identity`。
+- **P2（逐 token 门范围与正向性）.** 对任意 \(a,b,c\in\mathbb R\)，有 \(0<g_t<2\)；因此门永不翻转消息方向：若 \(m_t\ne0\)，则 \(\tilde m_t=g_t m_t\) 与 \(m_t\) 同向且 \(g_t>0\)。Lean：`gate_pos`、`gate_lt_two`、`gate_smul_pos`。
+- **P3（对齐单调性）.** 固定 \(a,b\)，\(g(c)=2\sigma(ac+b)\)：若 \(a>0\)，\(g\) 严格随 \(c\) 递增；若 \(a<0\)，严格递减；若 \(a=0\)，\(g\) 恒为 \(2\sigma(b)\)。因此端到端学到的 \(a\) 符号决定“放大与 decoder hidden 对齐的源消息”还是“放大反对齐消息/抑制对齐消息”。Lean：`gate_cos_strictMono`、`gate_cos_strictAnti`、`gate_cos_const`。
+- **P4（有界灵敏度与漂移界）.** \(g'(z)=2\sigma(z)(1-\sigma(z))=g(z)(1-g(z)/2)\)，且 \(\max_z g'(z)=1/2\)（在 \(z=0\) 取得）；故 \(|g(z)-1|\le \frac12|z|\)。由 \(|c_t|\le1\) 得 \(|z_t|\le|a|+|b|\)，从而
+  \[
+  |g_t-1|\le \frac12(|a|+|b|),\qquad
+  2\sigma\!\left(-(|a|+|b|)\right)\le g_t\le 2\sigma\!\left(|a|+|b|\right).
+  \]
+  这给出相对初始化的有界偏差；若 Adam 每步参数变化有界，则门随步数不会无界爆炸（Adam 步长界本身不在本节证明内）。Lean：`gate_deriv_formula`、`gate_deriv_zero_eq_half`、`gate_deriv_nonneg_le_half`、`gate_abs_sub_one_le_half_abs`、`gate_bounds_of_abs_weights`。
+- **P5（源消息范数与幅度安全界）.** 消息方向不变的标量门满足 \(\|\tilde m_t\|_2=g_t\|m_t\|_2\)；若基线 unit-Frobenius 投影的逐 token 消息满足 \(\|m_t\|_2\le M\)（C696 `unit_projected_rms` 的逐 token 版本上界；严格依赖 V  token 范数经验界和 bf16 之外实数算术），则对任意 \(a,b,c\) 有 \(\|\tilde m_t\|_2\le 2M\)，且有效残差 \(\|\gamma\tilde m_t\|_2\le2\gamma M\)。门不引入新的加性方向，也不放大到无界。Lean：`gate_scaled_message_norm_eq`、`gate_scaled_message_norm_le`。
+- **P6（初始化门梯度形式）.** 设标量损失 \(L\)、\(v_t=\langle \partial L/\partial h'_t,\gamma m_t\rangle\)，则
+  \[
+  \frac{\partial L}{\partial a}\Big|_{a=b=0}=\frac12\sum_t c_t\,v_t,\qquad
+  \frac{\partial L}{\partial b}\Big|_{a=b=0}=\frac12\sum_t v_t .
+  \]
+  因此两个新标量在初始化时即获得端到端梯度（非零当且仅当相应加权投影非零）；与 LARM 每头 logit 相比，CAG-SM 不改变注意力权重，只改变已有消息的逐 token 幅度。Lean：`gate_loss_grad_a_init`、`gate_loss_grad_b_init`（有限和形式）。
+- **P7（无源/零消息安全）.** 若 \(m_t=0\)（含全 invalid 源被 `has_source` 掩零），则 \(\tilde m_t=0\)，输出精确等于 \(h_t\)，与 \(a,b,c_t\) 无关；不会因门参数产生虚假源消息。Lean：`gate_scaled_zero_message`。
+
+**4. 与既有源路由机制的区别与边界。**
+
+- 与 DSVR/DSKR/RSRA/LARM 不同：CAG-SM 完全不改 K/V 内容、不改变 softmax 注意力分布、不做两支混合；它只对已有 out_proj 后的消息做逐 token 正标量幅度调制，并在 \(a=b=0\) 精确保持基线轨迹。
+- 与 C614 的全局可学习标量 gate（曾收缩到 0.0559 并削弱源响应）不同：CAG-SM 的门由逐 token 对齐 \(c_t\) 决定，且以 \(2\sigma(0)=1\) 的恒等初始化同时保留放大/抑制方向；它不是把固定门改成全局自由标量，也不引入额外 loss/stop-grad。
+- **明确不声称**：P1–P7 只证有限标量 logistic 门恒等、范围、单调、导数/Lipschitz、标量缩放范数与零消息安全；不证明 CAG-SM 在 100 步训练提高/保住 own CE、source other−own、zeroattn−own、语义、fixed targets、反塌缩或收敛，不证明 \(a,b\) 会学到非零/不塌缩，不证明 bf16/eps/零向量余弦实现边界以外行为，不证明 B>1/长程/多 seed。所有收益必须在独立预注册中检验；若失败按规则关闭，不调参/不改初值/不复用 LARM 定义。
+
+**5. C882 预注册假设与验收边界（待执行）。**
+
+- 假设：以 \(a=b=0\) 恒等初始化的逐 token 余弦对齐门，在 100 步 B=1/g=4/seed42、从 `p0h_s400.pt` 独立起跑的 ctrl vs cag 两臂中，若 own CE 伤害被抑制/对齐消息放大，则应同时满足：G2 own CE ≤ ctrl+0.02、other−own ΔCE>0 且 ≥ctrl−0.02、zeroattn−own ΔCE>0 且 ≥ctrl−0.02；G2 语义与 G3 fixed targets 按既有严格非劣/改善界限；G1 反塌缩全过；G0 必须审计初始化精确恒等（前向输出最大差 0）、仅新增 2 个参数/1 个 state key、初始化 gate=1、a/b 端到端梯度非零有限、与基线 gate/unit projection 兼容、无 optimizer update 的 smoke、以及 `decoder_cross_attn` LR 组归属。任何一项失败即 `pilot_fail_stop_100`；全过才允许另立独立预注册 200 步扩展。
+- 不在本阶段预设或放宽任何阈值、不调参、不换名重试；C882 之前所有 closed directions 保持关闭，默认仍为 TGC-RTA+SAP 且 `decoder_source_cos_gate=False`。
+
+**6. 阶段状态（2026-12-23 实现与门禁前段完成）。** 阶段 0 数学推导完成（本节）；Lean `DecoderSourceCosGate.lean` 30 条定理通过（无 sorry/admit，`lake build LeanMath` 19036 jobs）；默认关闭 opt-in `decoder_source_cos_gate=False` 已实现（仅新增 2 个标量/1 个 state key；需要 cosine qk + bound_out_unit + 固定 gate + 固定 `decoder_cross_attn` LR 组 lr=0.005；11 种冲突配置 ValueError；a=b=0 前向与基线逐位误差 0；CPU 全量 `288 passed, 10 warnings, 27 subtests passed`）；C882 screen `experiments/2026-12-23_c882-cag-screen/` 33/33 PASS（`screen_pass_proceed_to_smoke_then_pilot`）。
+
+**7. C882 100 步两臂 pilot 结果（2026-12-23，pilot_fail_stop_100）。**
+
+- 冻结（`experiments/2026-12-23_c882-cag-100-pilot/`）：`design_lock.json` sha256 `175aa35c20ceb1cb87255cc1c45e9bcc7420ae1b883d05645e24627718a503b3`、`preregistration_smoke.json` sha256 `4d3608652a2689ad9f5868138774f19ecb52bd136d0896b208b8503a532c932a`、`preregistration.json` sha256 `d6e9def224f8563af7441e3f5677c92e8b2011277f57acf5c725dfbe983c5898`。
+- 协议：westb4090 RTX 4090；`ctrl_s100`（`decoder_source_cos_gate=0`）vs `cag_s100`（`=1`）；两臂 `decoder_source_key_mix=False`、`decoder_source_key_residual=False`、`decoder_source_value_residual=False`、`reader_source_residual=False`、query LR scale 0；其余同 TGC-RTA+SAP 配方、`decoder_source_cross_attn=1`、gate 固定 `0.2041241452319315`、`qk_norm=cosine`、`bound_out_unit=1`、`decoder_cross_attn_lr_scale=25`；B=1/g=4/seed42/100 步/schedule_steps=300，从 `p0h_s400.pt` 独立起跑无 resume。
+- GPU smoke：修复 smoke 只读输出字段遗漏前，首次 ctrl 42/43 仅 `sca_cos_gate_matches_arm` 因缺 `out["sca_key_mix"]` 失败（模型前向/恒等/门/梯度审计已通过）；补字段并重冻结脚本哈希后 ctrl/cag 各 **43/43 PASS**（记录于 `smoke_fix_note.json` 与 `raw/smoke_failed_first/`，未启动训练、未改机制/门/配方）。模型参数 ctrl `1,121,374,273` / cag `1,121,374,275`（+2 标量 cos_gate_logits）；state key count `3023→3024`；`sca_identity_max_err=0`、`sca_gate_init_max_err=0`、`sca_treatment_effect_norm=.025216`、`sca_message_norm_ratio=1.2555`、`sca_all_invalid_equals_h_max_err=0`；cag gate grad `6.23e-6` 非零有限、LR 组 `decoder_cross_attn` lr=.005；无 optimizer update；`rta_target_mean_count=4`。
+- 裁决：**`pilot_fail_stop_100`**（G0 **25/25** PASS、G1 **14/14** PASS、G2 **20/23** FAIL、G3 **7/8** FAIL）。
+- 关键读数（ctrl → cag）：
+  - val256 语义：raw mean `.437500→.431641`（−0.59pp）、centered mean `.447266→.441406`（−0.59pp），均在 ctrl−5pp 非劣门内；mean_gap `.009766→.009766`；own−other raw `.28410→.28182`、centered `.30956→.30745`（>0）。train256 raw `.47461→.47266`、centered `.47852→.48242` 非劣。
+  - source：**own CE `6.090006→6.209377`（+0.119371 > ctrl+0.02，FAIL）**；**zeroattn−own delta `.010257→−.087303`（<0 且 < ctrl−.02，FAIL）**；other−own delta `.016565→.014013`（>0 且 ≥ ctrl−.02 PASS，但下降）。
+  - val512 反塌缩：feats finite、dead_dims 0/0；centered PR img `26.422→27.236`、txt `18.004→18.057`；norm per sample img `8.635→8.651`、txt `8.495→8.480`（≤20）；mean_energy_fraction img `.07888→.08797`、txt `.07154→.06607`。
+  - 固定目标：shared mean `.11702957→.11739079`（**+0.309% > 1.00× FAIL**）；shared img `+.587%`、txt `+.049%`（≤1.05× PASS）；private mean `.13509303→.13487126`（−0.164%≤1.05× PASS）；private img `+.489%`、txt `−.708%`（≤1.10× PASS）。
+  - RTA fit last20（仅记录）：cos mean `.645483→.643994`（−0.001488；img `.627160→.624747`、txt `.663806→.663242`）；MSE mean `.306475→.307612`（+0.001136，略差）。查询范数 `img 2.1977→2.1822`（×0.993）、`txt 2.3042→2.2933`（×0.995）；train log step100 loss `7.3135→7.3496`（step1 两臂同为 `6.1309`）。
+  - 门训练行为：`cos_gate_logits=[a=0.0083618, b=-0.161133]`，norm `.16135`；gate 值 `[1.00418, 0.91961]`；`a≈0` 表示逐 token 余弦对齐特征几乎未被使用，`b<0` 使源消息整体缩小约 8%。即便仅 ~8% 全局幅度收缩，own CE 仍 +0.119 且 zeroattn delta 转负，门未保护 CE。
+- 关闭依据：G2 `cag_s100_own_ce_noninferior_ctrl_0.02`、`zeroattn_pos`/`zeroattn_noninferior_0.02` FAIL 与 G3 `shared_mean_noninferior_1.00x` FAIL；语义/反塌缩/other−own/private 非劣，但预注册要求全部门通过，故 `pilot_fail_stop_100`。
+- 解释边界：单 seed/100 步筛选；Lean 30 条与 screen/smoke 只证有限标量/初始化/边界，不证训练收益。CAG-SM 的 a≈0、b=-0.161 与 own CE/zeroattn 恶化说明当前 decoder 直连源消息与 own CE/reader 路径耦合极敏感，连近全局 8% 幅度收缩也失败；按规则不扩 200/300、不调参、不改初值/门/阈值、不扩 seed、不换名重试当前定义。
+- 默认保持 `decoder_source_cos_gate=False`；opt-in 代码与 Lean 保留但关闭；跨模态语义对齐、反塌缩与完整可预测/半可预测/不可预测目标仍未完成。
+

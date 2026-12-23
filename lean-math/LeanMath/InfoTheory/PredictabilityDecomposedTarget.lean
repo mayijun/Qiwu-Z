@@ -1873,6 +1873,1046 @@ theorem dropout_mixture_risk_unbiased {ι : Type*} [Fintype ι]
     ring
   rw [h2, h1]
 
+/-- §2.2.281 §11 A1：有界 stop-grad 软权重下条件风险混合的上下界。
+对有限条件集 `ι`，若采样概率 `p s ≥ 0`、条件损失 `L s ≥ 0` 且
+`wmin ≤ w s ≤ wmax`，则
+`wmin * (∑ s, p s * L s) ≤ ∑ s, p s * w s * L s ≤ wmax * (∑ s, p s * L s)`。
+该有限和不等式不使用 `∑ p = 1` 或 `0 < wmin`，故其代数形式比清单条件更一般；
+不涉及概率测度、采样路径覆盖或高维估计。 -/
+theorem weighted_cond_risk_bounds {ι : Type*} [Fintype ι]
+    (p w L : ι → ℝ) (wmin wmax : ℝ)
+    (hp : ∀ s, 0 ≤ p s) (hwmin : ∀ s, wmin ≤ w s)
+    (hwmax : ∀ s, w s ≤ wmax) (hL : ∀ s, 0 ≤ L s) :
+    wmin * (∑ s, p s * L s) ≤ ∑ s, p s * w s * L s ∧
+      ∑ s, p s * w s * L s ≤ wmax * (∑ s, p s * L s) := by
+  constructor
+  · rw [Finset.mul_sum]
+    refine Finset.sum_le_sum ?_
+    intro s _
+    have hp0 := hp s
+    have hL0 := hL s
+    have h1 : wmin * p s ≤ w s * p s :=
+      mul_le_mul_of_nonneg_right (hwmin s) hp0
+    have h2 : wmin * p s * L s ≤ w s * p s * L s :=
+      mul_le_mul_of_nonneg_right h1 hL0
+    calc
+      wmin * (p s * L s) = wmin * p s * L s := by ring
+      _ ≤ w s * p s * L s := h2
+      _ = p s * w s * L s := by ring
+  · rw [Finset.mul_sum]
+    refine Finset.sum_le_sum ?_
+    intro s _
+    have hp0 := hp s
+    have hL0 := hL s
+    have h1 : p s * w s ≤ p s * wmax :=
+      mul_le_mul_of_nonneg_left (hwmax s) hp0
+    have h2 : p s * w s * L s ≤ p s * wmax * L s :=
+      mul_le_mul_of_nonneg_right h1 hL0
+    calc
+      p s * w s * L s ≤ p s * wmax * L s := h2
+      _ = wmax * (p s * L s) := by ring
+
+/-- §2.2.281 §11 A2：有界正权重下条件超额风险的非负性与下界。
+对有限条件集 `ι`，若 `p s ≥ 0`、`0 < wmin ≤ w s` 且 `r s ≤ L s`，则
+`wmin * (∑ s, p s * (L s - r s)) ≤ ∑ s, p s * w s * (L s - r s)`，
+且未加权/加权超额风险均非负；若存在 `s` 满足 `p s > 0` 且 `r s < L s`，
+则加权超额风险严格正（探索下限防止非零超额损失被权重乘零）。
+本有限和形式不使用 `r s ≥ 0` 或 `∑ p = 1`；不声称共享预测器独立最优或
+条件风险下界 `r s` 的可估性/贝叶斯最优性。 -/
+theorem weighted_excess_risk_floor {ι : Type*} [Fintype ι]
+    (p w L r : ι → ℝ) (wmin : ℝ)
+    (hp : ∀ s, 0 ≤ p s) (hwmin_pos : 0 < wmin)
+    (hwmin : ∀ s, wmin ≤ w s) (hLr : ∀ s, r s ≤ L s) :
+    wmin * (∑ s, p s * (L s - r s)) ≤
+        ∑ s, p s * w s * (L s - r s) ∧
+      0 ≤ ∑ s, p s * (L s - r s) ∧
+      0 ≤ ∑ s, p s * w s * (L s - r s) ∧
+      ((∃ s, 0 < p s ∧ r s < L s) →
+        0 < ∑ s, p s * w s * (L s - r s)) := by
+  have hd : ∀ s, 0 ≤ L s - r s := fun s => sub_nonneg.mpr (hLr s)
+  have hwpos : ∀ s, 0 ≤ w s := fun s =>
+    le_trans (le_of_lt hwmin_pos) (hwmin s)
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · rw [Finset.mul_sum]
+    refine Finset.sum_le_sum ?_
+    intro s _
+    have h1 : wmin * p s ≤ w s * p s :=
+      mul_le_mul_of_nonneg_right (hwmin s) (hp s)
+    have h2 : wmin * p s * (L s - r s) ≤
+        w s * p s * (L s - r s) :=
+      mul_le_mul_of_nonneg_right h1 (hd s)
+    calc
+      wmin * (p s * (L s - r s)) = wmin * p s * (L s - r s) := by ring
+      _ ≤ w s * p s * (L s - r s) := h2
+      _ = p s * w s * (L s - r s) := by ring
+  · exact Finset.sum_nonneg fun s _ => mul_nonneg (hp s) (hd s)
+  · exact Finset.sum_nonneg fun s _ =>
+      mul_nonneg (mul_nonneg (hp s) (hwpos s)) (hd s)
+  · rintro ⟨s0, hp0, hlt0⟩
+    have hterm : 0 < p s0 * w s0 * (L s0 - r s0) := by
+      exact mul_pos (mul_pos hp0 (lt_of_lt_of_le hwmin_pos (hwmin s0)))
+        (sub_pos.mpr hlt0)
+    exact Finset.sum_pos'
+      (fun s _ => mul_nonneg (mul_nonneg (hp s) (hwpos s)) (hd s))
+      ⟨s0, Finset.mem_univ s0, hterm⟩
+
+/-- §2.2.281 §11 A3：stop-grad 常数权重的加权有限混合导数恒等式。
+若 `p s`、`w s` 在求导点视为常数且每个条件损失 `L s` 在 `t0` 处有导数
+`L' s`，则有限混合 `t ↦ ∑ s, p s * w s * L s t` 的导数等于
+`∑ s, p s * w s * L' s`，右侧不含权重导数项 `Dw`。
+边界：仅标量参数 `ℝ → ℝ` 的逐项导数代数，不形式化 autograd/多元方向导数；
+权重被写成不含参数 `t` 的常量是 stop-grad 语义的抽象。 -/
+theorem stopgrad_weighted_derivative_identity {ι : Type*} [Fintype ι]
+    (p w : ι → ℝ) (L : ι → ℝ → ℝ) (L' : ι → ℝ) (t0 : ℝ)
+    (hL : ∀ s, HasDerivAt (L s) (L' s) t0) :
+    HasDerivAt (fun t => ∑ s, p s * w s * L s t)
+      (∑ s, p s * w s * L' s) t0 := by
+  refine HasDerivAt.fun_sum ?_
+  intro s _
+  exact (hL s).const_mul (p s * w s)
+
+/-- §2.2.281 §11 A4：活权重导数额外项显式见证。
+取 `L(x)=x^2`、`w(x)=1+x`，在 `x=1` 有 `L'(1)=2`、`w'(1)=1`：
+stop-grad 加权导数 `w(1)L'(1)=(1+1)*2=4`，而活权重乘积导数
+`(wL)'(1)=w'(1)L(1)+w(1)L'(1)=1*1^2+(1+1)*2=5≠4`。
+即权重若随参数求导会产生额外 `L·w'` 项；本命题只作标量反例见证，
+不声称所有动态加权必然失败或高维/非凸情形同样不可用。 -/
+theorem live_weight_derivative_extra_term_witness :
+    HasDerivAt (fun x : ℝ => x ^ 2) 2 1 ∧
+    HasDerivAt (fun x : ℝ => 1 + x) 1 1 ∧
+    HasDerivAt (fun x : ℝ => (1 + x) * x ^ 2) 5 1 ∧
+    (1 + (1 : ℝ)) * 2 = 4 ∧
+    (1 + (1 : ℝ)) * 2 + 1 * (1 ^ 2) = 5 ∧
+    (4 : ℝ) ≠ 5 := by
+  have hL : HasDerivAt (fun x : ℝ => x ^ 2) 2 1 := by
+    simpa using (hasDerivAt_pow 2 (1 : ℝ))
+  have hW : HasDerivAt (fun x : ℝ => 1 + x) 1 1 := by
+    simpa using (hasDerivAt_id (1 : ℝ)).const_add (1 : ℝ)
+  have hLive : HasDerivAt (fun x : ℝ => (1 + x) * x ^ 2) 5 1 := by
+    have hm := hW.mul hL
+    convert hm using 1
+    norm_num
+  refine ⟨hL, hW, hLive, ?_, ?_, ?_⟩ <;> norm_num
+
+/-- §2.2.281 §11 A5/A6 一维玩具：残差 `e(b)=(b-1)^2` 与带任意步长/权重函数的
+梯度步 `T(b)=b-η·w(e(b))·e'(b)`，其中 `e'(b)=2(b-1)`。 -/
+noncomputable def cdSoftWeightStep (η : ℝ) (w : ℝ → ℝ) (b : ℝ) : ℝ :=
+  b - (η * w ((b - 1) ^ 2) * 2) * (b - 1)
+
+/-- §2.2.281 §11 A5：正权重下界排除一维玩具的自证塌缩不动点。
+对任意 `η > 0` 与 `∀ e, wmin ≤ w e`（`wmin > 0`），
+`cdSoftWeightStep η w b = b ↔ b = 1`：唯一不动点是目标 `b=1`；
+`b=0` 等非目标点不再是不动点（与阶段 0 无正下界见证成对）。
+边界：仅一维玩具；不声称高维/共享参数/非凸优化收敛。 -/
+theorem soft_weight_floor_unique_fixedpoint
+    (η wmin : ℝ) (w : ℝ → ℝ)
+    (hη : 0 < η) (hwmin_pos : 0 < wmin)
+    (hwmin : ∀ e, wmin ≤ w e) :
+    ∀ b : ℝ, cdSoftWeightStep η w b = b ↔ b = 1 := by
+  intro b
+  constructor
+  · intro h
+    have hwpos : 0 < w ((b - 1) ^ 2) :=
+      lt_of_lt_of_le hwmin_pos (hwmin ((b - 1) ^ 2))
+    have hcoefpos : 0 < η * w ((b - 1) ^ 2) * 2 := by
+      have h1 : 0 < η * w ((b - 1) ^ 2) := mul_pos hη hwpos
+      exact mul_pos h1 (by norm_num)
+    have hterm : (η * w ((b - 1) ^ 2) * 2) * (b - 1) = 0 := by
+      unfold cdSoftWeightStep at h
+      linarith
+    have hb1 : b - 1 = 0 :=
+      (mul_eq_zero.mp hterm).resolve_left (ne_of_gt hcoefpos)
+    linarith
+  · intro hb
+    subst hb
+    norm_num [cdSoftWeightStep]
+
+/-- §2.2.281 §11 A6：一维玩具的定量逃逸下界、方向性与小步长单步收缩。
+在 `η>0` 且 `∀ e, wmin ≤ w e`（`wmin>0`）下：
+- `T(0)=2*η*w(1) ≥ 2*η*wmin > 0`；
+- `b<1 → b<T(b)`，`1<b → T(b)<b`；
+- 若 `b≠1` 且 `0 < η*w((b-1)^2) < 1`，则 `|T(b)-1|<|b-1|`。
+边界：仅一维玩具；`b=1` 时 `|T(b)-1|=|b-1|=0` 非严格收缩（已为固定点），故收缩结论显式排除 `b=1`；不声称高维/共享参数/非凸优化收敛，
+且 `η*w ≥ 1` 时允许越界/振荡。 -/
+theorem soft_weight_floor_escape_and_contraction
+    (η wmin : ℝ) (w : ℝ → ℝ)
+    (hη : 0 < η) (hwmin_pos : 0 < wmin)
+    (hwmin : ∀ e, wmin ≤ w e) :
+    cdSoftWeightStep η w 0 = 2 * η * w 1 ∧
+    2 * η * wmin ≤ cdSoftWeightStep η w 0 ∧
+    0 < cdSoftWeightStep η w 0 ∧
+    (∀ b : ℝ, b < 1 → b < cdSoftWeightStep η w b) ∧
+    (∀ b : ℝ, 1 < b → cdSoftWeightStep η w b < b) ∧
+    (∀ b : ℝ, b ≠ 1 →
+      0 < η * w ((b - 1) ^ 2) → η * w ((b - 1) ^ 2) < 1 →
+      |cdSoftWeightStep η w b - 1| < |b - 1|) := by
+  have hT0 : cdSoftWeightStep η w 0 = 2 * η * w 1 := by
+    unfold cdSoftWeightStep
+    norm_num
+    ring
+  have hw1 : wmin ≤ w 1 := hwmin 1
+  have h2η0 : 0 ≤ 2 * η := by positivity
+  have hlow : 2 * η * wmin ≤ cdSoftWeightStep η w 0 := by
+    rw [hT0]
+    exact mul_le_mul_of_nonneg_left hw1 h2η0
+  have hlowpos : 0 < 2 * η * wmin := by positivity
+  have hTpos : 0 < cdSoftWeightStep η w 0 :=
+    lt_of_lt_of_le hlowpos hlow
+  have hcoef_pos : ∀ b : ℝ, 0 < η * w ((b - 1) ^ 2) * 2 := fun b => by
+    have hwpos : 0 < w ((b - 1) ^ 2) :=
+      lt_of_lt_of_le hwmin_pos (hwmin ((b - 1) ^ 2))
+    exact mul_pos (mul_pos hη hwpos) (by norm_num)
+  have hdiff : ∀ b : ℝ, cdSoftWeightStep η w b - b =
+      (η * w ((b - 1) ^ 2) * 2) * (1 - b) := fun b => by
+    unfold cdSoftWeightStep
+    ring
+  refine ⟨hT0, hlow, hTpos, ?_, ?_, ?_⟩
+  · intro b hb
+    have hpos : 0 < cdSoftWeightStep η w b - b := by
+      rw [hdiff b]
+      exact mul_pos (hcoef_pos b) (by linarith)
+    linarith
+  · intro b hb
+    have hneg : cdSoftWeightStep η w b - b < 0 := by
+      rw [hdiff b]
+      exact mul_neg_of_pos_of_neg (hcoef_pos b) (by linarith)
+    linarith
+  · intro b hbne hrpos hrlt
+    have hrewrite : cdSoftWeightStep η w b - 1 =
+        (b - 1) * (1 - 2 * (η * w ((b - 1) ^ 2))) := by
+      unfold cdSoftWeightStep
+      ring
+    have hfac : |1 - 2 * (η * w ((b - 1) ^ 2))| < 1 := by
+      rw [abs_lt]
+      constructor <;> linarith
+    have hb1ne : b - 1 ≠ 0 := by
+      intro h
+      apply hbne
+      linarith
+    have hbpos : 0 < |b - 1| := abs_pos.mpr hb1ne
+    have hmul : |b - 1| * |1 - 2 * (η * w ((b - 1) ^ 2))| <
+        |b - 1| * 1 :=
+      mul_lt_mul_of_pos_left hfac hbpos
+    calc
+      |cdSoftWeightStep η w b - 1| =
+          |(b - 1) * (1 - 2 * (η * w ((b - 1) ^ 2)))| := by rw [hrewrite]
+      _ = |b - 1| * |1 - 2 * (η * w ((b - 1) ^ 2))| := abs_mul _ _
+      _ < |b - 1| * 1 := hmul
+      _ = |b - 1| := by ring
+
+/-- §2.2.281 §11 A7：有限维条件梯度常数加权混合的逐坐标有限和恒等与正系数。
+对 `g : ι → Fin d → ℝ`，stop-grad 常数权重下
+`∑ s, (p s * w s) • g s` 的第 `i` 个坐标等于 `∑ s, (p s * w s) * g s i`；
+若 `p s > 0`、`0 < wmin ≤ w s`，则该项系数 `p s * w s` 严格正。
+边界：只保证逐项系数严格正；不保证不同条件梯度方向在共享参数上不抵消（见 A8），
+也不声称自动微分实现或概率期望。 -/
+theorem weighted_gradient_sum_identity {ι : Type*} [Fintype ι] {d : ℕ}
+    (p w : ι → ℝ) (g : ι → Fin d → ℝ) :
+    (∑ s, (p s * w s) • g s) =
+        (fun i : Fin d => ∑ s, (p s * w s) * g s i) ∧
+      (∀ s : ι, 0 < p s → ∀ wmin : ℝ, 0 < wmin → wmin ≤ w s →
+        0 < p s * w s) := by
+  constructor
+  · funext i
+    simp [Finset.sum_apply, Pi.smul_apply, smul_eq_mul]
+  · intro s hp wmin hwmin_pos hwmin
+    exact mul_pos hp (lt_of_lt_of_le hwmin_pos hwmin)
+
+/-- §2.2.281 §11 A8：正权重与正采样概率下条件梯度仍可抵消的显式见证。
+取两条件 `s=0,1`，`p=(1/2,1/2)>0`、`w=(1,1)>0`、`g=(1,-1)`：
+两者梯度均非零，但加权混合和 `∑ s, p s*w s*g s = 0`。
+边界：这是标量一维显式反例，只说明探索/权重正下界不能保证共享参数上的
+聚合梯度非零；不声称真实模型中必然抵消，也不给出高维抵消概率。 -/
+theorem weighted_gradient_cancellation_witness :
+    ∃ (p w g : Fin 2 → ℝ),
+      (∀ s, 0 < p s) ∧
+      (∀ s, 0 < w s) ∧
+      (∀ s, g s ≠ 0) ∧
+      (∑ s, p s * w s * g s) = 0 := by
+  refine ⟨fun _ => 1 / 2, fun _ => 1,
+    fun i => if i = 0 then 1 else -1, ?_, ?_, ?_, ?_⟩
+  · intro s
+    norm_num
+  · intro s
+    norm_num
+  · intro s
+    fin_cases s <;> norm_num
+  · simp [Fin.sum_univ_two]
+
+/-- §2.2.281 §11 A9：EMA 递推的凸组合区间保持与增量公式。
+对 `β∈[0,1]` 与序列 `E, ℓ : ℕ → ℝ`，若 `E 0` 与全部历史输入 `ℓ k`
+都落在 `[a,b]`，且 `E (t+1) = (1-β)*E t + β*ℓ t`，则对所有 `t`：
+`a ≤ E t ≤ b`，且 `E (t+1) - E t = β * (ℓ t - E t)`。
+证明：自然数归纳；下界/上界分别用 `(1-β)*(E t - a)≥0` 与 `β*(ℓ t - a)≥0`
+（上界同理）加和，增量公式由 `ring`。边界：仅有限步递推代数，
+不声称 EMA 收敛、无偏估计、分布漂移检测或预测校准。 -/
+theorem ema_convex_bounds
+    (β a b : ℝ) (E ℓ : ℕ → ℝ)
+    (hβ0 : 0 ≤ β) (hβ1 : β ≤ 1)
+    (hE0_lo : a ≤ E 0) (hE0_hi : E 0 ≤ b)
+    (hℓ_lo : ∀ k, a ≤ ℓ k) (hℓ_hi : ∀ k, ℓ k ≤ b)
+    (hrec : ∀ t, E (t + 1) = (1 - β) * E t + β * ℓ t) :
+    (∀ t, a ≤ E t ∧ E t ≤ b) ∧
+      (∀ t, E (t + 1) - E t = β * (ℓ t - E t)) := by
+  constructor
+  · intro t
+    induction t with
+    | zero => exact ⟨hE0_lo, hE0_hi⟩
+    | succ t ih =>
+      rw [hrec t]
+      have h1β : 0 ≤ 1 - β := by linarith
+      constructor
+      · have h1 : (1 - β) * a ≤ (1 - β) * E t :=
+          mul_le_mul_of_nonneg_left ih.1 h1β
+        have h2 : β * a ≤ β * ℓ t :=
+          mul_le_mul_of_nonneg_left (hℓ_lo t) hβ0
+        have ha : a = (1 - β) * a + β * a := by ring
+        linarith
+      · have h1 : (1 - β) * E t ≤ (1 - β) * b :=
+          mul_le_mul_of_nonneg_left ih.2 h1β
+        have h2 : β * ℓ t ≤ β * b :=
+          mul_le_mul_of_nonneg_left (hℓ_hi t) hβ0
+        have hb : b = (1 - β) * b + β * b := by ring
+        linarith
+  · intro t
+    rw [hrec t]
+    ring
+
+/-- §2.2.281 §11 A10：正概率不保证有限步路径覆盖四条件的显式见证。
+在四条件 `Fin 4`（索引 `3` 对应条件 `j`）上取均匀正概率 `p s = 1/4` 与
+长度 4 的路径 `seq t = 0`（全为空条件）：四项概率均正且概率和为 1，
+但 `seq` 始终不等于 `3`，该路径的乘积概率 `(1/4)^4 > 0`。
+边界：仅有限离散概率乘积见证，说明 `p_S>0` 只保证期望覆盖、不保证
+有限步每条路径四条件均出现；不声称大数定律/概率测度。 -/
+theorem dropout_pathwise_coverage_non_guarantee :
+    ∃ (p : Fin 4 → ℝ) (seq : Fin 4 → Fin 4),
+      (∀ s, 0 < p s) ∧
+      (∑ s, p s = 1) ∧
+      (∀ t, seq t ≠ 3) ∧
+      0 < ∏ t : Fin 4, p (seq t) := by
+  refine ⟨fun _ => (1 : ℝ) / 4, fun _ => 0, ?_, ?_, ?_, ?_⟩
+  · intro s
+    norm_num
+  · rw [Finset.sum_const, Finset.card_univ, Fintype.card_fin]
+    norm_num
+  · intro t
+    change (0 : Fin 4) ≠ 3
+    decide
+  · exact Finset.prod_pos (fun t _ => by norm_num)
+
+/-- §2.2.281 §11 B1/B4：学习进度软权重函数族。
+`w_S(m,f) = (wmin+wmax)/2 + ((wmax-wmin)/2) * ((m-f)/(m+f+eps))`，
+其中 `m` 为慢 EMA、`f` 为快 EMA 的干净条件风险状态（非负）；
+快 EMA 低于慢 EMA（近期风险下降/学习进度为正）时提高权重，反之下调但不低于 `wmin`。 -/
+noncomputable def cdnrdSoftWeight (wmin wmax eps m f : ℝ) : ℝ :=
+  (wmin + wmax) / 2 + (wmax - wmin) / 2 * ((m - f) / (m + f + eps))
+
+/-- §2.2.281 §11 B1：软权重函数族对任意非负风险状态严格有界。
+若 `0 < wmin ≤ wmax`、`eps > 0`、`m ≥ 0, f ≥ 0`，则
+`wmin ≤ cdnrdSoftWeight ... ≤ wmax` 且严格 `> 0`。
+证明：比值 `r=(m-f)/(m+f+eps)` 满足 `-1<r<1`（分母正，
+`D-(m-f)=2f+eps>0`，`D+(m-f)=2m+eps>0`），再对线性插值用乘法单调性。
+边界：仅代数有界性，不依赖 batch 统计；不声称学习进度估计无偏或预测校准。 -/
+theorem cdnrd_soft_weight_bounds
+    (wmin wmax eps m f : ℝ)
+    (hwmin_pos : 0 < wmin) (hw_le : wmin ≤ wmax)
+    (heps : 0 < eps) (hm : 0 ≤ m) (hf : 0 ≤ f) :
+    wmin ≤ cdnrdSoftWeight wmin wmax eps m f ∧
+      cdnrdSoftWeight wmin wmax eps m f ≤ wmax ∧
+      0 < cdnrdSoftWeight wmin wmax eps m f := by
+  let r := (m - f) / (m + f + eps)
+  have hD : 0 < m + f + eps := by linarith
+  have hr_gt : -1 < r := by
+    dsimp [r]
+    rw [lt_div_iff₀ hD]
+    nlinarith
+  have hr_lt : r < 1 := by
+    dsimp [r]
+    rw [div_lt_iff₀ hD]
+    nlinarith
+  have hhalf : 0 ≤ (wmax - wmin) / 2 := by linarith
+  have hlow_mul : ((wmax - wmin) / 2) * (-1) ≤
+      ((wmax - wmin) / 2) * r :=
+    mul_le_mul_of_nonneg_left (le_of_lt hr_gt) hhalf
+  have hupr_mul : ((wmax - wmin) / 2) * r ≤
+      ((wmax - wmin) / 2) * 1 :=
+    mul_le_mul_of_nonneg_left (le_of_lt hr_lt) hhalf
+  have hw : cdnrdSoftWeight wmin wmax eps m f =
+      (wmin + wmax) / 2 + ((wmax - wmin) / 2) * r := rfl
+  have hlo : wmin ≤ cdnrdSoftWeight wmin wmax eps m f := by
+    rw [hw]
+    nlinarith
+  have hhi : cdnrdSoftWeight wmin wmax eps m f ≤ wmax := by
+    rw [hw]
+    nlinarith
+  exact ⟨hlo, hhi, lt_of_lt_of_le hwmin_pos hlo⟩
+
+/-- §2.2.281 §11 B2：学习进度软权重作为历史状态常量的 stop-grad 导数恒等。
+对历史给定（不随当前求导参数 `t` 变化）的 `m s, f s`，权重
+`w s = cdnrdSoftWeight wmin wmax eps (m s) (f s)` 在求导中视为常数；
+直接实例化 A3 `stopgrad_weighted_derivative_identity`，右侧无 `Dw` 项。
+边界：因果/延迟/stop-grad 作为协议结构在此由“权重只取历史状态参数”表示；
+不形式化 autograd 或随机采样分布。 -/
+theorem cdnrd_soft_weight_stopgrad
+    {ι : Type*} [Fintype ι]
+    (wmin wmax eps : ℝ) (m f : ι → ℝ)
+    (p : ι → ℝ) (L : ι → ℝ → ℝ) (L' : ι → ℝ) (t0 : ℝ)
+    (hL : ∀ s, HasDerivAt (L s) (L' s) t0) :
+    HasDerivAt
+      (fun t => ∑ s, p s * cdnrdSoftWeight wmin wmax eps (m s) (f s) * L s t)
+      (∑ s, p s * cdnrdSoftWeight wmin wmax eps (m s) (f s) * L' s) t0 := by
+  exact stopgrad_weighted_derivative_identity p
+    (fun s => cdnrdSoftWeight wmin wmax eps (m s) (f s)) L L' t0 hL
+
+/-- 将慢/快 EMA 风险状态映射为软权重的函数族包装。 -/
+noncomputable def cdnrdSoftWeightFamily (wmin wmax eps : ℝ)
+    (mslow mfast : ℝ → ℝ) (e : ℝ) : ℝ :=
+  cdnrdSoftWeight wmin wmax eps (mslow e) (mfast e)
+
+/-- §2.2.281 §11 B3：软权重函数族的一维玩具实例化。
+若慢/快 EMA 风险状态处处非负，则权重处处满足 `w(e) ≥ wmin > 0`；
+直接实例化 A5 唯一不动点、A6 逃逸下界/方向性与条件单步收缩。
+边界：仅一维玩具；不声称真实训练/高维/非凸收敛。 -/
+theorem cdnrd_soft_weight_no_self_fulfilling
+    (η wmin wmax eps : ℝ) (mslow mfast : ℝ → ℝ)
+    (hη : 0 < η) (hwmin_pos : 0 < wmin)
+    (hw_le : wmin ≤ wmax) (heps : 0 < eps)
+    (hms : ∀ e, 0 ≤ mslow e) (hmf : ∀ e, 0 ≤ mfast e) :
+    (∀ b : ℝ,
+      cdSoftWeightStep η (cdnrdSoftWeightFamily wmin wmax eps mslow mfast) b = b
+        ↔ b = 1) ∧
+      2 * η * wmin ≤
+        cdSoftWeightStep η (cdnrdSoftWeightFamily wmin wmax eps mslow mfast) 0 ∧
+      (∀ b : ℝ, b < 1 →
+        b < cdSoftWeightStep η (cdnrdSoftWeightFamily wmin wmax eps mslow mfast) b) ∧
+      (∀ b : ℝ, 1 < b →
+        cdSoftWeightStep η (cdnrdSoftWeightFamily wmin wmax eps mslow mfast) b < b) ∧
+      (∀ b : ℝ, b ≠ 1 →
+        0 < η * cdnrdSoftWeightFamily wmin wmax eps mslow mfast ((b - 1) ^ 2) →
+        η * cdnrdSoftWeightFamily wmin wmax eps mslow mfast ((b - 1) ^ 2) < 1 →
+        |cdSoftWeightStep η (cdnrdSoftWeightFamily wmin wmax eps mslow mfast) b - 1|
+          < |b - 1|) := by
+  have hfloor : ∀ e, wmin ≤
+      cdnrdSoftWeightFamily wmin wmax eps mslow mfast e := fun e =>
+    (cdnrd_soft_weight_bounds wmin wmax eps (mslow e) (mfast e)
+      hwmin_pos hw_le heps (hms e) (hmf e)).1
+  have h5 := soft_weight_floor_unique_fixedpoint η wmin
+    (cdnrdSoftWeightFamily wmin wmax eps mslow mfast) hη hwmin_pos hfloor
+  have h6 := soft_weight_floor_escape_and_contraction η wmin
+    (cdnrdSoftWeightFamily wmin wmax eps mslow mfast) hη hwmin_pos hfloor
+  exact ⟨h5, h6.2.1, h6.2.2.2.1, h6.2.2.2.2.1, h6.2.2.2.2.2⟩
+
+/-- §2.2.281 §11 B4：测量分离下的慢/快 EMA 软权重有界性。
+若干净风险测量 `r` 落在 `[0,b]`，慢/快 EMA 初值也落在 `[0,b]`，则 A9
+保证所有时刻 `m t,f t ∈ [0,b]`，进而 B1 保证每个时刻
+`wmin ≤ cdnrdSoftWeight ... ≤ wmax`。此处 `m,f` 是历史状态，权重不依赖
+当前参数梯度/当前 loss；只给有界性，不声称延迟/噪声下无偏或跨拟合一致性。 -/
+theorem cdnrd_soft_weight_ema_bounds
+    (wmin wmax eps βm βf b : ℝ) (m f r : ℕ → ℝ)
+    (hwmin_pos : 0 < wmin) (hw_le : wmin ≤ wmax)
+    (heps : 0 < eps)
+    (hβm0 : 0 ≤ βm) (hβm1 : βm ≤ 1)
+    (hβf0 : 0 ≤ βf) (hβf1 : βf ≤ 1)
+    (hr_lo : ∀ k, 0 ≤ r k) (hr_hi : ∀ k, r k ≤ b)
+    (hm0_lo : 0 ≤ m 0) (hm0_hi : m 0 ≤ b)
+    (hf0_lo : 0 ≤ f 0) (hf0_hi : f 0 ≤ b)
+    (hmrec : ∀ t, m (t + 1) = (1 - βm) * m t + βm * r t)
+    (hfrec : ∀ t, f (t + 1) = (1 - βf) * f t + βf * r t) :
+    ∀ t : ℕ, 0 ≤ m t ∧ m t ≤ b ∧ 0 ≤ f t ∧ f t ≤ b ∧
+      wmin ≤ cdnrdSoftWeight wmin wmax eps (m t) (f t) ∧
+      cdnrdSoftWeight wmin wmax eps (m t) (f t) ≤ wmax := by
+  intro t
+  have hm := (ema_convex_bounds βm 0 b m r hβm0 hβm1
+    hm0_lo hm0_hi hr_lo hr_hi hmrec).1 t
+  have hf := (ema_convex_bounds βf 0 b f r hβf0 hβf1
+    hf0_lo hf0_hi hr_lo hr_hi hfrec).1 t
+  have hw := cdnrd_soft_weight_bounds wmin wmax eps (m t) (f t)
+    hwmin_pos hw_le heps hm.1 hf.1
+  exact ⟨hm.1, hm.2, hf.1, hf.2, hw.1, hw.2.1⟩
+
+
+/-! ### §2.2.285 输出因果均值规范固定（OGC/ZOC）与 DC-BSP 组合候选的有限代数脊柱
+
+对应 `math/dev.md` §2.2.285（C863 DC-BSP 100 步 G2 raw 语义非劣差 0.07pp 失败后的候选：
+对输出读取做 detached 因果 running-mean 去均值，固定 additive gauge）。
+
+本段只形式化抽象实内积空间/有限样本上的代数恒等式：
+- 质心平移等变、中心化样本和为零、方差分解（Pythagoras）；
+- 目标平移误差分解、最优平移增益 `n*‖μ*‖²` 与估计误差二次惩罚 `n*‖e‖²`；
+- 质心与线性映射交换（固定基块读取与全空间去均值可交换）；
+- 中心化交叉内积分解 `∑⟪x_i,t_i⟫ = ∑⟪x_i-μx,t_i-μt⟫ + n⟪μx,μt⟫`；
+- 因果 running-mean 递推的任意线性投影凸包界；
+- detached 平移的二次展开（μ 为常数快照，不产生 ∂μ 项）；
+- 平移等距（保持成对差，不引入量化/不损失中心化几何）。
+
+不形式化：网络参数化与反向传播链式法则、随机过程期望/有限窗集中率、
+优化动力学、Adam/global clip、语义 top1 排序单调性、source/反坍缩/泛化、GPU 性能。
+这些仍属 `math/dev.md` §2.2.285 的待证/待预注册边界。
+-/
+
+/-- §2.2.285：有限样本质心 `μ = (1/n) Σ x_i`。 -/
+noncomputable def ogcCentroid {n : ℕ} (x : Fin n → E) : E :=
+  ((n : ℝ)⁻¹) • ∑ i : Fin n, x i
+
+/-- §2.2.285：平移等变性——所有样本加同一常量 `a` 时质心也加 `a`。 -/
+theorem ogc_centroid_translation {n : ℕ} (hn : 0 < n) (x : Fin n → E) (a : E) :
+    ogcCentroid (fun i => x i + a) = ogcCentroid x + a := by
+  unfold ogcCentroid
+  have hnR : (n : ℝ) ≠ 0 := by exact_mod_cast hn.ne'
+  have hconst : (∑ _i : Fin n, a) = (n : ℝ) • a := by
+    rw [Finset.sum_const, Finset.card_univ, Fintype.card_fin]
+    exact (Nat.cast_smul_eq_nsmul (R := ℝ) n a).symm
+  rw [Finset.sum_add_distrib, hconst, smul_add, smul_smul,
+    inv_mul_cancel₀ hnR, one_smul]
+
+/-- §2.2.285：样本和与质心的恒等式 `Σ x_i = n • centroid(x)`。 -/
+theorem ogc_sum_eq_n_smul_centroid {n : ℕ} (hn : 0 < n) (x : Fin n → E) :
+    (∑ i : Fin n, x i) = (n : ℝ) • ogcCentroid x := by
+  unfold ogcCentroid
+  rw [smul_smul, mul_inv_cancel₀ (by exact_mod_cast hn.ne'), one_smul]
+
+/-- §2.2.285：去均值后样本和为零。 -/
+theorem ogc_centroid_centered_sum_zero {n : ℕ} (hn : 0 < n) (x : Fin n → E) :
+    (∑ i : Fin n, (x i - ogcCentroid x)) = 0 := by
+  rw [Finset.sum_sub_distrib]
+  have hconst : (∑ _i : Fin n, ogcCentroid x) = (n : ℝ) • ogcCentroid x := by
+    rw [Finset.sum_const, Finset.card_univ, Fintype.card_fin]
+    exact (Nat.cast_smul_eq_nsmul (R := ℝ) n (ogcCentroid x)).symm
+  rw [hconst, ogc_sum_eq_n_smul_centroid hn x, sub_self]
+
+/-- §2.2.285：中心化方差分解（Pythagoras）
+`Σ‖x_i‖² = Σ‖x_i-μ‖² + n‖μ‖²`。 -/
+theorem ogc_centered_norm_decomposition {n : ℕ} (hn : 0 < n) (x : Fin n → E) :
+    (∑ i : Fin n, ‖x i‖ ^ 2) =
+      (∑ i : Fin n, ‖x i - ogcCentroid x‖ ^ 2)
+        + (n : ℝ) * ‖ogcCentroid x‖ ^ 2 := by
+  set μ : E := ogcCentroid x
+  have hsum0 : (∑ i : Fin n, (x i - μ)) = 0 :=
+    ogc_centroid_centered_sum_zero hn x
+  have hpoint : ∀ i : Fin n, ‖x i‖ ^ 2 =
+      ‖x i - μ‖ ^ 2 + 2 * ⟪x i - μ, μ⟫_ℝ + ‖μ‖ ^ 2 := by
+    intro i
+    have h := norm_add_sq_real (x i - μ) μ
+    have hx : (x i - μ) + μ = x i := sub_add_cancel _ _
+    rw [hx] at h
+    exact h
+  have hcross : (∑ i : Fin n, ⟪x i - μ, μ⟫_ℝ) = 0 := by
+    have hsu : (∑ i : Fin n, ⟪x i - μ, μ⟫_ℝ) = ⟪∑ i : Fin n, (x i - μ), μ⟫_ℝ := by
+      simpa using (sum_inner Finset.univ (fun i : Fin n => x i - μ) μ).symm
+    rw [hsu, hsum0, inner_zero_left]
+  have hconst : (∑ _i : Fin n, ‖μ‖ ^ 2) = (n : ℝ) * ‖μ‖ ^ 2 := by
+    rw [Finset.sum_const, Finset.card_univ, Fintype.card_fin]
+    exact nsmul_eq_mul n (‖μ‖ ^ 2)
+  calc
+    (∑ i : Fin n, ‖x i‖ ^ 2)
+        = ∑ i : Fin n, (‖x i - μ‖ ^ 2 + 2 * ⟪x i - μ, μ⟫_ℝ + ‖μ‖ ^ 2) :=
+            Finset.sum_congr rfl (fun i _ => hpoint i)
+    _ = (∑ i : Fin n, ‖x i - μ‖ ^ 2)
+          + 2 * (∑ i : Fin n, ⟪x i - μ, μ⟫_ℝ)
+          + (∑ _i : Fin n, ‖μ‖ ^ 2) := by
+            rw [Finset.sum_add_distrib, Finset.sum_add_distrib, ← Finset.mul_sum]
+    _ = (∑ i : Fin n, ‖x i - μ‖ ^ 2) + (n : ℝ) * ‖μ‖ ^ 2 := by
+            rw [hcross, hconst]
+            ring
+
+/-- §2.2.285：质心与连续线性映射交换 `centroid(L x_i) = L(centroid x)`。
+用于固定正交基 `Qs/Qp` 块读取：全空间去均值与块坐标去均值可交换。 -/
+theorem ogc_centroid_linear_map {n : ℕ} (hn : 0 < n) (L : E →L[ℝ] E) (x : Fin n → E) :
+    ogcCentroid (fun i => L (x i)) = L (ogcCentroid x) := by
+  unfold ogcCentroid
+  rw [map_smul, map_sum]
+
+/-- §2.2.285：中心化交叉内积分解
+`Σ⟪x_i,t_i⟫ = Σ⟪x_i-μx,t_i-μt⟫ + n⟪μx,μt⟫`。 -/
+theorem ogc_centered_inner_decomposition {n : ℕ} (hn : 0 < n) (x t : Fin n → E) :
+    (∑ i : Fin n, ⟪x i, t i⟫_ℝ) =
+      (∑ i : Fin n, ⟪x i - ogcCentroid x, t i - ogcCentroid t⟫_ℝ)
+        + (n : ℝ) * ⟪ogcCentroid x, ogcCentroid t⟫_ℝ := by
+  set μx : E := ogcCentroid x
+  set μt : E := ogcCentroid t
+  have hconstx : (∑ _i : Fin n, μx) = (n : ℝ) • μx := by
+    rw [Finset.sum_const, Finset.card_univ, Fintype.card_fin]
+    exact (Nat.cast_smul_eq_nsmul (R := ℝ) n μx).symm
+  have hconstt : (∑ _i : Fin n, μt) = (n : ℝ) • μt := by
+    rw [Finset.sum_const, Finset.card_univ, Fintype.card_fin]
+    exact (Nat.cast_smul_eq_nsmul (R := ℝ) n μt).symm
+  have hterm : ∀ i : Fin n, ⟪x i - μx, t i - μt⟫_ℝ =
+      ⟪x i, t i⟫_ℝ - ⟪μx, t i⟫_ℝ - ⟪x i, μt⟫_ℝ + ⟪μx, μt⟫_ℝ := by
+    intro i
+    simp only [inner_sub_left, inner_sub_right]
+    ring
+  have hsum_cent : (∑ i : Fin n, ⟪x i - μx, t i - μt⟫_ℝ) =
+      (∑ i : Fin n, ⟪x i, t i⟫_ℝ)
+        - (∑ i : Fin n, ⟪μx, t i⟫_ℝ)
+        - (∑ i : Fin n, ⟪x i, μt⟫_ℝ)
+        + (∑ _i : Fin n, ⟪μx, μt⟫_ℝ) := by
+    calc
+      (∑ i : Fin n, ⟪x i - μx, t i - μt⟫_ℝ)
+          = ∑ i : Fin n, (⟪x i, t i⟫_ℝ - ⟪μx, t i⟫_ℝ
+              - ⟪x i, μt⟫_ℝ + ⟪μx, μt⟫_ℝ) :=
+                Finset.sum_congr rfl (fun i _ => hterm i)
+      _ = (∑ i : Fin n, ⟪x i, t i⟫_ℝ)
+            - (∑ i : Fin n, ⟪μx, t i⟫_ℝ)
+            - (∑ i : Fin n, ⟪x i, μt⟫_ℝ)
+            + (∑ _i : Fin n, ⟪μx, μt⟫_ℝ) := by
+              simp only [Finset.sum_add_distrib, Finset.sum_sub_distrib]
+  have hsum_mt : (∑ i : Fin n, ⟪μx, t i⟫_ℝ) = (n : ℝ) * ⟪μx, μt⟫_ℝ := by
+    have : (∑ i : Fin n, ⟪μx, t i⟫_ℝ) = ⟪μx, ∑ i : Fin n, t i⟫_ℝ := by
+      simpa using (inner_sum Finset.univ (fun i : Fin n => t i) μx).symm
+    rw [this, ogc_sum_eq_n_smul_centroid hn t, real_inner_smul_right]
+  have hsum_mx : (∑ i : Fin n, ⟪x i, μt⟫_ℝ) = (n : ℝ) * ⟪μx, μt⟫_ℝ := by
+    have : (∑ i : Fin n, ⟪x i, μt⟫_ℝ) = ⟪∑ i : Fin n, x i, μt⟫_ℝ := by
+      simpa using (sum_inner Finset.univ (fun i : Fin n => x i) μt).symm
+    rw [this, ogc_sum_eq_n_smul_centroid hn x, real_inner_smul_left]
+  have hsum_mu : (∑ _i : Fin n, ⟪μx, μt⟫_ℝ) = (n : ℝ) * ⟪μx, μt⟫_ℝ := by
+    rw [Finset.sum_const, Finset.card_univ, Fintype.card_fin]
+    exact nsmul_eq_mul n ⟪μx, μt⟫_ℝ
+  rw [hsum_cent, hsum_mt, hsum_mx, hsum_mu]
+  ring
+
+/-- §2.2.285：平移后的平方误差 `Σ‖(x_i-μ)-t_i‖²` 定义。 -/
+noncomputable def ogcShiftedMSE {n : ℕ} (x t : Fin n → E) (μ : E) : ℝ :=
+  ∑ i : Fin n, ‖(x i - μ) - t i‖ ^ 2
+
+/-- §2.2.285：任意平移 `μ` 下目标误差分解
+`Σ‖x_i-t_i‖² = ogcShiftedMSE(μ) + 2⟪Σ(x_i-t_i),μ⟫ - n‖μ‖²`。 -/
+theorem ogc_shift_mse_decomp {n : ℕ} (hn : 0 < n) (x t : Fin n → E) (μ : E) :
+    (∑ i : Fin n, ‖x i - t i‖ ^ 2) =
+      ogcShiftedMSE x t μ
+        + 2 * ⟪(∑ i : Fin n, (x i - t i)), μ⟫_ℝ
+        - (n : ℝ) * ‖μ‖ ^ 2 := by
+  unfold ogcShiftedMSE
+  have hpoint : ∀ i : Fin n, ‖x i - t i‖ ^ 2 =
+      ‖(x i - μ) - t i‖ ^ 2 + 2 * ⟪(x i - μ) - t i, μ⟫_ℝ + ‖μ‖ ^ 2 := by
+    intro i
+    have h := norm_add_sq_real ((x i - μ) - t i) μ
+    have hx : ((x i - μ) - t i) + μ = x i - t i := by abel
+    rw [hx] at h
+    exact h
+  have hsum_u : (∑ i : Fin n, ((x i - μ) - t i)) =
+      (∑ i : Fin n, (x i - t i)) - (n : ℝ) • μ := by
+    have h1 : ∀ i : Fin n, ((x i - μ) - t i) = (x i - t i) - μ := by
+      intro i; abel
+    calc
+      (∑ i : Fin n, ((x i - μ) - t i))
+          = ∑ i : Fin n, ((x i - t i) - μ) :=
+              Finset.sum_congr rfl (fun i _ => h1 i)
+      _ = (∑ i : Fin n, (x i - t i)) - (∑ i : Fin n, μ) := by
+              rw [Finset.sum_sub_distrib]
+      _ = (∑ i : Fin n, (x i - t i)) - (n : ℝ) • μ := by
+              rw [Finset.sum_const, Finset.card_univ, Fintype.card_fin]
+              rw [Nat.cast_smul_eq_nsmul]
+  have hinner : (∑ i : Fin n, ⟪(x i - μ) - t i, μ⟫_ℝ) =
+      ⟪(∑ i : Fin n, (x i - t i)), μ⟫_ℝ - (n : ℝ) * ‖μ‖ ^ 2 := by
+    have hsu : (∑ i : Fin n, ⟪(x i - μ) - t i, μ⟫_ℝ) =
+        ⟪∑ i : Fin n, ((x i - μ) - t i), μ⟫_ℝ := by
+      simpa using (sum_inner Finset.univ (fun i : Fin n => (x i - μ) - t i) μ).symm
+    rw [hsu, hsum_u, inner_sub_left, real_inner_smul_left, real_inner_self_eq_norm_sq]
+  have hconst : (∑ _i : Fin n, ‖μ‖ ^ 2) = (n : ℝ) * ‖μ‖ ^ 2 := by
+    rw [Finset.sum_const, Finset.card_univ, Fintype.card_fin]
+    exact nsmul_eq_mul n (‖μ‖ ^ 2)
+  calc
+    (∑ i : Fin n, ‖x i - t i‖ ^ 2)
+        = ∑ i : Fin n, (‖(x i - μ) - t i‖ ^ 2
+            + 2 * ⟪(x i - μ) - t i, μ⟫_ℝ + ‖μ‖ ^ 2) :=
+              Finset.sum_congr rfl (fun i _ => hpoint i)
+    _ = (∑ i : Fin n, ‖(x i - μ) - t i‖ ^ 2)
+          + 2 * (∑ i : Fin n, ⟪(x i - μ) - t i, μ⟫_ℝ)
+          + (∑ _i : Fin n, ‖μ‖ ^ 2) := by
+            rw [Finset.sum_add_distrib, Finset.sum_add_distrib, ← Finset.mul_sum]
+    _ = (∑ i : Fin n, ‖(x i - μ) - t i‖ ^ 2)
+          + 2 * ⟪(∑ i : Fin n, (x i - t i)), μ⟫_ℝ
+          - (n : ℝ) * ‖μ‖ ^ 2 := by
+            rw [hinner, hconst]
+            ring
+
+/-- §2.2.285：最优平移 `μ* = centroid(x) - centroid(t)` 的精确增益
+`Σ‖x_i-t_i‖² = ogcShiftedMSE(μ*) + n‖μ*‖²`。 -/
+theorem ogc_optimal_shift_gain {n : ℕ} (hn : 0 < n) (x t : Fin n → E) :
+    (∑ i : Fin n, ‖x i - t i‖ ^ 2) =
+      ogcShiftedMSE x t (ogcCentroid x - ogcCentroid t)
+        + (n : ℝ) * ‖ogcCentroid x - ogcCentroid t‖ ^ 2 := by
+  set μ0 : E := ogcCentroid x - ogcCentroid t
+  have hS : (∑ i : Fin n, (x i - t i)) = (n : ℝ) • μ0 := by
+    rw [Finset.sum_sub_distrib, ogc_sum_eq_n_smul_centroid hn x,
+      ogc_sum_eq_n_smul_centroid hn t, ← smul_sub]
+  have hinner : ⟪(∑ i : Fin n, (x i - t i)), μ0⟫_ℝ = (n : ℝ) * ‖μ0‖ ^ 2 := by
+    rw [hS, real_inner_smul_left, real_inner_self_eq_norm_sq]
+  have h := ogc_shift_mse_decomp hn x t μ0
+  rw [hinner] at h
+  linarith
+
+/-- §2.2.285：有限窗/估计误差惩罚——若平移估计偏离最优 `μ*` 为 `e`，
+则中心化平方误差恰增加 `n‖e‖²`。 -/
+theorem ogc_shift_error_penalty {n : ℕ} (hn : 0 < n) (x t : Fin n → E) (e : E) :
+    ogcShiftedMSE x t (ogcCentroid x - ogcCentroid t + e) =
+      ogcShiftedMSE x t (ogcCentroid x - ogcCentroid t) + (n : ℝ) * ‖e‖ ^ 2 := by
+  set μ0 : E := ogcCentroid x - ogcCentroid t
+  have hS : (∑ i : Fin n, (x i - t i)) = (n : ℝ) • μ0 := by
+    rw [Finset.sum_sub_distrib, ogc_sum_eq_n_smul_centroid hn x,
+      ogc_sum_eq_n_smul_centroid hn t, ← smul_sub]
+  have h0 := ogc_shift_mse_decomp hn x t μ0
+  have h1 := ogc_shift_mse_decomp hn x t (μ0 + e)
+  have hinner0 : ⟪(∑ i : Fin n, (x i - t i)), μ0⟫_ℝ = (n : ℝ) * ‖μ0‖ ^ 2 := by
+    rw [hS, real_inner_smul_left, real_inner_self_eq_norm_sq]
+  have hinner1 : ⟪(∑ i : Fin n, (x i - t i)), μ0 + e⟫_ℝ =
+      (n : ℝ) * ‖μ0‖ ^ 2 + (n : ℝ) * ⟪μ0, e⟫_ℝ := by
+    rw [hS, inner_add_right, real_inner_smul_left, real_inner_smul_left,
+      real_inner_self_eq_norm_sq]
+  have hnorm : ‖μ0 + e‖ ^ 2 = ‖μ0‖ ^ 2 + 2 * ⟪μ0, e⟫_ℝ + ‖e‖ ^ 2 :=
+    norm_add_sq_real μ0 e
+  rw [hinner0] at h0
+  rw [hinner1, hnorm] at h1
+  linarith
+
+/-- §2.2.285：因果 running-mean 递推
+`μ_{k+1} = (1-β_{k+1}) μ_k + β_{k+1} m_{k+1}`，`μ_0 = m_0`。 -/
+noncomputable def ogcRunMean (β : ℕ → ℝ) (m : ℕ → E) : ℕ → E
+  | 0 => m 0
+  | k + 1 => (1 - β (k + 1)) • ogcRunMean β m k + β (k + 1) • m (k + 1)
+
+/-- §2.2.285：running-mean 的任意线性投影始终落在样本投影的凸包 `[a,b]` 内
+（对一切 `u`；不假设分布/独立性）。 -/
+theorem ogc_runmean_projection_bounds (β : ℕ → ℝ) (m : ℕ → E) (u : E) (a b : ℝ)
+    (hβ0 : ∀ k : ℕ, 1 ≤ k → 0 ≤ β k)
+    (hβ1 : ∀ k : ℕ, 1 ≤ k → β k ≤ 1)
+    (ha : ∀ k : ℕ, a ≤ ⟪m k, u⟫_ℝ)
+    (hb : ∀ k : ℕ, ⟪m k, u⟫_ℝ ≤ b) :
+    ∀ n : ℕ, a ≤ ⟪ogcRunMean β m n, u⟫_ℝ ∧ ⟪ogcRunMean β m n, u⟫_ℝ ≤ b := by
+  intro n
+  induction n with
+  | zero =>
+      simp [ogcRunMean]
+      exact ⟨ha 0, hb 0⟩
+  | succ k ih =>
+      have hβk0 : 0 ≤ β (k + 1) := hβ0 (k + 1) (Nat.succ_le_succ (Nat.zero_le k))
+      have hβk1 : β (k + 1) ≤ 1 := hβ1 (k + 1) (Nat.succ_le_succ (Nat.zero_le k))
+      have hstep : ⟪ogcRunMean β m (k + 1), u⟫_ℝ =
+          (1 - β (k + 1)) * ⟪ogcRunMean β m k, u⟫_ℝ
+            + β (k + 1) * ⟪m (k + 1), u⟫_ℝ := by
+        rw [ogcRunMean, inner_add_left, real_inner_smul_left, real_inner_smul_left]
+      rw [hstep]
+      constructor
+      · nlinarith [mul_nonneg (sub_nonneg.mpr hβk1) (sub_nonneg.mpr ih.1),
+          mul_nonneg hβk0 (sub_nonneg.mpr (ha (k + 1)))]
+      · nlinarith [mul_nonneg (sub_nonneg.mpr hβk1) (sub_nonneg.mpr ih.2),
+          mul_nonneg hβk0 (sub_nonneg.mpr (hb (k + 1)))]
+
+/-- §2.2.285：detached 平移的二次展开
+`‖((y+εδ)-μ)-t‖² = ‖(y-μ)-t‖² + 2ε⟪(y-μ)-t,δ⟫ + ε²‖δ‖²`。
+`μ` 是常数快照，展开式中不存在 `∂μ` 项；梯度只经 `(y-μ)-t`。 -/
+theorem ogc_detached_shift_quadratic (y t μ δ : E) (ε : ℝ) :
+    ‖((y + ε • δ) - μ) - t‖ ^ 2 =
+      ‖(y - μ) - t‖ ^ 2
+        + 2 * ε * ⟪(y - μ) - t, δ⟫_ℝ
+        + ε ^ 2 * ‖δ‖ ^ 2 := by
+  have hrewrite : ((y + ε • δ) - μ) - t = ((y - μ) - t) + ε • δ := by abel
+  rw [hrewrite, norm_add_sq_real, real_inner_smul_right,
+    norm_smul, Real.norm_eq_abs, mul_pow, sq_abs]
+  ring
+
+/-- §2.2.285：平移去均值是等距映射——保持任意两点差（不引入量化、不压缩差异）；
+所有成对差与语义连续几何在中心化后保持。 -/
+theorem ogc_translation_distance_invariant (μ x y : E) :
+    ‖(x - μ) - (y - μ)‖ = ‖x - y‖ := by
+  have h : (x - μ) - (y - μ) = x - y := by abel
+  rw [h]
+
+/-! ### §2.2.286 TGC-RTA 锚定与自保持分层条件 dropout（RTA-SP-CDNRD）的有限代数脊柱
+
+对应 `math/dev.md` §2.2.286。范围严格限定为：
+- 变体 A 的 stop-grad 隔离与主锚点系数恒为 1 的有限和导数恒等式；
+- 初始化点旧 CD-NRD 的条件 self 指标期望 `(p_m+p_j)` 与零-self 路径；
+- `empty/o` 条件不含在线 z 路径时的零 encoder 方向导数（结构形式）；
+- 固定循环 `C=(m,o,j,∅)` 的模 4 覆盖与 self 计数；
+- 软权重 stop-grad 且不乘主锚点；
+- 全局 grad-norm clip 的范数单调性与共享 clip 的间接缩放边界；
+- 干净四条件风险步平均与权重 stop-grad 分离；
+- 变体 B 初始化瞬时系数 `1+λw_S≥1` 的边界记录（不声称演化后不抵消）。
+
+不形式化：自动微分实现、随机 donor/swap 分布、优化收敛、Adam 动力学、有限样本泛化、
+语义/反坍缩/decoder 收益或 GPU 性能。 -/
+
+/-- §2.2.286：条件标签（沿用 §2.2.281 索引顺序 `[∅,m,o,j]`）下的 self 指示函数。 -/
+noncomputable def rtaSpSelfIndicator : Fin 4 → ℝ := ![0, 1, 0, 1]
+
+/-- §2.2.286 P4：固定循环 `C=(m,o,j,∅)` 在全局微批序号 `q` 处的条件位置
+`q mod 4`；位置 0=m、1=o、2=j、3=∅，self 位置恰为偶数位置（0/2）。 -/
+def rtaSpCyclePos (q : ℕ) : Fin 4 :=
+  ⟨q % 4, Nat.mod_lt q (by norm_num)⟩
+
+/-- §2.2.286 P1：变体 A（`tilde z = sg(z)`）下，辅助项对 encoder 参数方向导数为 0，
+总损失沿 encoder 参数的导数恰等于 RTA 主锚点导数（每微批系数恒为 1，不乘概率或权重）。
+这里将 encoder 参数路径抽象为一维参数 `t`，`Laux r` 导数为 0 表示 stop-grad 切断；
+不形式化 autograd 图。 -/
+theorem rta_sp_anchor_gradient_coeff {ι : Type*} [Fintype ι]
+    (Lrta Laux : ι → ℝ → ℝ) (r' aux' : ι → ℝ)
+    (lam : ℝ) (w : ι → ℝ) (t0 : ℝ)
+    (hR : ∀ r, HasDerivAt (Lrta r) (r' r) t0)
+    (hA : ∀ r, HasDerivAt (Laux r) (aux' r) t0)
+    (hA0 : ∀ r, aux' r = 0) :
+    HasDerivAt
+        (fun t => ∑ r, (Lrta r t + lam * w r * Laux r t))
+        (∑ r, r' r) t0 ∧
+      (∑ r, (r' r + lam * w r * aux' r)) = ∑ r, r' r := by
+  constructor
+  · refine HasDerivAt.fun_sum ?_
+    intro r _
+    have h := (hR r).add ((hA r).const_mul (lam * w r))
+    have hz : r' r + (lam * w r) * aux' r = r' r := by
+      rw [hA0 r]
+      ring
+    rwa [hz] at h
+  · apply Finset.sum_congr rfl
+    intro r _
+    rw [hA0 r]
+    ring
+
+/-- §2.2.286 P2：初始化点 `W_m=I,W_o=0,b=0` 处，旧 CD-NRD 条件梯度的 self 系数
+期望为 `p_m+p_j`（均匀 `p=1/4` 时为 `1/2`），且零-self 路径（`p_m=p_j=0`）为 0。
+`base` 表示基准 RTA 残差梯度 `(z_m-g_m)/d`。 -/
+theorem rta_sp_old_dilution_init (p : Fin 4 → ℝ) (base : ℝ) :
+    (∑ s : Fin 4, p s * rtaSpSelfIndicator s * base) =
+        (p 1 + p 3) * base ∧
+      ((p 1 = 0 ∧ p 3 = 0) →
+        (∑ s : Fin 4, p s * rtaSpSelfIndicator s * base) = 0) := by
+  have hsum : (∑ s : Fin 4, p s * rtaSpSelfIndicator s * base) =
+      (p 1 + p 3) * base := by
+    simp [Fin.sum_univ_four, rtaSpSelfIndicator]
+    ring
+  refine ⟨hsum, ?_⟩
+  intro h
+  rw [hsum, h.1, h.2]
+  ring
+
+/-- §2.2.286：单条件线性预测器 `b + a_m W_m z_m + a_o W_o o_m`。 -/
+noncomputable def rtaSpPred (a_m a_o : ℝ) (b : E) (Wm Wo : E →L[ℝ] E)
+    (z o : E) : E :=
+  b + a_m • Wm z + a_o • Wo o
+
+/-- §2.2.286 P3：`a_m(S)=0`（`S∈{∅,o}`）时预测器不含在线 `z_m`，沿 encoder 参数
+方向 `z + ε•δ` 的平方损失恒为常数，故方向导数为 0。 -/
+theorem rta_sp_empty_cross_zero_encoder_grad
+    (a_o : ℝ) (b : E) (Wm Wo : E →L[ℝ] E) (z δ g o : E) :
+    HasDerivAt
+      (fun ε : ℝ => ‖rtaSpPred 0 a_o b Wm Wo (z + ε • δ) o - g‖ ^ 2) 0 0 := by
+  have hconst : (fun ε : ℝ =>
+      ‖rtaSpPred 0 a_o b Wm Wo (z + ε • δ) o - g‖ ^ 2) =
+      fun _ => ‖rtaSpPred 0 a_o b Wm Wo z o - g‖ ^ 2 := by
+    funext ε
+    simp [rtaSpPred]
+  rw [hconst]
+  exact hasDerivAt_const (0 : ℝ) (‖rtaSpPred 0 a_o b Wm Wo z o - g‖ ^ 2)
+
+/-- §2.2.286 P4 辅助：任意连续 4 个全局位置的模 4 标签各出现一次。 -/
+lemma rta_sp_label_window4 (q : ℕ) (k : Fin 4) :
+    ((Finset.range 4).filter (fun r => (q + r) % 4 = k.val)).card = 1 := by
+  have hcases : q % 4 = 0 ∨ q % 4 = 1 ∨ q % 4 = 2 ∨ q % 4 = 3 := by
+    have := Nat.mod_lt q (by norm_num : 0 < 4)
+    omega
+  have hpred : ∀ r : ℕ, (q + r) % 4 = ((q % 4) + r) % 4 := by
+    intro r
+    omega
+  simp only [hpred]
+  rcases hcases with h | h | h | h <;> rw [h] <;> fin_cases k <;> decide
+
+/-- §2.2.286：长度 `g`、从 `t*g` 开始的窗口内 self 标签数。 -/
+def rtaSpSelfCount (g t : ℕ) : ℕ :=
+  ((Finset.range g).filter (fun r => (t * g + r) % 2 = 0)).card
+
+/-- §2.2.286：长度 `g`、从 `t*g` 开始的窗口内标签 `k` 出现次数。 -/
+def rtaSpLabelCount (g t : ℕ) (k : Fin 4) : ℕ :=
+  ((Finset.range g).filter (fun r => (t * g + r) % 4 = k.val)).card
+
+lemma rta_sp_self_count_one (t : ℕ) :
+    rtaSpSelfCount 1 t = if t % 2 = 0 then 1 else 0 := by
+  unfold rtaSpSelfCount
+  have ht : t % 2 = 0 ∨ t % 2 = 1 := by
+    have := Nat.mod_lt t (by norm_num : 0 < 2)
+    omega
+  rcases ht with h | h
+  · rw [Finset.range_one, Finset.filter_singleton]
+    simp [h]
+  · rw [Finset.range_one, Finset.filter_singleton]
+    simp [h]
+
+lemma rta_sp_self_count_four (t : ℕ) : rtaSpSelfCount 4 t = 2 := by
+  unfold rtaSpSelfCount
+  have hpred : ∀ r : ℕ, (t * 4 + r) % 2 = r % 2 := by
+    intro r
+    omega
+  simp only [hpred]
+  decide
+
+/-- §2.2.286 P4：循环分层调度覆盖计数引理：
+(i) 任意连续 4 个全局位置中 `m,o,j,∅` 各一次；
+(ii) `g=4` 每步每标签恰一次、self 恰 2 次；
+(iii) 任意 `g≥2` 每步至少 1 个 self；
+(iv) `g=1` 任意连续 4 步恰有 2 次 self。 -/
+theorem rta_sp_stratified_counts :
+    (∀ q : ℕ, ∀ k : Fin 4,
+      ((Finset.range 4).filter (fun r => (q + r) % 4 = k.val)).card = 1) ∧
+    (∀ t : ℕ,
+      rtaSpLabelCount 4 t 0 = 1 ∧ rtaSpLabelCount 4 t 1 = 1 ∧
+      rtaSpLabelCount 4 t 2 = 1 ∧ rtaSpLabelCount 4 t 3 = 1) ∧
+    (∀ t : ℕ, rtaSpSelfCount 4 t = 2) ∧
+    (∀ g t : ℕ, 2 ≤ g → 1 ≤ rtaSpSelfCount g t) ∧
+    (∀ t : ℕ, rtaSpSelfCount 1 t + rtaSpSelfCount 1 (t + 1) +
+      rtaSpSelfCount 1 (t + 2) + rtaSpSelfCount 1 (t + 3) = 2) := by
+  refine ⟨rta_sp_label_window4, ?_, rta_sp_self_count_four, ?_, ?_⟩
+  · intro t
+    unfold rtaSpLabelCount
+    exact ⟨rta_sp_label_window4 (t * 4) 0,
+      rta_sp_label_window4 (t * 4) 1,
+      rta_sp_label_window4 (t * 4) 2,
+      rta_sp_label_window4 (t * 4) 3⟩
+  · intro g t hg
+    unfold rtaSpSelfCount
+    apply Nat.succ_le_of_lt
+    apply Finset.card_pos.mpr
+    have hpar : (t * g) % 2 = 0 ∨ (t * g) % 2 = 1 := by
+      have := Nat.mod_lt (t * g) (by norm_num : 0 < 2)
+      omega
+    rcases hpar with h | h
+    · refine ⟨0, ?_⟩
+      exact Finset.mem_filter.mpr
+        ⟨Finset.mem_range.mpr (by omega), by omega⟩
+    · refine ⟨1, ?_⟩
+      exact Finset.mem_filter.mpr
+        ⟨Finset.mem_range.mpr (by omega), by omega⟩
+  · intro t
+    have hcases : t % 2 = 0 ∨ t % 2 = 1 := by
+      have := Nat.mod_lt t (by norm_num : 0 < 2)
+      omega
+    rcases hcases with h | h
+    · have h1 : (t + 1) % 2 = 1 := by omega
+      have h2 : (t + 2) % 2 = 0 := by omega
+      have h3 : (t + 3) % 2 = 1 := by omega
+      simp [rta_sp_self_count_one, h, h1, h2, h3]
+    · have h1 : (t + 1) % 2 = 0 := by omega
+      have h2 : (t + 2) % 2 = 1 := by omega
+      have h3 : (t + 3) % 2 = 0 := by omega
+      simp [rta_sp_self_count_one, h, h1, h2, h3]
+
+/-- §2.2.286 P5/P9：软权重作为历史风险状态常量时 stop-grad，且主锚点 `Lrta`
+系数恒为 1、不被 `w_S` 或 `lam` 缩放；辅助项导数为显式加权和。 -/
+theorem rta_sp_soft_weight_stopgrad {ι : Type*} [Fintype ι]
+    (wmin wmax eps : ℝ) (m f : ι → ℝ)
+    (Lrta : ℝ → ℝ) (r' : ℝ)
+    (Laux : ι → ℝ → ℝ) (Laux' : ι → ℝ)
+    (lam : ℝ) (t0 : ℝ)
+    (hR : HasDerivAt Lrta r' t0)
+    (hA : ∀ s, HasDerivAt (Laux s) (Laux' s) t0) :
+    HasDerivAt
+        (fun t => Lrta t +
+          lam * ∑ s, cdnrdSoftWeight wmin wmax eps (m s) (f s) * Laux s t)
+        (r' + lam * ∑ s,
+          cdnrdSoftWeight wmin wmax eps (m s) (f s) * Laux' s) t0 := by
+  have hsum := cdnrd_soft_weight_stopgrad wmin wmax eps m f
+    (fun _ => (1 : ℝ)) Laux Laux' t0 hA
+  have hsum' : HasDerivAt
+      (fun t => ∑ s, cdnrdSoftWeight wmin wmax eps (m s) (f s) * Laux s t)
+      (∑ s, cdnrdSoftWeight wmin wmax eps (m s) (f s) * Laux' s) t0 := by
+    simpa using hsum
+  exact hR.add (hsum'.const_mul lam)
+
+/-- §2.2.286 P8：全局 grad-norm clip 的范数单调性。
+`N = sqrt(‖g_enc‖²+‖g_h‖²) ≥ N0 = ‖g_enc‖`，故 `c(N)=min(1,M/(N+eps))`
+满足 `c(N)≤c(N0)`，裁剪后的 encoder 梯度范数不增。边界：这里只证明范数单调性；
+若共享 global clip，predictor 梯度会使 `c(N)` 下降并可能缩小 encoder 更新，
+因此实现须将 predictor 排除在 global clip 之外或把裁剪中性作为显式审计边界。 -/
+theorem rta_sp_global_clip_norm_order
+    (g_enc g_h : E) (M eps : ℝ) (hM : 0 < M) (heps : 0 < eps) :
+    let N := Real.sqrt (‖g_enc‖ ^ 2 + ‖g_h‖ ^ 2)
+    let N0 := ‖g_enc‖
+    N0 ≤ N ∧
+      min 1 (M / (N + eps)) ≤ min 1 (M / (N0 + eps)) ∧
+      ‖min 1 (M / (N + eps)) • g_enc‖ ≤
+        ‖min 1 (M / (N0 + eps)) • g_enc‖ := by
+  intro N N0
+  have hsq : ‖g_enc‖ ^ 2 ≤ ‖g_enc‖ ^ 2 + ‖g_h‖ ^ 2 := by
+    nlinarith [sq_nonneg ‖g_h‖]
+  have hN0le : N0 ≤ N := by
+    calc
+      N0 = Real.sqrt (‖g_enc‖ ^ 2) := by
+        rw [Real.sqrt_sq (norm_nonneg g_enc)]
+      _ ≤ Real.sqrt (‖g_enc‖ ^ 2 + ‖g_h‖ ^ 2) := Real.sqrt_le_sqrt hsq
+  have hden0 : 0 < N0 + eps := by
+    have : 0 ≤ N0 := norm_nonneg g_enc
+    linarith
+  have hden : 0 < N + eps := by
+    have : 0 ≤ N := Real.sqrt_nonneg _
+    linarith
+  have hfrac : M / (N + eps) ≤ M / (N0 + eps) :=
+    div_le_div_of_nonneg_left (le_of_lt hM) hden0 (by linarith)
+  have hclip : min 1 (M / (N + eps)) ≤ min 1 (M / (N0 + eps)) :=
+    min_le_min (le_refl 1) hfrac
+  have hcA_nonneg : 0 ≤ min 1 (M / (N + eps)) :=
+    le_min zero_le_one (div_nonneg (le_of_lt hM) (le_of_lt hden))
+  have hcB_nonneg : 0 ≤ min 1 (M / (N0 + eps)) :=
+    le_min zero_le_one (div_nonneg (le_of_lt hM) (le_of_lt hden0))
+  have hnorm_le : ‖min 1 (M / (N + eps)) • g_enc‖ ≤
+      ‖min 1 (M / (N0 + eps)) • g_enc‖ := by
+    rw [norm_smul, norm_smul, Real.norm_eq_abs, Real.norm_eq_abs,
+      abs_of_nonneg hcA_nonneg, abs_of_nonneg hcB_nonneg]
+    exact mul_le_mul_of_nonneg_right hclip (norm_nonneg g_enc)
+  exact ⟨hN0le, hclip, hnorm_le⟩
+
+/-- §2.2.286 P9：干净四条件风险按 optimizer step 全部条件求平均
+`r_S^{(t)} = (1/n) Σ_r L_{r,S}`（不按调度只取单一条件），且权重只由历史常数
+状态 `m_S,f_S` 计算；对任意参数 `t`，加权辅助项导数不含 `Dw` 项。
+边界：仅有限和交换与 stop-grad 导数恒等式；不形式化 no-grad 实现、EMA 无偏性、
+有限样本风险估计一致性或收益。 -/
+theorem rta_sp_clean_risk_stopgrad_separation {ι : Type*} [Fintype ι]
+    (n : ℕ) (_hn : 0 < n)
+    (wmin wmax eps : ℝ) (m f : ι → ℝ)
+    (Lstep : Fin n → ι → ℝ)
+    (L : ι → ℝ → ℝ) (L' : ι → ℝ) (t0 : ℝ)
+    (hL : ∀ s, HasDerivAt (L s) (L' s) t0) :
+    HasDerivAt
+        (fun t => ∑ s, cdnrdSoftWeight wmin wmax eps (m s) (f s) * L s t)
+        (∑ s, cdnrdSoftWeight wmin wmax eps (m s) (f s) * L' s) t0 ∧
+    (∑ s, cdnrdSoftWeight wmin wmax eps (m s) (f s) *
+        ((1 / (n : ℝ)) * ∑ r : Fin n, Lstep r s))
+      = (1 / (n : ℝ)) *
+        ∑ r : Fin n, ∑ s,
+          cdnrdSoftWeight wmin wmax eps (m s) (f s) * Lstep r s := by
+  constructor
+  · simpa using stopgrad_weighted_derivative_identity (fun _ => (1 : ℝ))
+      (fun s => cdnrdSoftWeight wmin wmax eps (m s) (f s)) L L' t0 hL
+  · let w : ι → ℝ := fun s => cdnrdSoftWeight wmin wmax eps (m s) (f s)
+    change (∑ s, w s * ((1 / (n : ℝ)) * ∑ r : Fin n, Lstep r s)) =
+      (1 / (n : ℝ)) * ∑ r : Fin n, ∑ s, w s * Lstep r s
+    calc
+      (∑ s, w s * ((1 / (n : ℝ)) * ∑ r : Fin n, Lstep r s))
+          = ∑ s, ∑ r : Fin n, (1 / (n : ℝ)) * (w s * Lstep r s) := by
+              apply Finset.sum_congr rfl
+              intro s _
+              calc
+                w s * ((1 / (n : ℝ)) * ∑ r : Fin n, Lstep r s)
+                    = (1 / (n : ℝ)) * (w s * ∑ r : Fin n, Lstep r s) := by ring
+                _ = (1 / (n : ℝ)) * ∑ r : Fin n, w s * Lstep r s := by
+                      rw [Finset.mul_sum]
+                _ = ∑ r : Fin n, (1 / (n : ℝ)) * (w s * Lstep r s) := by
+                      rw [Finset.mul_sum]
+      _ = ∑ r : Fin n, ∑ s, (1 / (n : ℝ)) * (w s * Lstep r s) := by
+              rw [Finset.sum_comm]
+      _ = ∑ r : Fin n, (1 / (n : ℝ)) * ∑ s, w s * Lstep r s := by
+              apply Finset.sum_congr rfl
+              intro r _
+              rw [Finset.mul_sum]
+      _ = (1 / (n : ℝ)) * ∑ r : Fin n, ∑ s, w s * Lstep r s := by
+              rw [Finset.mul_sum]
+
+/-- §2.2.286：变体 B 仅在初始化瞬时（`W_m=I,W_o=0,b=0`）的 self 微批 encoder
+系数为 `1+lam*w≥1`、非 self 为 1；不声称 `W_m` 演化后辅助项不与主锚点抵消。
+此处记录初始化瞬时标量边界。 -/
+theorem rta_sp_joint_init_scale (lam w : ℝ) (hlam : 0 ≤ lam) (hw : 0 ≤ w) :
+    1 ≤ 1 + lam * w ∧
+      (1 : ℝ) ≤ (if (true : Bool) then 1 + lam * w else 1) := by
+  have hmul : 0 ≤ lam * w := mul_nonneg hlam hw
+  constructor <;> simp [hmul]
+
 end
 
 end PredictabilityDecomposedTarget

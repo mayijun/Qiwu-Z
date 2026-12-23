@@ -222,6 +222,8 @@ class MultimodalJEPA(nn.Module):
             semantic_pool_token=bool(getattr(cfg, "semantic_pool_token", False)),
             semantic_pool_stopgrad_non_rta=bool(getattr(
                 cfg, "semantic_pool_stopgrad_non_rta", False)),
+            semantic_core_residual=bool(getattr(
+                cfg, "semantic_core_residual", False)),
             semantic_pool_block_split=bool(int(getattr(
                 cfg, "raw_teacher_obdc_block_split_pool", 0) or 0)),
             semantic_pool_block_basis=str(getattr(
@@ -267,6 +269,8 @@ class MultimodalJEPA(nn.Module):
             semantic_pool_token=bool(getattr(cfg, "semantic_pool_token", False)),
             semantic_pool_stopgrad_non_rta=bool(getattr(
                 cfg, "semantic_pool_stopgrad_non_rta", False)),
+            semantic_core_residual=bool(getattr(
+                cfg, "semantic_core_residual", False)),
             semantic_pool_block_split=bool(int(getattr(
                 cfg, "raw_teacher_obdc_block_split_pool", 0) or 0)),
             semantic_pool_block_basis=str(getattr(
@@ -412,6 +416,9 @@ class MultimodalJEPA(nn.Module):
         if getattr(self.image_target, "semantic_pool", None) is None:
             _img_online_sd = {k: v for k, v in _img_online_sd.items()
                               if not k.startswith("semantic_pool.")}
+        if getattr(self.image_target, "semantic_core_residual", None) is None:
+            _img_online_sd = {k: v for k, v in _img_online_sd.items()
+                              if not k.startswith("semantic_core_residual.")}
         if not getattr(self.image_target, "z_output_center", False):
             _img_online_sd = {k: v for k, v in _img_online_sd.items()
                               if k not in ("z_out_mean", "z_out_mean_count")}
@@ -420,6 +427,9 @@ class MultimodalJEPA(nn.Module):
         if getattr(self.text_target, "semantic_pool", None) is None:
             _txt_online_sd = {k: v for k, v in _txt_online_sd.items()
                               if not k.startswith("semantic_pool.")}
+        if getattr(self.text_target, "semantic_core_residual", None) is None:
+            _txt_online_sd = {k: v for k, v in _txt_online_sd.items()
+                              if not k.startswith("semantic_core_residual.")}
         if not getattr(self.text_target, "z_output_center", False):
             _txt_online_sd = {k: v for k, v in _txt_online_sd.items()
                               if k not in ("z_out_mean", "z_out_mean_count")}
@@ -579,6 +589,9 @@ class MultimodalJEPA(nn.Module):
                 if getattr(m, "semantic_pool", None) is not None:
                     # §2.2.227：anchor 是旧残差几何锚，不携带在线 SAP 语义均值通道。
                     m.semantic_pool = None
+                if getattr(m, "semantic_core_residual", None) is not None:
+                    # §2.2.287 CORE-MS：anchor 不携带 W_m，保持旧残差几何锚。
+                    m.semantic_core_residual = None
                 if _sem_pool_on:
                     # C746 §2.2.243：anchor 保持 C696 旧残差行为，不随 online 语义均值平移。
                     m.z_output_center = False
@@ -595,7 +608,20 @@ class MultimodalJEPA(nn.Module):
             self.anchor_text = None
 
         # —— W3：图文共享的逐位置 Z-JEPA 预测器 ——
-        self.predictor = LatentPredictor(cfg.dim, cfg.mlp_ratio)
+        _jepa_kind = str(getattr(cfg, "jepa_loss_kind", "cosine"))
+        _jepa_unc = (_jepa_kind == "uncertainty")
+        _jepa_unc_cfg = _jepa_kind in ("uncertainty", "uncertainty_feedback")
+        if _jepa_unc_cfg:
+            _unc_prior = float(getattr(cfg, "jepa_uncertainty_prior", 0.25))
+            _unc_smax = float(getattr(cfg, "jepa_uncertainty_s_max", 4.0))
+            if not (_unc_prior > 0.0 and _unc_prior < float("inf")):
+                raise ValueError("jepa_uncertainty_prior 必须为有限正数")
+            if not (_unc_smax > 0.0 and _unc_smax <= 50.0):
+                raise ValueError("jepa_uncertainty_s_max 必须在 (0, 50]")
+        self.predictor = LatentPredictor(
+            cfg.dim, cfg.mlp_ratio, uncertainty_head=_jepa_unc,
+            uncertainty_init_bias=float(getattr(
+                cfg, "jepa_uncertainty_init_bias", 8.0)))
         # —— P1：样本级对比头与 B=1 FIFO 队列（math/active.md §2.2.18；默认关闭）——
         # 只读 masked pooled Z，不接回 decoder/reader；队列是历史 replay 统计。
         self.sample_contrast = None
@@ -1073,9 +1099,11 @@ class MultimodalJEPA(nn.Module):
         self._residual_queue_pending = []
         # 目标 query 读取源共同 Z；图像/文本各有一个模态专用 reader。
         dec_heads = _decoder_heads(cfg.dim)
+        _src_residual = bool(getattr(cfg, "reader_source_residual", False))
         self.img_from_txt = CrossModalReader(
             cfg.dim, dec_heads, cfg.mlp_ratio, cfg.grad_checkpoint,
-            norm_position=getattr(cfg, "relation_norm_position", "pre"))
+            norm_position=getattr(cfg, "relation_norm_position", "pre"),
+            source_residual=_src_residual)
         _txt_reader = str(getattr(cfg, "cross_txt_reader", "attention"))
         if _txt_reader == "relation_field":
             self.txt_from_img = RelationFieldReader(
@@ -1104,6 +1132,7 @@ class MultimodalJEPA(nn.Module):
                 slot_specific=bool(getattr(cfg, "cross_txt_slot_specific", False)),
                 slot_rank=int(getattr(cfg, "cross_txt_slot_rank", 8)),
                 slot_gamma=float(getattr(cfg, "cross_txt_slot_gamma", 0.1)),
+                source_residual=_src_residual,
                 bypass=str(getattr(cfg, "cross_txt_bypass", "none")),
                 bypass_scale=float(getattr(cfg, "cross_txt_bypass_scale", 0.0)),
                 bypass_rank=int(getattr(cfg, "cross_txt_bypass_rank", 8)))
@@ -1123,6 +1152,10 @@ class MultimodalJEPA(nn.Module):
             backbone=cfg.decoder, attn_layers=cfg.attn_layers, grad_checkpoint=cfg.grad_checkpoint,
             query_center_tokens=bool(getattr(cfg, "decoder_query_center_tokens", False)),
         )
+        _dsvr = bool(getattr(cfg, "decoder_source_value_residual", False))
+        _dskr = bool(getattr(cfg, "decoder_source_key_residual", False))
+        _dskm = bool(getattr(cfg, "decoder_source_key_mix", False))
+        _dscg = bool(getattr(cfg, "decoder_source_cos_gate", False))
         self.text_decoder = TextDecoder(
             vocab_size, length, cfg.dim, dec_heads, cfg.depth, cfg.mlp_ratio,
             backbone=cfg.decoder, attn_layers=cfg.attn_layers, grad_checkpoint=cfg.grad_checkpoint,
@@ -1145,6 +1178,10 @@ class MultimodalJEPA(nn.Module):
             source_content_alpha=float(getattr(
                 cfg, "decoder_source_content_alpha", 0.5)),
             query_center_tokens=bool(getattr(cfg, "decoder_query_center_tokens", False)),
+            source_value_residual=_dsvr,
+            source_key_residual=_dskr,
+            source_key_mix=_dskm,
+            source_cos_gate=_dscg,
         )
         if (getattr(self.text_decoder, "source_cross_attn", None) is not None
                 and not bool(getattr(cfg, "decoder_cross_attn_gate_learnable", True))):
@@ -1478,20 +1515,30 @@ class MultimodalJEPA(nn.Module):
                 self.obdc = OBDCHead(cfg)
             else:
                 self.obdc = None
-            # §2.2.281 CD-NRD：条件 dropout 单条件共享预测器（opt-in，默认关闭）。
+            # §2.2.281/§2.2.286 CD-NRD / RTA-SP-CDNRD：条件 dropout 单条件共享
+            # 预测器（opt-in，默认关闭）。
             _cdnrd_w = float(
                 getattr(cfg, "raw_teacher_cdnrd_weight", 0.0) or 0.0)
+            _cdnrd_sp = int(
+                getattr(cfg, "raw_teacher_cdnrd_rta_sp", 0) or 0)
             if _cdnrd_w > 0.0:
                 from .optin.cdnrd import CDNRDHead
 
                 self.cdnrd = CDNRDHead(cfg)
+            elif _cdnrd_sp:
+                from .optin.cdnrd import CDNRDHead
+
+                # §2.2.286：预测器仅用显式 eye/zero 初始化；隔离构造期全局 RNG，
+                # 保证 treatment 与 ctrl 除预测器参数外完全同一初始化。
+                with torch.random.fork_rng(devices=[]):
+                    self.cdnrd = CDNRDHead(cfg)
             else:
                 self.cdnrd = None
             _rtm_center_active = bool(
                 getattr(cfg, "raw_teacher_mean_target_center", False)) and (
                 float(getattr(cfg, "raw_teacher_mean_weight", 0.0) or 0.0) > 0.0
                 or _pgct_w > 0.0 or _bltca_w > 0.0 or _obdc_w > 0.0
-                or _cdnrd_w > 0.0)
+                or _cdnrd_w > 0.0 or _cdnrd_sp > 0)
             if _rtm_center_active:
                 # §2.2.271 TGC-RTA / §2.2.275 PGCT：冻结教师目标共同均值
                 # （训练期因果统计，不带梯度）；RTA 或 PGCT 权重>0 时生效；
@@ -2255,7 +2302,8 @@ class MultimodalJEPA(nn.Module):
                 mode="pretrain", drift=None, mbar_delta=None, diagnostics=True,
                 return_contrib=False, return_weighted=False, global_micro_step=None,
                 region_meta=None, joint_window_recorder=None,
-                good_view_img=None, good_view_txt=None, image_keys=None):
+                good_view_img=None, good_view_txt=None, image_keys=None,
+                micro_index=None, grad_accum=None):
         """训练前向。mode="pretrain"：编码→对齐/推理→解码（§2-§5）；
         mode="flow"：只训速度场 v_ψ（§4.2(e)），冻结 E_ξ/E_θ，仅 velocity 产生梯度。
 
@@ -2278,6 +2326,8 @@ class MultimodalJEPA(nn.Module):
                               good_view_img=good_view_img,
                               good_view_txt=good_view_txt,
                               image_keys=image_keys,
+                              micro_index=micro_index,
+                              grad_accum=grad_accum,
                               source_gate=bool(getattr(self.cfg, "source_gate_value", False)))
 
     def _forward_flow(self, img, txt, pad_id=None):
@@ -3045,6 +3095,11 @@ class MultimodalJEPA(nn.Module):
                 or getattr(getattr(self, "text_online", None), "semantic_pool", None) is not None):
             # §2.2.227 SAP 是新增池化层；从旧 ckpt init-from 时从当前初始化开始。
             allowed_missing += ("image_online.semantic_pool.", "text_online.semantic_pool.")
+        if (getattr(getattr(self, "image_online", None), "semantic_core_residual", None) is not None
+                or getattr(getattr(self, "text_online", None), "semantic_core_residual", None) is not None):
+            # §2.2.287 CORE-MS：零初始化 W_m；从旧 ckpt init-from 时从 0 开始。
+            allowed_missing += ("image_online.semantic_core_residual.",
+                                "text_online.semantic_core_residual.")
         if getattr(self, "conditional_memory", None) is not None:
             # §2.2.37 条件记忆是新增运行状态；从旧 checkpoint 初始化时从空 bank 开始。
             allowed_missing += ("conditional_memory.",)
@@ -3151,6 +3206,9 @@ class MultimodalJEPA(nn.Module):
             # §2.2.281 CD-NRD：预测器参数/风险 EMA/donor 缓冲为新增运行状态；
             # init-from 旧 ckpt 允许缺失，从当前初始化开始。
             allowed_missing += ("cdnrd.",)
+        if str(getattr(self.cfg, "jepa_loss_kind", "cosine")) == "uncertainty":
+            # §2.2.294：opt-in 置信度头；init-from 旧 ckpt 允许缺失，从零权/高偏置开始。
+            allowed_missing += ("predictor.uncertainty_head.",)
         if bool(getattr(self.cfg, "z_output_center", False)):
             # C664/B1：旧 ckpt 没有因果 running-mean buffer，从 0 开始累积（warmup）。
             allowed_missing += (
@@ -3439,6 +3497,8 @@ class MultimodalJEPA(nn.Module):
         sd = online.state_dict()
         if getattr(dst, "semantic_pool", None) is None:
             sd = {k: v for k, v in sd.items() if not k.startswith("semantic_pool.")}
+        if getattr(dst, "semantic_core_residual", None) is None:
+            sd = {k: v for k, v in sd.items() if not k.startswith("semantic_core_residual.")}
         if not getattr(dst, "z_output_center", False):
             sd = {k: v for k, v in sd.items()
                   if k not in ("z_out_mean", "z_out_mean_count")}

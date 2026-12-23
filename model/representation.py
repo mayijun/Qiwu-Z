@@ -18,7 +18,8 @@ from .encoder import _ckpt
 class LatentPredictor(nn.Module):
     """P_φ：在 Z 内把掩码上下文的潜变量预测成干净目标潜变量（逐位置共享 MLP）。"""
 
-    def __init__(self, dim, mlp_ratio=4.0):
+    def __init__(self, dim, mlp_ratio=4.0, uncertainty_head=False,
+                 uncertainty_init_bias=8.0):
         super().__init__()
         hidden = int(dim * mlp_ratio)
         self.net = nn.Sequential(
@@ -26,9 +27,27 @@ class LatentPredictor(nn.Module):
             nn.Linear(hidden, hidden), nn.GELU(),
             nn.Linear(hidden, dim),
         )
+        # DEV §2.2.294：opt-in 逐 token 置信度头；默认不创建参数，旧 ckpt 键不变。
+        self.uncertainty_head = None
+        if uncertainty_head:
+            self.uncertainty_head = nn.Linear(hidden, 1)
+            nn.init.zeros_(self.uncertainty_head.weight)
+            nn.init.constant_(self.uncertainty_head.bias,
+                              float(uncertainty_init_bias))
 
     def forward(self, context):
         return self.net(context)  # [B,L,d] -> [B,L,d]
+
+    def forward_with_uncertainty(self, context):
+        """返回 (预测均值, 置信度 logit)，logit 形状 [B,L,1]。"""
+        if self.uncertainty_head is None:
+            raise RuntimeError(
+                "LatentPredictor 未启用 uncertainty_head；"
+                "请设置 jepa_loss_kind=uncertainty 后构造模型")
+        x = context
+        for layer in self.net[:-1]:
+            x = layer(x)
+        return self.net[-1](x), self.uncertainty_head(x)
 
 
 class RelationFieldReader(nn.Module):
@@ -189,10 +208,11 @@ class CrossModalReader(nn.Module):
                  attn_topk=0, attn_temp=1.0, attn_temp_learnable=False,
                  extra_slots=0, slot_specific=False, slot_rank=8,
                  slot_gamma=0.1, bypass="none", bypass_scale=0.0,
-                 bypass_rank=8):
+                 bypass_rank=8, source_residual=False):
         super().__init__()
         if norm_position not in ("pre", "post"):
             raise ValueError("norm_position 只支持 pre|post")
+        self.source_residual = bool(source_residual)
         if not 0.0 <= float(query_residual_scale) <= 1.0:
             raise ValueError("query_residual_scale 必须在 [0,1]")
         if int(attn_topk) < 0:
@@ -304,6 +324,18 @@ class CrossModalReader(nn.Module):
     def _attend(self, q, source, source_valid):
         B, Lq, d = q.shape
         Ls = source.size(1)
+        # DEV §2.2.289 RSRA（默认关）：只对 reader K/V 源去有效 token 均值，
+        # 使注意力消息仅读 Z_i = s + r_i 的零和残差 r_i；decoder 直连源路径
+        # 仍读取完整 Z（含语义均值 s）。source_valid=None 时等价于全有效。
+        if self.source_residual:
+            if source_valid is None:
+                mean = source.mean(dim=1, keepdim=True)
+            else:
+                _sv = source_valid.to(device=source.device, dtype=torch.bool)
+                _w = _sv.to(dtype=source.dtype).unsqueeze(-1)
+                mean = (source * _w).sum(dim=1, keepdim=True) / _w.sum(
+                    dim=1, keepdim=True).clamp_min(1.0)
+            source = source - mean
         # Q 来自目标 query，K/V 来自源共同 Z；三者宽度均为 d。
         q_proj = nn.functional.linear(q, self.qkv.weight[:self.dim], self.qkv.bias[:self.dim])
         k_proj = nn.functional.linear(source, self.qkv.weight[self.dim:2*self.dim],

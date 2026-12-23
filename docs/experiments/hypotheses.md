@@ -95,3 +95,20 @@
 - **不应直接重复的方向**：扫描 Gram/CPD/TMRD/对比/锚点/谱/能量项权重；继续延长已否定的 100 步同族配方或扩大 B；把 pooled 对比头的 VICReg/方差改善当 Z 反塌缩；用随机/固定 JL、白化、低秩头或纯 PR 提升替代身份对齐；重复无配对 k-means 关系签名、CCA/Procrustes 已否定投影；只清 Adam 动量/调 lr/换优化器/改损失符号；无 segment mask 和段首状态重置直接启用 packing；把教师 pooler 确定性接入或只读读出接口说成 encoder 已学会跨模态对齐。
 - **恢复修改的门禁（G1–G5）**：G1 数学与 Lean（输入/目标/统计单位/有效样本数/信息前提，非空/空集/mask/梯度零点/反塌缩零集/跨 step 估计/冻结范围核心命题）；G2 固定表示信息门（冻结 checkpoint 从 token/pooled/中间层 Z 读取目标属性或配对身份，比较完整 Z/槽位/均值/已有投影）；G3 固定集优化与未见流泛化（own/all-cell CE、margin、rank、top1、多正例，两窗口/bootstrap/CI，预登记配对预算）；G4 反塌缩与稳定性（token/序列能量、std、PR/rank、dead、target/pred RMS、梯度；排除常数/低秩/单模态主导/序列内共享常数解；B=1/g=1 与 g=4 前向反向裁剪保存恢复；反塌缩项不能被压制数量级）；G5 全模态迁移（至少一个非图文模态，优先动作—结果/时间同步传感器事件；不用图文教师 pooler；新模态只加 encoder/adapter/decoder；旧 query 路由隔离/旧参数冻结；报告 B=1/g=4 显存/步时/缺失/恢复/下游；U 轨不用跨模态 top1 当对齐证据）。
 - **当前裁决与候选（2026-12-11/16）**：尚未找到在本仓库通过固定集、held-out、token 反塌缩和 B=1/g=4 验证的一般性方案，保持 HOLD；候选 A（联合事件部分视图预测 + 内容级非塌缩，target 走 stop-gradient/EMA，modality dropout，私有重建路径，innovation 保持项，先固定 checkpoint 做证伪实验）；候选 B（条件分布/Flow 预测 \(p_\psi(Z_1\mid Z_0=t,Z_{\rm src})\) 替代单点配对回归；仓库 `conditional_flow_loss` 与 `VelocityField.cond_reader` 当前按冻结目标潜变量训练、`flow_in_pretrain=False`，接回 encoder 需重定 detach/EMA/目标/权重/resume；先做只读前置门）；候选 C（事件级 + 局部 token 软对应，当前 phrase-box/oracle 与区域 ridge 证据不稳，仅备选）。停止与升级规则：只降 own CE/cos、只提 head 方差或只拟合训练窗口不升级；依赖大 batch 负样本/图文专属教师/固定 token 下标/全量重排不能称通用能力；达预算仍不优于均值/置换基线即停，不扫权重/温度/队列长度/槽位阈值；通过 G1–G5 后才修改 §4.6 的路由/槽位实现并同步文档。
+
+<a id="pre-pilot-screen"></a>
+### 4.8 新机制进 GPU pilot 前的 pre-pilot 筛选门（`pre_pilot_screen` 字段规范）
+
+- **定位与阶段顺序**：新机制/新目标在数学推导 + Lean 通过、opt-in 实现 + CPU 不变量测试之后、GPU 1-step smoke / 100 步 pilot 之前，必须先冻结并执行一次 pre-pilot 筛选门。它只做“本地/只读诊断对照冻结阈值”，不占远程 GPU；PASS 是必要非充分条件，不得写成端到端收益，也不替代 Lean、CPU 单测、GPU smoke 或 G0–G3 门。
+- **preregistration.json 字段**：GPU 启动前在实验 `preregistration.json` 写入与 `design_lock` 同层的 `pre_pilot_screen`：
+```json
+"pre_pilot_screen": {
+  "path": "experiments/<date>_<slug>/pre_pilot_screen.json",
+  "sha256": "<冻结 spec 文件的 sha256>",
+  "rule": "screen must PASS before GPU smoke/pilot; fail => screen_fail_stop_no_pilot; incomplete => no GPU"
+}
+```
+`dev/probe.py screen --prereg` 会校验声明的 `sha256` 与 spec 文件一致；缺失、不匹配或未冻结均 fail-closed 判 `incomplete`，不得进 GPU。
+- **spec schema（`jepa-pre-pilot-screen/v1`）**：必填 `experiment`、`stage`、`status`（必须 `frozen_before_gpu_run`）、`rollout_policy`（必须声明 `pilot_role`、`mde_basis`、`gray_zone_rule`、`next_step_if_pass`：预先写清 100 步单 seed 只作筛选、MDE/噪声依据、灰区按 FAIL 不原地续跑/加 seed、通过后另立独立 200 步预注册）与 `checks`（非空，至少一个 `required=true`）。每条 check 含 `id`、`category`（`gradient_dilution` / `non_degeneracy` / `static_bound` / `power_gate`，分别对应锚点梯度稀释、处理真实施加与非退化、冻结特征静态可达性/残差边界、门与功效匹配）、`source`（对应 `--metrics NAME=PATH` 的 NAME；缺省且仅一份 metrics 时用该份）、`path`（点号路径，经 dict 键/list 下标）、`op`（`>=`、`>`、`<=`、`<`、`==`、`!=`、`in_range`、`abs_le`、`abs_ge`、`finite`）、`threshold`，可选 `description`、`required`（默认 true）；可选 `decision_rule` 覆盖默认 `pass/fail/incomplete` 的 `pilot_decision` 文案。
+- **工具入口**：`.venv/bin/python dev/probe.py screen --prereg <preregistration.json> --metrics diag=<diagnostics.json> [--metrics ...] --output <raw/screen_report.json> [--strict-exit]`（或 `--spec <pre_pilot_screen.json>`；`--self-test` 做合成 PASS/FAIL/INCOMPLETE 自检）。`--strict-exit` 时 PASS/FAIL/INCOMPLETE 返回 0/1/2，默认 advisory 返回 0。报告 schema `pre-pilot-screen-report/v1` 记录 spec/metrics 的 sha256、逐 check 状态与 `pilot_decision`；必需诊断缺失或无有效数值（NaN/非数值）判 `incomplete`/`fail`，绝不判 PASS。
+- **记录约定**：screen 报告存实验 `raw/`，结论只写 `screen_pass_proceed_to_smoke_then_pilot` / `screen_fail_stop_no_pilot` / `screen_incomplete_stop_no_pilot`；`screen_fail_stop_no_pilot` 按预注册停止，不占 GPU、不调参重试同一定义。

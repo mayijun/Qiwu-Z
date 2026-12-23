@@ -237,6 +237,43 @@ class CheckpointTests(unittest.TestCase):
         self.assertTrue(build_config('tiny', z_output_center=True).raw_teacher_mean_target_center)
         self.assertFalse(build_config('tiny', teacher_global_token=True, raw_teacher_mean_weight=1.0,
                                      z_output_center=True, raw_teacher_mean_target_center=False).raw_teacher_mean_target_center)
+    def test_ogc_zoc_semantic_pool_buffer_and_checkpoint(self):
+        """§2.2.285：semantic_pool_token+ZOC 的 token 读取、因果 buffer、恢复。"""
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from model.encoder import ImageEncoder, masked_token_mean
+        class DummyVision(torch.nn.Module):
+            def __init__(self):
+                super().__init__(); self.config = SimpleNamespace(hidden_size=16)
+                self.dummy = torch.nn.Parameter(torch.zeros(1))
+            def forward(self, pixel_values, interpolate_pos_encoding=False):
+                feat = torch.arange(64, dtype=pixel_values.dtype).view(1, 4, 16) / 16.0
+                return SimpleNamespace(last_hidden_state=feat.expand(pixel_values.size(0), -1, -1).clone())
+        kw = dict(image_size=32, patch_size=16, channels=3, dim=16, heads=4,
+                  depth=1, mlp_ratio=4.0, hidden_dim=16, image_frontend='siglip2',
+                  semantic_pool_token=True, semantic_pool_stopgrad_non_rta=True,
+                  z_output_center=True, z_output_center_window=200)
+        with patch('transformers.AutoConfig.from_pretrained', return_value=SimpleNamespace(model_type='siglip2')), patch('transformers.Siglip2VisionModel.from_pretrained', return_value=DummyVision()):
+            enc = ImageEncoder(**kw).eval()
+            img = torch.randn(2, 3, 32, 32)
+            z, v = enc(img); raw = enc._last_semantic_pool.detach().clone()
+            self.assertTrue(torch.allclose(masked_token_mean(z, v), raw, atol=1e-5))
+            enc.update_z_output_mean(z, v)
+            self.assertEqual(int(enc.z_out_mean_count.item()), 1)
+            self.assertTrue(torch.allclose(enc.z_out_mean, raw.mean(0), atol=1e-5))
+            z2, v2 = enc(img); raw2 = enc._last_semantic_pool.detach().clone()
+            self.assertTrue(torch.allclose(
+                masked_token_mean(z2, v2), raw2 - enc.z_out_mean, atol=1e-5))
+            self.assertGreater(float(enc.z_out_mean.detach().norm()), 1e-4)
+            self.assertFalse(torch.allclose(masked_token_mean(z2, v2), raw2, atol=1e-4))
+            enc.update_z_output_mean(z2, v2)
+            self.assertEqual(int(enc.z_out_mean_count.item()), 2)
+            sd = enc.state_dict()
+            self.assertIn('z_out_mean', sd); self.assertIn('z_out_mean_count', sd)
+            enc2 = ImageEncoder(**kw).eval()
+            enc2.load_state_dict(sd, strict=True)
+            self.assertTrue(torch.allclose(enc2.z_out_mean, enc.z_out_mean))
+            self.assertEqual(int(enc2.z_out_mean_count.item()), 2)
 
 class VisualGridTests(unittest.TestCase):
     def test_siglip_config_uses_16px_decoder_grid(self):

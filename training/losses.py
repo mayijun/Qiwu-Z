@@ -639,16 +639,97 @@ def layered_cross_pred_normalize(edges, *, source_norm="mean", target_norm="mean
     return total, info
 
 
-def jepa_target_loss(pred, target, valid=None, kind="cosine", eps=1e-6):
-    """JEPA 逐 token 目标：cosine（旧）或 LN 后 L1/L2（V-JEPA 式）。
+def jepa_confidence_weight(logvar, uncertainty_s_max=4.0):
+    """DEV §2.2.294：把置信度 logit 映射到 [w_min, 1]，w_min=exp(-s_max)。"""
+    smax = float(uncertainty_s_max)
+    if not (math.isfinite(smax) and 0.0 < smax <= 50.0):
+        raise ValueError("jepa_uncertainty_s_max 必须在 (0, 50]")
+    w_min = math.exp(-smax)
+    return w_min + (1.0 - w_min) * torch.sigmoid(logvar.float())
 
-    LN 只沿最后一维、逐 token，不使用 batch 统计，B=1 有定义；target 始终
-    detach。`ln_l1`/`ln_l2` 去掉尺度自由方向，但不等价于反塌缩证明。
+
+def jepa_feedback_weight(pred, target, uncertainty_prior=0.25, eps=1e-6,
+                         uncertainty_s_max=4.0):
+    """DEV §2.2.294 闭式逐 token 负反馈：w=clip(prior/e, w_min, 1)。
+
+    误差 `e = 1 - cos` 先 detach，再反馈到权重；返回 `(w, e)`，其中 `w`
+    不携带梯度、`e` 保留对预测的梯度。无额外头/参数/跨 step 状态。
+    """
+    prior = float(uncertainty_prior)
+    smax = float(uncertainty_s_max)
+    if not (math.isfinite(prior) and prior > 0.0):
+        raise ValueError("jepa_uncertainty_prior 必须为有限正数")
+    if not (math.isfinite(smax) and 0.0 < smax <= 50.0):
+        raise ValueError("jepa_uncertainty_s_max 必须在 (0, 50]")
+    if pred.shape != target.shape:
+        raise ValueError(
+            f"uncertainty_feedback pred/target shape mismatch: {pred.shape} vs {target.shape}")
+    p = F.normalize(pred, dim=-1, eps=float(eps))
+    t = F.normalize(target.detach(), dim=-1, eps=float(eps))
+    e = 0.5 * (p - t).pow(2).sum(dim=-1)
+    w_min = math.exp(-smax)
+    w = torch.clamp(prior / e.detach().clamp_min(float(eps)),
+                    min=w_min, max=1.0)
+    return w, e
+
+
+def jepa_target_loss(pred, target, valid=None, kind="cosine", eps=1e-6,
+                     logvar=None, uncertainty_prior=0.25,
+                     uncertainty_s_max=4.0):
+    """JEPA 逐 token 目标：cosine（旧）、LN 后 L1/L2，或 DEV §2.2.294 置信度加权。
+
+    `uncertainty` 使用 `w * (1-cos) - prior * log w`，`w` 由
+    `logvar`（形状 `[B,L,1]`）经 `jepa_confidence_weight` 得到；
+    `uncertainty_feedback` 使用同一损失但 `w=clip(prior/(1-cos), w_min, 1)`
+    逐 token 闭式负反馈（不需要 logvar/预测头）。target 始终 detach；不引入
+    batch 统计或跨样本依赖，B=1/g=1 时逐 token 定义。
     """
     if kind == "cosine":
         return cosine_loss(pred, target, valid=valid)
+    if kind in ("uncertainty", "uncertainty_feedback"):
+        prior = float(uncertainty_prior)
+        smax = float(uncertainty_s_max)
+        if not (math.isfinite(prior) and prior > 0.0):
+            raise ValueError("jepa_uncertainty_prior 必须为有限正数")
+        if not (math.isfinite(smax) and 0.0 < smax <= 50.0):
+            raise ValueError("jepa_uncertainty_s_max 必须在 (0, 50]")
+        if pred.shape != target.shape:
+            raise ValueError(
+                f"uncertainty pred/target shape mismatch: {pred.shape} vs {target.shape}")
+        if kind == "uncertainty":
+            if logvar is None:
+                raise ValueError("kind=uncertainty 需要 logvar 置信度 logit")
+            lv = logvar.to(device=pred.device, dtype=pred.dtype)
+            if lv.ndim == pred.ndim - 1:
+                lv = lv.unsqueeze(-1)
+            expected = pred.shape[:-1] + (1,)
+            if lv.shape != expected:
+                raise ValueError(
+                    f"uncertainty logvar shape {lv.shape} != expected {expected}")
+            p = F.normalize(pred, dim=-1, eps=float(eps))
+            t = F.normalize(target.detach(), dim=-1, eps=float(eps))
+            e = 0.5 * (p - t).pow(2).sum(dim=-1)
+            w = jepa_confidence_weight(lv.squeeze(-1), smax)
+        else:
+            if logvar is not None:
+                raise ValueError(
+                    "kind=uncertainty_feedback 不使用 logvar；应使用闭式误差反馈")
+            w, e = jepa_feedback_weight(
+                pred, target, uncertainty_prior=prior, eps=eps,
+                uncertainty_s_max=smax)
+        per_pos = w * e - prior * torch.log(w)
+        if valid is None:
+            return per_pos.mean()
+        mask = valid.to(device=per_pos.device, dtype=per_pos.dtype)
+        if mask.shape != per_pos.shape:
+            raise ValueError(
+                f"uncertainty valid shape {mask.shape} != token shape {per_pos.shape}")
+        denom = mask.sum()
+        zero = pred.sum() * 0.0
+        return torch.where(denom > 0, (per_pos * mask).sum() / denom.clamp_min(1.0), zero)
     if kind not in ("ln_l1", "ln_l2"):
-        raise ValueError("jepa_loss_kind 只支持 cosine|ln_l1|ln_l2")
+        raise ValueError(
+            "jepa_loss_kind 只支持 cosine|ln_l1|ln_l2|uncertainty|uncertainty_feedback")
     p = F.layer_norm(pred, (pred.size(-1),), eps=float(eps))
     t = F.layer_norm(target.detach(), (target.size(-1),), eps=float(eps))
     if kind == "ln_l1":
@@ -2130,7 +2211,8 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                    return_weighted=False, global_micro_step=None, region_meta=None,
                    image_keys=None,
                    joint_window_recorder=None, good_view_img=None, good_view_txt=None,
-                   source_gate=False, _predictor_capture=None):
+                   source_gate=False, _predictor_capture=None,
+                   micro_index=None, grad_accum=None):
     """跑通「编码 → 对齐/推理 → 解码」；默认返回 (总损失, 原始分项, 诊断统计)。
 
     ``return_contrib=True`` 时第四项返回与总损失逐项对应的**实际加权贡献**，包括
@@ -2243,6 +2325,8 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                 txt, pad_id=pad_id, update_frame_stats=_af_mode != "off")
     _sem_pool_i = getattr(model.image_online, "_last_semantic_pool", None)
     _sem_pool_t = getattr(model.text_online, "_last_semantic_pool", None)
+    _sem_pool_base_i = getattr(model.image_online, "_last_semantic_pool_base", None)
+    _sem_pool_base_t = getattr(model.text_online, "_last_semantic_pool_base", None)
     if _need_pc_head:
         for handle in pc_head_handles:
             handle.remove()
@@ -2297,6 +2381,9 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     _obdc_shrink_raw = bool(int(getattr(
         cfg, "raw_teacher_obdc_private_shrink_raw_loss", 0) or 0))
     _cdnrd_w = float(getattr(cfg, "raw_teacher_cdnrd_weight", 0.0) or 0.0)
+    _cdnrd_sp = int(getattr(cfg, "raw_teacher_cdnrd_rta_sp", 0) or 0)
+    _cdnrd_sp_lam = float(
+        getattr(cfg, "raw_teacher_cdnrd_rta_sp_lambda", 0.0) or 0.0)
     raw_anchor_g_i = raw_anchor_g_t = None
     global_i = global_t = None
     _pgct_gi_raw = _pgct_gt_raw = None
@@ -2606,6 +2693,31 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                 "image_mse": float(_rtm_mse_i.mean().detach()),
                 "text_mse": float(_rtm_mse_t.mean().detach()),
             }
+            # §2.2.287 CORE-MS：只记录诊断，不参与损失。
+            _cm_i = getattr(
+                getattr(model, "image_online", None), "semantic_core_residual", None)
+            _cm_t = getattr(
+                getattr(model, "text_online", None), "semantic_core_residual", None)
+            if _cm_i is not None and _cm_t is not None:
+                _cm_bi = _sem_pool_base_i
+                _cm_bt = _sem_pool_base_t
+                if _cm_bi is not None and _cm_bt is not None:
+                    _cm_bi = _cm_bi.float()[_rtm_va].detach()
+                    _cm_bt = _cm_bt.float()[_rtm_va].detach()
+                    _cm_di = (_rtm_zi_v - _cm_bi).detach()
+                    _cm_dt = (_rtm_zt_v - _cm_bt).detach()
+                    rtm_info["corems"] = {
+                        "w_norm_image": float(_cm_i.weight.detach().float().norm()),
+                        "w_norm_text": float(_cm_t.weight.detach().float().norm()),
+                        "delta_norm_image": float(_cm_di.norm(dim=-1).mean()),
+                        "delta_norm_text": float(_cm_dt.norm(dim=-1).mean()),
+                        "base_norm_image": float(_cm_bi.norm(dim=-1).mean()),
+                        "base_norm_text": float(_cm_bt.norm(dim=-1).mean()),
+                        "cos_delta_teacher_resid_image": float(F.cosine_similarity(
+                            _cm_di, _rtm_gi - _cm_bi, dim=-1, eps=1e-12).mean()),
+                        "cos_delta_teacher_resid_text": float(F.cosine_similarity(
+                            _cm_dt, _rtm_gt - _cm_bt, dim=-1, eps=1e-12).mean()),
+                    }
             # §2.2.259 WC-RTA：固定教师 CCA 方向 + 权重（ρ²）加权 canonical 残差。
             if _wc_w > 0.0:
                 from training.optin.losses import wc_rta_residual
@@ -2707,7 +2819,8 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                         getattr(getattr(model, "text_online", None),
                                 "semantic_pool", None)),
                     shrink_raw_loss=_obdc_shrink_raw)
-            # §2.2.281 CD-NRD：条件 dropout 单条件共享预测器 + stop-grad 风险 EMA。
+            # §2.2.281/§2.2.286 CD-NRD / RTA-SP-CDNRD：条件 dropout 单条件共享
+            # 预测器 + stop-grad 风险测量。
             if _cdnrd_w > 0.0:
                 from model.optin.cdnrd import cdnrd_loss_from_head
                 _cdnrd_head = getattr(model, "cdnrd", None)
@@ -2729,7 +2842,34 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                     _rtm_gi, _rtm_gt,
                     valid=_cdnrd_valid,
                     training=bool(model.training),
-                    seed=_cdnrd_seed)
+                    seed=_cdnrd_seed,
+                    micro_index=micro_index,
+                    grad_accum=grad_accum)
+            elif _cdnrd_sp:
+                from model.optin.cdnrd import rta_sp_cdnrd_loss_from_head
+                _cdnrd_head = getattr(model, "cdnrd", None)
+                if _cdnrd_head is None:
+                    raise RuntimeError(
+                        "raw_teacher_cdnrd_rta_sp=1 但模型未创建 cdnrd 模块")
+                _cdnrd_valid = torch.ones(
+                    (int(_rtm_va.sum()),), dtype=torch.bool,
+                    device=_rtm_zi_v.device)
+                _cdnrd_step = int(
+                    global_micro_step if global_micro_step is not None
+                    else (step if step is not None else 0))
+                _cdnrd_seed = (
+                    int(getattr(cfg, "raw_teacher_cdnrd_seed", 20261222))
+                    + 1000003 * _cdnrd_step)
+                raw_teacher_cdnrd, cdnrd_info = rta_sp_cdnrd_loss_from_head(
+                    _cdnrd_head,
+                    _rtm_zi_v, _rtm_zt_v,
+                    _rtm_gi, _rtm_gt,
+                    valid=_cdnrd_valid,
+                    training=bool(model.training),
+                    seed=_cdnrd_seed,
+                    step=step,
+                    micro_index=micro_index,
+                    grad_accum=grad_accum)
         else:
             raw_teacher_mean = _rtm_zi.sum() * 0.0 + _rtm_zt.sum() * 0.0
             raw_teacher_wc = _rtm_zi.sum() * 0.0 + _rtm_zt.sum() * 0.0
@@ -2902,11 +3042,55 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     # ASV-D 最小验证器：复用已计算的 txt_ctx 作为 detach 掩码视图，不新增前向。
     asv_verifier, asv_verifier_info = asv_masked_view_verifier_loss(
         img_tokens, txt_tokens, txt_ctx.detach(), valid_i, valid_t, cfg)
-    img_pred = model.predictor(img_ctx)
-    txt_pred = model.predictor(txt_ctx)
     _jepa_kind = str(getattr(cfg, "jepa_loss_kind", "cosine"))
-    jepa_i = jepa_target_loss(img_pred, img_tgt, kind=_jepa_kind)
-    jepa_t = jepa_target_loss(txt_pred, txt_tgt, valid=valid_t, kind=_jepa_kind)
+    _jepa_unc_diag = {}
+    if _jepa_kind in ("uncertainty", "uncertainty_feedback"):
+        _unc_prior = float(getattr(cfg, "jepa_uncertainty_prior", 0.25))
+        _unc_smax = float(getattr(cfg, "jepa_uncertainty_s_max", 4.0))
+        if _jepa_kind == "uncertainty":
+            img_pred, img_unc = model.predictor.forward_with_uncertainty(img_ctx)
+            txt_pred, txt_unc = model.predictor.forward_with_uncertainty(txt_ctx)
+            jepa_i = jepa_target_loss(
+                img_pred, img_tgt, kind="uncertainty", logvar=img_unc,
+                uncertainty_prior=_unc_prior, uncertainty_s_max=_unc_smax)
+            jepa_t = jepa_target_loss(
+                txt_pred, txt_tgt, valid=valid_t, kind="uncertainty", logvar=txt_unc,
+                uncertainty_prior=_unc_prior, uncertainty_s_max=_unc_smax)
+        else:
+            img_pred = model.predictor(img_ctx)
+            txt_pred = model.predictor(txt_ctx)
+            jepa_i = jepa_target_loss(
+                img_pred, img_tgt, kind="uncertainty_feedback",
+                uncertainty_prior=_unc_prior, uncertainty_s_max=_unc_smax)
+            jepa_t = jepa_target_loss(
+                txt_pred, txt_tgt, valid=valid_t, kind="uncertainty_feedback",
+                uncertainty_prior=_unc_prior, uncertainty_s_max=_unc_smax)
+        with torch.no_grad():
+            if _jepa_kind == "uncertainty":
+                _wi = jepa_confidence_weight(img_unc, _unc_smax).squeeze(-1)
+                _wt = jepa_confidence_weight(txt_unc, _unc_smax).squeeze(-1)
+            else:
+                _wi, _ = jepa_feedback_weight(
+                    img_pred, img_tgt, uncertainty_prior=_unc_prior,
+                    uncertainty_s_max=_unc_smax)
+                _wt, _ = jepa_feedback_weight(
+                    txt_pred, txt_tgt, uncertainty_prior=_unc_prior,
+                    uncertainty_s_max=_unc_smax)
+            _tden = valid_t.sum().clamp_min(1).to(dtype=_wt.dtype)
+            _jepa_unc_diag = {
+                "jepa_unc_weight_img": float(_wi.mean().detach().cpu()),
+                "jepa_unc_weight_txt": float(
+                    (_wt * valid_t.to(dtype=_wt.dtype)).sum().div(_tden).detach().cpu()),
+                "jepa_unc_low_img": float((_wi < 0.5).float().mean().detach().cpu()),
+                "jepa_unc_low_txt": float(
+                    (((_wt < 0.5) & valid_t).sum().to(dtype=_wt.dtype)
+                     .div(_tden)).detach().cpu()),
+            }
+    else:
+        img_pred = model.predictor(img_ctx)
+        txt_pred = model.predictor(txt_ctx)
+        jepa_i = jepa_target_loss(img_pred, img_tgt, kind=_jepa_kind)
+        jepa_t = jepa_target_loss(txt_pred, txt_tgt, valid=valid_t, kind=_jepa_kind)
     # C13：直接约束被替换位置的 context 编码器输出到 stopgrad clean target。
     # 不经过 predictor；空 active 集合由 cosine_loss 的 valid 分母精确旁路。
     _direct_ctx_w = float(getattr(cfg, "token_direct_ctx_weight", 0.0) or 0.0)
@@ -3403,6 +3587,8 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     # C103：每条有效序列只产生一个 masked mean。历史行在之前 microbatch
     # backward 前 detach；当前块保留梯度，并在计算后才加入历史。
     stats = {}
+    if _jepa_unc_diag:
+        stats.update(_jepa_unc_diag)
     if _cg_mce_w > 0.0:
         stats.update({
             "cg_mce_loss": float(cg_mce_info.get("loss") or 0.0),
@@ -6122,6 +6308,10 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
            if _obdc_w > 0.0 else {}),
         **({"raw_teacher_cdnrd": _cdnrd_w * raw_teacher_cdnrd}
            if _cdnrd_w > 0.0 else {}),
+        # §2.2.286 RTA-SP-CDNRD：主锚点 raw_teacher_mean 系数恒为 1；这里只加
+        # λ * w_S(≡1) * 辅助项（变体 A stop-grad z，仅训练预测器）。
+        **({"raw_teacher_cdnrd": _cdnrd_sp_lam * raw_teacher_cdnrd}
+           if _cdnrd_sp else {}),
         "native_pool_residual": _np_rw * native_pool_residual_loss,
         # DEV §2.2.159：weight=0 时不加键，旧日志与 contrib 集合逐字不变。
         **({"relational_metric": _rm_w * relational_loss}
@@ -6464,6 +6654,9 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         **({"raw_teacher_mean_full_cos_image": float(rtm_info.get("image_full_cos") or 0.0),
             "raw_teacher_mean_full_cos_text": float(rtm_info.get("text_full_cos") or 0.0)}
            if (_rtm_w > 0.0 and bool(rtm_info.get("shared_active"))) else {}),
+        **({f"semantic_core_residual_{k}": float(v)
+            for k, v in (rtm_info.get("corems") or {}).items()}
+           if (rtm_info.get("corems") or {}) else {}),
         **({"raw_teacher_wc_cos_image": float(wc_info.get("image_cos") or 0.0),
             "raw_teacher_wc_cos_text": float(wc_info.get("text_cos") or 0.0),
             "raw_teacher_wc_mse_image": float(wc_info.get("image_mse") or 0.0),
@@ -6602,8 +6795,58 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
             "raw_teacher_cdnrd_donor_count": float(
                 cdnrd_info.get("donor_count") or 0.0),
             "raw_teacher_cdnrd_risk_count": float(
-                cdnrd_info.get("risk_count") or 0.0)}
-           if _cdnrd_w > 0.0 else {}),
+                cdnrd_info.get("risk_count") or 0.0),
+            **({
+                "raw_teacher_cdnrd_soft_weight_enabled": 1.0,
+                "raw_teacher_cdnrd_weighted_loss_image": float(
+                    cdnrd_info.get("weighted_image_loss") or 0.0),
+                "raw_teacher_cdnrd_weighted_loss_text": float(
+                    cdnrd_info.get("weighted_text_loss") or 0.0),
+                "raw_teacher_cdnrd_soft_weight_empty": float(
+                    cdnrd_info.get("soft_weight_empty") or 0.0),
+                "raw_teacher_cdnrd_soft_weight_m": float(
+                    cdnrd_info.get("soft_weight_m") or 0.0),
+                "raw_teacher_cdnrd_soft_weight_o": float(
+                    cdnrd_info.get("soft_weight_o") or 0.0),
+                "raw_teacher_cdnrd_soft_weight_j": float(
+                    cdnrd_info.get("soft_weight_j") or 0.0),
+                "raw_teacher_cdnrd_soft_weight_min": float(
+                    cdnrd_info.get("soft_weight_min") or 0.0),
+                "raw_teacher_cdnrd_soft_weight_max": float(
+                    cdnrd_info.get("soft_weight_max") or 0.0),
+                "raw_teacher_cdnrd_risk_fast_empty_ema": float(
+                    cdnrd_info.get("risk_fast_empty_ema") or 0.0),
+                "raw_teacher_cdnrd_risk_fast_m_ema": float(
+                    cdnrd_info.get("risk_fast_m_ema") or 0.0),
+                "raw_teacher_cdnrd_risk_fast_o_ema": float(
+                    cdnrd_info.get("risk_fast_o_ema") or 0.0),
+                "raw_teacher_cdnrd_risk_fast_j_ema": float(
+                    cdnrd_info.get("risk_fast_j_ema") or 0.0),
+                "raw_teacher_cdnrd_cond_eff_empty_count": float(
+                    (cdnrd_info.get("cond_eff_counts") or [0, 0, 0, 0])[0]),
+                "raw_teacher_cdnrd_cond_eff_m_count": float(
+                    (cdnrd_info.get("cond_eff_counts") or [0, 0, 0, 0])[1]),
+                "raw_teacher_cdnrd_cond_eff_o_count": float(
+                    (cdnrd_info.get("cond_eff_counts") or [0, 0, 0, 0])[2]),
+                "raw_teacher_cdnrd_cond_eff_j_count": float(
+                    (cdnrd_info.get("cond_eff_counts") or [0, 0, 0, 0])[3]),
+            } if cdnrd_info.get("soft_weight_enabled") else {}),
+            **({
+                "raw_teacher_cdnrd_rta_sp": 1.0,
+                "raw_teacher_cdnrd_rta_sp_lambda": float(
+                    cdnrd_info.get("rta_sp_lambda") or 0.0),
+                "raw_teacher_cdnrd_aux_unweighted": float(
+                    cdnrd_info.get("rta_sp_aux_unweighted") or 0.0),
+                "raw_teacher_cdnrd_cond_eff_empty_count": float(
+                    (cdnrd_info.get("cond_eff_counts") or [0, 0, 0, 0])[0]),
+                "raw_teacher_cdnrd_cond_eff_m_count": float(
+                    (cdnrd_info.get("cond_eff_counts") or [0, 0, 0, 0])[1]),
+                "raw_teacher_cdnrd_cond_eff_o_count": float(
+                    (cdnrd_info.get("cond_eff_counts") or [0, 0, 0, 0])[2]),
+                "raw_teacher_cdnrd_cond_eff_j_count": float(
+                    (cdnrd_info.get("cond_eff_counts") or [0, 0, 0, 0])[3]),
+            } if cdnrd_info.get("rta_sp_enabled") else {})}
+           if (_cdnrd_w > 0.0 or _cdnrd_sp) else {}),
         # DEV §2.2.179：CCD 的两侧 cos 必须可观测（无诊断就无法区分“头在拟合”与
         # “主干把 u 变得线性可读”）。
         **({"canonical_distill_cos_image": float(canonical_info.get("image_cos") or 0.0),

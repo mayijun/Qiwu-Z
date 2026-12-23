@@ -340,6 +340,9 @@ class OptInConfig:
     raw_teacher_obdc_private_shrink: int = 0
     raw_teacher_obdc_private_shrink_warmup: int = 40
     raw_teacher_obdc_private_shrink_raw_loss: int = 0
+    # §2.2.285 OGC/ZOC：DC-BSP 臂允许输出端因果 running-mean 去均值
+    # （z_output_center=1）与目标规范中心化/BSP 块保持并存；默认 0=旧路径。
+    raw_teacher_obdc_output_center: int = 0
     raw_teacher_obdc_basis: str = ""
     raw_teacher_obdc_operator: str = ""
     raw_teacher_obdc_private_weight: float = 1.0
@@ -361,14 +364,61 @@ class OptInConfig:
     raw_teacher_cdnrd_p_j: float = 0.25
     raw_teacher_cdnrd_swap_prob: float = 0.25
     raw_teacher_cdnrd_donor_capacity: int = 64
+    # §2.2.281 §11 B1-B4 阶段 3 学习进度软权重（默认关；开启后仅用历史慢/快
+    # 干净风险 EMA 状态计算 detached 权重，公式见 Lean cdnrdSoftWeight）：
+    # w_S = (wmin+wmax)/2 + ((wmax-wmin)/2)*((m_S-f_S)/(m_S+f_S+eps))。
+    raw_teacher_cdnrd_soft_weight: int = 0
+    raw_teacher_cdnrd_w_min: float = 0.5
+    raw_teacher_cdnrd_w_max: float = 1.5
+    raw_teacher_cdnrd_soft_eps: float = 0.25
+    raw_teacher_cdnrd_fast_ema_beta: float = 0.20
+    # §2.2.286 RTA-SP-CDNRD 变体 A（opt-in，默认 0 关闭）：总损失
+    # L_RTA + λ w_S ℓ_S(sg(z), g; θ_h)，确定性循环 C=(m,o,j,∅)，
+    # S_{t,r}=C[(t*g+r-1) mod 4]；变体 A 的 sg(z) 使 encoder 梯度等同于
+    # TGC-RTA，辅助项只训练共享预测器 θ_h；本阶段 w_S≡1（要求 soft_weight=0）。
+    # 干净四条件风险按 optimizer step 聚合测量，仅诊断且 stop-grad。
+    # 预测器参数排除在 global grad-norm clip 之外；默认关闭不建模块。
+    raw_teacher_cdnrd_rta_sp: int = 0
+    raw_teacher_cdnrd_rta_sp_lambda: float = 0.0
     # §2.2.227 SAP：冻结塔原始 hidden token 上训练单查询注意力池化，得到语义
     # 池化 token m；用 z_i = m + (u_i - mean u) 替换旧样本均值通道（保留零和
     # 残差）。依赖冻结 SigLIP2 双塔、native_text_no_mask 与 RTA 监督；默认关。
     semantic_pool_token: bool = False
     semantic_pool_lr_scale: float = 1.0
+    # §2.2.288 QLR-SAP：查询参数独立学习率倍率（相对 base_lr）。0 关闭（沿用
+    # semantic_pool 组旧行为）；>0 时仅 `query*` 参数进入 `semantic_pool_query`
+    # 组，lr=base_lr×scale，head/其余仍用 semantic_pool_lr_scale；不改结构/Z/损失。
+    semantic_pool_query_lr_scale: float = 0.0
+    # §2.2.289 RSRA（默认 False）：只把 jepa 的 img_from_txt/txt_from_img 两个
+    # CrossModalReader 的 K/V 源按有效 token 去均值，注意力只读 Z=s+r 的零和残差；
+    # decoder 直连源与 CE 源仍读完整 Z（含语义均值 s）；无新参数/state 键，关闭逐位不变。
+    reader_source_residual: bool = False
+    # §2.2.290 DSVR（默认 False）：仅把 decoder 直连 source cross-attention 的
+    # value 按有效源 token 去均值；K/注意力权重不变，reader 与 CE 源仍读完整 Z。
+    # 无新参数/state 键，关闭逐位不变。
+    decoder_source_value_residual: bool = False
+    # §2.2.291 DSKR（默认 False）：仅把 decoder 直连 source cross-attention 的
+    # key 按有效源 token 去均值；V 仍读完整 Z，reader 与 CE 源不变；要求
+    # qk_norm=cosine（none 下可证与完整 K 等价 no-op）。无新参数/state，关闭逐位不变。
+    decoder_source_key_residual: bool = False
+    # §2.2.292 LARM-SCA（默认 False）：decoder 直连 source cross-attention 每头
+    # 引入 gate logit（sigmoid，初始化 0.5），对完整 K 路由与去均值残差 K 路由做
+    # 凸混合；V 仍读完整 Z，任意混合系数下 V 均值系数恒为 1。要求 cosine qk；
+    # 与 DSKR/DSVR/content_line/msg cap/bounded_linear 互斥；新增 heads 个参数。
+    decoder_source_key_mix: bool = False
+    # §2.2.293 CAG-SM（默认 False）：decoder 直连 source cross-attention 逐
+    # token 余弦对齐门 g=2*sigmoid(a*cos(h,m)+b)，a=b=0 时精确恒等基线；仅缩放
+    # out_proj 后消息幅度、不改 K/V/注意力权重；要求 cosine qk + bound_out_unit +
+    # 固定 gate，与 DSVR/DSKR/LARM/content_line/msg cap/bounded_linear/
+    # bound_out_norm 互斥；新增 2 个标量参数/1 个 state key。
+    decoder_source_cos_gate: bool = False
     # Stage 1 候选：非 RTA 损失看到 detached `_sem`，仅 RTA 使用 attached
     # `_sem` 反传到 semantic_pool；默认关，不改变 C676 旧路径。
     semantic_pool_stopgrad_non_rta: bool = False
+    # §2.2.287 CORE-MS：每模态零初始化 W_m，s⁺ = s + W_m c（c 为 core token
+    # 均值），Z_i = sg(s⁺) + r_i；W=0 时严格退化为 ctrl。依赖 semantic_pool_token
+    # 与 semantic_pool_stopgrad_non_rta；默认关。
+    semantic_core_residual: bool = False
     # 配对集合 HSIC：在当前 optimizer window 的 paired masked-mean 上估计
     # 跨模态统计依赖；总损失为 -w*HSIC（最大化依赖）。G<min_pairs 或任一侧
     # 无变异时为 0；不是单独反塌缩或语义证明。

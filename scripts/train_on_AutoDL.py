@@ -764,6 +764,9 @@ def run_train(args, manifest_path, ckpt, logdir):
         ("--cross-txt-weight", getattr(args, "cross_txt_weight", None)),
         ("--jepa-weight", getattr(args, "jepa_weight", None)),
         ("--jepa-loss-kind", getattr(args, "jepa_loss_kind", None)),
+        ("--jepa-uncertainty-prior", getattr(args, "jepa_uncertainty_prior", None)),
+        ("--jepa-uncertainty-s-max", getattr(args, "jepa_uncertainty_s_max", None)),
+        ("--jepa-uncertainty-init-bias", getattr(args, "jepa_uncertainty_init_bias", None)),
         ("--cross-pred-query-mode", getattr(args, "cross_pred_query_mode", None)),
         ("--cross-pred-loss", getattr(args, "cross_pred_loss", None)),
         ("--cross-pred-normalization", getattr(args, "cross_pred_normalization", None)),
@@ -1211,8 +1214,12 @@ def parse_args():
     p.add_argument("--cross-weight", type=float, default=None)
     p.add_argument("--cross-txt-weight", type=float, default=None)
     p.add_argument("--jepa-weight", type=float, default=None)
-    p.add_argument("--jepa-loss-kind", choices=["cosine", "ln_l1", "ln_l2"],
-                   default=None)
+    p.add_argument("--jepa-loss-kind",
+                   choices=["cosine", "ln_l1", "ln_l2", "uncertainty",
+                            "uncertainty_feedback"], default=None)
+    p.add_argument("--jepa-uncertainty-prior", type=float, default=None)
+    p.add_argument("--jepa-uncertainty-s-max", type=float, default=None)
+    p.add_argument("--jepa-uncertainty-init-bias", type=float, default=None)
     p.add_argument("--cross-pred-query-mode", choices=["legacy", "ctx", "alternate"], default=None)
     p.add_argument("--cross-pred-loss", choices=["cosine", "l1"], default=None)
     p.add_argument("--cross-pred-normalization", choices=["legacy", "layered"], default=None)

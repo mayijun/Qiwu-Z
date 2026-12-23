@@ -32,6 +32,8 @@ import LeanMath.InfoTheory.PredictabilityDecomposedTarget
 import LeanMath.InfoTheory.NormalizedMeanResidual
 import LeanMath.InfoTheory.CenteredDecoderSourceDecoupling
 import LeanMath.InfoTheory.TargetGaugeCentering
+import LeanMath.InfoTheory.UncertaintyWeightedJepa
+import LeanMath.InfoTheory.CoreMeanSemanticResidual
 import LeanMath.InfoTheory.ReferenceMajority
 import LeanMath.InfoTheory.DegradedTakeover
 import LeanMath.InfoTheory.SelectionRisk
@@ -191,6 +193,11 @@ import LeanMath.Encoder.CounterfactualSourceRanking
 import LeanMath.Encoder.TargetLogitMargin
 import LeanMath.Encoder.PairedContrastive
 import LeanMath.Encoder.InstanceContentBinding
+import LeanMath.Encoder.SemanticPoolQueryLR
+import LeanMath.Encoder.ReaderSourceResidual
+import LeanMath.Encoder.DecoderSourceValueResidual
+import LeanMath.Encoder.DecoderSourceKeyResidual
+import LeanMath.Encoder.DecoderSourceKeyMix
 import LeanMath.Encoder.DensePatchReadout
 import LeanMath.Encoder.SampleSigLIP
 import LeanMath.Encoder.TeacherGramAlign
@@ -410,3 +417,4 @@ import LeanMath.Decoder.SameCaptionVerification
 -- 读出接口 / 记忆 bank
 import LeanMath.Readout.WordReadoutBank
 import LeanMath.Readout.SetVsMeanReadout
+import LeanMath.Encoder.DecoderSourceCosGate

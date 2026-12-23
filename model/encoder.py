@@ -1163,6 +1163,7 @@ class ImageEncoder(ZOutputCenterMixin, nn.Module):
                  adaptive_frame=None, z_output_center=False,
                  z_output_center_window=200, semantic_pool_token=False,
                  semantic_pool_stopgrad_non_rta=False,
+                 semantic_core_residual=False,
                  semantic_pool_block_split=False,
                  semantic_pool_block_basis="",
                  semantic_pool_block_shrink=False,
@@ -1235,6 +1236,9 @@ class ImageEncoder(ZOutputCenterMixin, nn.Module):
         self.z_mean_feature_norm = bool(z_mean_feature_norm)
         self.z_mean_feature_norm_eps = float(z_mean_feature_norm_eps)
         self.semantic_pool = None
+        self.semantic_core_residual = None
+        if bool(semantic_core_residual) and not bool(semantic_pool_token):
+            raise ValueError("semantic_core_residual 需要 semantic_pool_token=True")
         self.semantic_pool_stopgrad_non_rta = bool(semantic_pool_stopgrad_non_rta)
         if bool(semantic_pool_token):
             if image_frontend != "siglip2":
@@ -1246,6 +1250,10 @@ class ImageEncoder(ZOutputCenterMixin, nn.Module):
                 block_split_basis=str(semantic_pool_block_basis or ""),
                 block_split_private_shrink=bool(semantic_pool_block_shrink),
                 block_split_shrink_warmup=int(semantic_pool_block_shrink_warmup))
+            if bool(semantic_core_residual):
+                # §2.2.287 CORE-MS：零初始化每模态 W_m，s⁺ = s + W_m c。
+                self.semantic_core_residual = nn.Linear(dim, dim, bias=False)
+                nn.init.zeros_(self.semantic_core_residual.weight)
         nn.init.trunc_normal_(self.pos_embed, std=0.02)
         nn.init.trunc_normal_(self.mask_token, std=0.02)
 
@@ -1291,6 +1299,13 @@ class ImageEncoder(ZOutputCenterMixin, nn.Module):
         if self.semantic_pool is not None:
             # §2.2.227：语义池化 token 替换旧样本均值通道，残差保持逐 token 差。
             _sem = self.semantic_pool(tower_feat)
+            if self.semantic_core_residual is not None:
+                # §2.2.287 CORE-MS：W=0 时严格退化为 ctrl。
+                _core_mean = z.mean(dim=1)
+                _core_delta = self.semantic_core_residual(_core_mean)
+                self._last_semantic_pool_base = _sem
+                self._last_semantic_pool_delta = _core_delta.detach()
+                _sem = _sem + _core_delta
             if self.semantic_pool_stopgrad_non_rta:
                 # Stage 1：非 RTA 损失只看到 detached 语义通道；RTA 从
                 # `_last_semantic_pool` 取 attached 向量。
@@ -1419,6 +1434,7 @@ class TextEncoder(ZOutputCenterMixin, nn.Module):
                  z_output_center=False, z_output_center_window=200,
                  semantic_pool_token=False,
                  semantic_pool_stopgrad_non_rta=False,
+                 semantic_core_residual=False,
                  semantic_pool_block_split=False,
                  semantic_pool_block_basis="",
                  semantic_pool_block_shrink=False,
@@ -1520,6 +1536,9 @@ class TextEncoder(ZOutputCenterMixin, nn.Module):
         self.z_mean_feature_norm = bool(z_mean_feature_norm)
         self.z_mean_feature_norm_eps = float(z_mean_feature_norm_eps)
         self.semantic_pool = None
+        self.semantic_core_residual = None
+        if bool(semantic_core_residual) and not bool(semantic_pool_token):
+            raise ValueError("semantic_core_residual 需要 semantic_pool_token=True")
         self.semantic_pool_stopgrad_non_rta = bool(semantic_pool_stopgrad_non_rta)
         if bool(semantic_pool_token):
             if text_frontend != "siglip2_text":
@@ -1533,6 +1552,10 @@ class TextEncoder(ZOutputCenterMixin, nn.Module):
                 block_split_basis=str(semantic_pool_block_basis or ""),
                 block_split_private_shrink=bool(semantic_pool_block_shrink),
                 block_split_shrink_warmup=int(semantic_pool_block_shrink_warmup))
+            if bool(semantic_core_residual):
+                # §2.2.287 CORE-MS：零初始化每模态 W_m，s⁺ = s + W_m c。
+                self.semantic_core_residual = nn.Linear(dim, dim, bias=False)
+                nn.init.zeros_(self.semantic_core_residual.weight)
 
     def forward(self, ids, pad_id=None, valid=None, position_ids=None,
                 return_frontend_pool=False, update_frame_stats=False):
@@ -1590,6 +1613,12 @@ class TextEncoder(ZOutputCenterMixin, nn.Module):
                     dim=1, keepdim=True).clamp_min(1.0)
                 _res = torch.where(valid.unsqueeze(-1), z - _mean_u,
                                    torch.zeros_like(z))
+                if self.semantic_core_residual is not None:
+                    # §2.2.287 CORE-MS：W=0 时严格退化为 ctrl。
+                    _core_delta = self.semantic_core_residual(_mean_u.squeeze(1))
+                    self._last_semantic_pool_base = _sem
+                    self._last_semantic_pool_delta = _core_delta.detach()
+                    _sem = _sem + _core_delta
                 if self.semantic_pool_stopgrad_non_rta:
                     self._last_semantic_pool = _sem
                     z = _sem.detach().unsqueeze(1) + _res

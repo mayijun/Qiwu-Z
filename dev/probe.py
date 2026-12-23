@@ -927,6 +927,34 @@ def _edited_token_ce(argv=None):
         print(json.dumps({'output': str(Path(args.output))}, ensure_ascii=False))
     return 0
 _edited_token_ce.__doc__ = '编辑位置 token 级 decoder CE/top1 审计：拆分 edited/common 位置，roll/pair 两种 donor，按 image cluster bootstrap。'
+@command('screen')
+def _screen(argv=None):
+    import json; from pathlib import Path; ap = argparse.ArgumentParser(prog='dev/probe.py screen')
+    ap.add_argument('--spec', default='', help='冻结筛选规格 JSON（schema=jepa-pre-pilot-screen/v1）')
+    ap.add_argument('--prereg', default='', help='preregistration.json；读取 pre_pilot_screen.path/sha256 并校验 sha')
+    ap.add_argument('--metrics', action='append', default=[], metavar='NAME=PATH', help='诊断指标 JSON（可重复）；check.source 对应 NAME')
+    ap.add_argument('--output', default='', help='screen 报告 JSON 输出路径')
+    ap.add_argument('--strict-exit', action='store_true', help='PASS/FAIL/INCOMPLETE 返回 0/1/2；默认恒返 0（advisory）')
+    ap.add_argument('--self-test', action='store_true', help='合成 PASS/FAIL/INCOMPLETE 自检，不需要外部文件')
+    args = ap.parse_args(argv)
+    from dev.common import pre_pilot_screen as pps
+    if args.self_test:
+        result = pps.self_test(); text = json.dumps(result, ensure_ascii=False, indent=2)
+        print(text)
+        if args.output:
+            out = Path(args.output); out.parent.mkdir(parents=True, exist_ok=True); out.write_text(text + '\n', encoding='utf-8')
+        return 0 if result.get('ok') else 1
+    try:
+        report = pps.run_cli(args, root=ROOT)
+    except pps.ScreenInputError as exc:
+        print(f'[screen] {exc}', file=sys.stderr); return 2
+    text = json.dumps(report, ensure_ascii=False, indent=1, allow_nan=False)
+    if args.output:
+        out = Path(args.output); out.parent.mkdir(parents=True, exist_ok=True); out.write_text(text + '\n', encoding='utf-8')
+    summary = pps.summarize_report(report); summary['output'] = args.output or None
+    print(json.dumps(summary, ensure_ascii=False, indent=2, allow_nan=False))
+    return {'pass': 0, 'fail': 1, 'incomplete': 2}.get(str(report.get('status')), 2) if args.strict_exit else 0
+_screen.__doc__ = 'pre-pilot 筛选门：按冻结 spec（jepa-pre-pilot-screen/v1）对照诊断指标 JSON 判定 PASS/FAIL/INCOMPLETE，校验 pre_pilot_screen sha256；PASS 仅必要非充分，不替代 Lean/CPU 单测/GPU smoke/G0-G3；--strict-exit 才返回 0/1/2。'
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if not argv or argv[0] in ('-h', '--help'): print(__doc__); return 0 if argv else 2

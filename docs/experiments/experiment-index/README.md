@@ -8,7 +8,7 @@
 > **维护**：新实验完成后，按涉及的问题方向在一个或多个方向页追加一行（跨方向则各页都挂），并同步更新其「其他方向」；「其他方向」使用页内引用式链接（行内 `[方向][]`，页底 `[方向]: xxx.md`），新方向首次出现时需补定义。分类由标题/目录关键词辅助 + 人工校正，发现误分直接改对应方向页。
 > 返回 [实验文档索引](../../../Experiments.md)
 
-当前共 271 个去重实验条目、571 条方向归属（多标签平均 2.11 个方向/实验；口径为 `scripts/repo_tool.py exp status` 对方向页表格行的去重统计，快照 2026-12-22；另有 624 个已归档实验 / 1241 条归属见 [archive/experiment-index-history.md](../archive/experiment-index-history.md)）。
+当前共 279 个去重实验条目、588 条方向归属（多标签平均 2.11 个方向/实验；口径为 `scripts/repo_tool.py exp status` 对方向页表格行的去重统计，快照 2026-12-22；另有 624 个已归档实验 / 1241 条归属见 [archive/experiment-index-history.md](../archive/experiment-index-history.md)）。
 
 | 方向 | 关注问题 | 入口 |
 |---|---|---|

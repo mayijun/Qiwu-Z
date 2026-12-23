@@ -357,9 +357,12 @@ def make_optimizer(model, lr, optim, weight_decay=0.01):
     sp_mods = []
     for _enc_name in ("image_online", "text_online"):
         _enc = getattr(raw, _enc_name, None)
-        _sp = getattr(_enc, "semantic_pool", None) if _enc is not None else None
-        if _sp is not None:
-            sp_mods.append(_sp)
+        if _enc is None:
+            continue
+        for _sp_attr in ("semantic_pool", "semantic_core_residual"):
+            _sp = getattr(_enc, _sp_attr, None)
+            if _sp is not None:
+                sp_mods.append(_sp)
     sp_params = [p for _m in sp_mods for p in _m.parameters() if p.requires_grad]
     sp_scale = float(getattr(raw.cfg, "semantic_pool_lr_scale", 1.0) or 1.0)
     if sp_params and sp_scale != 1.0:
@@ -383,6 +386,35 @@ def make_optimizer(model, lr, optim, weight_decay=0.01):
                 {"name": "base", "params": base, "lr": lr, "base_lr": lr},
                 {"name": "semantic_pool", "params": sp_params,
                  "lr": lr * sp_scale, "base_lr": lr * sp_scale},
+            ]
+    q_scale = float(getattr(raw.cfg, "semantic_pool_query_lr_scale", 0.0) or 0.0)
+    q_params = []
+    if q_scale > 0.0:
+        for _m in sp_mods:
+            for _n, _p in _m.named_parameters():
+                if _n.startswith("query") and _p.requires_grad:
+                    q_params.append(_p)
+    if q_params and q_scale > 0.0:
+        q_ids = {id(p) for p in q_params}
+        if isinstance(params, list) and all(isinstance(g, dict) for g in params):
+            kept_groups = []
+            for g in params:
+                kept = [p for p in g["params"] if id(p) not in q_ids]
+                if kept:
+                    ng = dict(g)
+                    ng["params"] = kept
+                    kept_groups.append(ng)
+            kept_groups.append({
+                "name": "semantic_pool_query", "params": q_params,
+                "lr": lr * q_scale, "base_lr": lr * q_scale})
+            params = kept_groups
+        else:
+            ordered = list(params) if not isinstance(params, list) else list(params)
+            base = [p for p in ordered if p.requires_grad and id(p) not in q_ids]
+            params = [
+                {"name": "base", "params": base, "lr": lr, "base_lr": lr},
+                {"name": "semantic_pool_query", "params": q_params,
+                 "lr": lr * q_scale, "base_lr": lr * q_scale},
             ]
     return build_optimizer(params, lr, optim, weight_decay=weight_decay)
 
@@ -667,6 +699,22 @@ def _source_tag(source):
     return clean[:80]
 
 
+def rta_sp_clip_params(cfg, raw, active_params):
+    """§2.2.286 P8：RTA-SP-CDNRD 变体 A 的 global clip 参数集排除预测器参数。
+
+    返回 ``(clip_params, excluded_count)``；未启用 RTA-SP 时逐项原样返回。
+    预测器参数仍留在 optimizer 中训练辅助项，但不参与 encoder 的 clip 范数。
+    """
+    if not bool(int(getattr(cfg, "raw_teacher_cdnrd_rta_sp", 0) or 0)):
+        return active_params, 0
+    cdnrd = getattr(raw, "cdnrd", None)
+    if cdnrd is None:
+        return active_params, 0
+    cdnrd_ids = {id(p) for p in cdnrd.parameters()}
+    clip_params = [p for p in active_params if id(p) not in cdnrd_ids]
+    return clip_params, len(active_params) - len(clip_params)
+
+
 def _grad_norm_without_redundant_scaling(params, max_grad_norm):
     """记录与 clip_grad_norm_(..., max_norm=inf) 相同的 L2 范数，但不做乘 1。
 
@@ -928,6 +976,8 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
                     good_view_img=good_view_img,
                     good_view_txt=good_view_txt,
                     image_keys=image_paths,
+                    micro_index=micro_index,
+                    grad_accum=grad_accum,
                 )
             if writer is not None:
                 micro_loss, parts, stats, micro_contrib = micro_outputs
@@ -1133,6 +1183,21 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
         active_params = activate_update_scope(raw, update_scope, trainable_params)
         if writer is not None:
             stats.update(scope_stats(update_scope, active_params, trainable_params))
+        # §2.2.286 P8：RTA-SP-CDNRD 变体 A 只让预测器学习辅助项；其参数排除在
+        # global grad-norm clip 之外，避免共享 clip 把 predictor 梯度间接耦合进
+        # encoder 更新（train/grad_norm 等日志同步采用 encoder clip 参数集）。
+        _clip_params, _rta_sp_clip_excluded = rta_sp_clip_params(
+            cfg, raw, active_params)
+        if writer is not None and _rta_sp_clip_excluded > 0:
+            stats["cdnrd_rta_sp_clip_excluded_params"] = float(
+                _rta_sp_clip_excluded)
+            _cdnrd_grads = [
+                p.grad for p in raw.cdnrd.parameters() if p.grad is not None]
+            _cdnrd_gn = torch.nn.utils.get_total_norm(
+                _cdnrd_grads, norm_type=2.0)
+            stats["cdnrd_grad_norm"] = float(
+                _cdnrd_gn.detach().float()
+                if torch.is_tensor(_cdnrd_gn) else _cdnrd_gn)
         # DEV §2.2.207：全部 microbatch 的累积梯度完成后、分组/全局范数统计与
         # 裁剪前，删除保护子空间方向；否则不可用梯度仍会推高 norm 并压缩其他更新。
         if hasattr(raw, "project_protected_head_grads"):
@@ -1144,7 +1209,7 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
             if writer is not None and full_diagnostics else {}
         )
         total_norm = (
-            _grad_norm_without_redundant_scaling(active_params, max_grad_norm)
+            _grad_norm_without_redundant_scaling(_clip_params, max_grad_norm)
             if max_grad_norm > 0 or writer is not None else None
         )
         optimizer.step()
@@ -2260,8 +2325,18 @@ def main():
                         help="C119：训练集固定 RGB 统计 JSON（mean/scale/n_images/source/sha256）")
     parser.add_argument("--jepa-weight", type=float, default=None,
                         help="JEPA 总权重（默认 None→cfg=1.0）")
-    parser.add_argument("--jepa-loss-kind", choices=["cosine", "ln_l1", "ln_l2"],
-                        default=None, help="cosine=旧行为；ln_l1/ln_l2=V-JEPA 式")
+    parser.add_argument("--jepa-loss-kind",
+                        choices=["cosine", "ln_l1", "ln_l2", "uncertainty",
+                                 "uncertainty_feedback"],
+                        default=None,
+                        help="cosine=旧行为；ln_l1/ln_l2=V-JEPA 式；"
+                             "uncertainty=学习置信度头；uncertainty_feedback=逐 token 闭式负反馈")
+    parser.add_argument("--jepa-uncertainty-prior", type=float, default=None,
+                        help="DEV §2.2.294 置信度先验 λ（默认 0.25）")
+    parser.add_argument("--jepa-uncertainty-s-max", type=float, default=None,
+                        help="DEV §2.2.294 权重下界 log 尺度（默认 4.0）")
+    parser.add_argument("--jepa-uncertainty-init-bias", type=float, default=None,
+                        help="DEV §2.2.294 置信度头初始 bias（默认 8.0，近 cosine）")
     parser.add_argument("--ladder-stage",
                         choices=["full", "image", "text", "shared", "cross", "decoder"],
                         default=None,
@@ -2884,6 +2959,9 @@ def main():
         jepa_weight=args.jepa_weight,
         weight_decay=args.weight_decay,
         jepa_loss_kind=args.jepa_loss_kind,
+        jepa_uncertainty_prior=args.jepa_uncertainty_prior,
+        jepa_uncertainty_s_max=args.jepa_uncertainty_s_max,
+        jepa_uncertainty_init_bias=args.jepa_uncertainty_init_bias,
         ladder_stage=args.ladder_stage,
         loss_scope=args.loss_scope,
         ema_decay_schedule=args.ema_decay_schedule,
@@ -3041,7 +3119,8 @@ def main():
                 "raw_teacher_obdc_alpha_pr_text",
                 "raw_teacher_obdc_private_shrink",
                 "raw_teacher_obdc_private_shrink_warmup",
-                "raw_teacher_obdc_private_shrink_raw_loss"):
+                "raw_teacher_obdc_private_shrink_raw_loss",
+                "raw_teacher_obdc_output_center"):
             if _obdc_field in cli_explicit_dests:
                 setattr(cfg, _obdc_field, getattr(args, _obdc_field))
         # §2.2.281 CD-NRD 纯损失标量/采样参数允许 resume 显式覆盖；
@@ -3054,7 +3133,12 @@ def main():
                 "raw_teacher_cdnrd_p_m",
                 "raw_teacher_cdnrd_p_o",
                 "raw_teacher_cdnrd_p_j",
-                "raw_teacher_cdnrd_swap_prob"):
+                "raw_teacher_cdnrd_swap_prob",
+                "raw_teacher_cdnrd_soft_weight",
+                "raw_teacher_cdnrd_w_min",
+                "raw_teacher_cdnrd_w_max",
+                "raw_teacher_cdnrd_soft_eps",
+                "raw_teacher_cdnrd_fast_ema_beta"):
             if _cdnrd_field in cli_explicit_dests:
                 setattr(cfg, _cdnrd_field, getattr(args, _cdnrd_field))
         if args.instance_retention_ckpt is not None:
