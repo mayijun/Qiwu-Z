@@ -418,3 +418,5 @@ import LeanMath.Decoder.SameCaptionVerification
 import LeanMath.Readout.WordReadoutBank
 import LeanMath.Readout.SetVsMeanReadout
 import LeanMath.Encoder.DecoderSourceCosGate
+import LeanMath.Encoder.DecoderSourceOrthogonalFrame
+import LeanMath.Encoder.ConnectorTokenAdapter

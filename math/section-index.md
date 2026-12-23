@@ -843,4 +843,5 @@
 | <a id="sec-2.2.292"></a>[§2.2.292](archive.md#sec-2.2.292) | LARM-SCA：每头 gate logit 混合完整与去均值残差 K 消息；Lean 17 条；C881 100 步 G2 own CE +.0948 超门、zeroattn 转负 FAIL 关闭；默认关 | 归档（停） |
 | <a id="sec-2.2.293"></a>[§2.2.293](archive.md#sec-2.2.293) | CAG-SM：逐 token 门 g=2σ(a cos(h,m)+b) 缩放消息，a=b=0 恒等；Lean 30 条；C882 100 步 G2 own CE +.1194、zeroattn 转负、G3 shared +.31% FAIL 关闭；默认关 | 归档（停） |
 | <a id="sec-2.2.294"></a>[§2.2.294](dev.md#sec-2.2.294) | 逐 token 置信度加权 JEPA（opt-in）：可选置信度头，w(1−cos)−λ log w；Lean 29 条；含 uncertainty_feedback；C883 学习头 100 步 FAIL 关闭，feed 独立未验证 | DEV（学习头关闭） |
-| <a id="sec-2.2.295"></a>[§2.2.295](dev.md#sec-2.2.295) | 算子不确定性下的 decoder source 读出（OUSR）：worst-case 算子残差恒等式、残差—信号耦合、零源边界与 rank-one 径向收缩；条件候选 OUSR-RC 残差耦合正则；仅数学草案/未实现/未预注册 | DEV（草案） |
+| <a id="sec-2.2.295"></a>[§2.2.295](dev.md#sec-2.2.295) | 算子不确定性下的 decoder source 读出（OUSR）：worst-case 算子残差恒等式、残差—信号耦合、零源边界与 rank-one 径向收缩；条件候选 OUSR-RC 残差耦合正则；2026-12-23 约束复核与 Stage 0 审计后冻结（C754 固定权重 shrink 反证 CAG 归因，A1/A3/A4/A6/B1–B5/C1/C3/D5/E2 未过），未实现/未预注册/未改默认 | DEV（Stage 0 冻结） |
+| <a id="sec-2.2.296"></a>[§2.2.296](dev.md#sec-2.2.296) | 上下文条件化正交源读出帧（CCOSF，DEV）：逐 token 块正交旋转 `m_eff=R(θ_t)m_t`，`θ_k=w_kᵀh_t`，零初始化恒等；Lean 21 条（范数守恒/CAG 标量收缩不可达/径向一阶为零/校准接受回退）；约束符合性表 A1–D6；未实现/未预注册/未改默认，先 Stage 0 | DEV（仅数学/Lean；阶段 0 待执行） |

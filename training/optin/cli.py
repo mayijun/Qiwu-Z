@@ -367,6 +367,8 @@ def add_optin_arguments(parser):
                         help="§2.2.292 LARM-SCA：decoder 直连源逐头学习完整/残差 K 路由凸混合（0/1，默认 0）")
     parser.add_argument("--decoder-source-cos-gate", type=int, default=None,
                         help="§2.2.293 CAG-SM：decoder 直连源逐 token 余弦对齐幅度门（0/1，默认 0）")
+    parser.add_argument("--decoder-source-orthogonal-frame", type=int, default=None,
+                        help="§2.2.296 CCOSF：decoder 直连源消息保范块对角正交帧（0/1，默认 0）")
     parser.add_argument("--cross-pred-target-weights", type=str, default=None,
                         help='JSON 对象，如 {"image":1,"text":1}；空=全部 1')
     parser.add_argument("--stat-pred-weight", type=float, default=None,
@@ -1444,6 +1446,9 @@ def optin_config_kwargs(args, _scon_ids=(), _scon_prior=(), _scon_bias=(), _wp_h
         decoder_source_cos_gate=(
             None if getattr(args, "decoder_source_cos_gate", None) is None
             else bool(args.decoder_source_cos_gate)),
+        decoder_source_orthogonal_frame=(
+            None if getattr(args, "decoder_source_orthogonal_frame", None) is None
+            else bool(args.decoder_source_orthogonal_frame)),
         cross_pred_center_weight=args.cross_pred_center_weight,
         cross_pred_pool_residual_weight=args.cross_pred_pool_residual_weight,
         cross_pred_pool_queue=args.cross_pred_pool_queue,

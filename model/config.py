@@ -1049,6 +1049,45 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
     _ca_alpha = float(getattr(cfg, "decoder_source_content_alpha", 0.5))
     if not (0.0 <= _ca_alpha <= 1.0):
         raise ValueError("decoder_source_content_alpha 必须在 [0,1] 内")
+    _dsof = bool(getattr(cfg, "decoder_source_orthogonal_frame", False))
+    if _dsof:
+        if not bool(getattr(cfg, "decoder_source_cross_attn", False)):
+            raise ValueError(
+                "decoder_source_orthogonal_frame 需要 decoder_source_cross_attn=True")
+        if str(getattr(cfg, "decoder_cross_attn_qk_norm", "none")) != "cosine":
+            raise ValueError(
+                "decoder_source_orthogonal_frame 需要 decoder_cross_attn_qk_norm=cosine")
+        if not bool(getattr(cfg, "decoder_cross_attn_bound_out_unit", False)):
+            raise ValueError(
+                "decoder_source_orthogonal_frame 需要 decoder_cross_attn_bound_out_unit=True")
+        if bool(getattr(cfg, "decoder_cross_attn_gate_learnable", False)):
+            raise ValueError(
+                "decoder_source_orthogonal_frame 需要固定 gate（gate_learnable=False）")
+        if (_dscg or _dsvr or _dskr or _dskm
+                or bool(getattr(cfg, "decoder_source_content_line", False))
+                or bool(getattr(cfg, "decoder_cross_attn_bounded_linear", False))
+                or bool(getattr(cfg, "decoder_cross_attn_bound_out_norm", False))
+                or _ca_cap > 0.0):
+            raise ValueError(
+                "decoder_source_orthogonal_frame 与 CAG/DSVR/DSKR/LARM/"
+                "content_line/bounded_linear/bound_out_norm/msg_ratio_cap 互斥")
+        # CCOSF guard 的固定 B_cal 参考 NLL 走 C887/C892 全 mask 查询+reader 路径；
+        # 其他路径会使 guard 切片语义漂移，直接硬失败。
+        if not bool(getattr(cfg, "cross_text_all_mask_query", False)):
+            raise ValueError(
+                "decoder_source_orthogonal_frame 需要 cross_text_all_mask_query=True")
+        if int(getattr(cfg, "cross_txt_extra_slots", 0) or 0) != 0:
+            raise ValueError("decoder_source_orthogonal_frame 需要 cross_txt_extra_slots=0")
+        if str(getattr(cfg, "cross_text_gen_point", "reader")) != "reader":
+            raise ValueError("decoder_source_orthogonal_frame 需要 cross_text_gen_point='reader'")
+        if float(getattr(cfg, "source_word_readout_weight", 0.0) or 0.0) != 0.0:
+            raise ValueError("decoder_source_orthogonal_frame 需要 source_word_readout_weight=0")
+        if float(getattr(cfg, "cross_text_decoder_grad_block", 0.0) or 0.0) != 0.0:
+            raise ValueError(
+                "decoder_source_orthogonal_frame 需要 cross_text_decoder_grad_block=0")
+        if bool(getattr(cfg, "cross_text_content_only_ce", False)):
+            raise ValueError(
+                "decoder_source_orthogonal_frame 需要 cross_text_content_only_ce=False")
     _ppr = int(getattr(cfg, "pooled_protect_rank", 0) or 0)
     if _ppr < 0 or _ppr > int(cfg.dim):
         raise ValueError("pooled_protect_rank 必须在 [0, dim] 内")
@@ -2755,6 +2794,9 @@ def config_from_checkpoint(raw_cfg):
         values["decoder_source_content_line"] = False
     if "decoder_source_content_alpha" not in values:
         values["decoder_source_content_alpha"] = 0.5
+    if "decoder_source_orthogonal_frame" not in values:
+        # §2.2.296 CCOSF 是 opt-in 新结构；旧 ckpt 缺字段时必须保持关闭旧路径。
+        values["decoder_source_orthogonal_frame"] = False
     if "raw_teacher_mean_target_center" not in values:
         # 2026-12-22 起新配置默认启用 TGC-RTA；旧 ckpt 缺字段时其历史
         # 实际路径是 full-g RTA，必须恢复 False 以免加载时静默改变目标规范。

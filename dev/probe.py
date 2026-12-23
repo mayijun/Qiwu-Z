@@ -955,6 +955,57 @@ def _screen(argv=None):
     print(json.dumps(summary, ensure_ascii=False, indent=2, allow_nan=False))
     return {'pass': 0, 'fail': 1, 'incomplete': 2}.get(str(report.get('status')), 2) if args.strict_exit else 0
 _screen.__doc__ = 'pre-pilot 筛选门：按冻结 spec（jepa-pre-pilot-screen/v1）对照诊断指标 JSON 判定 PASS/FAIL/INCOMPLETE，校验 pre_pilot_screen sha256；PASS 仅必要非充分，不替代 Lean/CPU 单测/GPU smoke/G0-G3；--strict-exit 才返回 0/1/2。'
+@command('reconstruction_eval')
+def _reconstruction_eval(argv=None):
+    import json
+    from pathlib import Path
+    ap = argparse.ArgumentParser(prog='dev/probe.py reconstruction_eval')
+    ap.add_argument('--ckpt', default='', help='兼容 JEPA checkpoint；--self-test 可省略')
+    ap.add_argument('--records', default='', help='评测记录 JSON/JSONL（含 image_path/caption/tokens/query_tokens/spans）')
+    ap.add_argument('--declaration', default='', help='可选输入集合声明 JSON（input_set/target_modality/target_distribution）')
+    ap.add_argument('--input-set', default='', choices=('', 'text_self', 'image_self', 'text_query+image_source', 'image_query+text_source'))
+    ap.add_argument('--target-modality', default='', choices=('', 'text', 'image'))
+    ap.add_argument('--target-distribution', default='')
+    ap.add_argument('--manifest', default='', help='可选冻结数据 manifest 路径/标识')
+    ap.add_argument('--split', default=''); ap.add_argument('--tokenizer', default='')
+    ap.add_argument('--precision', default='fp32'); ap.add_argument('--device', default='cpu')
+    ap.add_argument('--window-skips', nargs='*', type=int, default=None, help='独立窗口起点，如 0 32；缺省 [0]')
+    ap.add_argument('--window-size', type=int, default=None, help='每个窗口记录数；缺省取到末尾')
+    ap.add_argument('--donor-policy', choices=('cyclic', 'next', 'prev', 'none'), default='cyclic')
+    ap.add_argument('--seed', type=int, default=42)
+    ap.add_argument('--bootstrap-reps', type=int, default=1000)
+    ap.add_argument('--gates-json', default='', help='冻结门槛 JSON（metric/op/threshold）；无则 gates=[]')
+    ap.add_argument('--trajectory-json', default='', help='可选多步汇总 JSON：[{step,summary},...] 供轨迹守卫')
+    ap.add_argument('--trajectory-spec-json', default='', help='轨迹守卫规格 JSON（interval/steps/limits）')
+    ap.add_argument('--disable-gauge', action='store_true')
+    ap.add_argument('--out', default='', help='JSON 报告输出路径')
+    ap.add_argument('--self-test', action='store_true', help='CPU tiny 模型 A/B/C 只读自检')
+    args = ap.parse_args(argv)
+    from dev.common import reconstruction_eval as rec_eval
+    if args.self_test:
+        result = rec_eval.run_cli(args)
+        text = json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False)
+        print(text)
+        if args.out:
+            p = Path(args.out); p.parent.mkdir(parents=True, exist_ok=True); p.write_text(text + '\n', encoding='utf-8')
+        return 0 if result.get('ok') else 1
+    if args.declaration:
+        decl = json.loads(Path(args.declaration).read_text(encoding='utf-8'))
+        args.input_set = args.input_set or decl.get('input_set', '')
+        args.target_modality = args.target_modality or decl.get('target_modality', '')
+        args.target_distribution = args.target_distribution or decl.get('target_distribution', '')
+        args.manifest = args.manifest or decl.get('manifest', '')
+        args.split = args.split or decl.get('split', '')
+    if not args.ckpt or not args.records or not args.input_set or not args.target_modality:
+        ap.error('需要 --ckpt --records --input-set --target-modality（均见草案输入集合声明）')
+    if not args.target_distribution:
+        ap.error('需要 --target-distribution（输入集合匹配声明）')
+    result = rec_eval.run_cli(args)
+    if not args.out:
+        print(json.dumps({'summary': result['summary'], 'gates': result.get('gates', [])}, ensure_ascii=False, indent=1, allow_nan=False))
+    return 0
+_reconstruction_eval.__doc__ = '只读重建评测（A 单模态自重建保真 / B 受控 grounded 与矛盾/无依据率 / C 反事实源变化一致性），输出显式输入集合声明、边界与冻结 SHA；不改默认、不训练。'
+
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if not argv or argv[0] in ('-h', '--help'): print(__doc__); return 0 if argv else 2

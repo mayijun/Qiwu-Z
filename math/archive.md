@@ -7792,3 +7792,72 @@ g_t = 2\,\sigma(z_t)=\frac{2}{1+e^{-z_t}},
 - 解释边界：单 seed/100 步筛选；Lean 30 条与 screen/smoke 只证有限标量/初始化/边界，不证训练收益。CAG-SM 的 a≈0、b=-0.161 与 own CE/zeroattn 恶化说明当前 decoder 直连源消息与 own CE/reader 路径耦合极敏感，连近全局 8% 幅度收缩也失败；按规则不扩 200/300、不调参、不改初值/门/阈值、不扩 seed、不换名重试当前定义。
 - 默认保持 `decoder_source_cos_gate=False`；opt-in 代码与 Lean 保留但关闭；跨模态语义对齐、反塌缩与完整可预测/半可预测/不可预测目标仍未完成。
 
+## <a id="sec-2.2.294"></a>§2.2.294 逐 token 置信度加权 JEPA 目标（Uncertainty-Weighted JEPA，C883 学习头 / C885 闭式反馈关闭）
+
+**1. 动机与 C870 探针依据。** C870 在 C855 独立文本 held-out 切片（rows `[24512,25024)`，512 张图 × 5 captions；修正 `attention_mask=(ids!=pad_id)` 后的 512 行同集对照）上重测单掩码冻结教师 token hidden 可预测性：content-only valid-mask `tok_pos_resid` OOF ridge R² `.3496`，copy baseline `.2989`，位置先验 `.2259`，shuffled-X `.3690` 负值；方差近似分解为 position/template prior 22.6% + masked-view 教师自洽复制 23.1% + ridge 额外线性映射 3.9% + 未能由线性探针解释约 50.4%。残差分析显示未解释部分 effective rank 130.7、pred-error 近正交、集中在稀有 content token（频率≥100 组 residual R² .451；频率=1 组 .210），top-200 token 线性身份解码 top1 18.47% 仅与 position-majority 18.57% 持平；简单 RFF 非线性探针未提高残差 R²。结论：原等权单点余弦目标同时拟合位置/模板/上下文共享分量与高秩、分散、不可约的稀有 content 残差；应让模型显式表达残余不确定性，而不是强行把所有位置压成单点。
+
+**2. 目标定义（默认关闭 opt-in）。** 对每个有效 token \(\ell\)，保留原连续 \(Z\) 目标与 stop-gradient，令归一化预测与归一化目标为 \(\hat p_\ell=p_\ell/\max(\|p_\ell\|_2,\epsilon)\)、\(\hat z_\ell=z_\ell/\max(\|z_\ell\|_2,\epsilon)\)，角误差
+\[
+e_\ell = 1-\langle \hat p_\ell,\hat z_\ell\rangle = \tfrac12\|\hat p_\ell-\hat z_\ell\|_2^2\in[0,2].
+\]
+预测器共享 MLP 在输出最终线性层之前额外接一个标量置信度头，输出 logit \(r_\ell\in\mathbb R\)（仅当 `jepa_loss_kind="uncertainty"` 时创建，参数形状 \(h\times1\)，零权、bias 默认 `+8.0`）。置信度权重为
+\[
+w_\ell = w_{\min} + (1-w_{\min})\,\sigma(r_\ell)\in(w_{\min},1),\qquad w_{\min}=e^{-s_{\max}},
+\]
+其中 \(\sigma\) 为 logistic，默认 \(s_{\max}=4.0\)（\(w_{\min}\approx0.0183\)），\(\lambda=0.25\)（`jepa_uncertainty_prior`）。逐 token 损失为
+\[
+\ell_\ell(e_\ell,w_\ell)=w_\ell e_\ell-\lambda\log w_\ell .
+\]
+训练目标为有效 token 平均
+\[
+\bar\ell_m=\frac{\sum_{b\ell}a^m_{b\ell}\ell_{b\ell}(e,w)}
+{\sum_{b\ell}a^m_{b\ell}},\qquad a^m=\mathrm{valid}_m\land\mathrm{target}_m,
+\]
+空集合返回与预测相连的零；其余损失、目标 stop-grad、B=1/g=4 累积与 DDP 口径不变。等价地 \(w\) 是点误差的有效权重，\(-\lambda\log w\) 是对低置信度的惩罚；高误差 token 可以降低 \(w\) 以避免强行拟合不可约残差，但 \(w\ge w_{\min}>0\) 保证点误差梯度始终有正下界，防止“把难 token 权重压到 0”的自证忽略（与 §2.2.281 的自证塌缩反例相容）。
+
+**3. 关键性质与边界（Lean `UncertaintyWeightedJepa.lean`）。** 已形式化并通过 `lake build LeanMath` 的核心命题：
+
+- `tokenLoss_nonneg`：\(\lambda\ge0,e\ge0,0<w\le1\Rightarrow \ell_\ell\ge0\)；
+- `tokenLoss_eq_zero_iff`：\(\lambda>0,e\ge0,0<w\le1\) 时 \(\ell_\ell=0\iff e=0\land w=1\)；
+- `tokenLoss_strictMono_error`：固定 \(w>0\) 时 \(\ell_\ell\) 对误差 \(e\) 严格递增；
+- `tokenLoss_weight_one`：\(w=1\Rightarrow\ell_\ell=e\)，即高置信度时精确退化为原余弦损失；
+- `tokenLoss_min_at_one_of_le`：若 \(e\le\lambda\)，可行域上最优权重为 \(w=1\)，最小损失为 \(e\)；
+- `tokenLoss_ge_unconstrained_optimum`：若 \(e>0\)，任意可行 \(w>0\) 满足 \(\ell(e,\lambda/e)\le\ell(e,w)\)（无约束最优 \(w^*=\lambda/e\)）；
+- `tokenLoss_mono_of_weight_threshold`：若 \(\lambda\le e w_1\)，则 \(w\ge w_1\) 上损失关于 \(w\) 非减，因此下界 \(w_{\min}\) 在 \(e\ge\lambda/w_{\min}\) 时达到约束最优；
+- `logistic_pos` / `logistic_lt_one` / `confidenceWeight_bounds`：实现中的 logistic 参数化把任意 logit 映射到 \([w_{\min},1]\)（\(0<w_{\min}\le1\)）；
+- `tokenLoss_min_at_wmin_of_threshold`：若 \(\lambda\le e w_{\min}\)，则下界 \(w_{\min}\) 在可行域 \([w_{\min},1]\) 上全局最优；
+- `tokenLoss_min_at_interior`：若 \(e>\lambda>e w_{\min}\)，则内点 \(w^*=\lambda/e\in(w_{\min},1)\) 在可行域上全局最优；
+- `tokenLoss_min_at_clip`：统一证明 \(w^*=\mathrm{clip}(\lambda/e,w_{\min},1)=\max(w_{\min},\min(1,\lambda/e))\) 在可行域 \([w_{\min},1]\) 上全局最优（\(e>0\)）；
+- `tokenLoss_at_optimum`：内点最优值闭式 \(\ell(e,\lambda/e)=\lambda(1+\log(e/\lambda))\)；
+- `confidenceWeight_strict_bounds` / `confidenceWeight_pos` / `wmin_exp_bounds`：实现参数化的严格界 \(w\in(w_{\min},1)\)、正性，以及 \(w_{\min}=e^{-s_{\max}}\in(0,1)\)（\(s_{\max}>0\)）；
+- `tokenLoss_error_lipschitz` / `tokenLoss_error_lower_lipschitz`：误差改变的损失变化满足 \(w_{\min}|e_2-e_1|\le|\ell(e_2,w)-\ell(e_1,w)|\le|e_2-e_1|\)，给出点误差梯度权重的上下界；
+- `tokenLoss_hasDerivAt_error` / `tokenLoss_hasDerivAt_weight`：给出导数闭式 \(\partial_e\ell=w\)、\(\partial_w\ell=e-\lambda/w\)。
+
+因此无约束/有界最优权重可写为 \(w^*(e)=\min(1,\max(w_{\min},\lambda/e))\)：低误差 \(e\le\lambda\) 保持原余弦权重 1，高误差 token 被平滑降权，极端误差被限制在 \(w_{\min}\) 而有界梯度。该目标保持 \(Z\) 连续、无离散量化/码本、无 batch 统计、B=1/g=1 与 g=4 逐 token 有定义，GPU 路径仅为标量 logistic/exp/log 与一个小线性头，不需要额外前向或 kernel。
+
+**明确不声称**：本目标不是完整条件分布/多假设采样器；\(\lambda,s_{\max}\)、置信度头结构/初始化、中心化方式与训练步数需要在独立预注册中冻结验证；数学只证有限逐 token 性质，不证优化动力学、置信度校准、稀有 content 语义保留/改善、反塌缩、检索/CE、跨 seed 稳健性或默认收益。风险是模型可能把难 content token 学到高不确定度而降权，故必须在小 batch/远程 pilot 中以语义与源消费门核对，不能仅以训练 mask loss 下降作为收益。
+
+**4. 实现与默认边界（2026-12-23）。** 已按 opt-in 方式实现：`model/config.py` 新增 `jepa_loss_kind="uncertainty"`、`jepa_uncertainty_prior=0.25`、`jepa_uncertainty_s_max=4.0`、`jepa_uncertainty_init_bias=8.0`；`LatentPredictor(..., uncertainty_head=True)` 仅在 `jepa_loss_kind=="uncertainty"` 时创建零权/高偏置标量头（默认模型 state_dict 与旧 ckpt 键不变，init-from 旧 ckpt 允许缺失 `predictor.uncertainty_head.`）；`training/losses.py::jepa_target_loss` 新增 `kind="uncertainty"`，`forward_losses` 输出统计 `jepa_unc_weight_img/txt` 与 `jepa_unc_low_img/txt`；CLI/远程 wrapper 已透传三个字段。`tests/test_jepa_target.py` 覆盖非负/零集/梯度/权重界/配置迁移/头开关/微模型 B=1 前向反向；验证边界包括 CPU 全量测试（C883 screen 冻结日志 `294 passed`）、init-from 旧 ckpt 缺 head 允许从零权/8.0 bias 开始、B=1/g=4 微模型累积 4 microbatch 一步更新有限且 head bias 8→7.99892。
+
+**学习头分支已由 C883 独立 100 步试点关闭（2026-12-23，`pilot_fail_stop_100`）**：预注册冻结配方 ctrl `cosine` vs uwise `uncertainty`（B=1/g=4/seed42/100 步，从 `p0h_s400.pt` 起跑），screen 40/40、GPU 1-step smoke 两臂 25/25 PASS；G0/G1/G2 PASS（val256 raw `−0.586pp`、centered `0.000pp`、source own CE `6.2152→6.0967`、zeroattn−own `−0.0170→+0.0407`、fit cos `+0.00306`），但 G3 fixed shared mean `+0.0596%` 越过严格 `1.00×` 门槛（`0.11907343→0.11914445`，`+7.10e-5`），G4 `uwise_head_learned_bias` 因 bf16 ckpt 在 bias=8.0 处 ULP=0.0625、保存值仍为 8.0 而失败；机制实际未形成有效 downweight（权重全程 `0.99967–0.99991`、low fraction=0，head weight norm 0.45 仅改变 hidden 方向而几乎不改 logit）。按预注册不调参、不放宽门槛、不扩 200 步、不换名重试；`jepa_loss_kind="uncertainty"` 保留为关闭 opt-in，默认仍 `cosine`；证据见 [C883 report](../experiments/2026-12-23_c883-uwise-100-pilot/report.md)。同节第 5 项 `uncertainty_feedback` 是独立无头分支，已由 C885 独立 100 步 pilot 关闭（见下）。
+
+**5. 逐 token 闭式负反馈（`uncertainty_feedback`，同日扩展）。** 为去掉学习式置信度头/初始化 bias，令置信度直接由当前归一化误差反馈得到：
+\[
+w^*(e)=\operatorname{clip}\!\left(\frac{\lambda}{e},\,w_{\min},\,1\right)
+=\max\!\left(w_{\min},\min\!\left(1,\frac{\lambda}{e}\right)\right),\quad e>0,
+\]
+且 \(w^*(0)=1\)（`e=0` 走 if 分支避免除零）；逐 token 闭环损失为
+\[
+\ell^{\mathrm{fb}}(e)=\min_{w\in[w_{\min},1]}\bigl(w e-\lambda\log w\bigr)
+=\ell(e,w^*(e)).
+\]
+这是逐 token 负反馈：\(w^*\) 对误差单调不增（高误差自动降置信度、低误差升回 1），边界由 \(w_{\min}\) 与 \(1\) 限定；不创建预测头、不手工设逐 token 置信度、无跨 step 状态/batch 统计。由于 \(w^*(e)\) 用 detach 后的误差计算、梯度只经 \(e\)，由包络/最优性有 \(\partial_e\ell^{\mathrm{fb}}=w^*\in[w_{\min},1]\)，梯度仍有正下界；且 \(\ell^{\mathrm{fb}}\le e\)，对任意可行权重 \(w\) 满足 \(\ell^{\mathrm{fb}}\le\ell(e,w)\)。
+
+Lean 新增 8 条（总 29 条，`UncertaintyWeightedJepa.lean`；`lake build LeanMath` 通过）：
+- `feedbackWeight_bounds`（\(w^*(e)\in[w_{\min},1]\)）、`feedbackWeight_eq_clip`、`feedbackWeight_antitone_error`（对误差单调不增，负反馈）；
+- `feedbackLoss_eq_opt`（闭环值等于约束最优）、`feedbackLoss_nonneg`、`feedbackLoss_eq_zero_iff`（仅 \(e=0\) 为零）、`feedbackLoss_minimizes`（对所有可行权重最小）、`feedbackLoss_le_error`（不超过原 cosine 误差）。
+
+实现：`jepa_loss_kind="uncertainty_feedback"`，复用 `prior`（默认 0.25）与 `s_max`（默认 4，\(w_{\min}=e^{-s_{\max}}\)），不创建 `uncertainty_head`，不读 `init_bias`；`training/losses.py::jepa_feedback_weight` 返回 `(w,e)`，`jepa_target_loss` 支持该 kind，`forward_losses` 输出同名权重统计。`tests/test_jepa_target.py` 增 2 项（权重/损失性质与无头微模型 B=1 前向反向），CPU 全量 `293 passed`；B=1/g=4 无头微模型 4 microbatch 累积一步冒烟通过（有限、权重统计正常）。边界：这是**瞬时闭式**负反馈，不是跨 step EMA 状态反馈；仍可能对持续高误差 token 降权至 \(w_{\min}\)，需要预注册实验核对语义/源消费与自证塌缩风险；默认仍 `cosine`。
+
+
+**6. 闭式反馈分支已由 C885 独立 100 步试点关闭（2026-12-23，`pilot_fail_stop_100`）。** 预注册冻结配方 ctrl `cosine` vs ufb `uncertainty_feedback`（prior=.25、s_max=4，无学习头；B=1/g=4/seed42/100 步，从 `p0h_s400.pt` 起跑），screen 42/42、GPU 1-step smoke 两臂 29/29 PASS；G0 21/21、G1 14/14、G3 8/8、G4 22/22 PASS，G2 20/23 FAIL：source own CE `6.131116→6.349640`（+0.218524 > ctrl+0.02）、zeroattn−own `+0.089260→−0.082801`（转负且低于 ctrl−0.02），另 `ufb_s100_zeroattn_pos` 同项失败；语义 val256 raw `0.410156→0.410156`（持平）、centered `0.453125→0.455078`（+0.2pp）、fixed shared `−1.384%`/private `−3.546%` 改善、fit last20 cos `+0.001613`/MSE `−0.001960`，weights 范围 `[.464,1]` 但 last10 img/txt `.99935/1.0`、low last10=0；两臂无 head/无额外 state。结论：逐 token 置信度加权 JEPA 的 `uncertainty`（C883）与 `uncertainty_feedback`（C885）两个分支均在 100 步失败关闭，默认仍 `jepa_loss_kind="cosine"`，不调参/不放宽门槛/不扩 200 步/不换名重试；证据见 [C885 report](../experiments/2026-12-23_c885-ufb-100-pilot/report.md)。

@@ -28836,9 +28836,9 @@ t_m^{\mathrm{tot}}=t_m^{\mathrm{sh}}+t_m^{\mathrm{pr}}=B_mQ_mG_m .
 - **阶段 3（已完成，C854 `pilot_fail_stop_100`；G0/G1/G2 PASS、G3 FAIL 按预注册停在 100 步）**：预注册 `experiments/2026-12-22_c854-eobdc-100-pilot/preregistration.json`（SHA `e9dfd9ea…`，运行前冻结）对照 TGC-RTA vs E-OBDC（`raw_teacher_obdc_weight=1.0`、`raw_teacher_obdc_loss_mode='euclidean'`、`raw_teacher_obdc_private_weight=1.0`、无 λ/α 调参），B=1/g=4/seed42/100 步；两臂 rc=0、100 唯一步、nonfinite 0、TGC/private count=400、状态/结构审计全 PASS。**结果：G0 PASS、G1 PASS、G2 语义 PASS、G3 FAIL**。G2：val256 ctrl raw mean `.4395`/centered `.4531` vs eobdc `.3965/.4160`（分别 -4.30pp/-3.71pp，满足 ≥ctrl−5pp 非劣门与绝对门 raw≥.25/centered≥.30；C852 是 `.0977/.1074`），own-minus-other `.3236/.3566` 高于 ctrl `.2851/.3092`，train256 `.3945/.4004`，source delta `.00427>0` 且 ≥ctrl−.02（门过；但 zeroattn delta 由 ctrl `+.0243` 变 `-.1049`，source 消费退化，预注册未含 zeroattn 门，非事后改门）；G1 dead_dims 0/0、PR `23.17/23.61`、norm `6.88/5.66`、centered RMS `.413/.342`（C852 为 `.324/.165`），无 dead dims。训练：E-OBDC part `0.6266→0.1208`（last10 `0.1335`，低于 ctrl TGC part `.3077`；C852 trace last10 `3.56`），private 占 part `23.87%→12.46%`（C852 `82.8→74.8%`），train shared cos `.769/.774`、private cos `.514/.436`。**G3 FAIL**：Euclidean shared fixed loss mean ctrl `.11676→.12209`（变差 +4.56%，未满足 ≥5% 改善门），image `.11268→.12546`（+11.34%，超 1.05x 门失败）、text `.12084→.11873`（-1.75% 过），cos image `.6739→.6505`、text `.6776→.6844`；private fixed Q_p loss relative `0.13391→0.02055`（-84.66%，image `.12208→.02518`、text `.14574→.01591`，相对/模态≤1.05x 门过、paired 100% 更低），但**绝对零输出门 FAIL**：rel_zero image `2.6954`、text `1.5442`、mean `2.1198`（要求各 <1.0 且 mean≤.95；ctrl 为 `13.07/14.15/13.61`）；private cos `.3727/.2081` 仍低于 ctrl `.5818/.4017`；trace diagnostics private trace loss mean `11.7036→1.7194`（-85.3%，trace rel_zero mean `13.61→2.12` 仍过零基线）。结构审计全 PASS（loss_mode euclidean、private_weight 1、params 0、basis orth `7.15e-7`、block cross `1.81e-7`、projection sum `4.77e-7`、drift 0、state keys 仅 private_mean_*、count 400、TGC buffer 400）。**结论与边界**：等权欧氏损失消除了 C852 的 private 主导（占比降至 12.46%）并恢复语义非劣/健康，验证了“迹归一化权重/尺度是 C852 崩坏主因之一”的假设；但 held-out shared 目标略差（image +11.3%）且 private 绝对仍为 2.12× 零基线、source zeroattn 退化，G3 未过。按预注册不扩 200/seed、不调 λ/α/γ/权重/基/门、不换名重试；默认仍 TGC-RTA、OBDC trace/euclidean 均默认关闭；下一步需新数学/Lean 提案解决全 d 语义锚保持（含 image 泛化）、私有绝对恢复与 source 消费，并另立新预注册。详见本地 `experiments/2026-12-22_c854-eobdc-100-pilot/README.md`；远程无 ckpt 残留、清理/L0931 释放。
 - **变更记录**：2026-12-22：基于 C852 失败诊断提出 §2.2.280 E-OBDC DEV；新增 6 条 Lean 定理（`PredictabilityDecomposedTarget.lean` 共 78 条，单文件与 `lake build LeanMath` 19022 jobs 通过）；随后完成 opt-in 实现 + CPU 105 passed + C853 B=1 GPU 1-step smoke 27/27 PASS（默认仍关闭/无训练 ckpt/远程清理 L0930 释放）；随后完成 C854 预注册 100 步两臂 pilot：**G0/G1/G2 PASS、G3 FAIL**（shared mean `.11676→.12209` 变差 +4.56%/image +11.34%，private 相对 -84.66% 但绝对 rel_zero mean `2.12`>0.95），按预注册停在 100，不扩 200/seed、不调 α/λ/γ/权重/基/门，默认仍关闭；下一步新数学/Lean 提案。
 
-## <a id="sec-2.2.281"></a>§2.2.281 条件 dropout 嵌套残差分解与在线可预测性场（CD-NRD，DEV；候选推导；数学+Lean 阶段 0 通过；阶段 1 独立冻结探针 C855 61/61 PASS；阶段 2 opt-in 实现（默认关闭/旧路径不变）+ CPU 269 passed + C857 GPU 1-step smoke 35/35 PASS；阶段 3 待做，§11 Lean 清单 A1–A10 与参数化学习进度软权重族 B1–B4 已证，待预注册冻结具体数值/门）
+## <a id="sec-2.2.281"></a>§2.2.281 条件 dropout 嵌套残差分解与在线可预测性场（CD-NRD，DEV；候选推导；数学+Lean 阶段 0 通过；阶段 1 独立冻结探针 C855 61/61 PASS；阶段 2 opt-in 实现（默认关闭/旧路径不变）+ CPU 269 passed + C857 GPU 1-step smoke 35/35 PASS；**阶段 3 C864/C867 已执行并 `pilot_fail_stop_100`（G2 语义/G3 固定目标 FAIL）；后继 §2.2.286 RTA-SP-CDNRD 变体 A C868 100 步 PASS / C873 200 步 FAIL；当前定义已关闭归档，默认关闭不变；§11 Lean 清单 A1–A10 与 B1–B4 已证**）
 
-**状态与授权边界（2026-12-22；阶段 0 Lean 与阶段 1 独立冻结探针均已通过）**：本节是 DEV 候选数学推导，**不实现训练损失/结构、不改默认、不新增 tests、不运行远程训练**。阶段 1 已按预注册完成独立冻结特征探针（C855，rows[24512,25024)，G0–G3 61/61 PASS；见 `experiments/2026-12-22_c855-cdnrd-stage1-probe/README.md`），未改动代码/默认；阶段 2 已完成 opt-in 实现（`model/optin/cdnrd.py`，默认 `raw_teacher_cdnrd_weight=0.0` 不建模块/旧路径不变）+ CPU 269 passed + C857 GPU 1-step smoke 35/35 PASS（见 `experiments/2026-12-22_c857-cdnrd-stage2-optin-smoke/README.md`），阶段 3 尚未开始（已先列 §11 Lean 待证命题清单 A1–A10/B1–B4；A1–A10 及参数化学习进度软权重族 B1–B4 已证；具体数值/冻结函数实例待阶段 3 预注册，未实现、未预注册）。阶段 2 实现边界：条件 \(C_m\) 取在线学生 masked 上下文 pooled Z（§4 允许的协议选择），不是 C855 的冻结 masked-view 教师特征；测量 EMA 是随参数变化的在线代理，不是冻结条件投影的贝叶斯风险估计；线性共享预测器 \(W_m=I,W_o=0,b=0\) 初始化使 C857 的 \(g_o=\iota=0\) 仅为初始恒等结果（非不可预测证据）；风险 EMA 以 no-grad 仅作诊断、不驱动 loss 权重；不新增数学命题/Lean，不声称有限样本一致性、优化/反坍缩/语义/decoder/参数级解耦收益。阶段 0 已把 §9 的 10 项命题形式化进 `LeanMath/InfoTheory/PredictabilityDecomposedTarget.lean` 并通过单文件与全库 build（13 条主定理 + 辅助引理；无 `sorry`/`admit`/新增 `axiom`）；Lean 范围严格限定为抽象正交投影代数、有限维显式见证与有限混合恒等式，**不覆盖**条件期望构造/估计量一致性、优化收敛、反塌缩、语义收益或性能。动机来自 C842/C844/C849/C852 的连续教训：由校准包冻结的边界（固定算子 K、固定公共子空间 \(Q\)、固定 \(\alpha/\lambda_p\)）在冻结特征探针上可通过，但端到端 100 步语义/几何失守；同时 [Architecture.md](../Architecture.md) §2.3 已把可预测性统一为相对（条件信息、预测能力、目标分辨率）的连续分层结构，明确边界是模糊、依赖条件与能力、由学习确定的，架构不预设固定子空间划分或硬阈值二分。本节把该原则落成一个可证伪候选：**不预先固定哪些方向/坐标是共享、私有或残差，而是用条件 dropout（同模态 masked 上下文、跨模态丢弃/交换）在训练/学习过程中定义并在线估计嵌套条件可预测性场**。
+**状态与授权边界（2026-12-22；阶段 0 Lean 与阶段 1 独立冻结探针均已通过）**：本节是 DEV 候选数学推导，**不实现训练损失/结构、不改默认、不新增 tests、不运行远程训练**。阶段 1 已按预注册完成独立冻结特征探针（C855，rows[24512,25024)，G0–G3 61/61 PASS；见 `experiments/2026-12-22_c855-cdnrd-stage1-probe/README.md`），未改动代码/默认；阶段 2 已完成 opt-in 实现（`model/optin/cdnrd.py`，默认 `raw_teacher_cdnrd_weight=0.0` 不建模块/旧路径不变）+ CPU 269 passed + C857 GPU 1-step smoke 35/35 PASS（见 `experiments/2026-12-22_c857-cdnrd-stage2-optin-smoke/README.md`），阶段 3 已于 2026-12-22 执行：C864 两臂与 C867 三臂均 `pilot_fail_stop_100`（G0/G1 PASS；G2 语义 val256 raw/centered 低 12–16pp、G3 shared 高 25–26%、private image 超 1.10× FAIL）；后继 §2.2.286 RTA-SP-CDNRD 变体 A C868 100 步全门 PASS，但独立 200 步 C873 `extension_fail_stop_200`（G0/G1/G2 PASS，G3 shared +0.3235% >1.00× FAIL）；当前定义已关闭，不扩 300/不调参/不换名，默认关闭不变（证据见 `docs/experiments/closed-directions.md §2.16`）。A1–A10 及 B1–B4 已证，仅保留为理论记录。阶段 2 实现边界：条件 \(C_m\) 取在线学生 masked 上下文 pooled Z（§4 允许的协议选择），不是 C855 的冻结 masked-view 教师特征；测量 EMA 是随参数变化的在线代理，不是冻结条件投影的贝叶斯风险估计；线性共享预测器 \(W_m=I,W_o=0,b=0\) 初始化使 C857 的 \(g_o=\iota=0\) 仅为初始恒等结果（非不可预测证据）；风险 EMA 以 no-grad 仅作诊断、不驱动 loss 权重；不新增数学命题/Lean，不声称有限样本一致性、优化/反坍缩/语义/decoder/参数级解耦收益。阶段 0 已把 §9 的 10 项命题形式化进 `LeanMath/InfoTheory/PredictabilityDecomposedTarget.lean` 并通过单文件与全库 build（13 条主定理 + 辅助引理；无 `sorry`/`admit`/新增 `axiom`）；Lean 范围严格限定为抽象正交投影代数、有限维显式见证与有限混合恒等式，**不覆盖**条件期望构造/估计量一致性、优化收敛、反塌缩、语义收益或性能。动机来自 C842/C844/C849/C852 的连续教训：由校准包冻结的边界（固定算子 K、固定公共子空间 \(Q\)、固定 \(\alpha/\lambda_p\)）在冻结特征探针上可通过，但端到端 100 步语义/几何失守；同时 [Architecture.md](../Architecture.md) §2.3 已把可预测性统一为相对（条件信息、预测能力、目标分辨率）的连续分层结构，明确边界是模糊、依赖条件与能力、由学习确定的，架构不预设固定子空间划分或硬阈值二分。本节把该原则落成一个可证伪候选：**不预先固定哪些方向/坐标是共享、私有或残差，而是用条件 dropout（同模态 masked 上下文、跨模态丢弃/交换）在训练/学习过程中定义并在线估计嵌套条件可预测性场**。
 
 **1. 条件空间、嵌套条件期望投影与残差恒等式。** 设 \((\Omega,\mathcal F,\mathbb P)\) 为概率空间，目标 \(Y\in L^2(\mathcal F;\mathcal H)\) 为 Hilbert-valued 特征（例如冻结教师池化 \(g_m\in\mathbb R^d\)，或 token/区域特征；后文先对一般 \(\mathcal H\) 陈述）。对任意子 \(\sigma\)-代数 \(\mathcal A\subseteq\mathcal F\)，记条件期望投影
 \[
@@ -29562,78 +29562,57 @@ r_S^{(t)}
 
 **5. 与 §2.2.281 的关系与变更记录。** 本节复用 §2.2.281 的条件定义、风险 EMA、stop-grad 软权重族 A/B 与 donor 约定；新增点是 (i) 每微批显式 \(L_{\rm RTA}\) 主锚点（固定系数 1），(ii) 固定循环 `m,o,j,∅` 的分层条件调度，(iii) 默认把辅助项严格隔离为 predictor-only（变体 A），(iv) 把 empty/o 无法向 encoder 提供对齐梯度的事实作为设计边界而非待调参数。2026-12-22 追加本节：基于 C864/C867 `pilot_fail_stop_100` 的三臂证据写清 RTA-SP-CDNRD 公式与 Lean 义务；随后完成 Lean 阶段 1 证明（PASS、无 sorry/admit/新公理）与默认关闭的 opt-in 变体 A 实现、CPU 不变量测试（全量 280 passed）；进一步按独立预注册完成 C868 两臂 100 步 pilot（GPU smoke 两臂 PASS、G0–G3 全 PASS，裁决 `pilot_pass_continue_200`；详见 [C868 report](../experiments/2026-12-22_c868-rta-sp-cdnrd-variant-a-two-arm-pilot/report.md)）。默认未改、未调参/改门；后续 200 步仅可按新独立预注册进行，变体 B 与 soft-weight RTA-SP 仍未验证。 2026-12-23 追加 C873 独立 200 步扩展：`extension_fail_stop_200`（G0/G1/G2 PASS；G3 仅 shared fixed mean +0.3235% 超严格 1.00× FAIL），按预注册停止并记录；默认关闭且默认路径不变。
 
-<a id="sec-2.2.294"></a>
-#### 2.2.294 逐 token 置信度加权 JEPA 目标（Uncertainty-Weighted JEPA；DEV opt-in）
-
-**1. 动机与 C870 探针依据。** C870 在 C855 独立文本 held-out 切片（rows `[24512,25024)`，512 张图 × 5 captions；修正 `attention_mask=(ids!=pad_id)` 后的 512 行同集对照）上重测单掩码冻结教师 token hidden 可预测性：content-only valid-mask `tok_pos_resid` OOF ridge R² `.3496`，copy baseline `.2989`，位置先验 `.2259`，shuffled-X `.3690` 负值；方差近似分解为 position/template prior 22.6% + masked-view 教师自洽复制 23.1% + ridge 额外线性映射 3.9% + 未能由线性探针解释约 50.4%。残差分析显示未解释部分 effective rank 130.7、pred-error 近正交、集中在稀有 content token（频率≥100 组 residual R² .451；频率=1 组 .210），top-200 token 线性身份解码 top1 18.47% 仅与 position-majority 18.57% 持平；简单 RFF 非线性探针未提高残差 R²。结论：原等权单点余弦目标同时拟合位置/模板/上下文共享分量与高秩、分散、不可约的稀有 content 残差；应让模型显式表达残余不确定性，而不是强行把所有位置压成单点。
-
-**2. 目标定义（默认关闭 opt-in）。** 对每个有效 token \(\ell\)，保留原连续 \(Z\) 目标与 stop-gradient，令归一化预测与归一化目标为 \(\hat p_\ell=p_\ell/\max(\|p_\ell\|_2,\epsilon)\)、\(\hat z_\ell=z_\ell/\max(\|z_\ell\|_2,\epsilon)\)，角误差
-\[
-e_\ell = 1-\langle \hat p_\ell,\hat z_\ell\rangle = \tfrac12\|\hat p_\ell-\hat z_\ell\|_2^2\in[0,2].
-\]
-预测器共享 MLP 在输出最终线性层之前额外接一个标量置信度头，输出 logit \(r_\ell\in\mathbb R\)（仅当 `jepa_loss_kind="uncertainty"` 时创建，参数形状 \(h\times1\)，零权、bias 默认 `+8.0`）。置信度权重为
-\[
-w_\ell = w_{\min} + (1-w_{\min})\,\sigma(r_\ell)\in(w_{\min},1),\qquad w_{\min}=e^{-s_{\max}},
-\]
-其中 \(\sigma\) 为 logistic，默认 \(s_{\max}=4.0\)（\(w_{\min}\approx0.0183\)），\(\lambda=0.25\)（`jepa_uncertainty_prior`）。逐 token 损失为
-\[
-\ell_\ell(e_\ell,w_\ell)=w_\ell e_\ell-\lambda\log w_\ell .
-\]
-训练目标为有效 token 平均
-\[
-\bar\ell_m=\frac{\sum_{b\ell}a^m_{b\ell}\ell_{b\ell}(e,w)}
-{\sum_{b\ell}a^m_{b\ell}},\qquad a^m=\mathrm{valid}_m\land\mathrm{target}_m,
-\]
-空集合返回与预测相连的零；其余损失、目标 stop-grad、B=1/g=4 累积与 DDP 口径不变。等价地 \(w\) 是点误差的有效权重，\(-\lambda\log w\) 是对低置信度的惩罚；高误差 token 可以降低 \(w\) 以避免强行拟合不可约残差，但 \(w\ge w_{\min}>0\) 保证点误差梯度始终有正下界，防止“把难 token 权重压到 0”的自证忽略（与 §2.2.281 的自证塌缩反例相容）。
-
-**3. 关键性质与边界（Lean `UncertaintyWeightedJepa.lean`）。** 已形式化并通过 `lake build LeanMath` 的核心命题：
-
-- `tokenLoss_nonneg`：\(\lambda\ge0,e\ge0,0<w\le1\Rightarrow \ell_\ell\ge0\)；
-- `tokenLoss_eq_zero_iff`：\(\lambda>0,e\ge0,0<w\le1\) 时 \(\ell_\ell=0\iff e=0\land w=1\)；
-- `tokenLoss_strictMono_error`：固定 \(w>0\) 时 \(\ell_\ell\) 对误差 \(e\) 严格递增；
-- `tokenLoss_weight_one`：\(w=1\Rightarrow\ell_\ell=e\)，即高置信度时精确退化为原余弦损失；
-- `tokenLoss_min_at_one_of_le`：若 \(e\le\lambda\)，可行域上最优权重为 \(w=1\)，最小损失为 \(e\)；
-- `tokenLoss_ge_unconstrained_optimum`：若 \(e>0\)，任意可行 \(w>0\) 满足 \(\ell(e,\lambda/e)\le\ell(e,w)\)（无约束最优 \(w^*=\lambda/e\)）；
-- `tokenLoss_mono_of_weight_threshold`：若 \(\lambda\le e w_1\)，则 \(w\ge w_1\) 上损失关于 \(w\) 非减，因此下界 \(w_{\min}\) 在 \(e\ge\lambda/w_{\min}\) 时达到约束最优；
-- `logistic_pos` / `logistic_lt_one` / `confidenceWeight_bounds`：实现中的 logistic 参数化把任意 logit 映射到 \([w_{\min},1]\)（\(0<w_{\min}\le1\)）；
-- `tokenLoss_min_at_wmin_of_threshold`：若 \(\lambda\le e w_{\min}\)，则下界 \(w_{\min}\) 在可行域 \([w_{\min},1]\) 上全局最优；
-- `tokenLoss_min_at_interior`：若 \(e>\lambda>e w_{\min}\)，则内点 \(w^*=\lambda/e\in(w_{\min},1)\) 在可行域上全局最优；
-- `tokenLoss_min_at_clip`：统一证明 \(w^*=\mathrm{clip}(\lambda/e,w_{\min},1)=\max(w_{\min},\min(1,\lambda/e))\) 在可行域 \([w_{\min},1]\) 上全局最优（\(e>0\)）；
-- `tokenLoss_at_optimum`：内点最优值闭式 \(\ell(e,\lambda/e)=\lambda(1+\log(e/\lambda))\)；
-- `confidenceWeight_strict_bounds` / `confidenceWeight_pos` / `wmin_exp_bounds`：实现参数化的严格界 \(w\in(w_{\min},1)\)、正性，以及 \(w_{\min}=e^{-s_{\max}}\in(0,1)\)（\(s_{\max}>0\)）；
-- `tokenLoss_error_lipschitz` / `tokenLoss_error_lower_lipschitz`：误差改变的损失变化满足 \(w_{\min}|e_2-e_1|\le|\ell(e_2,w)-\ell(e_1,w)|\le|e_2-e_1|\)，给出点误差梯度权重的上下界；
-- `tokenLoss_hasDerivAt_error` / `tokenLoss_hasDerivAt_weight`：给出导数闭式 \(\partial_e\ell=w\)、\(\partial_w\ell=e-\lambda/w\)。
-
-因此无约束/有界最优权重可写为 \(w^*(e)=\min(1,\max(w_{\min},\lambda/e))\)：低误差 \(e\le\lambda\) 保持原余弦权重 1，高误差 token 被平滑降权，极端误差被限制在 \(w_{\min}\) 而有界梯度。该目标保持 \(Z\) 连续、无离散量化/码本、无 batch 统计、B=1/g=1 与 g=4 逐 token 有定义，GPU 路径仅为标量 logistic/exp/log 与一个小线性头，不需要额外前向或 kernel。
-
-**明确不声称**：本目标不是完整条件分布/多假设采样器；\(\lambda,s_{\max}\)、置信度头结构/初始化、中心化方式与训练步数需要在独立预注册中冻结验证；数学只证有限逐 token 性质，不证优化动力学、置信度校准、稀有 content 语义保留/改善、反塌缩、检索/CE、跨 seed 稳健性或默认收益。风险是模型可能把难 content token 学到高不确定度而降权，故必须在小 batch/远程 pilot 中以语义与源消费门核对，不能仅以训练 mask loss 下降作为收益。
-
-**4. 实现与默认边界（2026-12-23）。** 已按 opt-in 方式实现：`model/config.py` 新增 `jepa_loss_kind="uncertainty"`、`jepa_uncertainty_prior=0.25`、`jepa_uncertainty_s_max=4.0`、`jepa_uncertainty_init_bias=8.0`；`LatentPredictor(..., uncertainty_head=True)` 仅在 `jepa_loss_kind=="uncertainty"` 时创建零权/高偏置标量头（默认模型 state_dict 与旧 ckpt 键不变，init-from 旧 ckpt 允许缺失 `predictor.uncertainty_head.`）；`training/losses.py::jepa_target_loss` 新增 `kind="uncertainty"`，`forward_losses` 输出统计 `jepa_unc_weight_img/txt` 与 `jepa_unc_low_img/txt`；CLI/远程 wrapper 已透传三个字段。`tests/test_jepa_target.py` 覆盖非负/零集/梯度/权重界/配置迁移/头开关/微模型 B=1 前向反向；验证边界包括 CPU 全量测试（C883 screen 冻结日志 `294 passed`）、init-from 旧 ckpt 缺 head 允许从零权/8.0 bias 开始、B=1/g=4 微模型累积 4 microbatch 一步更新有限且 head bias 8→7.99892。
-
-**学习头分支已由 C883 独立 100 步试点关闭（2026-12-23，`pilot_fail_stop_100`）**：预注册冻结配方 ctrl `cosine` vs uwise `uncertainty`（B=1/g=4/seed42/100 步，从 `p0h_s400.pt` 起跑），screen 40/40、GPU 1-step smoke 两臂 25/25 PASS；G0/G1/G2 PASS（val256 raw `−0.586pp`、centered `0.000pp`、source own CE `6.2152→6.0967`、zeroattn−own `−0.0170→+0.0407`、fit cos `+0.00306`），但 G3 fixed shared mean `+0.0596%` 越过严格 `1.00×` 门槛（`0.11907343→0.11914445`，`+7.10e-5`），G4 `uwise_head_learned_bias` 因 bf16 ckpt 在 bias=8.0 处 ULP=0.0625、保存值仍为 8.0 而失败；机制实际未形成有效 downweight（权重全程 `0.99967–0.99991`、low fraction=0，head weight norm 0.45 仅改变 hidden 方向而几乎不改 logit）。按预注册不调参、不放宽门槛、不扩 200 步、不换名重试；`jepa_loss_kind="uncertainty"` 保留为关闭 opt-in，默认仍 `cosine`；证据见 [C883 report](../experiments/2026-12-23_c883-uwise-100-pilot/report.md)。工作区随后并入的 `uncertainty_feedback`（下面第 5 项）是独立无头分支，C883 未测试它。
-
-**5. 逐 token 闭式负反馈（`uncertainty_feedback`，同日扩展）。** 为去掉学习式置信度头/初始化 bias，令置信度直接由当前归一化误差反馈得到：
-\[
-w^*(e)=\operatorname{clip}\!\left(\frac{\lambda}{e},\,w_{\min},\,1\right)
-=\max\!\left(w_{\min},\min\!\left(1,\frac{\lambda}{e}\right)\right),\quad e>0,
-\]
-且 \(w^*(0)=1\)（`e=0` 走 if 分支避免除零）；逐 token 闭环损失为
-\[
-\ell^{\mathrm{fb}}(e)=\min_{w\in[w_{\min},1]}\bigl(w e-\lambda\log w\bigr)
-=\ell(e,w^*(e)).
-\]
-这是逐 token 负反馈：\(w^*\) 对误差单调不增（高误差自动降置信度、低误差升回 1），边界由 \(w_{\min}\) 与 \(1\) 限定；不创建预测头、不手工设逐 token 置信度、无跨 step 状态/batch 统计。由于 \(w^*(e)\) 用 detach 后的误差计算、梯度只经 \(e\)，由包络/最优性有 \(\partial_e\ell^{\mathrm{fb}}=w^*\in[w_{\min},1]\)，梯度仍有正下界；且 \(\ell^{\mathrm{fb}}\le e\)，对任意可行权重 \(w\) 满足 \(\ell^{\mathrm{fb}}\le\ell(e,w)\)。
-
-Lean 新增 8 条（总 29 条，`UncertaintyWeightedJepa.lean`；`lake build LeanMath` 通过）：
-- `feedbackWeight_bounds`（\(w^*(e)\in[w_{\min},1]\)）、`feedbackWeight_eq_clip`、`feedbackWeight_antitone_error`（对误差单调不增，负反馈）；
-- `feedbackLoss_eq_opt`（闭环值等于约束最优）、`feedbackLoss_nonneg`、`feedbackLoss_eq_zero_iff`（仅 \(e=0\) 为零）、`feedbackLoss_minimizes`（对所有可行权重最小）、`feedbackLoss_le_error`（不超过原 cosine 误差）。
-
-实现：`jepa_loss_kind="uncertainty_feedback"`，复用 `prior`（默认 0.25）与 `s_max`（默认 4，\(w_{\min}=e^{-s_{\max}}\)），不创建 `uncertainty_head`，不读 `init_bias`；`training/losses.py::jepa_feedback_weight` 返回 `(w,e)`，`jepa_target_loss` 支持该 kind，`forward_losses` 输出同名权重统计。`tests/test_jepa_target.py` 增 2 项（权重/损失性质与无头微模型 B=1 前向反向），CPU 全量 `293 passed`；B=1/g=4 无头微模型 4 microbatch 累积一步冒烟通过（有限、权重统计正常）；尚未 GPU smoke/远程 pilot。边界：这是**瞬时闭式**负反馈，不是跨 step EMA 状态反馈；仍可能对持续高误差 token 降权至 \(w_{\min}\)，需要预注册实验核对语义/源消费与自证塌缩风险；默认仍 `cosine`。
-
 <a id="sec-2.2.295"></a>
-#### 2.2.295 算子不确定性下的 decoder source 读出（OUSR：Operator-Uncertain Source Readout，DEV；数学推导草案；未实现、未预注册、未改默认）
+#### 2.2.295 算子不确定性下的 decoder source 读出（OUSR：Operator-Uncertain Source Readout，DEV；2026-12-23 Stage 0 复核后冻结；未实现、未预注册、未改默认）
 
-**1. 动机与证据（来自 C874–C882 与 C695/C696）。** 连续四个 decoder 直连源注意力路由/幅度机制在 100 步 pilot 中失败：DSVR own CE +.0201、DSKR +.0375、LARM-SCA +.0948（zeroattn 转负）、CAG-SM own CE +.1194 且 zeroattn−own 转负（G3 shared +.31%）；其中 CAG-SM 学到的 `cos_gate_logits=[a≈.00836,b≈−.16113]` 近似只是把源消息整体缩小约 8%，几乎不利用逐 token 对齐特征，仍显著损害 own CE/source。更早 C695 已显示固定 `out_proj` 的 Frobenius 预算 \(K=\mathrm{out\_std}\cdot d\) 不约束有效谱增益（实测 `raw_msg_over_h=7.9146`、CE 税 `−1.6947`），C696 的 unit-Frobenius 则成为当前默认；这说明问题不在“有没有范数预算”，而在**源读出算子沿 decoder 残差方向的增益及其不确定性**。同时 C646/C647 的硬/软 `msg_ratio_cap` 虽消除 CE 伤害，却使源敏感退化（有效 key≈1.1、ΔCE≈.001），说明只压消息幅度也不够。
+**0. 2026-12-23 约束复核、数学边界修正与 Stage 0 裁决（现行状态：冻结，不进入阶段 1/2/3）。** 按 [约束草案](../.trae/next-math-proposal-constraints-draft.md)（A1–D6，2026-12-23 修订）与 [评测协议草案](../.trae/decoder-reconstruction-eval-protocol-draft.md) 复核后，下面 §1–§8 保留原始推导记录，但 **§1 对 CAG 8% shrink 的归因与 §4 的 OUSR-RC 候选已被本段降级；引用时以本段为准**。
+
+- **C754 固定权重反证**：C753 ckpt 推断时把 post-gate source message 缩放 s=0.87，`msg/h .460529→.400673`，path own CE `5.520264→5.512329`（−.007935）、natural own CE `5.590809→5.585769`（−.005041），`delta_no_cross_attn .114319→.122253`（略升）；固定权重下 shrink 不是 CE 税，裁决 `msg_scale_benign_at_040`。
+- **C882 观测与反证**：ctrl→cag held-out own CE `6.090006→6.209377`（+.119371）、zeroattn−own `+.010257→−.087303`；终态 gate `[a=.00836,b=−.16113]`（尺度≈.919607，约 −8%）。用 C754 斜率（.061035）预测 8% shrink 的 own CE 变化为 −.004907（natural −.003117），与观测**符号相反、量级差约 24.3×**。训练标量显示 cag 同时在全任务变差：step100 `train/cross_txt 4.461300→4.575067`（+.113767）、`train/recon_txt 4.710888→4.804121`（+.093233）、`train/loss +.036134`，held-out own CE 差与训练 cross CE 差同号同量级；这指向训练轨迹/共适应漂移（新增 2 参数在 `decoder_cross_attn` lr×25 组内、hidden 尺度变化改变共享 decoder/head 更新），而非局域 shrink 直接效应。中间 ckpt/gate 轨迹缺失，无法进一步拆分。
+- **Stage 0 最小核心**：可复现脚本 `experiments/2026-12-23_ousr-stage0/scripts/ousr_stage0_audit.py` → `raw/stage0_audit_v2.json`（本地报告 `experiments/2026-12-23_ousr-stage0/report.md`）。O10 分段公式 60 组网格目标差 ≤4.94e-7、O16 径向梯度有限差分误差 8.72e-9（有限维代数成立）；但固定权重 shrink 不能复现 C882 的符号关系，**C1 失败，停在 Stage 0**。既有 `raw/stage0_results.json` 的 C3 回放用 C885 UFB 臂与旧 own CE 门，在新协议下 own CE 只是参考标注诊断且与 OUSR 机制无关，不能作为忠实预判门；缺乏基于新协议的 grounded/counterfactual 预判门。
+- **C886/C887 控制可复现性（不改变 Stage 0 冻结结论）**：C886 4 臂默认配方控制显示同 seed42 重复 100 步即产生 own CE ±.0242、fixed shared +1.62%、private mean +2.04%、semantic raw +2.34pp，seed spread 更大（own CE .0691、shared +2.42%、private +8.27%、semantic raw 7.62pp），同 seed 轨迹 step3 起分叉，grad_norm>1 裁剪占 84%–91%；C887 证明确定性启动配置（`:4096:8`、关 flash/mem SDPA 用 math、deterministic/cudnn/TF32 off、`use_deterministic_algorithms(warn_only=True)`）可使同 seed 两臂 100 步所有 primary 指标逐位一致（diff=0），但绝对数值因 math SDPA 偏移且步时约 1.3–1.5×，只能作独立 screen 仪器；C888 进一步显示保留 flash/mem SDPA（同确定性 flags）会失去逐位复现（own CE 6.0814→6.2716、shared +2.05%、zeroattn 符号翻转；PyTorch 警告 backward 非确定），且仅比 C887 快 4–9%、仍比默认慢 ~33%，故确定性 screen 必须使用 C887 的 math-SDPA 配置；C889 显示恢复 TF32 仍逐位复现（diff=0）但步时 7.05–7.16 s/step 无收益，确定性开销主要来自 CUBLAS workspace/确定性算法路径而非 TF32。故旧单 seed 100 步 own CE ±.02 / shared 1.00× 门不再用于新机制判定；C754 固定权重反证与 C882 联合变差均为机制/轨迹级证据，不依赖该噪声门，OUSR-RC 仍冻结在 Stage 0。
+- **约束符合性表**：
+
+| 条目 | 状态 | 证据或缺口 |
+|---|---|---|
+| A1 精确恒等初值与旧参数梯度 | 不通过 | β>0 在初始化即改变旧参数梯度；无新参数，无 schedule 定义 |
+| A2 旧路径隔离 | 条件通过 | 无新参数/state，β=0 可逐位旧路径；未实现，待 CPU 不变量测试 |
+| A3 输入集合匹配合法集与轨迹守卫 | 不通过 | 阶段 3 仍用旧 G2 own CE/zeroattn/val 语义；无分簇 A/B/C 主指标与轨迹守卫 |
+| A4 恒等初值之外的漂移处理 | 不通过 | 无参数域不变量、无局部可行方向定理、无接受/回退规则 |
+| A5 可逆/回退 | 不适用（有缺口） | 无学习门/在线守卫/逐步更新；但训练正则改变共享轨迹，无回退语义 |
+| A6 禁止自由幅度因子而无可行方向 | 不通过 | 梯度恒径向向内拉，不区分 helpful/harmful；无 own CE 可行方向证明；C754 只证固定权重 shrink 可使 CE 略降 |
+| B1 显式因果图 | 未完成 | 缺 Z/shared→source K/V→attention→message→residual→decoder→own CE 与 reader 路径图 |
+| B2 stop-grad/固定门审计 | 未完成 | 未列 gate 固定、qk_norm=cosine、bound_out_unit、lr 分组、SAP 等路径作用 |
+| B3 输入集合匹配下游量定义 | 不通过 | 未定义 grounded 正确率、受控反事实 change agreement、contradiction/unsupported-novelty 主指标 |
+| B4 解释既有失败并给可证伪预测 | 不通过 | 局域 shrink 解释被 C754 反证；未解释 optimizer 使 b<0 与量级；无冻结预测 |
+| B5 不允许独立门/正则作主方案 | 不通过 | 本身即新增独立训练正则；未证明这次不会重蹈“训练不保护下游” |
+| B6 单变更原则 | 条件通过 | 单一 β 正则，但 β 与 schedule 尚未预注册冻结 |
+| C1 Stage 0 最小核心复现 | 不通过 | 固定权重 shrink 不能复现 C882 符号/量级；C882 联合签名无法由局部代数复现；停 Stage 0 |
+| C2 代理可信边界 | 部分 | 承认局部代理非端到端，但缺代理失效模式清单 |
+| C3 便宜忠实预判门与归档回放 | 不通过 | 无 grounded/counterfactual 预判门；既有 UFB own-CE 回放无效 |
+| C4 旧栈约束自检/最小对照 | 未完成 | 未给只保留数学契约的最小对照设计 |
+| C5 吞吐与成本透明 | 未完成 | 无步数/时长/显存与提前拒绝说明 |
+| D1 冻结评估器与结构化诊断 | 未完成 | 无冻结脚本 SHA 与 per-head/message/CE delta 诊断约定 |
+| D2 无适应回归/200 步计划 | 未完成 | 无 100→200 预期、旧 ckpt/默认回归检查 |
+| D3 轨迹型指标 | 未完成 | 无首次达阈值步数/轨迹差预注册 |
+| D4 可迁移 playbook | 部分 | 本段与本地报告给出失败签名→反证→处置；最终归档待后续 |
+| D5 新独立预注册与新协议门 | 不通过 | 阶段 3 未按输入集合匹配协议预注册 A–C 主门与轨迹守卫 |
+| D6 控制噪声地板与轨迹可复现 | 不通过 | 阶段 3 无控制噪声地板/确定性 screen 预注册；C886 显示单 seed 100 步噪声大于多数既往门效应，C887 仅确立可选确定性 screen 仪器 |
+| E1 数学推导 | 部分 | O1–O11 有限维代数成立，但 O14/O15 边界见下条修正 |
+| E2 Lean 证明 | 不通过 | 尚无 `OperatorUncertainSourceReadout.lean` 与 `lake build LeanMath` 通过记录 |
+| E3 边界声明 | 部分 | §6/§8 有非声称，但缺本段所列过强/过弱修正与 B=1/g=4/g=1 边界声明 |
+| E4 约束符合性表 | 已补 | 本表 |
+| E5 实现与实验阶段顺序 | 不通过 | 未进入 Stage 0 通过后的 math/Lean/CPU/screen/smoke/pilot 顺序 |
+
+- **数学边界修正（相对下文 O1–O16）**：
+  1. O14 的 `a_t=u_t^T m_t/‖vec(Z_s)‖` 不是 O6 的残差对齐 `a_eff=‖A^T z_0‖/‖z_0‖`，也不是一般 `SourceCrossAttention` 的严格方向导数：实际路径含 softmax、`qk_norm=cosine`、LayerNorm、bias、unit out_proj，`m_t` 对 `vec(Z_s)` 非齐次线性；严格局域方向增益应为 `u_t^T J_t vec(Z_s)/‖vec(Z_s)‖`（需 VJP/JVP 或有限差分）。原 `a_t` 只能改称 finite-message score，不得称 `ρ_crit` 或 H2 一阶预测。
+  2. O10 分段公式漏写 ρ=0 边界：若 λ>0，ρ=0 时 `t*=az/(a²+λ)`、`Γ=a²/(a²+λ)`；需补边界或显式限定 0<ρ。
+  3. O15 的 `β²/2 s_t²` 在 `ẽ_t=0` 时仍惩罚消息幅度，不是纯残差耦合；对源消息梯度恒为径向向内拉，不区分 helpful/harmful token，存在重复 C646/C647 源敏感退化与训练欠拟合风险；不满足 A6。
+  4. `ẽ_t` 来自参考标注 CE 残差；在新协议下多模态输入的 own CE 只是参考标注条件 NLL 诊断，不应作为 source/语义正确性的训练目标。
+  5. H2 符号需按选定扰动方向重推：若 `u_t` 为 CE 下降方向，消息向内缩放 δ 的一阶 CE 变化为 `+δ‖∇_h CE‖(u_t^T m_t)`；不得与草稿的 `−ε a_t‖vec(Z_s)‖` 混用。
+- **停止与重开条件**：OUSR-RC 当前定义冻结在 Stage 0，不进入阶段 1/2/3；重开须提交满足全部 A1–D6 的新数学提案，包含方向感知的可行方向或结构解耦（非纯径向收缩正则）、输入集合匹配的冻结评测门、可复现 screen/噪声地板协议、可回放忠实预判门与 Lean 证明，且不得对已关闭定义调参/换名重试。
+
+**1. 动机与证据（来自 C874–C882 与 C695/C696；其中 CAG 8% shrink 归因已被 §0 的 C754 反证降级）。** 连续四个 decoder 直连源注意力路由/幅度机制在 100 步 pilot 中失败：DSVR own CE +.0201、DSKR +.0375、LARM-SCA +.0948（zeroattn 转负）、CAG-SM own CE +.1194 且 zeroattn−own 转负（G3 shared +.31%）；其中 CAG-SM 学到的 `cos_gate_logits=[a≈.00836,b≈−.16113]` 近似只是把源消息整体缩小约 8%，几乎不利用逐 token 对齐特征，仍显著损害 own CE/source。更早 C695 已显示固定 `out_proj` 的 Frobenius 预算 \(K=\mathrm{out\_std}\cdot d\) 不约束有效谱增益（实测 `raw_msg_over_h=7.9146`、CE 税 `−1.6947`），C696 的 unit-Frobenius 则成为当前默认；这说明问题不在“有没有范数预算”，而在**源读出算子沿 decoder 残差方向的增益及其不确定性**。同时 C646/C647 的硬/软 `msg_ratio_cap` 虽消除 CE 伤害，却使源敏感退化（有效 key≈1.1、ΔCE≈.001），说明只压消息幅度也不够。
 
 论文 arXiv:2612.33678（*Operator-Norm Robust LASSO*）的结构给了不同切口：当线性算子 \(A\) 本身有算子范数不确定性 \(\|\Delta\|_{\rm op}\le\rho\) 时，最坏残差不是独立加性噪声，而是 \(\|y-Ax\|_2+\rho\|x\|_2\)；平方目标因此出现**残差—信号耦合**，并产生零解边界与由范数比决定的内生径向收缩。该论文的 CGMT 高斯比例渐近、AMP、\(\ell_1\) 稀疏均不能迁移到非凸 JEPA/B=1；本节只借用其**有限维 minimax 代数结构**作为 local surrogate，目的是解释并打破 decoder source 消息与 own CE/reader 的耦合，而不是引入稀疏化、码本或新的源路由。
 
@@ -29749,7 +29728,7 @@ h^{\rm out}_t=h_t+m_t,
 - **H2（一阶预测）**：对源侧小相对扰动 \(\delta Z_s\)，沿最坏方向（\(-J_t^\top u_t\) 或等价消息降低方向）的实测一阶 CE 变化与预测项 \(-\varepsilon a_t\|\operatorname{vec}(Z_s)\|_2\) 同号，且 token 级预测变化与实测变化有预注册的正秩相关（阈值由 stage 1 冻结；零样本/无效源剔除）。
 - **H3（残差—信号交叉项而非纯幅度）**：对同一 ckpt 离线施加消息缩放（如 0.92 或统一 scale）时，CE 变化随 \(\tilde e_t\) 与 \(s_t\) 的交互项变化，而不能只用 \(s_t\) 的单调函数解释；跨 token 拟合预注册交互模型显著优于仅 \(s_t\) 模型。H3 仅作诊断，不把后验拟合系数作为训练常数。
 
-**4. 条件候选：残差耦合 source readout 正则（OUSR-RC，阶段 2 才实现，默认关闭）。** 为避免再次变成前向 gate，候选**不改 forward、不引入任何可学 gate/路由**，只在训练损失上加一个由 O3 交叉项诱导的 opt-in 正则。对有效目标 token 集合 \(\Omega=\{(b,\ell)\}\)（要求有有效源且 \(h_{b\ell}\ne0\)），定义
+**4. 条件候选：残差耦合 source readout 正则（OUSR-RC，阶段 2 才实现，默认关闭；2026-12-23 已按 §0 冻结，不作为当前实现候选）。** 为避免再次变成前向 gate，候选**不改 forward、不引入任何可学 gate/路由**，只在训练损失上加一个由 O3 交叉项诱导的 opt-in 正则。对有效目标 token 集合 \(\Omega=\{(b,\ell)\}\)（要求有有效源且 \(h_{b\ell}\ne0\)），定义
 \[
 L_{\mathrm{OUSR\text{-}RC}}
 :=L_{\mathrm{CE}}
@@ -29771,7 +29750,7 @@ L_{\mathrm{OUSR\text{-}RC}}
 - 与 **DSVR/DSKR/LARM-SCA（§2.2.290–§2.2.292，归档）**：它们改 K/V 投影或做逐头 K 路由混合；本节保持 K/V/attention 原样，不引入 key/value 残差或路由参数。
 - 与 **CAG-SM（§2.2.293，归档）**：CAG-SM 是前向逐 token `g=2σ(a cos(h,m)+b)` gate，训练后近全局缩小 ~8% 且未能保住 own CE/zeroattn；本节没有前向 gate/可学标量、没有 `cos(h,m)` 特征；OUSR-RC 是训练损失中的残差加权径向拉，权重来自类别残差 \(\tilde e_t\) 而非 cos 对齐，且默认关闭不改变推理路径。
 - 与 **硬/软 `msg_ratio_cap`（§2.2.209/§2.2.211）与 `bounded_linear`/Frobenius/unit-Frobenius out_proj（§2.2.216/§2.2.235/§2.2.236）**：它们约束消息绝对/相对幅度或权重范数（对应 O3 的 \(\rho^2\|x\|^2/2\) 项），不包含 O3 的残差—信号交叉项；C646/C647 的源敏感坍缩与 C695 的 `raw_msg_over_h=7.915`/CE 税 `−1.695` 说明纯幅度/权重范数路线不足以控制沿残差方向的读出增益。
-- 与 **§2.2.294 逐 token 置信度加权 JEPA**：后者作用于 JEPA predictor token 的 cosine 误差权重；本节作用于 decoder source readout 的消息幅度与 own CE/zeroattn 耦合，不改 JEPA loss 或目标；两者可独立预注册，不互相替代。
+- 与 **§2.2.294 逐 token 置信度加权 JEPA（已归档；C883/C885 关闭）**：后者作用于 JEPA predictor token 的 cosine 误差权重；本节作用于 decoder source readout 的消息幅度与 own CE/zeroattn 耦合，不改 JEPA loss 或目标；两者可独立预注册，不互相替代。
 - 与 **reader source residual / QLR-SAP / RTA-SP-CDNRD**：不改 reader 查询、SAP 参数学习率、条件 dropout 或主对齐目标。
 
 **6. 边界、非声称与停止条件。**
@@ -29780,7 +29759,7 @@ L_{\mathrm{OUSR\text{-}RC}}
 - **过强风险**：O3/O15 的二次项 \(\beta^2 s_t^2/2\) 可能把消息整体压小，重复 C646/C647 的源敏感退化风险；交叉项可能在模型本来就不应使用 source 的 token 上过度收缩。故 stage 1 先验证 H1–H3 的预测性，且 stage 3 必须保留源敏感性/zeroattn 门；若 pilot 失败或只有纯幅度效应，停止，不调 \(\beta\)/换名重试。
 - **过弱风险**：\(\tilde e_t\) 与真实 hidden 残差不同量纲，\(\beta\) 的尺度只能在本代理定义下冻结；若 stage 1 显示一阶预测不稳定或 H3 不支持，则说明 proxy 太粗，不能把失败归因于“算子不确定性理论错”，应先改 proxy/数学而不是直接训练。
 
-**7. 分阶段验证计划（全部待做；目前仅本节数学草案）。**
+**7. 分阶段验证计划（2026-12-23 已按 §0 整体冻结：因 C1 未过、A1/A3/A4/A6/B1–B5/C3/D5/E2 未满足，不进入阶段 1/2/3；原计划保留作历史记录）。**
 - **阶段 0（数学与 Lean，待做）**：将 O1–O11 的核心进入 `lean-math/LeanMath/InfoTheory/OperatorUncertainSourceReadout.lean`（并在 `LeanMath.lean` import），至少包含：
   1. `opUncertain_worst_case_residual_norm`：O2 的有限维/欧氏空间版本（若 mathlib 算子范数 API 过重，至少给标量/秩一与欧氏内积的显式版本，并在 §8 记录边界）。
   2. `opUncertain_coupled_expansion`：O3 的代数恒等式。
@@ -29794,3 +29773,217 @@ L_{\mathrm{OUSR\text{-}RC}}
 - **阶段 3（预注册 100 步两臂 pilot，待阶段 2 PASS 后）**：ctrl（默认 TGC-RTA+SAP 配方）vs OUSR-RC（单一 \(\beta\) 冻结），沿用最近独立 pre-reg 的 G0–G3 结构与阈值定义（配置/默认不变、健康/反塌缩、val256 语义非劣 5pp、own CE 非劣 ≤ctrl+0.02、other−own>0、zeroattn−own>0 且 ≥ctrl−0.02、固定 shared/private 非劣，具体数值由新 pre-reg 冻结）；固定 seed/B=1/g=4/步数，冻结代码与资产 SHA。任一 G0–G3 FAIL 即停在 100，不扩 200/seed、不调 \(\beta\)、不改门/换名重试；全 PASS 才可按独立 pre-reg 做 200 步扩展。阶段 3 前须先完成阶段 0 Lean 门禁与阶段 1 探针冻结，不得跳过。
 
 **8. 与 Architecture 契约对齐及当前状态。** 本候选只在既有 decoder source residual 上工作：信息仍经 Z 进入 decoder，不引入 encoder 旁路、离散语义码本或 Z 量化；B=1/g=1/g=4 逐 token 有定义，无 batch 统计/队列；消息范数归约与 \(\tilde e_t\) 仅用已有 logits/归一化量，成本 \(O(BLd)\)，不触及 `scaled_dot_product_attention` 路径，可 GPU bf16 融合且可 CPU tiny/small 秒级单测。当前状态：**仅本 DEV 数学草案，未新增 Lean、未实现代码、未跑探针或 GPU、未改默认/当前数学契约**；下一步必须先完成阶段 0 与阶段 1，任一失败即停止而非进入训练。
+
+---
+
+## <a id="sec-2.2.296"></a>§2.2.296 上下文条件化正交源读出帧（CCOSF，DEV；C900 100 步 screen FAIL → 关闭/停止；数学 + Lean 21 条 PASS、C892 阶段 2/CPU 16/C3-G 1-step PASS；C901 后验：仅通用 attention 依赖增强，源内容判别未增强；未改默认/不扩 200 步）
+
+> **2026-12-23 状态**：本 § 是新数学提案（约束草案 `/home/simon-ma/JEPA/.trae/next-math-proposal-constraints-draft.md` A1–D6 的回应），不是训练授权。数学、Lean、Stage 0 最小核心（本地归档回放 + CPU tiny + C890 真实 ckpt 只读探针）与 C3 归档回放（C891）已完成；**C3-G 1-step/离线预飞行员门、D1/D5 预注册与阈值冻结尚未完成**，因此不实现生产代码、不跑任何训练、不改默认与 `math/current-contract.md`。任何门集合、阈值、步数、seed 或评测配置变更都须用户另行批准独立预注册；旧实验不重开、不重判。
+
+### 0. 约束符合性表（A1–D6；先申报，再进下一步）
+
+| 条目 | 级别 | 本提案覆盖 / 证据 | 状态 |
+|---|---|---|---|
+| A1 精确恒等初值 | 必须 | 定义 (S6)–(S8)；`W=0 ⇒ θ=0 ⇒ R=I`；Lean `frame_zero` / `applyFrame_enabled_zero`；初始旧参数梯度相等由链式法则 + `R(0)=I` 给出（式 (S10)–(S12)），新参数仅自身有非零梯度 | 数学/Lean 覆盖；CPU 不变量测试待阶段 2 |
+| A2 旧路径严格隔离 | 必须 | opt-in 字段默认关闭；关闭时 `applyFrame false = id`（Lean `applyFrame_disabled`）；新 state/参数只在开启臂注册 | 设计覆盖；实现与迁移测试待阶段 2 |
+| A3 合法集与轨迹守卫 | 必须 | 主门按 [decoder-reconstruction-eval-protocol-draft.md](../.trae/decoder-reconstruction-eval-protocol-draft.md) 的输入集合匹配口径：A 单模态 self-recon、B grounded/矛盾/无依据、C 反事实 change agreement、G1 健康/反塌缩/fixed shared/private；own CE 仅参考诊断；每 N 步轨迹检查与越界停止规则待预注册 | 待预注册（D5）；本 § 只给候选门结构 |
+| A4 恒等初值不作安全证明 | 必须 | 对整个参数域 \(\theta\in\mathbb R^r\) 证明强不变量：范数精确守恒（T1）、旋转可逆（T3）、标量收缩不可达（T4）、径向一阶为零（T5）；再加固定校准批可行性接受/回退 T7（式 (S16)） | 数学/Lean 覆盖；边界见 §4 |
+| A5 可逆/可回退 | 条件必须 | 定义最后可行状态 `(W_acc, Adam_state_acc, L_cal_acc)`；拒绝时恢复 `W` 与其优化器矩，且 `guardStep_rollback`/`runGuard_feasible` 证明回到上一可行状态；前向旋转本身可逆（T3） | 盲点：只回退新参数，不回退其他参数（§4 明示） |
+| A6 不接受自由幅度标量 | 必须 | 无标量 gate/温度/均值平移；新参数只有角度矩阵 \(W\)；T4 证明 \(\|R m\|=\|m\|\) 且任何非零消息上的全局收缩 \(s\ne\pm1\) 不在可达集；\(\theta\) 的任意全局常数缩放只改变旋转基准，不产生幅度通道 | 数学/Lean 覆盖 |
+| B1 显式因果图 | 必须 | §2 完整路径：\(Z_s\to K/V\to\) 注意力 \(\to m_t\to \gamma m_t\to\) 残差 \(\to\) head \(\to\) CE，并标出 reader 源路径与全部 stop-grad/固定门 | 覆盖（文档） |
+| B2 stop-grad/固定门审计 | 必须 | §2 列出 `sg(s)`、冻结塔、`qk_norm=cosine`、`bound_out_unit`、固定 \(\gamma\)、`decoder_cross_attn_lr_scale=25`、`source_msg_ratio_cap=0` 等；本机制不改它们；仅新增 \(W\) 放 base lr 组并声明为机制定义一部分；改后梯度式 (S10)–(S12) | 覆盖（文档）；需阶段 2 参数/梯度审计 |
+| B3 输入集合匹配的下游量 | 必须 | 与协议一致：单模态 fidelity 只允许只含 \(Z_m\) 的 self-recon；多模态条件重建主判据为 grounded correctness、反事实 change agreement、contradiction/unsupported-novelty；`own/zeroattn/other−own` 只作参考标注条件 NLL 诊断；校准批 CE 只作训练约束不作语义主门 | 设计覆盖；C896 已采集 c753/p0h_sca 只读探索基线（C893 草案，非主门），阈值/口径待用户审阅冻结（见 §5） |
+| B4 解释既有失败 + 可证伪预测 | 必须 | §1 证据与 §3.2–3.3 推导：CAG 最终约 8% 径向收缩（\(g\approx0.92\)），C754 固定权重同幅度收缩 own CE −.0079（局部不坏）；C882 训练轨迹曲线符号翻转/grad_norm 5.25 vs 1.56、C886 噪声地板 ±.0242/seed spread .0691；主因判为轨迹/共适应放大（H_traj），固定权重几何（H_geom）只解释小量。预测 H1–H5 与反证条件见 §5 | 部分为经验假说；边界与证伪明确 |
+| B5 不作独立门/正则主方案 | 必须 | 主机制是残差层的结构性等距参数化（强制幅度通道不可达）+ A4/A5 要求的无前向容量接受/回退约束；不是损失正则、不是新门、不是可学幅度/均值/温度 | 覆盖（设计区分见 §6） |
+| B6 单变更原则 | 必须 | 单一变化：在 `m_t` 后插入逐 token 块正交旋转 \(R(\theta_t)\)；K/V/注意力/reader/SAP/固定 \(\gamma\)/损失/数据/既有参数 lr 与 schedule 全不变；仅新增一个 \(r\times d\) 矩阵 \(W\) 与校准接受规则 | 覆盖；任何后续变更必须新提案 |
+| C1 Stage 0 最小核心 | 必须 | 计划：冻结 `p0h_s400.pt` 与 C887 确定性配置，先用归档 C754/C882/C886/C887 原始数据回放固定权重 shrink 与 CAG 轨迹符号；再在 CPU 最小实现/真实 ckpt 只读前向中验证 (i) 范数守恒、(ii) 零角度恒等、(iii) 径向一阶为零、(iv) 固定权重 shrink 与轨迹变差的关系；若不能复现上述符号关系则停在 Stage 0 | **PASS（Stage 0，有边界）**：归档回放 + CPU tiny（`experiments/2026-12-23_ccosf-stage0/report.md`）+ C890 真实 ckpt 只读探针（`experiments/2026-12-23_c890-ccosf-stage0-probe/report.md`：C753 训练态 SCA 复现 s=.92 ΔCE −.00608；p0h+新建 SCA step0 近 inert；范数/零角度/梯度切向导数均通过）；C3 待做 |
+| C2 代理可信边界 | 必须 | 固定权重/线性化/离线梯度仅用于机制筛选，不作端到端通过依据；列明代理失效模式（C847→C849、C855/C882 的代理—端到端脱节；C754 固定权重与 C882 训练反号本身即代理失效实例） | 覆盖（文档） |
+| C3 便宜但忠实的预判门 | 必须 | 预注册低成本回放/短步判别：在已有 ctrl/CAG/C754 归档读数上回放至少拒绝一类错误归因；100 步前用 1–5 步确定性微步/离线反事实梯度检查 guard 与范数不变量；具体阈值与回放样本待预注册 | **归档回放 PASS（C891）**：`experiments/2026-12-23_c891-ccosf-c3-replay/report.md` 冻结 R_FWG/R_NOISE 规则拒绝两类错误归因（固定权重径向几何单独解释、同 seed 重复噪声单独解释）；C3-G 1-step/offline 门条件已定义（G_id/G_norm/G_signal/G_step），待阶段 2 实现与批准后运行；未预注册前不进入 100 步 |
+| C4 旧栈约束自检 | 必须 | §2 列当前默认 TGC-RTA+SAP 的限制开关（固定 \(\gamma\)、unit-Frobenius out_proj、cosine qk、lr×25、SAP stopgrad、dense CE 等）；最小对照只保留数学契约与不变量、不改生产默认；本机制不绕过旧栈 | 覆盖（文档） |
+| C5 吞吐与成本透明 | 建议 | \(d=256,r=128\)：新增参数 \(r\times d=32768\)（占 1.12B 约 0.0029%）；前向额外 \(O(BLd)\)（角度线性 + 成对旋转），无新注意力 kernel/无额外序列长度；校准守卫每步多一次 \(B_{\rm cal}=2\) 小批前向，步时代价待 smoke 实测 | 估算覆盖；实测待阶段 2 smoke |
+| D1 冻结评估器 + 结构化诊断 | 必须 | 预注册冻结 `dev/common/reconstruction_eval.py` 与 `dev/probe.py` 入口 SHA；诊断预定义：逐 token 消息范数比 \(\|m^{\rm eff}_t\|/\|m_t\|\)（应为 1）、角度统计、per-token CE delta 分布、guard 接受/拒绝率、hidden 范数、zeroattn 参考差；只作判定与改进，不在同 run 内调参 | 评估器已实现（CPU 自检 14 项 checks PASS；C894 修 contradiction/grounded 分母、C897 修两处 CUDA 设备缺陷；最终 SHA `4657a7ca…5570`）；C896 已采集两 ckpt 只读探索基线（C893 草案，非主门）；SHA/诊断阈值待预注册 |
+| D2 无适应回归/遗忘 | 必须 | 100 步仅在全部门 PASS 后才按独立预注册做 200 步；默认化前须独立 seed/stream 复现；冻结版本检查 G1 health、fixed shared/private、旧 ckpt 加载与默认行为 | 待预注册 |
+| D3 轨迹型指标 | 建议 | 预注册记录首次达到门限步数、own CE 与 fit 轨迹差、guard 接受/拒绝曲线；只作辅助诊断，不事后改门 | 设计覆盖 |
+| D4 可迁移 playbook | 必须 | 失败也按「签名→竞争假设→判别实验→处置」写入 `closed-directions.md`/`archive.md`/当前状态；本 § 已给 CAG/DSVR/DSKR/LARM 的签名与两类假设模板 | 覆盖（文档承诺） |
+| D5 新独立预注册 + 新协议 | 必须 | 100 步屏幕预注册在 C887 确定性 math-SDPA 配置内成对比较；主门按重建协议 A–C，`own CE` 仅辅助参考；脚本/资产/门/阈值/步数/seed 全部冻结前不跑；任何变更需用户另行批准 | **待预注册/待用户批准**；未获批前不运行 |
+| D6 噪声地板与轨迹可复现 | 必须 | C886/C887/C888/C889 已证：同 seed 默认模式 ±.0242/±1.62%/±2.04%，确定性 math-SDPA 同 seed diff=0（702–738s），flash/mem 破坏逐位复现（Δ.1902），TF32 无提速（7.05–7.16 vs 6.69–7.03 s/step）。因此 screen 用 C887 配置成对、不跨模式比绝对值、报告步时代价；默认化需多 seed/stream；逐 step 记录 clip/grad/轨迹与中间合法集检查 | 设计覆盖；待独立预注册冻结 |
+
+### 1. 前情成功经验与当前最大问题（证据复核；不重开旧实验）
+
+**已固化的成功经验**：(i) TGC-RTA 已由 C833/C834 双 seed 300 步连续流转默认（仅 `raw_teacher_mean_weight>0` 生效）；(ii) SAP decoder 三开关（cosine qk / gate 0.2041 / `bound_out_unit`）已默认，C835 证明 SAP 与 `semantic_pool_stopgrad_non_rta=1` 支架必要；(iii) C887 证明确定性 math-SDPA 启动配置可使同 seed 100 步全部 primary 指标逐位一致，是当前唯一经验证 deterministic screening 仪器；C888 证明 flash/mem SDPA 破坏逐位复现且仅快 4–9%，C889 证明恢复 TF32 仍逐位复现但无提速。**当前最大问题**：decoder 直连源消息路径连续四个机制（DSVR/DSKR/LARM/CAG）都在旧 own CE/zeroattn 参考门下失败，但 C886/C887 复核显示单 seed 100 步端点被轨迹噪声与配置间扩散严重污染，且旧 own CE 在多模态输入下已不再作为单模态保真/语义正确性主判据（协议 §0/D4）。因此下一步既不能盲目再调局部路由/门，也不能把旧失败简单当成“源消息几何敏感”的铁证。
+
+关键读数（均为归档证据，不新增实验）：
+- **C754 固定权重收缩**：在 C753 ckpt 上把 post-gate 源消息缩放 \(s=0.87\)，`msg/h` \(.460529\to.400673\)，path own CE \(5.520264\to5.512329\)（\(-0.007935\)），natural own CE \(5.590809\to5.585769\)（\(-0.005041\)），`zeroattn−own` \(\Delta\) `.114319→.122253`。**固定权重下局部 ~13% 径向收缩对 own CE 略有益**。
+- **C882 CAG-SM**：\(g_t=2\sigma(a\cos(h_t,m_t)+b)\)，\(a=b=0\) 恒等；100 步学到 \(a\approx0.00836,b\approx-0.16113\)（等效 \(g\approx2\sigma(-0.16113)\approx0.92\)，即约 8% 全局径向收缩，余弦项几乎未用）；held-out own CE 相对 ctrl `+0.1194`、`zeroattn−own` `+.019→−.0873` 翻转、G3 fixed shared `+0.31%`（低于 C886 同 seed 重复噪声地板 `+1.62%`）。训练标量轨迹 ctrl vs cag 在 step5 grad norm `1.56→5.25`、step75 loss 差 `−.069`、step100 差 `+.036`（符号翻转），呈现强烈轨迹振荡而非稳定几何偏移。
+- **C886 控制噪声地板**：同 seed42 默认模式重复 100 步 own CE `6.090074→6.114316`（`+.02424`，大于 DSVR `+.0201`）；seed42/43/44 spread：own CE `.0691`、`zeroattn−own` `.0721`、fixed shared `+2.42%`、private `+8.27%`、semantic raw `7.62pp`；同 seed 轨迹 step3 起分叉；84–93% 步 clip。故 DSKR `+.0375` 与 DSVR `+.0201` 落在噪声地板内，LARM `+.0948`/CAG `+.1194` 虽超出仍可能是配置轨迹扩散而非稳定机制效应。
+- **C887 确定性 ctrl 轨迹**：100 步内 PAC 模态权重从 anchor `.9386→.6043`、text `.0614→.3957`；raw `recon_txt` `7.205→4.727`、raw `cross_txt` `5.837→4.571` 改善而加权 loss 因权重迁移上升；说明工作点远离任何“局部二次稳定点”，短程端点不能由固定权重一阶分析推断。确定性模式只消除数值非确定，不消除（不同配置/seed 的）轨迹分叉。
+- **新协议实现现状**：2026-12-23 已实现只读 `dev/common/reconstruction_eval.py` 与 `dev/probe.py reconstruction_eval`（CPU 自检 14 项 checks PASS、synthetic CLI smoke PASS、hygiene `OVER 0`；C894/C897 修分母与 CUDA 设备缺陷，最终 SHA `4657a7ca…5570`）；C896 已在 C893 detail 草案上采集 c753/p0h_sca 只读探索基线（497/497 匹配；B source_decidable acc `.0905/.0282`、contradiction `.0322/.0282`、C donor change agreement `-.0196/+.0568`；非主门）；阈值/口径未预设。
+- **C890 真实 ckpt 只读探针（Stage 0 补齐）**：在 C753 训练态 SCA（`ckpt_c753_seed44_s1800.pt`，32 val 样本，seed123，同一目标 mask）上固定权重缩放消息：own CE `s=1.0→.92→.87→.80` 为 `5.424138→5.418057→5.415809→5.414625`（Δ`.92=−.006081`、Δ`.87=−.008330`），`s=0` 为 `5.550091`（+0.125953）；**复现 C754 固定权重径向收缩符号**。`msg/hidden=.4836`；`W=0` forward diff=0；random W f32 norm max err `9.54e-7`、bf16 cast max rel `5.21e-4`；CE 梯度径向占比 `1.54%`/切向 `98.46%`，0.92 径向收缩一阶预测 `−.00763` vs 实测 `−.00608`；等范数 0.08 切向陡降扰动实测 `−.4558` vs 一阶 `−.4837`（切向 CE 灵敏度约为径向 75×）；`W` 初始梯度 mean norm `1.805`，解析 vs autograd 与切向正交误差均 0。另 `p0h_s400.pt` 本身不含 `source_cross_attn.*` 键，按 C887 SCA 超参新建并 seed42 初始化后（32 样本）：`msg/hidden=.00695`（step0 近 inert），sweep 变化仅 `1e-5~2e-4`，但 T1/T2 仍精确成立（f32 norm err `7.45e-9`、bf16 rel `4.54e-4`），径向占比 `0.23%`、切向 `99.77%`，`∇_W` mean norm `.02476`，解析/正交误差 0。边界：C753 有旧 `z_output_center` 字段，非 C887 精确配方；p0h+新 SCA 的 RNG 次序不保证与完整训练构造逐位一致；两组均为只读仪器，不构成训练收益证明。
+
+由此把“微小幅度/路由变化破坏 own CE”拆为两类竞争假说：
+- **H_geom**：固定权重前向几何敏感——源消息经固定 \(\gamma\) 加到 post-norm hidden 再进 head，任何非零消息变化线性进入 CE；但 C754 显示同幅度径向收缩局部略降 CE，故 H_geom 不能解释 CAG `+.1194`。
+- **H_traj**：轨迹/共适应放大——SCA 参数位于 `decoder_cross_attn_lr_scale=25` 快组、AdamW 每步位移量级约 lr 与梯度幅度弱相关、99% 步梯度裁剪；快组扰动与慢组（backbone/head/reader/encoder）1× lr 共适应滞后，加上数据流/模态权重漂移，使任何非恒等结构改动都成为一次新的混沌轨迹抽样。CAG 的 `b` 在几十步内漂到 `−0.16`、训练曲线符号翻转支持 H_traj；DSVR/DSKR 的小 own CE 差落在噪声地板内也不支持 H_geom。
+本提案不声称已证明 H_traj；把 H_geom 的局部恒等式写清，把 H_traj 作为待 Stage 0/C3 判别与 100 步 screen 检验的假说（反证条件见 H4/H5）。
+
+### 2. 因果图与 stop-grad / 固定门审计（B1/B2）
+
+源—decoder 主路径（\((S)\) 源侧，\((R)\) reader 侧，\((C)\) CE）：
+\[
+\begin{aligned}
+&\text{(S)} && Z^{\rm img}_i=\operatorname{sg}(s)+r_i \;\xrightarrow{W_k,W_v}\; K_i,V_i \;\xrightarrow{\ \operatorname{cosine}(W_q\tilde h_t,\,W_kZ_i)\ }\; a_{t,i}\;\xrightarrow{\ \sum_i a_{t,i}V_i\ }\; \tilde m_t\;\xrightarrow{\ \mathcal O,\ \|\mathcal O\|_F=1\ }\; m_t,\\
+&\text{(S)} && h^{\rm out}_t=h_t+\gamma\,m_t,\qquad \gamma=0.2041241452319315\ \text{固定},\qquad \ell_t=W_{\rm head}h^{\rm out}_t+b_{\rm head},\\
+&\text{(C)} && L=\sum_t \operatorname{CE}(\ell_t,y_t), \qquad \text{own CE/zeroattn/other−own 仅参考诊断};\\
+&\text{(R)} && \tilde h_t=\operatorname{norm}\!\Big(\sum_i \alpha_{t,i} V'_i\Big),\quad Z^{\rm txt}_t=\text{qres}\cdot q_t+\operatorname{norm}_1(\tilde h_t)+\mathrm{MLP}(\dots),\quad h_t=\operatorname{LN}\big(\text{DecoderBackbone}(Z^{\rm txt}+\text{pos})\big).
+\end{aligned}
+\tag{S1}
+\]
+本机制唯一改动边：在 \((S)\) 的 \(m_t\to\gamma m_t\) 之间插入逐 token 正交帧 \(m^{\rm eff}_t=R(\theta_t)m_t\)；其余边、K/V/注意力/reader/SAP/固定 \(\gamma\)/head 全部不变。
+
+**stop-grad 与固定门清单（全部保持原样）**：
+- SAP：\(s\) 经 `semantic_pool_stopgrad_non_rta=1` stop-grad，\(Z^{\rm img}\) 与 \(Z^{\rm txt}\) 的语义均值通道冻结梯度；frontends（SigLIP2 vision/text）冻结；`anchor_frozen=1`。
+- 源注意力：`qk_norm=cosine`、`bound_out_unit=True`（\(\|\mathcal O\|_F=1\)，谱范数 ≤1）、固定 \(\gamma\)、`source_msg_ratio_cap=0.0`、`decoder_source_skip=0.0`、`decoder_source_cross_attn=True`；`decoder_cross_attn_lr_scale=25.0` 作用于现有 SCA 参数（本机制不改其分组）。
+- CE/reader：无 stop-grad 挡在 SCA→hidden→head 或 reader→Z 之间；SCA 与 reader 共享同一 CE 梯度；目标 token 由固定 mask/valid 口径决定（`cross_text_all_mask_query=1` 等）。
+- 本机制：\(W\) 不加入任何 stop-grad；\(W\) 放 base lr 组（不进入 25× SCA 组），这是机制定义的一部分并在 §3.3 说明；不改既有参数分组、schedule、数据、损失与评测协议。
+改后对新参数的梯度（链式法则，符号见 §3.1）：
+\[
+\frac{\partial L}{\partial \theta_{t,k}}=\big\langle g_t,\ \gamma E_k m_t\big\rangle,\qquad E_k m_t\ \text{仅在通道对 }k\text{ 上为 }(-m_{t,j_k},m_{t,i_k}),\qquad
+\frac{\partial L}{\partial w_{k,a}}=\sum_t h_{t,a}\,\big\langle g_t,\ \gamma E_k m_t\big\rangle,
+\tag{S2}
+\]
+其中 \(g_t=\partial L/\partial h^{\rm out}_t=W_{\rm head}^{\top}(p_t-e_{y_t})\)。\(E_k^{\top}=-E_k\)，故 \(\langle m_t,E_km_t\rangle=0\)（Lean `pairGen_orthogonal`）：新参数在初始点只沿球面切向推动消息，无一阶径向分量。
+
+### 3. 数学推导
+
+#### 3.1 基线、一阶灵敏度与“无普适 CE 中性隐空间方向”
+
+记 \(u_t=\gamma m_t\)、\(h^{\rm out}_t=h_t+u_t\)，\(p_t=\operatorname{softmax}(\ell_t)\)，\(e_{y_t}\) 为 one-hot。对任意消息扰动 \(\Delta u_t\)（其余量固定），CE 的二阶 Taylor 展开为
+\[
+L(u+\Delta u)-L(u)=\sum_t\langle g_t,\Delta u_t\rangle+R_2,\qquad
+g_t=W_{\rm head}^{\top}(p_t-e_{y_t}),
+\tag{S3}
+\]
+且对 softmax 交叉熵（关于 logits 的 Hessian 为 \(\operatorname{diag}(p_t)-p_tp_t^{\top}\)，在 \(\mathbf 1^\perp\) 上为 \(\operatorname{diag}(p_t)\) 且谱范数 ≤1）
+\[
+|R_2|\le \tfrac12\sum_t\|W_{\rm head}\Delta u_t\|_2^2=O(\|\Delta u\|^2).
+\tag{S4}
+\]
+因此固定权重下的一阶 CE 变化完全由 \(\sum_t\langle g_t,\Delta u_t\rangle\) 决定，且一般非零。进一步，若 \(W_{\rm head}\) 列满秩（0.3B 上 \(V\gg d\) 的典型情形；C890 未测 head 秩，此处作为条件性陈述，不声称已复核），则 \(W_{\rm head}\delta h=0\Rightarrow\delta h=0\)；CE 对 logits 的精确不变性只允许 \(W_{\rm head}\delta h=c_t\mathbf 1_V\)（softmax 平移规范），对一般 \(W_{\rm head}\) 不在列空间内。**不存在**只靠“选一个隐空间方向”就让所有数据/所有 token 的 CE 精确不变的普适方法；要保护 CE 必须：(i) 让特定失败通道（如径向幅度）在整个参数域不可达（强不变量），或 (ii) 用显式可行性约束/接受—回退限制更新，或 (iii) 重排因果路径把改动移出 CE 隐空间。CCOSF 采用 (i)+(ii)。
+
+#### 3.2 径向/切向分解与 CAG 失效通道
+
+对每 token 将消息分解为 \(u_t=u_t^{\parallel}+u_t^{\perp}\)，\(u_t^{\parallel}=\frac{\langle u_t,m_t\rangle}{\|m_t\|^2}m_t\)。标量缩放 \(u_t\mapsto s_tu_t\) 只改变径向分量，一阶 CE 变化为 \(\sum_t(s_t-1)\langle g_t,u_t\rangle\)。CAG 的最终门 \(g_t=2\sigma(a c_t+b)\) 在 \(a\approx.00836,b\approx-.16113\) 时对 \(c_t\in[-1,1]\) 的变动仅约 \(\pm0.0021\)，即 \(g_t\approx0.9196\) 几乎与 token 无关，\(\Delta u_t\approx-0.0804u_t\)。这是近纯径向全局收缩。C754 在固定权重下测得 s=0.87 时 own CE −0.0079，说明该径向点本身局部温和甚至略益；C882 的 100 步训练却 +0.1194 且训练轨迹强烈振荡，故其主因不是 3.1 的固定权重一阶项，而更符合 H_traj（快组参数漂移 + 共适应滞后/配置轨迹分叉）。CRC 不声称已排除其他解释；阶段 0/C3 用归档读数与受控微步判别。
+
+**C890 互补证据（真实 ckpt 梯度方向分解）**：在 C753 训练态 SCA（32 样本）上，CE 梯度在消息空间的径向占比仅 `1.54%`、切向 `98.46%`；0.92 径向收缩一阶预测 ΔCE `−.00763` 与实测 `−.00608` 一致；而等范数 `0.08‖u‖` 的切向陡降扰动实测 ΔCE `−.4558`（一阶 `−.4837`，约 75× 径向 0.92 收缩）。在 `p0h`+新建 SCA（seed42）上 `msg/hidden=.00695`（step0 近 inert），径向占比 `0.23%`、切向 `99.77%`，等范数 0.08 切向扰动 `−.00615` vs 0.92 径向 `−2e-5`。因此：(i) 径向通道的局部 CE 效应确实小且与 C754/C882 反号一致，固定权重几何不能解释 C882 训练退化；(ii) 切向方向才是 CE 梯度主导通道，CCOSF 的 \(W\) 正在切向作用——保范（T1）绝不等于 CE 不敏感，任何方向变化都必须靠校准 guard 与主门评估，不能从径向温和外推安全性。`∇_W` 在两组工作点均非零（mean norm `1.805`/`0.0248`），解析式 (S2) 与 autograd、切向正交误差均为 0；bf16 cast 的范数相对舍入误差实测 `≤5.2e-4`（f32 `≤9.5e-7`）。
+
+#### 3.3 恒等初值不足（为何 A4 必须有额外结构/约束）
+
+CAG 满足恒等初值：\(a=b=0\) 时前向、旧参数梯度与 ctrl 相同（\(a,b\) 只乘零项）。但恒等点仅保证第 0 步相等；之后 \(a,b\) 的梯度
+\[
+\frac{\partial L}{\partial b}\Big|_{a=b=0}
+=\sum_t\langle g_t,u_t\rangle/2,\qquad
+\frac{\partial L}{\partial a}\Big|_{a=b=0}
+=\sum_t c_t\langle g_t,u_t\rangle/2
+\tag{S5}
+\]
+一般非零，且 AdamW 每步对参数的位移量级约 \(\eta_{\rm ca}\)（25×base），与梯度大小弱相关；参数漂移后消息变化 \(\Delta u_t\) 进入 (S3) 的一阶项且不再受控。故“零初始化/恒等初值”本身不是安全证明（CAG 即反例）；A4 要求整个参数域不变量或显式接受/回退。
+
+#### 3.4 CCOSF 定义（单机制、身份提升、强不变量）
+
+设 decoder hidden 维度 \(d=256\)（若 \(d\) 奇数取 \(r=\lfloor d/2\rfloor\)，余下 1 维不变；本文按 \(d=2r\) 写），固定通道配对 \(P_k=(2k,2k+1)\)，\(k=0,\dots,r-1\)（\(r=128\)）。新参数仅一个矩阵 \(W\in\mathbb R^{r\times d}\)，**零初始化**。对每个 token \(t\)（上下文取 backbone 末端 LayerNorm 后的 \(h_t\)，不引入新归一化）：
+\[
+\theta_{t,k}=\langle w_k,h_t\rangle,\qquad
+R_k(\theta)=\begin{pmatrix}\cos\theta&-\sin\theta\\ \sin\theta&\cos\theta\end{pmatrix},\qquad
+R(\theta_t)=\operatorname{diag}_k R_k(\theta_{t,k})\in SO(d),
+\tag{S6}
+\]
+\[
+m^{\rm eff}_t=R(\theta_t)\,m_t,\qquad
+h^{\rm out}_t=h_t+\gamma\,m^{\rm eff}_t
+\quad(\text{替换 }h_t+\gamma m_t).
+\tag{S7}
+\]
+token 间共享 \(W\)、但 \(\theta_t\) 随上下文 \(h_t\) 变化；不引入标量 gate、均值/温度因子、K/V 残差或注意力路由参数。实现时用 `reshape(B,L,r,2)` 对成对通道并行旋转（向量化、无循环、无新注意力 kernel）；角度线性与 sin/cos 在 fp32 计算后 cast 到消息 dtype，GPU bf16 与 CPU tiny/small 均可用。新增可学参数 \(r\cdot d=32768\)（0.3B 总参数 1,121,374,273 的约 0.0029%；7B/更大档占比更低）。**opt-in 字段建议名**（预注册冻结）：`decoder_source_orthogonal_frame: bool=False`；关闭时无新参数、无新 state key、前向逐字旧路径。
+
+**初始点恒等与旧参数梯度相等**：\(W=0\Rightarrow\theta_t=0\Rightarrow R=I\Rightarrow m^{\rm eff}_t=m_t\)，故前向逐项等于默认（Lean `frame_zero`、`applyFrame_enabled_zero`）。对任意旧参数 \(\phi\)，因 \(R(0)=I\)，链式法则给出 \(\partial L/\partial\phi|_{W=0}=\partial L_{\rm ctrl}/\partial\phi|_{\rm ctrl}\)；\(W\) 的初始梯度由 (S2) 给出，仅当投影梯度 \(\langle g_t,\gamma E_k m_t\rangle\) 全零时为零（一般非零）。关闭臂由 `applyFrame_disabled` 保证旧路径逐位不变。
+
+**强不变量（对任意 \(W\in\mathbb R^{r\times d}\)，不依赖数据/优化状态）**：
+\[
+\text{(T1)}\quad \|m^{\rm eff}_t\|_2^2=\|m_t\|_2^2\ \ \text{且}\ \ \|\gamma m^{\rm eff}_t\|_2=\|\gamma m_t\|_2;\qquad
+\text{(T3)}\quad R_k(-\theta)R_k(\theta)=I\ \Rightarrow\ m_t\ne0\Rightarrow m^{\rm eff}_t\ne0;
+\tag{S8}
+\]
+\[
+\text{(T4)}\quad \big(R(\theta)m=s\,m\ \land\ m\ne0\big)\Rightarrow s^2=1;\qquad
+\text{(T5)}\quad 2\langle m,R(\theta)m-m\rangle=-\|R(\theta)m-m\|_2^2\ \ (\text{径向一阶分量为 }0).
+\tag{S9}
+\]
+T1 由每对通道平方和恒等式 \((\cos a-\sin b)^2+(\sin a+\cos b)^2=a^2+b^2\) 得到（Lean `pairRot_sqNorm`、`frame_sqNorm`）；T3 由逆旋转（Lean `pairRot_neg_comp`、`frame_neg_comp`、`frame_ne_zero`）；T4 由 T1 与 \(m\ne0\) 平方范数正（Lean `frame_orthogonal_scalar_impossible`）；T5 由等距展开（Lean `frame_inner_change_identity`）。**T4 的结构含义**：CAG 学到的 8% 全局收缩（\(s\approx0.92\)）及任何非 ±1 的全局幅度漂移在 CCOSF 的整个可达集合之外；消息既不会塌缩为 0，也不会因参数尺度漂移而整体放大/缩小。\(\theta\) 的任意公共平移 \(\theta_k\mapsto\theta_k+c_k\) 只相当于固定读出头换基，不产生幅度因子；本机制没有任何可学幅度/均值/温度标量。
+
+#### 3.5 梯度式、eps/零消息与 stop-grad 边界
+
+由 (S2)，对 \(W\) 的梯度仅经 \(m^{\rm eff}_t=R(\theta_t)m_t\) 回到 CE；不存在对 \(\|m_t\|\) 的直接径向梯度项（\(\langle m_t,E_km_t\rangle=0\)，Lean `pairGen_orthogonal`）。实现中 \(\theta_{t,k}\) 为 0 时 `cos=1,sin=0` 精确退化；`m_t=0` 时线性旋转保持 0（Lean `frame_zero_vec`）；无除零/eps 新风险（不归一化 \(m\)）。\(W\) 不接 stop-grad；没有对既有 stop-grad 边（SAP `sg(s)`、冻结塔、`semantic_pool_stopgrad_non_rta`）做任何修改；对 Z 连续性/反塌缩的影响：Z 通道不变，新增仅作用于 decoder 残差消息方向且严格保范，不引入语义量化或新的 batch 统计。
+
+#### 3.6 校准可行性接受/回退（A4/A5 的显式约束分支）
+
+为避免方向旋转在训练/共适应中把参考 CE 推高，定义固定校准切片 \(B_{\rm cal}\)（预注册冻结：训练流中固定 2 个样本、固定 mask/seed 与 token 目标，不使用验证集、不随 step 改变）与标量
+\[
+L_{\rm cal}(W;\phi_k)=\frac{1}{|T_{\rm cal}|}\sum_{t\in T_{\rm cal}}\operatorname{CE}\big(\text{forward}(W;\phi_k)_t,y_t\big)
+\tag{S10}
+\]
+（\(\phi_k\) 为第 \(k\) 步其余参数；仅对 `recon_txt_cross` 的参考标注条件 NLL 评估，前向无梯度，不进入损失）。每步优化器给出候选 \(W_{\rm cand}\)（连同其 Adam 状态）后：
+\[
+W_{k+1}=\begin{cases}
+W_{\rm cand}, & L_{\rm cal}(W_{\rm cand};\phi_k)\le L_{\rm cal}(W_k;\phi_k)\ \ (\text{接受；同时冻结新 Adam 状态与 }L_{\rm cal}),\\
+W_k, & \text{否则（拒绝；恢复 }W_k\text{ 与该步前的 Adam 矩，其他参数 } \phi_k \text{ 正常更新）}.
+\end{cases}
+\tag{S11}
+\]
+**T7（Lean `guardStep_feasible`/`guardStep_rollback`/`runGuard_feasible`）**：对任意候选序列，在固定 \(L=L_{\rm cal}(\cdot;\phi)\) 下，接受/回退后的末态永远满足 \(L\le L_{\rm initial}\)，且拒绝步精确回到上一可行状态（参数与优化器矩快照）；回退语义完整。边界（必须同时写入预注册报告）：(a) \(\phi_k\) 每步随其他参数更新，因此跨步只能在“当前 \(\phi_k\) 固定”的条件下逐次比较，不能推出跨 \(\phi\) 的全局单调；(b) \(B_{\rm cal}\) 是有限训练切片，不证明 held-out own CE 或新协议主门泛化；(c) 若优化器持续只提上涨候选，guard 会全部拒绝，机制退化为基线（此时按 H3/停止条件记录 inert 并停止，不得调阈值/换切片）；(d) 判定用严格 \(\le\)（确定性模式无浮点非确定）；guard 只回退 \(W\) 与其 Adam 矩，不回退其他参数，故不声称保护其他路径引起的 CE 漂移。
+
+### 4. 证明边界与过强/过弱反思
+
+- **已证（有限维实代数，Lean 21 条，无 `sorry`/`admit`/新公理，`lake build LeanMath` PASS）**：T1 范数守恒；T2 零参数恒等、opt-in 关闭恒等；T3 可逆/非零保持；T4 非 ±1 标量收缩不可达；T5 位移—消息内积二阶恒等式与生成元正交；T7 固定 \(L\) 的接受/回退不变式。这些是对**任意参数值**成立的代数/状态机事实，不依赖数据分布或优化轨迹。
+- **未证（边界）**：不证优化收敛、不证训练收益、不证 own CE 在训练轨迹上不增、不证新协议 A/B/C 改善、不证 held-out 泛化；T7 依赖固定 \(\phi\) 的 \(L_{\rm cal}\)，不能外推为全局 CE 单调；不证 \(W\) 一定学到非平凡方向（可能退化为恒等/全拒绝）；不证 bf16 精度、B>1/长程稳定、跨 seed 稳健。
+- **过强风险**：若把 T1 误读为“CE 不变”则过强（T5 说明方向变化仍可改变方向投影与二阶项，C754 仅测径向；C890 实测训练态切向扰动 CE 变化约 75× 于同量级径向收缩）；若把 T7 校准约束误读为训练安全证书则过强（\(\phi_k\) 漂移、有限切片、可能与主门冲突）。本 § 明确不这样声称。
+- **C890 数值边界（真实 bf16 模块）**：T1/T2 是实算术恒等式，CPU f32/f64 数值误差 `≤9.5e-7`；真实模块若将旋转结果表示回 bf16，随机 W 下范数相对舍入误差实测 `≤5.2e-4`（这是表示精度而非公式误差）。阶段 2 不变量测试已分开记录 f32/fp64 门与 bf16 表示容差：C892 G_norm 实测 f32 max rel err `1.150e-7`（<1e-6）、bf16 `7.370e-4`（<2e-3）；若未来预注册要求 bf16 下更紧误差，需要实现层面在 fp32 计算角度/旋转并明确 cast 边界（当前已在 fp32 计算 θ/cos/sin，但输出按原消息 dtype cast）。
+- **过弱风险**：T1/T4 只移除幅度通道，未必提升 grounded/counterfactual 源忠实性；若方向旋转无益，表现为接受率低/效果不显著或反事实指标无改善，按 H2/H4 反证停止；若为了“有效”事后放宽 guard 切片/阈值，属于违规调参，禁止。
+- **与 H_traj 的关系**：若轨迹/模态权重漂移主导（C887 证据），任何单 seed 100 步端点差异仍可能来自配置分叉；因此本提案的最终判定不能只看单 seed own CE，而须用 C887 确定性配置成对 + 新协议 A–C 主门 + 多 seed/stream 复现（D6）。这是评测协议问题，不是本机制能单独修复的；Stage 0/C3 先用归档回放与受控微步把可归因效应与轨迹扩散分开。
+
+### 5. 预测与反证（供独立预注册冻结，不得看结果改门）
+
+- **H1（结构不变量，CPU 不变量测试）**：对所有 \(W\)，逐 token \(\|m^{\rm eff}_t\|/\|m_t\|=1\)（fp32/fp64 数值误差 ≤1e-6；bf16 cast 舍入容差按 C890 实测另记为 ≤1e-3 并在预注册冻结，不混同公式误差）；\(W=0\) 时前向/梯度逐项等于 ctrl（旧参数梯度 diff=0）；opt-in 关闭旧 state_dict/forward 逐字不变；`m=0` 保持 0；CAG 式标量收缩不可达（构造性检查）。
+- **H2（C3 预判门 + 100 步确定性 screen）**：C887 确定性 math-SDPA 配置内成对比较 ctrl vs CCOSF（seed42，B=1/g=4，100 步；其余配方不变）；guard 必须有非零接受步（若 accept=0 则机制 inert，停止）；在校准批上按定义不升；主门按新协议 A–C：单模态 self-recon 保真非劣、grounded correctness/矛盾/无依据率非劣、反事实 change agreement（受控跨度）改善或非劣；健康/反塌缩与 fixed shared/private 非劣；`own CE`/`zeroattn−own`/`other−own` 仅报告为参考诊断，不作为唯一主门。候选可进入 200 步的唯一条件是 100 步全主门 PASS 且独立预注册。
+- **H3（轨迹诊断）**：记录逐 step 接受/拒绝、\(L_{\rm cal}\)、角度范数、\(\|m^{\rm eff}\|/\|m\|\)、per-token CE delta 分布、hidden 范数、zeroattn 参考差；若接受率长期为 0 或角度范数趋于 0（退化恒等），判定无学习信号并停止，不调 lr/阈值。
+- **H4（反证）**：若 A–C 任一主门 FAIL、或健康/固定目标退化超出预注册界、或接受率=0、或反事实 source change agreement 不改善且参考 CE 恶化，则按预注册停在 100 并归档（不扩 200/seed、不改门/换名）。若结果反向（例如范数不守恒/恒等失败），先修正实现并重跑 CPU 门禁，不得进入训练。
+- **H5（机制归因）**：若 CCOSF 在确定性 screen 中 own CE 相对 ctrl 的变化仍大幅超过 C886/C887 轨迹扩散量级，且 guard 接受率低或方向变化与 CE 恶化强相关，则支持“任何非恒等 decoder 源路径方向改动都会被快慢组共适应放大”的 H_traj 版本；按 D4 写入 playbook/closed，不重试同类。
+
+### 6. 与已关闭方向的区别（不重试）与单变更说明
+
+- **DSVR / DSKR（§2.2.290–291，归档）**：删除/改造 V 或 K 均值通道/固定路由；本机制保持 K/V/还原注意力与均值通道完全不变，只对已投影消息加保范正交帧。
+- **LARM-SCA（§2.2.292，归档）**：逐头可学习 K 路由凸混合完整/去均值两路；本机制无 K 路由、无逐头混合、无注意力权重修改。
+- **CAG-SM（§2.2.293，归档）**：逐 token 标量门 \(2\sigma(a\cos+b)\) 显式改变消息幅度（学后近 8% 收缩）；本机制无标量/幅度/余弦特征，T4 证明其收缩方向在整个参数域不可达，二者是结构互斥的失败通道处理，不是改初值/换名重试。
+- **RSRA/QLR-SAP/DC-BSP+OGC/OUSR-RC 等**：不改 reader 源残差、SAP query、对齐目标、残差耦合正则或损失；不改默认。
+- **单变更（B6）**：唯一结构变化是 (S6)–(S7) 的正交帧与新增 \(W\)（base lr 组）；校准接受/回退 (S11) 是无前向容量的安全约束（A4/A5 要求，不进入 loss、不引入额外可学参数/超参）；其余模型/损失/优化器/数据/配方/评测全不变。若未来要改 \(\gamma\)、lr 组、guard 切片或加第二机制，必须新独立提案，不得捆绑在本 pilot。
+
+### 7. 阶段计划与当前状态（严格顺序）
+
+1. **阶段 0（最小核心复现，已完成本地+真实 ckpt 只读部分；先于任何实现/训练）**：已执行：(a) 归档 C754/C882/C886/C887 原始读数程序化回放（`experiments/2026-12-23_ccosf-stage0/report.md`，复现“固定权重 shrink 略降 CE vs C882 训练 +.1194”的反号与 C882 轨迹符号翻转）；(b) CPU tiny 代数/梯度/guard 检查 PASS；(c) C890 真实 ckpt 只读探针（C753 训练态 SCA：s=.92 ΔCE −.00608、s=.0 +.12595、切向梯度 98.46% 与等范数切向灵敏度约 75× 径向；`p0h`+新建 SCA seed42：step0 `msg/hidden=.00695` 近 inert、T1/T2 通过；详见 `experiments/2026-12-23_c890-ccosf-stage0-probe/report.md`）。边界：C753 非 C887 精确配方；p0h 不含 SCA 参数，探针重建初始化次序不保证逐位一致。**阶段 0 结论：PASS（有边界）**，不声称训练收益或主门通过。
+2. **阶段 1（C3 预判门 + 独立预注册草案，归档回放与 C3-G 均已完成）**：C891（`experiments/2026-12-23_c891-ccosf-c3-replay/report.md`）已在 ctrl/CAG/C754 归档读数上用冻结规则 R_FWG/R_NOISE 拒绝两类错误归因：C882 Δown CE `+0.119371` 与全部固定权重径向预测（C754 path/natural、C890 s=.92/.87）反号且幅度比 14.3–23.7×，并超出 C886 同 seed 重复地板 4.92×；轨迹符号翻转 49/43/29/44 复核一致。C3-G（G_id/G_norm/G_signal/G_step）已由 C892 在真实 0.3B、确定性 flags、冻结 B_pre（`b_pre.pt` SHA `6b317928…ea86`）上执行并全部 PASS（见 §7 第 3 项与 C892 报告）；B_pre 索引/mask seed 已由 `cal_slice_spec.json` 与 `b_pre.pt`/`b_cal.pt` 归档；C896 已采集两 ckpt 只读探索基线（C893 草案，非主门）；**用户 2026-12-23 选择 A1/B1 并批准 100 步，C900 两臂 100 步已完成并 screen FAIL（B1/B/次要 A text CE、C donor gate FAIL；结构/fixed shared-private/guard PASS）→ 停止该方向，不设默认、不跑 200 步、不改数学契约**（`experiments/2026-12-23_c900-ccosf-pilot100/report.md`）。
+3. **阶段 2（opt-in 实现 + CPU + C3-G smoke；用户单独批准实现与 1-step smoke，不授权 100 步）— 已完成 PASS（有边界）**：实现 `decoder_source_orthogonal_frame=False` 默认关闭（`model/decoder.py`、`model/config.py`、`model/optin/config.py`、`model/jepa.py`、`training/train.py`、`training/optin/cli.py`）；CPU 16/16 PASS（恒等/旧路径隔离/范数守恒/梯度切向/CAG 收缩不可达/guard accept-reject-nonfinite 回退/state_dict 迁移/B=1 g=1/g=4 累积等价）；真实 0.3B 确定性 C3-G 1-step smoke `all_pass=true`（C892，`experiments/2026-12-23_c892-ccosf-stage2/report.md`）：`W` 仅新增 `[128,256]` 零初始化 32768 参数且放专用 base lr 2e-4 组（不在 25× SCA 组）；G_id loss diff 0/331 旧梯度 diff 0/`‖∇W‖|_0=.01592`；G_signal 径向 `.00229`、切向 `.99771`、`msg/hidden=.00417`；G_norm f32 `1.15e-7`、bf16 `7.37e-4`；G_step 2 个 B=1 microbatch 后 guard 真实拒绝（`L_cal_acc=6.04259`、`L_cal_cand=6.04482`、Δ`+0.002232`）、W/Adam 精确回退、旧参数正常更新、step+guard `3.903s`、peak `6413.8MB`；B_cal/B_pre 固定切片 tensor SHA 已归档并写入预注册草案。边界：仅 1-step，未验证 100 步接受率，不声称训练收益；`training.train.train()` 循环内 1-step 接线/日志已由 C895 tiny CPU smoke 单独验证（`experiments/2026-12-23_c895-train-loop-smoke/report.md`，guard 标量写入 writer、W 专用组、关闭无 W/无 guard 标量，非 0.3B/非 100 步）。
+4. **阶段 3（100 步确定性两臂 pilot，待阶段 2 后）**：按独立预注册运行 ctrl vs CCOSF；主门按重建协议 A–C + G1 健康/反塌缩/fixed shared/private；按 D6 使用 C887 确定性 math-SDPA 成对筛选并报告步时代价；轨迹诊断与中间合法集检查；全 PASS 才可按新独立预注册进入 200 步扩展；任何 FAIL 按预注册停止并写 playbook/归档。当前状态：**C900 100 步 pilot 已按用户 A1/B1 批准与冻结预注册（SHA `3e0ca3d4…f172`）执行并 screen FAIL：B1 source accuracy Δ +0.00201（< +0.03，CI lower 0）FAIL；A text_self_ce Δ +0.183（> +0.10）FAIL；C donor change agreement Δ −0.0564（< −0.03）FAIL；仅 contradiction/ A image_mse/ fixed shared/private（−0.48%/+2.77%）/结构 guard（accept 81/reject 19）PASS。按停止规则：CCOSF 不设默认、不改 `math/current-contract.md`、不启动 200 步，方向停止（见 `experiments/2026-12-23_c900-ccosf-pilot100/report.md` 与 closed-directions）；默认与数学契约未改**。
+
+### 8. 三档规模、B=1 与 GPU 友善性
+
+| 档位 | 新增参数 | 前向/显存 | 说明 |
+|---|---|---|---|
+| tiny/small（CPU 冒烟） | \(r d\le 32768\) | \(O(BLd)\) 逐对旋转，秒级 | 可用纯 CPU 检验 T1–T7 与训练不变量 |
+| 0.3B（A800/4090） | 32,768（占比 0.0029%） | 额外一次 `256→128` 线性/ token + 元素级 sin/cos/乘加；显存临时张量 \(O(BLd)\)；不改 SDPA kernel | bf16/AMP、`torch.compile` 可融合；guard 每步多一次 \(B_{\rm cal}=2\) 前向（成本待 smoke 实测） |
+| 7B / 更大 | 随 \(d\) 线性增长 \(d^2/2\)，仍远小于 \(\sim d^2\) 主干 | 仍 \(O(BLd)\)（相对主干注意力 \(O(L^2d)\) 可忽略） | 同构配置切换，不新建分叉实现 |
+
+B=1/g=4 与 g=1：逐 token 独立计算、无跨样本统计/队列/BN，故全部恒等式与 guard 在 B=1 单样本、g=1 严格单样本更新下均有定义；guard 用同一固定切片，不依赖 batch 统计。
+
+---
+
+**与 `Architecture.md`/`math/current-contract.md` 对齐**：仍由 \(Z\) 经 reader/decoder 读出，无 encoder 旁路、无离散语义码本/量化、无新模态路由；改动仅属 decoder 残差层的结构性归一化/正交化实现细节，满足架构允许的结构细节调整范围，但**修改默认前必须走完整门禁**。对应的 `current-contract` 条目是 §2 主链路中 decoder source residual 的固定 \(\gamma\) 加法式与 2026-12-17 默认配置说明；本 § 不改写其中任何现行公式/默认值，仅新增 DEV 候选并等待独立预注册与实验裁决。
+
+**当前状态**：DEV 数学推导 + Lean 21 条（`lean-math/LeanMath/Encoder/DecoderSourceOrthogonalFrame.lean`，单文件 `lake env lean` 与 `lake build LeanMath` PASS，无 `sorry`/`admit`/新 `axiom`）；Stage 0 本地最小核心与 C890 真实 ckpt 只读探针 PASS（边界见 C890 报告）；C3 归档回放 PASS（C891：拒绝两类错误归因）；阶段 2 opt-in 实现 + CPU 16/16 + 确定性真实 0.3B C3-G 1-step smoke PASS（C892，有边界；默认关闭）；C893 C782 detail 受控 span 草案已生成本机 raw（497 条，pending user review，不设阈值、不用于主门）；C894/C897 已修评估器 B 分母与 CUDA 设备缺陷；C896 已在 C893 草案上采集 c753/p0h_sca 只读探索基线；**用户选择 A1/B1 并批准 100 步，C900 已完成 100 步 ctrl vs cosf pilot 并 screen FAIL**（B1 source accuracy Δ +0.00201 < +0.03；A text_self_ce Δ +0.183 > +0.10；C donor agreement Δ −0.0564 < −0.03；fixed shared/private 与结构 guard PASS）；按预注册停止：**不设默认、不改数学契约、不跑 200 步、不重开实验**；若提出新机制需重新数学推导/Lean/独立预注册与用户批准。

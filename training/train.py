@@ -9,6 +9,7 @@
 """
 
 import argparse
+import copy
 import dataclasses
 import hashlib
 import json
@@ -23,6 +24,7 @@ from pathlib import Path
 import numpy as np
 import torch
 import torch.distributed as dist
+import torch.nn.functional as F
 from torch.nn.parallel import DistributedDataParallel as DDP
 
 from data_prepare.hf_datasets import (
@@ -58,6 +60,7 @@ from training.losses import (
     mask_text,
     maybe_autocast,
     pac_anchor_prob,
+    text_reconstruction_loss,
     valid_token_rows,
 )
 from training.train_config import DEFAULTS
@@ -332,8 +335,11 @@ def make_optimizer(model, lr, optim, weight_decay=0.01):
     params = build_param_groups(raw, lr) if raw.cfg.pac_enabled else raw.parameters()
     ca_mod = getattr(getattr(raw, "text_decoder", None), "source_cross_attn", None)
     ca_scale = float(getattr(raw.cfg, "decoder_cross_attn_lr_scale", 1.0) or 1.0)
+    frame_w = getattr(ca_mod, "orthogonal_frame_weight", None) if ca_mod is not None else None
+    frame_ids = {id(frame_w)} if frame_w is not None else set()
     if ca_mod is not None and ca_scale != 1.0:
-        ca_params = [p for p in ca_mod.parameters() if p.requires_grad]
+        ca_params = [p for p in ca_mod.parameters()
+                     if p.requires_grad and id(p) not in frame_ids]
         ca_ids = {id(p) for p in ca_params}
         if raw.cfg.pac_enabled:
             new_groups = []
@@ -415,6 +421,28 @@ def make_optimizer(model, lr, optim, weight_decay=0.01):
                 {"name": "base", "params": base, "lr": lr, "base_lr": lr},
                 {"name": "semantic_pool_query", "params": q_params,
                  "lr": lr * q_scale, "base_lr": lr * q_scale},
+            ]
+    if frame_w is not None and frame_w.requires_grad:
+        # DEV §2.2.296：CCOSF W 走 base lr 组，不进入 decoder_cross_attn 快组。
+        if isinstance(params, list) and all(isinstance(g, dict) for g in params):
+            kept_groups = []
+            for g in params:
+                kept = [p for p in g["params"] if id(p) not in frame_ids]
+                if kept:
+                    ng = dict(g)
+                    ng["params"] = kept
+                    kept_groups.append(ng)
+            kept_groups.append({
+                "name": "decoder_source_orthogonal_frame", "params": [frame_w],
+                "lr": lr, "base_lr": lr})
+            params = kept_groups
+        else:
+            ordered = list(params)
+            base = [p for p in ordered if p.requires_grad and id(p) not in frame_ids]
+            params = [
+                {"name": "base", "params": base, "lr": lr, "base_lr": lr},
+                {"name": "decoder_source_orthogonal_frame", "params": [frame_w],
+                 "lr": lr, "base_lr": lr},
             ]
     return build_optimizer(params, lr, optim, weight_decay=weight_decay)
 
@@ -691,6 +719,129 @@ def _update_response_probe(raw, batch, pad_id, mask_id, device):
     return before, after
 
 
+def _ccosf_frame_weight(raw):
+    """DEV §2.2.296：返回当前 CCOSF 新参数 W（未启用/旧 ckpt 返回 None）。"""
+    ca = getattr(getattr(raw, "text_decoder", None), "source_cross_attn", None)
+    return getattr(ca, "orthogonal_frame_weight", None) if ca is not None else None
+
+
+def _ccosf_snapshot(raw, optimizer):
+    """optimizer.step 前快照 W 与其 Adam 状态，供 guard 拒绝时精确回退。"""
+    p = _ccosf_frame_weight(raw)
+    if p is None:
+        return None
+    state = optimizer.state.get(p, {})
+    state_snap = {}
+    for k, v in state.items():
+        if torch.is_tensor(v):
+            state_snap[k] = v.detach().clone()
+        else:
+            state_snap[k] = copy.deepcopy(v)
+    return {"w": p.detach().clone(), "state": state_snap}
+
+
+@torch.no_grad()
+def _ccosf_calibration_loss(raw, cal_batch, pad_id, mask_id, device):
+    """固定 B_cal 切片上的 recon_txt_cross 参考条件 NLL（无梯度/无数据流消费）。
+
+    只走 C887/C892 配方允许的确定路径：全 mask 文本查询、image online 源 token、
+    reader + text_decoder + 固定 loss mask；临时 eval 并逐 module 恢复 training 位，
+    不消费训练 RNG/数据流，不写回任何 buffer。
+    """
+    cfg = raw.cfg
+    img, txt, loss_mask = cal_batch
+    img = img.to(device=device, non_blocking=True)
+    txt = txt.to(device=device, non_blocking=True)
+    loss_mask = loss_mask.to(device=device, dtype=torch.bool)
+    flags = [(m, m.training) for m in raw.modules()]
+    ca = getattr(getattr(raw, "text_decoder", None), "source_cross_attn", None)
+    captured = {}
+    handle = None
+    for m, _ in flags:
+        m.training = False
+    try:
+        try:
+            with maybe_autocast(device):
+                img_tokens, valid_i = raw.image_online(img)
+                _, valid_t = raw.text_online(txt, pad_id=pad_id)
+                all_txt_mask = txt.masked_fill(valid_t, mask_id)
+                txt_ctx, _ = raw.text_online(all_txt_mask, pad_id=pad_id)
+                txt_z = raw.txt_from_img(
+                    txt_ctx, img_tokens, q_valid=valid_t, source_valid=valid_i)
+                if ca is not None:
+                    def _pre_hook(_m, inputs):
+                        if inputs and torch.is_tensor(inputs[0]):
+                            captured["h"] = inputs[0].detach()
+                    handle = ca.register_forward_pre_hook(_pre_hook)
+                src_tokens = img_tokens if bool(
+                    getattr(cfg, "decoder_source_cross_attn", False)) else None
+                loss, _, _ = text_reconstruction_loss(
+                    raw.text_decoder, txt_z, txt, pad_id,
+                    source_is_text=False,
+                    valid=valid_t if bool(
+                        getattr(cfg, "cross_text_decoder_valid", False)) else None,
+                    loss_valid=loss_mask,
+                    source_tokens=src_tokens,
+                    source_mask=valid_i if src_tokens is not None else None,
+                )
+                theta_abs_mean = torch.zeros((), device=device)
+                W = getattr(ca, "orthogonal_frame_weight", None)
+                h = captured.get("h")
+                if W is not None and h is not None:
+                    theta_abs_mean = F.linear(h.float(), W.float()).abs().mean()
+                return float(loss.detach()), float(theta_abs_mean.detach())
+        finally:
+            if handle is not None:
+                handle.remove()
+    finally:
+        for m, flag in flags:
+            m.training = flag
+
+
+@torch.no_grad()
+def _ccosf_guard_after_step(raw, optimizer, cal_batch, pad_id, mask_id,
+                            device, snap):
+    """CCOSF 固定校准切片接受/回退（§2.2.296 S10/S11，T7）。
+
+    optimizer.step 已更新 φ_k 与候选 W_cand；同一 φ_k 下比较
+    L_cal(W_cand;φ_k) ≤ L_cal(W_acc;φ_k)。拒绝时精确恢复 W_prev 与 W 的
+    Adam 步前状态；其他参数正常更新。
+    """
+    p = _ccosf_frame_weight(raw)
+    if p is None or snap is None:
+        raise RuntimeError("CCOSF guard 接线错误：W 或 snapshot 缺失")
+    if cal_batch is None:
+        raise RuntimeError("decoder_source_orthogonal_frame 需要固定 B_cal 切片")
+    w_prev = snap["w"]
+    w_cand = p.detach().clone()
+    l_cand, theta_cand = _ccosf_calibration_loss(
+        raw, cal_batch, pad_id, mask_id, device)
+    # 保持当前 φ_k，仅临时把 W 换回 W_acc 计算 L_cal(W_acc; φ_k)
+    p.copy_(w_prev)
+    l_acc, _ = _ccosf_calibration_loss(raw, cal_batch, pad_id, mask_id, device)
+    p.copy_(w_cand)
+    finite = (math.isfinite(l_cand) and math.isfinite(l_acc))
+    accept = bool(finite and l_cand <= l_acc)
+    if not accept:
+        p.copy_(w_prev)
+        if snap["state"]:
+            restored = {}
+            for k, v in snap["state"].items():
+                restored[k] = v.clone() if torch.is_tensor(v) else copy.deepcopy(v)
+            optimizer.state[p] = restored
+        else:
+            optimizer.state.pop(p, None)
+    return {
+        "ccosf_guard_accept": 1.0 if accept else 0.0,
+        "ccosf_guard_reject": 0.0 if accept else 1.0,
+        "ccosf_guard_l_cal_acc": float(l_acc),
+        "ccosf_guard_l_cal_cand": float(l_cand),
+        "ccosf_guard_delta_cal": float(l_cand - l_acc) if finite else 0.0,
+        "ccosf_w_norm": float(w_cand.norm()),
+        "ccosf_theta_abs_mean": float(theta_cand),
+    }
+
+
 def _source_tag(source):
     """把数据集名称转为稳定 TensorBoard tag；长路径截断，冲突由调用方消歧。"""
     text = str(source)
@@ -732,7 +883,7 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
           writer=None, optimizer=None, start_step=0,
           save_path=None, save_every=0, save_dtype="fp32", vocab_size=0, tokenizer_meta=None,
           max_grad_norm=1.0, grad_accum=4, diag_every=25, schedule_steps=None,
-          start_micro_step=None):
+          start_micro_step=None, ccosf_cal_batch=None):
     """通用训练循环：从 batch_fn 拉 (img, txt)，跑「编码→对齐/推理→解码」。
 
     resume 时传入已恢复状态的 optimizer 与 start_step，从 start_step+1 继续；
@@ -769,6 +920,10 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
             p.requires_grad_(False)
     if optimizer is None:
         optimizer = make_optimizer(model, lr, optim)
+    if _ccosf_frame_weight(raw) is not None and ccosf_cal_batch is None:
+        raise ValueError(
+            "decoder_source_orthogonal_frame 需要固定 B_cal 切片 "
+            "（--decoder-source-orthogonal-frame-cal-slice）")
     next_micro_step = int(start_step * grad_accum if start_micro_step is None
                           else start_micro_step)
     if next_micro_step < 0:
@@ -1212,6 +1367,7 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
             _grad_norm_without_redundant_scaling(_clip_params, max_grad_norm)
             if max_grad_norm > 0 or writer is not None else None
         )
+        _ccosf_snap = _ccosf_snapshot(raw, optimizer) if _ccosf_frame_weight(raw) is not None else None
         optimizer.step()
         # DEV §2.2.200 / C623：恢复 online 保护 head 前 k 行/bias（保护坐标不漂移）。
         if hasattr(raw, "enforce_protected_head_freeze"):
@@ -1279,6 +1435,11 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
                 float(_af_coord_err))
             stats["adaptive_subspace_shift_i"] = float(_af_i.last_subspace_shift)
             stats["adaptive_subspace_shift_t"] = float(_af_t.last_subspace_shift)
+        if _ccosf_snap is not None:
+            _cg = _ccosf_guard_after_step(
+                raw, optimizer, ccosf_cal_batch, pad_id, mask_id, device, _ccosf_snap)
+            for _ck, _cv in _cg.items():
+                stats[_ck] = _cv
         # DEV (10p) gauge fix：step 末用 FIFO 配对 pooled 行闭式重估图像侧帧。
         if getattr(raw, "_gauge_rows", None) is not None:
             if raw.maybe_update_gauge(step):
@@ -2086,6 +2247,9 @@ def main():
     parser.add_argument("--decoder-cross-attn-gate-value", type=float, default=None,
                         help="C653（DEV §2.2.213）：固定 gate 的残差增益（默认 1.0；"
                              "g=1/sqrt(depth)=0.2041241452319315 为线性残差）")
+    parser.add_argument("--decoder-source-orthogonal-frame-cal-slice", type=str, default=None,
+                        help="§2.2.296 CCOSF guard 固定 B_cal 切片 .pt（含 img/txt/loss_mask；"
+                             "启用 --decoder-source-orthogonal-frame 时必需）")
     parser.add_argument("--decoder-cross-attn-bounded-linear",
                         type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
                         help="C655（DEV §2.2.216）：V 逐头 RMSNorm + out_proj "
@@ -3863,13 +4027,32 @@ def main():
         if rank == 0:
             print(f"subspace_protected_head: ON k={int(getattr(cfg, 'pooled_protect_rank', 0) or 0)}"
                   "（梯度裁剪前投影 + optimizer 后仿射回缩 QW/Qb；DEV §2.2.207）")
+    ccosf_cal_batch = None
+    if bool(getattr(cfg, "decoder_source_orthogonal_frame", False)):
+        _cal_path = getattr(args, "decoder_source_orthogonal_frame_cal_slice", None)
+        if not _cal_path:
+            raise ValueError(
+                "decoder_source_orthogonal_frame 需要 --decoder-source-orthogonal-frame-cal-slice")
+        _cal_blob = torch.load(_cal_path, map_location="cpu", weights_only=False)
+        for _ck in ("img", "txt", "loss_mask"):
+            if _ck not in _cal_blob:
+                raise ValueError(f"CCOSF B_cal 切片缺少字段 {_ck!r}")
+        ccosf_cal_batch = (
+            _cal_blob["img"].to(device=device),
+            _cal_blob["txt"].to(device=device),
+            _cal_blob["loss_mask"].to(device=device),
+        )
+        if rank == 0:
+            print(f"ccosf_guard: ON cal_slice={_cal_path} "
+                  f"img={tuple(ccosf_cal_batch[0].shape)} txt={tuple(ccosf_cal_batch[1].shape)}",
+                  flush=True)
     train(model, batch_fn, pad_id, mask_id, device, args.steps, args.lr, optim=args.optim,
           rank=rank, writer=writer, optimizer=optimizer, start_step=start_step,
           save_path=args.save or None, save_every=args.save_every, save_dtype=args.save_dtype,
           vocab_size=vocab_size, tokenizer_meta=tokenizer_meta,
           max_grad_norm=args.max_grad_norm, grad_accum=args.grad_accum,
           diag_every=args.diag_every, schedule_steps=args.schedule_steps,
-          start_micro_step=resume_micro_step)
+          start_micro_step=resume_micro_step, ccosf_cal_batch=ccosf_cal_batch)
 
     flow_optimizer = None
     flow_step = int(resume_blob.get("flow_step", 0)) if resume_blob else 0

@@ -89,3 +89,16 @@
 - 定义：`jepa_loss_kind="uncertainty"`，预测器新增标量置信度头（weight `[1,1024]` 零初始化、bias `[1]=8.0`），逐 token 置信度权重 `w=exp(-4)+(1-exp(-4))σ(a·h+b)`，损失 `w(1-cos)-0.25 log w`；仅 opt-in，默认 `cosine` 且旧 ckpt 键不变。注意：同 §2.2.294 的 `uncertainty_feedback` 是无头闭式负反馈独立分支，C883 未测试、未据此关闭。
 - 关闭依据：C883 100 步 `pilot_fail_stop_100`：G0/G1/G2 PASS（source own CE `−0.1185`、zeroattn−own 转正、val256 raw `−0.59pp`/centered 持平、fit 改善），但 G3 fixed shared mean `+0.0596%`（`0.11907343→0.11914445`）越过严格 `1.00×` 门槛 FAIL；G4 `uwise_head_learned_bias` FAIL（保存 ckpt bias 仍为 8.0；bf16 在 8.0 处 ULP=0.0625，且权重全程 `0.99967–0.99991`、low fraction=0，机制未形成有效 downweight）。按预注册不调参、不放宽门槛、不扩 200 步、不换名重试；学习头分支关闭，`jepa_loss_kind="uncertainty"` 保留关闭 opt-in。
 - 证据：[C883 report](../../experiments/2026-12-23_c883-uwise-100-pilot/report.md)。
+- 补充关闭 UFB（同 §2.2.294 的无头闭式反馈分支，C885）：100 步 `pilot_fail_stop_100`；G0/G1/G3/G4 PASS，G2 source own CE `6.131116→6.349640`（+.218524>+.02）且 zeroattn−own 转负 `+.089260→−.082801`。不调参/放宽门槛/扩 200/换名；默认仍 `jepa_loss_kind="cosine"`。证据：[C885 report](../../experiments/2026-12-23_c885-ufb-100-pilot/report.md)。
+
+## 2.17 CCOSF（decoder 源正交帧，§2.2.296，C900 关闭）
+
+- 定义：decoder `SourceCrossAttention` 消息 `m` 经逐 token 块对角正交帧 `m_eff=R(θ)m` 后再走固定 gate 残差；W `[d/2,d]` 零初始化、专用 base-lr 组，opt-in 默认 `decoder_source_orthogonal_frame=False`。
+- 关闭依据：C900 100 步预注册（用户批准 A1/B1，冻结 SHA `3e0ca3d4…f172`，seed42/B=1/g=4）`pilot_fail_stop_100`：B1 source_decidable grounded accuracy `35/497 → 36/497`（Δ +0.00201，CI [0,+.00604]，< +0.03 且非改善），A `text_self_ce` Δ +0.183 > +0.10，C donor change agreement Δ −0.0564 < −0.03；仅 contradiction 非劣、A image_mse 略好、fixed shared/private（−0.48%/+2.77%）与结构/guard（accept 81/reject 19）PASS。按预注册停止，不扩 200 步、不调阈值/参数/seed、不换名重试；不改生产默认与 `math/current-contract.md`。
+- 证据：[C900 report](../../experiments/2026-12-23_c900-ccosf-pilot100/report.md)、[DEV §2.2.296](../../math/dev.md#sec-2.2.296)。
+
+## 2.16 CD-NRD / RTA-SP-CDNRD（§2.2.281 / §2.2.286，C864/C867/C868/C873 关闭）
+
+- 定义：§2.2.281 条件 dropout 嵌套残差分解 + 在线可预测性场，默认关 `raw_teacher_cdnrd_weight=0.0`；§2.2.286 后继 RTA-SP-CDNRD 变体 A（每步显式 TGC-RTA 主锚点 + predictor-only 辅助项），默认关 `raw_teacher_cdnrd_rta_sp=0`、`raw_teacher_cdnrd_rta_sp_lambda=0.0`。
+- 关闭依据：§2.2.281 阶段 3 C864 两臂与 C867 三臂均 `pilot_fail_stop_100`：G0/G1 通过，但 CD-NRD 处理臂 G2 语义 val256 raw/centered 比 ctrl 低 12–16pp、train256 低 15–18pp，G3 shared 高 25–26%、private image 超 1.10×；uniform 与 soft 失败幅度接近，问题在基础目标稀释/耦合而非软权重公式。后继 §2.2.286 变体 A C868 100 步全门 PASS，但独立 200 步 C873 `extension_fail_stop_200`：G0/G1/G2 PASS，唯一 G3 `rtasp_s200_shared_mean_noninferior_1.00x` FAIL（shared mean `.0913397→.0916352`，+0.3235%）。不扩 300/不调参/不改门/不换名重试；默认不变。
+- 证据：[C864 README](../../experiments/2026-12-22_c864-cdnrd-stage3-softweight-pilot/README.md)、[C867 verdict](../../experiments/2026-12-22_c867-cdnrd-stage3-control-three-arm-pilot/verdict.json)、[C868 report](../../experiments/2026-12-22_c868-rta-sp-cdnrd-variant-a-two-arm-pilot/report.md)、[C873 report](../../experiments/2026-12-23_c873-rta-sp-cdnrd-variant-a-200-extension/report.md)、[DEV §2.2.281](../../math/dev.md#sec-2.2.281)、[DEV §2.2.286](../../math/dev.md#sec-2.2.286)。

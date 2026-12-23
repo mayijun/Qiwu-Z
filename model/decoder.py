@@ -68,7 +68,8 @@ class SourceCrossAttention(nn.Module):
                  msg_ratio_cap=0.0, msg_cap_mode="hard", qk_norm="none",
                  bounded_linear=False, bound_out_norm=False, bound_out_unit=False,
                  content_line=False, content_alpha=0.5, value_residual=False,
-                 key_residual=False, key_mix=False, cos_gate=False):
+                 key_residual=False, key_mix=False, cos_gate=False,
+                 orthogonal_frame=False):
         super().__init__()
         if int(dim) % int(heads) != 0:
             raise ValueError(f"dim({dim}) 必须能被 heads({heads}) 整除")
@@ -135,6 +136,21 @@ class SourceCrossAttention(nn.Module):
             self.cos_gate_logits = None
         if self.content_line and not (0.0 <= self.content_alpha <= 1.0):
             raise ValueError("content_alpha 必须在 [0,1] 内")
+        # DEV §2.2.296 CCOSF（默认 False）：消息与固定 gate 之间的逐 token
+        # 块对角正交帧 R(θ_t)，θ_t=<W,h_t>；W 零初始化、base lr 组；严格保范。
+        self.orthogonal_frame = bool(orthogonal_frame)
+        if self.orthogonal_frame:
+            if self.qk_norm != "cosine" or not self.bound_out_unit:
+                raise ValueError("orthogonal_frame 需要 qk_norm='cosine' 且 bound_out_unit=True")
+            if (self.cos_gate or self.value_residual or self.key_residual
+                    or self.key_mix or self.content_line
+                    or self.bounded_linear or self.bound_out_norm
+                    or self.msg_ratio_cap > 0.0):
+                raise ValueError(
+                    "orthogonal_frame 与 CAG/DSVR/DSKR/LARM/content_line/"
+                    "bounded_linear/bound_out_norm/msg_ratio_cap 互斥")
+            if self.dim < 2:
+                raise ValueError("orthogonal_frame 需要 dim>=2")
         self.norm = nn.LayerNorm(self.dim)
         self.q_proj = nn.Linear(self.dim, self.dim)
         self.kv_proj = nn.Linear(self.dim, 2 * self.dim)
@@ -152,6 +168,13 @@ class SourceCrossAttention(nn.Module):
         nn.init.normal_(self.out_proj.weight, mean=0.0, std=float(out_std))
         if self.out_proj.bias is not None:
             nn.init.zeros_(self.out_proj.bias)
+        if self.orthogonal_frame:
+            self.orthogonal_frame_rank = self.dim // 2
+            self.orthogonal_frame_weight = nn.Parameter(
+                torch.zeros(self.orthogonal_frame_rank, self.dim))
+        else:
+            self.orthogonal_frame_rank = 0
+            self.orthogonal_frame_weight = None
 
     def _key_mix_message(self, q, k, v, source_valid, B, L, Ls):
         """LARM-SCA：完整 K 与有效 token 去均值残差 K 的逐头凸混合消息。
@@ -337,7 +360,34 @@ class SourceCrossAttention(nn.Module):
             else:
                 scale = torch.clamp(r_cap / (m_rms + 1e-12), max=1.0)
             msg = (m_f * scale).to(dtype=msg.dtype)
+        if self.orthogonal_frame:
+            msg = apply_source_orthogonal_frame(
+                msg, h, self.orthogonal_frame_weight)
         return h + self.gate.to(dtype=h.dtype) * msg
+
+
+def apply_source_orthogonal_frame(msg, h, W):
+    """DEV §2.2.296 CCOSF：逐 token 块对角正交帧 m_eff=R(θ_t)m_t，θ_t=<w_k,h_t>。
+
+    W∈R^{r×d}（r=floor(d/2)），固定通道配对；前半 2r 通道按对旋转，奇数尾通道原样。
+    在 fp32 计算 θ/cos/sin 与旋转，返回消息原 dtype；实算术下严格保范且 R(0)=I。
+    """
+    B, L, d = msg.shape
+    r = int(W.shape[0])
+    if r <= 0:
+        return msg
+    m_f = msg.float()
+    theta = F.linear(h.float(), W.float())  # [B,L,r]
+    c = torch.cos(theta)
+    s = torch.sin(theta)
+    pairs = m_f[..., : 2 * r].reshape(B, L, r, 2)
+    x = pairs[..., 0]
+    y = pairs[..., 1]
+    rot = torch.stack((x * c - y * s, x * s + y * c), dim=-1).reshape(
+        B, L, 2 * r)
+    if 2 * r < d:
+        rot = torch.cat((rot, m_f[..., 2 * r:]), dim=-1)
+    return rot.to(dtype=msg.dtype)
 
 
 class TextDecoder(nn.Module):
@@ -355,7 +405,7 @@ class TextDecoder(nn.Module):
                  source_content_line=False, source_content_alpha=0.5,
                  query_center_tokens=False, source_value_residual=False,
                  source_key_residual=False, source_key_mix=False,
-                 source_cos_gate=False):
+                 source_cos_gate=False, source_orthogonal_frame=False):
         super().__init__()
         self.query_center_tokens = bool(query_center_tokens)
         self.pos_embed = nn.Parameter(torch.zeros(1, max_len, dim))
@@ -376,7 +426,8 @@ class TextDecoder(nn.Module):
                                  value_residual=source_value_residual,
                                  key_residual=source_key_residual,
                                  key_mix=source_key_mix,
-                                 cos_gate=source_cos_gate)
+                                 cos_gate=source_cos_gate,
+                                 orthogonal_frame=source_orthogonal_frame)
             if bool(source_cross_attn) else None)
         nn.init.trunc_normal_(self.pos_embed, std=0.02)
 

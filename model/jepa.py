@@ -1156,6 +1156,7 @@ class MultimodalJEPA(nn.Module):
         _dskr = bool(getattr(cfg, "decoder_source_key_residual", False))
         _dskm = bool(getattr(cfg, "decoder_source_key_mix", False))
         _dscg = bool(getattr(cfg, "decoder_source_cos_gate", False))
+        _dsof = bool(getattr(cfg, "decoder_source_orthogonal_frame", False))
         self.text_decoder = TextDecoder(
             vocab_size, length, cfg.dim, dec_heads, cfg.depth, cfg.mlp_ratio,
             backbone=cfg.decoder, attn_layers=cfg.attn_layers, grad_checkpoint=cfg.grad_checkpoint,
@@ -1182,6 +1183,7 @@ class MultimodalJEPA(nn.Module):
             source_key_residual=_dskr,
             source_key_mix=_dskm,
             source_cos_gate=_dscg,
+            source_orthogonal_frame=_dsof,
         )
         if (getattr(self.text_decoder, "source_cross_attn", None) is not None
                 and not bool(getattr(cfg, "decoder_cross_attn_gate_learnable", True))):

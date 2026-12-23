@@ -412,6 +412,11 @@ class OptInConfig:
     # 固定 gate，与 DSVR/DSKR/LARM/content_line/msg cap/bounded_linear/
     # bound_out_norm 互斥；新增 2 个标量参数/1 个 state key。
     decoder_source_cos_gate: bool = False
+    # DEV §2.2.296 CCOSF（默认 False）：decoder 直连 source cross-attention
+    # 消息与固定 gate 之间插入逐 token 块对角正交帧 R(θ_t)，θ_t=<W,h_t>，
+    # 新增 W∈R^{floor(d/2)×d} 零初始化、走 base lr 组；严格保范、W=0 恒等，
+    # 关闭时不创建参数且旧路径逐位不变。guard 校准切片见 C892/预注册。
+    decoder_source_orthogonal_frame: bool = False
     # Stage 1 候选：非 RTA 损失看到 detached `_sem`，仅 RTA 使用 attached
     # `_sem` 反传到 semantic_pool；默认关，不改变 C676 旧路径。
     semantic_pool_stopgrad_non_rta: bool = False
