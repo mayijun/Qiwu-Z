@@ -137,6 +137,22 @@ class RobotDefaultTests(unittest.TestCase):
         from model.config import DEFAULTS; self.assertEqual(DEFAULTS.batch_size, 1); self.assertEqual(DEFAULTS.grad_accum, 4)
         self.assertEqual(DEFAULTS.max_grad_norm, 1.0)
         self.assertEqual(DEFAULTS.save_dtype, "bf16")
+        self.assertTrue(DEFAULTS.deterministic)
+
+    def test_resume_data_skip_auto_and_override(self):
+        from training.train import resolve_resume_data_skip
+        self.assertEqual(resolve_resume_data_skip(
+            None, resume=True, start_step=100, batch_size=1, grad_accum=4,
+            has_manifest_train=True), 400)
+        self.assertEqual(resolve_resume_data_skip(
+            None, resume=True, start_step=100, batch_size=1, grad_accum=4,
+            has_manifest_train=False), 0)
+        self.assertEqual(resolve_resume_data_skip(
+            0, resume=True, start_step=100, batch_size=1, grad_accum=4,
+            has_manifest_train=True), 0)
+        self.assertEqual(resolve_resume_data_skip(
+            37, resume=True, start_step=100, batch_size=1, grad_accum=4,
+            has_manifest_train=True), 37)
 
 
 if __name__ == '__main__':

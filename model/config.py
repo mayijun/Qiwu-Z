@@ -49,14 +49,14 @@ class _TrunkConfig:
     # （""=沿用 encoder），decoder=图像/文本解码器。
     encoder: str = "transformer"   # 编码器前端主干：transformer / mamba / hybrid
     # DEV §2.2.119 (10r)：共享主干（core）独立选主干与归一化。
-    # 2026-12-17 C637 2x2（同批复跑）：hybrid+scalar_rms 的 natural96 top1/CE 与
-    # source512 点估计最好；T_RMS 复现 C624 劣势，而 T_LN 的 CE 显著优于 H_LN。
-    # 即主干×归一化交互（top1 交互 -3.39pp、CE 交互 +.423 nat），不是 RMS 普遍差。
-    # 当前配方暂定 hybrid+scalar_rms（单 seed42，待第二 seed 复核）；
-    # transformer+layernorm 保留候选，T_RMS 不作默认。
-    # ""=沿用 encoder；scalar_rms 去掉逐维 gain/bias，与正交帧交换（Lean ScalarFrameTrunk）。
+    # 2026-12-24 默认化：C637 的 hybrid+scalar_rms 仅为单 seed42 暂定，后续
+    # C833/C834（TGC-RTA 默认化）、C887（确定性配置）与 C935–C955 默认 fresh-stream
+    # 0.3B 真实配方全部使用 hybrid+layernorm；scalar_rms 的第二 seed 复核仍未完成。
+    # 因此新配置默认回到 hybrid+layernorm；数学/Lean 边界不变（两者均连续、无量化瓶颈；
+    # scalar_rms 与正交帧交换见 Lean ScalarFrameTrunk，仅作候选/显式覆盖保留）。
+    # ""=沿用 encoder。
     trunk_backbone: str = "hybrid"  # transformer | mamba | hybrid | ""（沿用 encoder）
-    core_norm_kind: str = "scalar_rms"  # layernorm | scalar_rms
+    core_norm_kind: str = "layernorm"  # layernorm | scalar_rms
     # C645 / DEV §2.2.119.10：attention 块在 softmax 前对 Q/K 做逐头 RMS（Lean QkRmsStability）。
     # 默认 False = 逐字旧路径；只作用于 core（trunk），不影响前端与 decoder。
     core_qk_norm: bool = False
@@ -671,22 +671,22 @@ PRESETS = {
     # 不能再用旧的 depth=24/32 推断主干层数。--attn-layers 只覆盖前端，核心由 core_attn_layers 控制。
     # 基类 attn_layers 默认 2 留给 tiny/small/base 冒烟档（保留 SSM 路径覆盖）；build_backbone 会钳位到前端深度。
     "0.3b": dict(image_size=256, patch_size=8, hidden_dim=1024, dim=256, depth=24, heads=16, share_trunk=True,
-                encoder="hybrid", trunk_backbone="hybrid", decoder="hybrid", core_norm_kind="scalar_rms",
+                encoder="hybrid", trunk_backbone="hybrid", decoder="hybrid", core_norm_kind="layernorm",
                 text_head_lowrank_rank=16,
                 text_max_len=1024, frontend_depth=8, core_depth=6, core_attn_layers=2, attn_layers=6,
                 embed_factor=128, flow_depth=12, flow_adaln=True, flow_steps=20, grad_checkpoint=True),
     "1b": dict(image_size=256, patch_size=8, hidden_dim=2048, dim=512, depth=24, heads=16, share_trunk=True,
-                encoder="hybrid", trunk_backbone="hybrid", decoder="hybrid", core_norm_kind="scalar_rms",
+                encoder="hybrid", trunk_backbone="hybrid", decoder="hybrid", core_norm_kind="layernorm",
                text_head_lowrank_rank=16,
                text_max_len=1024, frontend_depth=8, core_depth=6, core_attn_layers=2, attn_layers=6,
                embed_factor=128, flow_depth=12, flow_adaln=True, flow_steps=20, grad_checkpoint=True),
     "3b": dict(image_size=512, patch_size=8, hidden_dim=3072, dim=768, depth=32, heads=32, share_trunk=True,
-               encoder="hybrid", trunk_backbone="hybrid", decoder="hybrid", core_norm_kind="scalar_rms",
+               encoder="hybrid", trunk_backbone="hybrid", decoder="hybrid", core_norm_kind="layernorm",
                text_head_lowrank_rank=16,
                text_max_len=4096, frontend_depth=10, core_depth=8, core_attn_layers=2, attn_layers=8,
                embed_factor=128, flow_depth=12, flow_adaln=True, flow_steps=20, grad_checkpoint=True),
     "7b": dict(image_size=512, patch_size=8, hidden_dim=4096, dim=1024, depth=32, heads=32, share_trunk=True,
-               encoder="hybrid", trunk_backbone="hybrid", decoder="hybrid", core_norm_kind="scalar_rms",
+               encoder="hybrid", trunk_backbone="hybrid", decoder="hybrid", core_norm_kind="layernorm",
                text_head_lowrank_rank=16,
                text_max_len=4096, frontend_depth=14, core_depth=8, core_attn_layers=2, attn_layers=10,
                embed_factor=128, flow_depth=12, flow_adaln=True, flow_steps=20, grad_checkpoint=True),
@@ -705,6 +705,8 @@ PRESETS["0.3b_real"] = {
     "encoder": "hybrid",
     "trunk_backbone": "hybrid",
     "decoder": "hybrid",
+    # 历史事实配方（C585/C620/C622）显式 pin 旧结构（scalar_rms + 旧 SAP 三开关），
+    # 与 2026-12-24 起的生产默认（layernorm + cosine/ρ/bound_unit）区分。
     "core_norm_kind": "scalar_rms",
     "image_frontend": "siglip2",
     "siglip2_model": "google/siglip2-base-patch16-224",
@@ -760,6 +762,48 @@ PRESETS["0.3b_real"] = {
     "decoder_cross_attn_qk_norm": "none",
     "decoder_source_content_line": False,
     "decoder_source_content_alpha": 0.5,
+}
+
+# 0.3B fresh-stream 真实训练默认配方（C935–C955 逐 100/200 步连续续训使用；
+# 2026-12-24 固化）。相对 `0.3b` 仅列实际生效的模型配置差异；训练编排默认
+# （B=1、g=4、max_grad_norm=1.0、bf16、确定性运行时）来自 TrainDefaults。
+# 该 preset 模型配置等价于 C955 run_train_chunk.sh 的全部模型 flag，旧
+# `0.3b_real` 保持 C585/C620/C622 历史 pin 不变。真实数据 manifest/初始化
+# ckpt/step 仍由入口显式提供。
+PRESETS["0.3b_stream"] = {
+    **PRESETS["0.3b"],
+    "text_max_len": 64,
+    "image_frontend": "siglip2",
+    "text_frontend": "siglip2_text",
+    "freeze_frontend_txt": True,
+    "freeze_frontend_img": True,
+    "native_text_no_mask": True,
+    "pooled_stream_frame": True,
+    "pooled_stream_frame_lam": 0.01,
+    "compile": False,
+    "grad_checkpoint": False,
+    "cross_text_all_mask_query": True,
+    "native_pool_distill_weight": 0.5,
+    "native_pool_residual_weight": 0.05,
+    "native_pool_shared_adapter": True,
+    "sample_pool_kind": "mean",
+    "teacher_global_token": True,
+    "raw_teacher_mean_weight": 1.0,
+    "semantic_pool_token": True,
+    "semantic_pool_lr_scale": 10.0,
+    "semantic_pool_stopgrad_non_rta": True,
+    "encoder_co_train_guard": "on",
+    "co_train_mean_pr_weight": 20.0,
+    "co_train_mean_pr_r": 2,
+    "pooled_mean_pr_weight": 20.0,
+    "pooled_mean_pr_target_r": 2,
+    "pooled_mean_pr_side": "text",
+    "pooled_mean_pr_memory_capacity": 32,
+    "relational_metric_nce_tau": 0.05,
+    "token_frontend_center_anchor_weight": 0.1,
+    "token_center_anchor_weight": 0.1,
+    "cross_txt_q_adapter": "lif",
+    "sample_contrast_weight": 0.0,
 }
 
 
@@ -2901,6 +2945,10 @@ class TrainDefaults:
     ledger: str = ""  # 数据台账 SQLite（空=关）
     logdir: str = "runs/tensorboard"  # 空字符串关闭 TensorBoard
     diag_every: int = 25  # 重诊断/IPR/M̄ 健康统计间隔；首尾步始终采集
+    # C887：确定性运行时（math-SDPA，关 flash/mem；cudnn deterministic；确定性算法；
+    # CUBLAS_WORKSPACE_CONFIG 缺省 :4096:8）。同 seed 逐位复现；C888 实测保留 flash/mem
+    # 仅快 4–9% 却破坏复现；--deterministic 0 恢复旧快路径。
+    deterministic: bool = True
     prefetch: int = 2  # 真实数据后台预取样本数（0=关；仅独立评估流启用）
     flow_stage_steps: int = 0  # >0 主训练后进入 Flow 阶段（§4.2(e)）
     health_samples: int = 4  # 健康断言平均的 batch 数

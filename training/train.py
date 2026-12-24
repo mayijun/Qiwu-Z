@@ -2191,6 +2191,33 @@ def compile_for_training(model, enabled, device):
     return compiled
 
 
+def configure_deterministic_runtime():
+    """C887 默认确定性运行时：math-SDPA + cudnn deterministic + 确定性算法。
+
+    必须在 CUDA 初始化前调用；保留 TF32 默认（C889 证其仍逐位可复现且无额外提速）。
+    """
+    os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
+    torch.backends.cudnn.deterministic = True
+    torch.backends.cudnn.benchmark = False
+    try:
+        torch.backends.cuda.enable_flash_sdp(False)
+        torch.backends.cuda.enable_mem_efficient_sdp(False)
+        torch.backends.cuda.enable_math_sdp(True)
+    except Exception:
+        pass
+    torch.use_deterministic_algorithms(True, warn_only=True)
+
+
+def resolve_resume_data_skip(raw_skip, *, resume, start_step, batch_size,
+                             grad_accum, has_manifest_train):
+    """fresh-stream 续训默认跳过已消费前缀；显式参数覆盖（含 0 关闭）。"""
+    if raw_skip is None:
+        if resume and start_step > 0 and has_manifest_train:
+            return int(start_step) * int(batch_size) * int(grad_accum)
+        return 0
+    return int(raw_skip)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--preset", choices=list(PRESETS), default=None,
@@ -2748,6 +2775,11 @@ def main():
     parser.add_argument("--dataset-size", type=int, default=None)
     parser.add_argument("--eval-samples", type=int, default=None)
     parser.add_argument("--seed", type=int, default=None)
+    parser.add_argument("--deterministic",
+                        type=lambda s: s.lower() in ("1", "true", "yes"),
+                        default=None,
+                        help="C887 确定性运行时（math-SDPA/关 flash+mem/确定性算法）：默认见 "
+                             "DEFAULTS.deterministic=True；0 恢复旧快路径")
     parser.add_argument("--reseed-after-init", action="store_true",
                         help="实验配对用：模型/优化器/数据管线就绪后、首步前重设 seed，"
                              "使结构不同的对照臂共享同一掩码/随机流；默认关闭，resume 禁用")
@@ -2755,8 +2787,10 @@ def main():
     parser.add_argument("--save-dtype", choices=["fp32", "bf16"], default=None)  # 落盘精度（DEFAULTS 默认 bf16；可用 fp32 覆盖）
     parser.add_argument("--save-every", type=int, default=None)  # 每 N 步原子落盘（默认 0=仅结束时）
     parser.add_argument("--resume", type=str, default=None)  # 从 checkpoint 续训：恢复 cfg/权重/优化器/步数/rng
-    parser.add_argument("--resume-data-skip", type=int, default=0,
-                        help="续训时先跳过训练数据流前 N 个样本（数据流偏移对照；默认 0 不跳过；需要 manifest train）")
+    parser.add_argument("--resume-data-skip", type=int, default=None,
+                        help="续训时先跳过训练数据流前 N 个样本（fresh-stream 不重放前缀）。"
+                             "不传=自动按恢复步数×batch_size×grad_accum 推导（仅 manifest train）；"
+                             "显式 0 关闭跳过；需要 manifest train")
     parser.add_argument("--init-from", type=str, default=None,
                         help="只加载模型权重作为新运行初始化；不恢复 optimizer/step/memory/RNG")
     parser.add_argument("--init-config-from", choices=["preset", "init"], default="preset",
@@ -2811,6 +2845,8 @@ def main():
             setattr(args, _f.name, _f.default)
     if not math.isfinite(float(args.weight_decay)) or float(args.weight_decay) < 0.0:
         parser.error("--weight-decay 必须是有限非负数")
+    if bool(getattr(args, "deterministic", True)):
+        configure_deterministic_runtime()
 
     # —— 中档 manifest：多数据集加权混合 + 独立 eval 集（data_prepare.medium 生成）——
     data_cfg = None
@@ -3596,7 +3632,12 @@ def main():
             source = args.data_dir or args.dataset_name
         # manifest 路径的 eval_gen 是独立流，可安全预取；单生成器路径与评估共享，
         # 后台线程会改变评估取到的样本，因此保持同步。
-        _resume_data_skip = int(getattr(args, "resume_data_skip", 0) or 0)
+        _resume_data_skip_raw = getattr(args, "resume_data_skip", None)
+        _resume_data_skip = resolve_resume_data_skip(
+            _resume_data_skip_raw,
+            resume=bool(args.resume), start_step=start_step,
+            batch_size=args.batch_size, grad_accum=args.grad_accum,
+            has_manifest_train=bool(data_cfg and data_cfg.get("train")))
         if _resume_data_skip < 0:
             raise ValueError("--resume-data-skip 必须 >= 0")
         if _resume_data_skip > 0:
@@ -3606,7 +3647,9 @@ def main():
                 raise ValueError("--resume-data-skip 需要 manifest train 配置（独立 eval 流）")
             for _ in range(_resume_data_skip):
                 next(gen)
-            print(f"续训数据流跳过前 {_resume_data_skip} 个样本（--resume-data-skip）")
+            _skip_src = ("--resume-data-skip" if _resume_data_skip_raw is not None
+                         else "自动 start_step×batch_size×grad_accum")
+            print(f"续训数据流跳过前 {_resume_data_skip} 个样本（{_skip_src}）")
         if data_cfg and data_cfg.get("train") and args.prefetch > 0:
             gen = prefetch_iterator(gen, args.prefetch)
         batch_fn = real_batch_fn(
