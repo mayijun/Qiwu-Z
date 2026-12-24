@@ -3,7 +3,7 @@
 > **关注问题**：表示如何读出与测量：线性/岭回归/非线性探针、readout/head-only、检索（i2t/t2i/MRR/top1/候选 CE）、语义/属性/词义/颜色探针、CCA/身份可读性、探针协议与指标审计。
 > **相关方向**：[Decoder 源消费、reader 与源条件通路](decoder-source.md)、[Encoder、主干与池化/序列结构](encoder-trunk-pooling.md)、[语义对齐、坐标帧与跨模态对应](alignment-coordinate.md)、[数据、评测与实验协议审计](data-eval-protocol.md)
 > 返回 [方向索引](README.md) · [实验文档索引](../../../Experiments.md)
-> 共 **85** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
+> 共 **56** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
 
 | 日期 | 实验 | 标题/简报 | 状态/裁决 | 其他方向 |
 |---|---|---|---|---|
@@ -43,15 +43,6 @@
 | 2026-12-17 | [C623](../../../experiments/2026-12-17_c623-protected-head-freeze/README.md) | C623 冻结保护 head 行/bias——G0–G5 全 PASS（保护坐标 raw 语义检索… | 状态：COMPLETED | [语义对齐][] |
 | 2026-12-17 | [C617](../../../experiments/2026-12-17_c617-natural-crosstn-seed43/README.md) | C617 C616 固定 gate 配方 seed43 复现（128 主样本源探针） | 状态：COMPLETED | [Decoder 源消费][] |
 | 2026-12-17 | [C601](../../../experiments/2026-12-17_c601-natural-head-probe/README.md) | C601 自然 caption 只读探针：hidden 源差异衰减到 .0056，闭式词表头也不改善源依赖 | 状态：COMPLETED（westb4090/L0728，raw/probe.json，已释放租约） | [Decoder 输出][] |
-| 2026-12-17 | [C599](../../../experiments/2026-12-17_c599-cloze-head-rawridge/README.md) | C599 输出头标定的原空间中心化岭回归（C598 续）：去掉逐维标准化的 1/sd 放大 | 状态：COMPLETED | [归一化/尺度][]、[Decoder 输出][] |
-| 2026-12-17 | [C598](../../../experiments/2026-12-17_c598-cloze-head-holdtemp/README.md) | C598 输出头标定的真留出温度校准（C597 续）：在不交 train 留出集联合选 λ 与 τ | 状态：COMPLETED | [归一化/尺度][]、[Decoder 输出][] |
-| 2026-12-17 | [C597](../../../experiments/2026-12-17_c597-cloze-head-augcal/README.md) | C597 输出头标定的增强分布匹配（C596 续）：标定/重标定包含水平翻转副本 | 状态：COMPLETED | [Decoder 输出][] |
-| 2026-12-17 | [C596](../../../experiments/2026-12-17_c596-cloze-head-cv/README.md) | C596 输出头标定的真留出岭正则选择（C595 续）：取消温度、按留出 CE 选 λ | 状态：COMPLETED | [归一化/尺度][]、[损失目标][]、[Decoder 输出][] |
-| 2026-12-17 | [C595](../../../experiments/2026-12-17_c595-cloze-head-temp/README.md) | C595 文本输出头标定的温度校准（C594 续）：控制 logit 尺度并检验训练健康 | 状态：COMPLETED | [归一化/尺度][]、[Decoder 输出][] |
-| 2026-12-17 | [C594](../../../experiments/2026-12-17_c594-cloze-head-recalibrated/README.md) | C594 周期性文本输出头重标定（C593b 续）：跟踪 decoder hidden 漂移… | 状态：COMPLETED | [Decoder 源消费][]、[Decoder 输出][] |
-| 2026-12-17 | [C593](../../../experiments/2026-12-17_c593-cloze-head-calibrated/README.md) | C593 文本输出头监督帧标定（C589 固定词表 cloze）：把 decoder hidden… | 状态：COMPLETED（C593 首轮 freeze 名单漏… | [语义对齐][]、[Decoder 源消费][]、[Decoder 输出][] |
-| 2026-12-17 | [C592](../../../experiments/2026-12-17_c592-cloze-stage-probe/README.md) | C592 固定词表 cloze 分级线性探针：源类别信息在输出头处断崖 | 状态：COMPLETED（westb4090/L0719… | [Decoder 输出][] |
-| 2026-12-17 | [C591](../../../experiments/2026-12-17_c591-cloze-source-residual-train/README.md) | C591 可训练源条件 logit 残差（C590 对照：ridge_frozen →… | 状态：COMPLETED | [Decoder 源消费][] |
 | 2026-12-16 | [2026-12-16_z-readability-toy](../../../experiments/2026-12-16_z-readability-toy/README.md) | 合成 toy：瓶颈之后"内容还能不能线性读出"，取决于目标里有没有可读性 | 状态：完成（探索性，单 seed；seed 1 复算因本机负载过高未完成，不作为证据） | — |
 | 2026-12-16 | [2026-12-16_g5-readout-transfer-v118](../../../experiments/2026-12-16_g5-readout-transfer-v118/README.md) | G5/v118：拟合读出的跨 ckpt 可移植性——失配几乎全在均值 | — | [多模态接入][]、[训练/优化][] |
 | 2026-12-16 | [2026-12-16_g4-promotion-cost-v107](../../../experiments/2026-12-16_g4-promotion-cost-v107/README.md) | G4/v107：提升的读出迁移代价——陈旧读出、共享读出与重拟合 | — | [记忆/矩][]、[多模态接入][] |
@@ -72,11 +63,6 @@
 | 2026-12-16 | [2026-12-16_e2-content-gate-table](../../../experiments/2026-12-16_e2-content-gate-table/README.md) | E2：内容门禁表（内容类型 × 可泛化读数 × null × 同模态天花板） | — | — |
 | 2026-12-16 | [2026-12-16_dynamics-gauge-toy-v62](../../../experiments/2026-12-16_dynamics-gauge-toy-v62/README.md) | G4/v62：恢复通道接成生产策略后，渐进探针的启动代价（DEV §2.2.124.2） | — | [Gauge/故障][] |
 | 2026-12-16 | [2026-12-16_dynamics-gauge-toy-v61](../../../experiments/2026-12-16_dynamics-gauge-toy-v61/README.md) | G4/v61：恢复通道的两笔成本——漂移率标定是 K 次探针，证书重签才是 N* 票（DEV… | — | [Gauge/故障][] |
-| 2026-12-16 | [C588](../../../experiments/2026-12-16_c588-source-swap-margin-c585/README.md) | C588 保护帧 Z + append + source-swap margin：强源身份信号下… | 状态：COMPLETED | [Decoder 源消费][]、[损失目标][] |
-| 2026-12-16 | [C586](../../../experiments/2026-12-16_c586-decoder-source-gate-c585/README.md) | C586 decoder 源消费门（C585 保护帧 Z 上）：100 步复现 + 只读… | 状态：COMPLETED | [Decoder 源消费][] |
-| 2026-12-16 | [C585](../../../experiments/2026-12-16_c585-supervised-content-coordinate-16k-100/README.md) | C585 监督内容坐标保护（16k 标定）：同一线性帧 + protect，标定行数 4096→16384 | 状态：COMPLETED（100 步，EXIT=0，2026-12-16 23:23 导出） | [语义对齐][] |
-| 2026-12-16 | [C573](../../../experiments/2026-12-16_c573-snc-count-v2/README.md) | C573 SNC 计数 v2：增量双 seed 复现（+.71 / +1.19 nat，246 目标… | 状态：机制增量成立、不可转默认 | [Decoder 源消费][] |
-| 2026-12-16 | [C561](../../../experiments/2026-12-16_c561-shared-head-nce-100/README.md) | C561 共享适配器 + 队列 InfoNCE：100 步未建立跨模态身份，G1/G2/G4 失败 | 裁决：不延长、不扫 τ/权重/步数 | [记忆/矩][]、[损失目标][]、[Encoder/主干][] |
 
 [语义对齐]: alignment-coordinate.md
 [Decoder 源消费]: decoder-source.md

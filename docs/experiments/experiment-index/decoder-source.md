@@ -3,7 +3,7 @@
 > **关注问题**：decoder/reader 是否真正消费源内容：own/other/zero/donor 反事实、source-necessary/SNC、源残差与 skip、cross-attention（M4/M4b）、gate/cap/softcap/余弦覆盖/线性增益、reader 汇聚与源通路定位。
 > **相关方向**：[读出、线性探针与检索/语义测量](readout-probe.md)、[损失目标、蒸馏与训练目标设计](loss-objective.md)、[训练、优化器、调度与恢复](training-optimizer.md)、[数据、评测与实验协议审计](data-eval-protocol.md)
 > 返回 [方向索引](README.md) · [实验文档索引](../../../Experiments.md)
-> 共 **105** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
+> 共 **90** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
 
 | 日期 | 实验 | 标题/简报 | 状态/裁决 | 其他方向 |
 |---|---|---|---|---|
@@ -97,19 +97,6 @@
 | 2026-12-17 | [C604](../../../experiments/2026-12-17_c604-natural-skip-margin/README.md) | C604 自然 caption：decoder 源残差 + source-swap margin（C603… | 状态：COMPLETED | [损失目标][] |
 | 2026-12-17 | [C603](../../../experiments/2026-12-17_c603-natural-source-skip/README.md) | C603 自然 caption 训练：decoder hidden 源残差直通 h_out = h +… | 状态：COMPLETED | [Decoder 输出][] |
 | 2026-12-17 | [C602](../../../experiments/2026-12-17_c602-natural-skip-sim/README.md) | C602 只读模拟：自然 caption 上 decoder hidden + reader Z… | 状态：COMPLETED（westb4090/L0729，raw/skip_sim.json… | [Decoder 输出][] |
-| 2026-12-17 | [C594](../../../experiments/2026-12-17_c594-cloze-head-recalibrated/README.md) | C594 周期性文本输出头重标定（C593b 续）：跟踪 decoder hidden 漂移… | 状态：COMPLETED | [读出/探针][]、[Decoder 输出][] |
-| 2026-12-17 | [C593](../../../experiments/2026-12-17_c593-cloze-head-calibrated/README.md) | C593 文本输出头监督帧标定（C589 固定词表 cloze）：把 decoder hidden… | 状态：COMPLETED（C593 首轮 freeze 名单漏… | [语义对齐][]、[读出/探针][]、[Decoder 输出][] |
-| 2026-12-17 | [C591](../../../experiments/2026-12-17_c591-cloze-source-residual-train/README.md) | C591 可训练源条件 logit 残差（C590 对照：ridge_frozen →… | 状态：COMPLETED | [读出/探针][] |
-| 2026-12-17 | [C590](../../../experiments/2026-12-17_c590-cloze-source-residual/README.md) | C590 源条件闭式 logit 残差（C589 固定词表 cloze）：首次跨过 decoder 源消费地板 | 状态：COMPLETED | — |
-| 2026-12-17 | [C589](../../../experiments/2026-12-17_c589-fixed-cloze-protected-z/README.md) | C589 固定词表 source-necessary cloze × 保护帧 Z（decoder… | 状态：COMPLETED | — |
-| 2026-12-16 | [C588](../../../experiments/2026-12-16_c588-source-swap-margin-c585/README.md) | C588 保护帧 Z + append + source-swap margin：强源身份信号下… | 状态：COMPLETED | [损失目标][]、[读出/探针][] |
-| 2026-12-16 | [C587](../../../experiments/2026-12-16_c587-source-access-append-c585/README.md) | C587 保护帧 Z + decoder 直接 source 条件访问（append）：decoder… | 状态：COMPLETED | — |
-| 2026-12-16 | [C586](../../../experiments/2026-12-16_c586-decoder-source-gate-c585/README.md) | C586 decoder 源消费门（C585 保护帧 Z 上）：100 步复现 + 只读… | 状态：COMPLETED | [读出/探针][] |
-| 2026-12-16 | [C579](../../../experiments/2026-12-16_c579-trajectory-source-gate-v7/README.md) | C579 S1/S2 轨迹预算 · V7 来源门禁与条件一致性 | — | [动力学/Flow][]、[训练/优化][] |
-| 2026-12-16 | [C573](../../../experiments/2026-12-16_c573-snc-count-v2/README.md) | C573 SNC 计数 v2：增量双 seed 复现（+.71 / +1.19 nat，246 目标… | 状态：机制增量成立、不可转默认 | [读出/探针][] |
-| 2026-12-16 | [C571](../../../experiments/2026-12-16_c571-source-answer-ce-100/README.md) | C571 源条件答案 CE：全词表 own/donor 命中提高，但 2→3 回退、控制尾部与梯度代价未过门 | 状态：COMPLETED /… | [Decoder 输出][]、[训练/优化][] |
-| 2026-12-16 | [C569](../../../experiments/2026-12-16_c569-snc-text-scope-ab-100/README.md) | C569：冻结图像/shared 后，SNC 增强源×词选择性；全词表 argmax 改善但 count3… | 状态：MECHANISM_STRONG / PARTIAL_SOURCE_FOLLOWING /… | — |
-| 2026-12-16 | [C562](../../../experiments/2026-12-16_c562-direct-count-source/README.md) | C562 计数任务上的源 token 直连 decoder：固定权重反事实与顺序/主干审计 | 裁决：G0 ✓ | [Encoder/主干][]、[数据/评测][] |
 
 [语义对齐]: alignment-coordinate.md
 [Decoder 源消费]: decoder-source.md

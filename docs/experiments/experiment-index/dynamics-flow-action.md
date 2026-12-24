@@ -3,7 +3,7 @@
 > **关注问题**：动力学与生成轨迹：Flow/score/DSM、flow-stage、动作条件、IDM/FDM/O2LaF、逆动力学、轨迹预算/rollout/闭环、PSCO 算子、自反馈修正与生成轨迹。
 > **相关方向**：[训练、优化器、调度与恢复](training-optimizer.md)、[反塌缩、表示几何与谱健康](anticollapse-geometry.md)、[损失目标、蒸馏与训练目标设计](loss-objective.md)、[数据、评测与实验协议审计](data-eval-protocol.md)
 > 返回 [方向索引](README.md) · [实验文档索引](../../../Experiments.md)
-> 共 **14** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
+> 共 **10** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
 
 | 日期 | 实验 | 标题/简报 | 状态/裁决 | 其他方向 |
 |---|---|---|---|---|
@@ -17,10 +17,6 @@
 | 2026-12-19 | [C721](../../../experiments/2026-12-19_c721-z-transform-heldout-command/README.md) | C721 文本条件 PSCO/Flow：seen 6 指令过门 + heldout warmer/cooler 零样本诊断 | 裁决：`text_seen_pass`（两臂 seen G0–G3 PASS；heldout 端点 MSE 比值 `.853×`/`.911×` 但 cond-swap Δ 为负，零样本条件迁移不成立） | [区域 Grounding][] |
 | 2026-12-19 | [C709](../../../experiments/2026-12-19_c709-z-transform-v2/README.md) | C709 P1/P2 条件 PSCO/Flow v2 原型（冻结 encoder + 合成光度变换指令） | 裁决：`partial_pass:psco,flow`（PSCO v2 / Flow v2 单臂 G0–G3 PASS；both 臂 PSCO 端点过门、Flow 端点 `.980×` 未过 G1）；不扫参、不转默认 | [区域 Grounding][] |
 | 2026-12-16 | [2026-12-16_transition-idm-fdm-pilot](../../../experiments/2026-12-16_transition-idm-fdm-pilot/README.md) | O2LaF 式转移 IDM–FDM pilot：预注册与 CPU 预检 | 状态：已完成 0.3B/p0h、PushT、B=1/g=4、q/no_q 各 100 步 | — |
-| 2026-12-16 | [C581](../../../experiments/2026-12-16_c581-flow-stage-precheck-c579/README.md) | C581 S1/S2 轨迹预算 · 现有 Flow 阶段 200 步最短预检 | — | [训练/优化][] |
-| 2026-12-16 | [C579](../../../experiments/2026-12-16_c579-trajectory-source-gate-v7/README.md) | C579 S1/S2 轨迹预算 · V7 来源门禁与条件一致性 | — | [Decoder 源消费][]、[训练/优化][] |
-| 2026-12-16 | [C575](../../../experiments/2026-12-16_c575-trajectory-budget-geometry/README.md) | C575 轨迹预算与“黎曼优势”证伪：深度收敛，但 CE/几何选择无确认收益 | 裁决：在这个 Flow 训练来源未证实的 velocity 基线上，数值截断随步数下降… | [反塌缩/几何][]、[训练/优化][] |
-| 2026-12-16 | [C556](../../../experiments/2026-12-16_c556-dz-inverse-dynamics-ab/README.md) | C556 Δz 逆动力学 A/B：完成，机制门未通过（仅限本短训配方） | 当前状态：三臂各 100 optimizer steps 已完成 | — |
 
 [Decoder 源消费]: decoder-source.md
 [反塌缩/几何]: anticollapse-geometry.md
