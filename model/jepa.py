@@ -2309,7 +2309,7 @@ class MultimodalJEPA(nn.Module):
                 return_contrib=False, return_weighted=False, global_micro_step=None,
                 region_meta=None, joint_window_recorder=None,
                 good_view_img=None, good_view_txt=None, image_keys=None,
-                micro_index=None, grad_accum=None):
+                micro_index=None, grad_accum=None, sbpt_loss_mask=None):
         """训练前向。mode="pretrain"：编码→对齐/推理→解码（§2-§5）；
         mode="flow"：只训速度场 v_ψ（§4.2(e)），冻结 E_ξ/E_θ，仅 velocity 产生梯度。
 
@@ -2334,6 +2334,7 @@ class MultimodalJEPA(nn.Module):
                               image_keys=image_keys,
                               micro_index=micro_index,
                               grad_accum=grad_accum,
+                              sbpt_loss_mask=sbpt_loss_mask,
                               source_gate=bool(getattr(self.cfg, "source_gate_value", False)))
 
     def _forward_flow(self, img, txt, pad_id=None):

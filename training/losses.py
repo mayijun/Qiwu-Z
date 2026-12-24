@@ -2212,7 +2212,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                    image_keys=None,
                    joint_window_recorder=None, good_view_img=None, good_view_txt=None,
                    source_gate=False, _predictor_capture=None,
-                   micro_index=None, grad_accum=None):
+                   micro_index=None, grad_accum=None, sbpt_loss_mask=None):
     """跑通「编码 → 对齐/推理 → 解码」；默认返回 (总损失, 原始分项, 诊断统计)。
 
     ``return_contrib=True`` 时第四项返回与总损失逐项对应的**实际加权贡献**，包括
@@ -3237,6 +3237,16 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     # DEV §2.2.95 / C344：加性源词读出（默认 0）。读出只加在 CE 目标位置。
     _swr_readout, _swr_weight = source_word_readout_term(
         model, cfg, _txt_cross_source_i, _txt_cross_source_valid)
+    sbpt_pair_ce_val = None
+    sbpt_pair_positions_val = 0
+    if sbpt_loss_mask is not None:
+        # DEV §2.2.304 SBPT Stage 1：paired batch 仅监督配对位置 p 的标准 CE；
+        # all-mask query 下 txt 是该源图像的原始 caption，目标 token 在 p 上。
+        if sbpt_loss_mask.shape != valid_t.shape:
+            raise ValueError(
+                f"sbpt_loss_mask 形状 {tuple(sbpt_loss_mask.shape)} "
+                f"!= valid_t {tuple(valid_t.shape)}")
+        cross_ce_targets = sbpt_loss_mask.to(device=valid_t.device) & valid_t
     recon_txt_cross, cross_logits, cross_ce_valid = text_reconstruction_loss(
         model.text_decoder, txt_cross_z, txt, pad_id,
         source_is_text=False, valid=valid_t if _cross_decoder_valid else None,
@@ -3246,6 +3256,10 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         readout=_swr_readout, readout_weight=_swr_weight,
         decoder_h=_slot_h,
     )
+    if sbpt_loss_mask is not None:
+        # 仅用于日志/预注册监控：paired batch 的位置 p 平均 CE 与证书值。
+        sbpt_pair_ce_val = float(recon_txt_cross.detach())
+        sbpt_pair_positions_val = int(cross_ce_valid.sum().detach().cpu())
     # —— DEV §2.2.266：CG-MCE-M 同 caption 嵌套掩码上下文 token 软分布蒸馏 ——
     # 默认 weight=0：不增加任何前向/日志键/state_dict 行为；启用时才创建并使用
     # 冻结 EMA 教师拷贝（text_decoder_target/txt_from_img_target）。
@@ -3587,6 +3601,9 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     # C103：每条有效序列只产生一个 masked mean。历史行在之前 microbatch
     # backward 前 detach；当前块保留梯度，并在计算后才加入历史。
     stats = {}
+    if sbpt_loss_mask is not None:
+        stats["sbpt_pair_ce"] = sbpt_pair_ce_val
+        stats["sbpt_pair_positions"] = sbpt_pair_positions_val
     if _jepa_unc_diag:
         stats.update(_jepa_unc_diag)
     if _cg_mce_w > 0.0:

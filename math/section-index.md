@@ -853,3 +853,4 @@
 | <a id="sec-2.2.301"></a>[§2.2.301](dev.md#sec-2.2.301) | 源忠实性 demand–supply 诊断（SF-DS，DEV 定义草案）：以 source-faithfulness 配对对比定义 demand q、tap 探针 supply k_t 与 k_dec，代数分账 G；只读、未实现/未预注册/不改默认 | DEV |
 | <a id="sec-2.2.302"></a>[§2.2.302](dev.md#sec-2.2.302) | 主流逐维 gain RMSNorm（`core_norm_kind="rms"`）：无中心化/无 bias/逐维 γ；正齐次与非中心化、正交帧不等变 Lean witness、B=1 梯度/秩边界、三档代价；已实现 opt-in、默认仍 layernorm | DEV |
 | <a id="sec-2.2.303"></a>[§2.2.303](dev.md#sec-2.2.303) | mHC n=2 双随机残差混合特例：均值守恒、特征值 1/2a−1、乘积封闭、a=1/2 差模消除坍缩、max-范数非扩张与帧兼容；Lean 6 条；未实现/未预注册 | DEV |
+| <a id="sec-2.2.304"></a>[§2.2.304](dev.md#sec-2.2.304) | 源平衡配对训练分布（SBPT）：只改训练数据分布（同 query 异源异目标配对）、标准 CE 不变；源无关配对 CE≥log2、先验偏移不能破地板、配对 CE<log2 为源使用证书、K 元地板引用 S27a；Lean 9 条；未实现/未预注册/不改默认 | DEV |

@@ -64,6 +64,9 @@ class SigLIPTokenizer:
         ids = self.tok.encode(text, add_special_tokens=True)[:length]
         return ids + [self.pad_id] * (length - len(ids))
 
+    def encode_unpadded(self, text):
+        return self.tok.encode(text, add_special_tokens=True)
+
     def decode(self, ids, skip_special_tokens=True):
         keep = [i for i in ids if i not in (self.pad_id, self.mask_id)]
         return self.tok.decode(keep, skip_special_tokens=skip_special_tokens)
@@ -99,6 +102,9 @@ class LLaDATokenizer:
         ids = self.tok.encode(text, add_special_tokens=False)[:length]
         return ids + [self.pad_id] * (length - len(ids))
 
+    def encode_unpadded(self, text):
+        return self.tok.encode(text, add_special_tokens=False)
+
     def decode(self, ids, skip_special_tokens=True):
         # 兼容 CharTokenizer.decode(ids) 与 HF tokenizer.decode(ids, skip_special_tokens=...) 两种调用。
         keep = [i for i in ids if i not in (self.pad_id, self.mask_id)]
@@ -115,6 +121,66 @@ def encode_text(tokenizer, text, length, pad_id):
         return tokenizer.encode(text, length)
     ids = tokenizer.encode(text, add_special_tokens=False)[:length]
     return ids + [pad_id] * (length - len(ids))
+
+
+def _is_token_separator(separator):
+    """caption_separator 是否为整型 token id（特殊 token 边界，非普通分隔字符串）。"""
+    return isinstance(separator, int) and not isinstance(separator, bool) and separator >= 0
+
+
+def encode_text_unpadded(tokenizer, text, max_len=None, pad_id=0):
+    """返回单段文本的未 padding token ids（保留 tokenizer 自身的 special 约定）。"""
+    if hasattr(tokenizer, "encode_unpadded"):
+        ids = list(tokenizer.encode_unpadded(str(text)))
+    elif hasattr(tokenizer, "tok") and hasattr(tokenizer.tok, "encode"):
+        ids = list(tokenizer.tok.encode(str(text), add_special_tokens=False))
+    elif hasattr(tokenizer, "encode"):
+        try:
+            ids = list(tokenizer.encode(str(text), add_special_tokens=False))
+        except TypeError:
+            limit = int(max_len or 2048)
+            ids = list(tokenizer.encode(str(text), limit))
+            while ids and int(ids[-1]) == int(pad_id):
+                ids.pop()
+    else:
+        raise TypeError(f"tokenizer 不支持逐 caption 编码: {type(tokenizer)!r}")
+    if max_len is not None:
+        ids = ids[:int(max_len)]
+    return [int(x) for x in ids]
+
+
+def encode_caption_concat(tokenizer, raw_text, separator_token_id, text_len, pad_id):
+    """逐 caption 编码并用指定 token_id 连接，截断/补齐到 text_len。
+
+    separator_token_id 直接使用 tokenizer 词表中的整型 token id（如 BOS/EOS/自定义分隔 id），
+    不依赖特殊 token 名称别名，因而可适配任意 tokenizer；每条 caption 独立 tokenize，
+    不会跨 caption 合并 BPE；普通字符串分隔仍走原来的字符串拼接路径。
+    """
+    if not _is_token_separator(separator_token_id):
+        raise ValueError(
+            f"caption_separator={separator_token_id!r} 不是合法的非负整型 token_id")
+    sep_id = int(separator_token_id)
+    if isinstance(raw_text, (list, tuple)):
+        captions = [str(x) for x in raw_text if x]
+    elif raw_text:
+        captions = [str(raw_text)]
+    else:
+        captions = []
+    if not captions:
+        return [int(pad_id)] * int(text_len)
+    out = []
+    for i, cap in enumerate(captions):
+        if i > 0:
+            if len(out) >= int(text_len):
+                break
+            out.append(sep_id)
+        remain = int(text_len) - len(out)
+        if remain <= 0:
+            break
+        out.extend(encode_text_unpadded(tokenizer, cap, max_len=remain, pad_id=pad_id))
+    out = out[:int(text_len)]
+    out.extend([int(pad_id)] * (int(text_len) - len(out)))
+    return out
 
 
 def random_resized_crop(pil_img, size, scale=(0.5, 1.0), ratio=(0.75, 1.333),
@@ -202,9 +268,20 @@ def real_batch_iterator(args, tokenizer, pad_id, text_len, image_size,
         while True:
             for ex in ds:
                 raw_img = ex.get(args.image_key)
-                text = _select_text(
-                    ex.get(args.text_key), text_selection, text_rng,
-                    caption_separator=caption_separator)
+                raw_text = ex.get(args.text_key)
+                encoded = None
+                if text_selection == "first":
+                    # 保持旧 real_batch_iterator 的 first 语义（含首项为空时直接跳过）。
+                    text = _first_text(raw_text)
+                elif (text_selection == "concat"
+                      and _is_token_separator(caption_separator)):
+                    encoded = encode_caption_concat(
+                        tokenizer, raw_text, caption_separator, text_len, pad_id)
+                    text = "concat" if any(t != pad_id for t in encoded) else ""
+                else:
+                    text = _select_text(
+                        raw_text, text_selection, text_rng,
+                        caption_separator=caption_separator)
                 if raw_img is None or not text:
                     continue
                 _path = _image_identity(ex, raw_img)
@@ -214,7 +291,8 @@ def real_batch_iterator(args, tokenizer, pad_id, text_len, image_size,
                     raw_img, getattr(ds, "features", {}).get(args.image_key))
                 _identity = {"image_path": _path} if _path else None
                 yield (image_transform(img, image_size),
-                       encode_text(tokenizer, text, text_len, pad_id),
+                       encoded if encoded is not None
+                       else encode_text(tokenizer, text, text_len, pad_id),
                        *([_identity] if _identity else []))
 
     return gen()
@@ -659,18 +737,26 @@ def _make_stream(ds, image_key, text_key, tokenizer, pad_id, text_len, image_siz
                     yield (image_transform(img, image_size, train=augment),
                            trimmed, *([_identity_extra] if _identity_extra else []))
                 else:
-                    text = _select_text(
-                        ex.get(text_key), text_selection, text_rng,
-                        text_mode=text_mode, ocr_separator=ocr_separator,
-                        ocr_max_tokens=ocr_max_tokens, ocr_dedup=ocr_dedup,
-                        ocr_lowercase=ocr_lowercase,
-                        caption_separator=caption_separator)
-                    if not text:
-                        continue
-                    encoded = encode_text(tokenizer, text, text_len, pad_id)
-                    if (text_mode == "ocr_tokens"
-                            and all(int(token) == int(pad_id) for token in encoded)):
-                        continue
+                    if (text_selection == "concat"
+                            and _is_token_separator(caption_separator)):
+                        encoded = encode_caption_concat(
+                            tokenizer, ex.get(text_key), caption_separator,
+                            text_len, pad_id)
+                        if all(int(token) == int(pad_id) for token in encoded):
+                            continue
+                    else:
+                        text = _select_text(
+                            ex.get(text_key), text_selection, text_rng,
+                            text_mode=text_mode, ocr_separator=ocr_separator,
+                            ocr_max_tokens=ocr_max_tokens, ocr_dedup=ocr_dedup,
+                            ocr_lowercase=ocr_lowercase,
+                            caption_separator=caption_separator)
+                        if not text:
+                            continue
+                        encoded = encode_text(tokenizer, text, text_len, pad_id)
+                        if (text_mode == "ocr_tokens"
+                                and all(int(token) == int(pad_id) for token in encoded)):
+                            continue
                     yield (image_transform(img, image_size, train=augment),
                            encoded, *([_identity_extra] if _identity_extra else []))
             if not repeat:

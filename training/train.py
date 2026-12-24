@@ -884,7 +884,8 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
           writer=None, optimizer=None, start_step=0,
           save_path=None, save_every=0, save_dtype="fp32", vocab_size=0, tokenizer_meta=None,
           max_grad_norm=1.0, grad_accum=4, diag_every=25, schedule_steps=None,
-          start_micro_step=None, ccosf_cal_batch=None, tracking_optin=""):
+          start_micro_step=None, ccosf_cal_batch=None, tracking_optin="",
+          sbpt_runtime=None):
     """通用训练循环：从 batch_fn 拉 (img, txt)，跑「编码→对齐/推理→解码」。
 
     resume 时传入已恢复状态的 optimizer 与 start_step，从 start_step+1 继续；
@@ -1065,23 +1066,44 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
             joint_recorder = JointWindowCorrection(
                 raw, pad_id, grad_accum, world_size=_joint_world)
             joint_recorder.stats_sink = stats_window
+        _sbpt_active_step = False
+        _sbpt_base_pairs = 0
+        _sbpt_ce_sum = 0.0
+        _sbpt_ce_count = 0
+        if sbpt_runtime is not None:
+            from training.sbpt import sbpt_step_is_paired
+            _sbpt_active_step = sbpt_step_is_paired(
+                step, cfg.sbpt_step_period, cfg.sbpt_step_paired)
+            _sbpt_base_pairs = int(sbpt_runtime.pairs_consumed)
         for micro_index in range(grad_accum):
             # 只测主机侧取数/入队耗时；不做 CUDA 同步，避免扰动异步训练流水。
             t_batch = time.perf_counter()
-            img, txt = batch_fn()
+            sbpt_loss_mask = None
+            if _sbpt_active_step:
+                img, txt, sbpt_loss_mask = sbpt_runtime.next_microbatch(
+                    base_pairs=_sbpt_base_pairs, micro_index=micro_index,
+                    grad_accum=grad_accum, device=device)
+            else:
+                img, txt = batch_fn()
             batch_fn_time += time.perf_counter() - t_batch
             if (micro_index == 0 and rank == 0 and update_response_path
-                    and step in update_response_steps):
+                    and step in update_response_steps and not _sbpt_active_step):
                 # 复用本 step 第一个真实 batch，不额外消费数据；固定 mask/target
                 # 的前向不参与 M̄，并在 fork RNG 中隔离随机性。
                 response_before, response_after = _update_response_probe(
                     raw, (img, txt), pad_id, mask_id, device)
             # real_batch_fn 将可选来源放在副作用属性中，batch 本身始终保持二元，
             # 因此训练后的健康检查/评估可安全复用同一个 batch_fn。
-            sources = getattr(batch_fn, "last_sources", None)
-            region_meta = getattr(batch_fn, "last_regions", None)
-            image_paths = getattr(batch_fn, "last_image_paths", None)
-            good_view = getattr(batch_fn, "last_good_view", None)
+            if _sbpt_active_step:
+                sources = ("sbpt",)
+                region_meta = None
+                image_paths = None
+                good_view = None
+            else:
+                sources = getattr(batch_fn, "last_sources", None)
+                region_meta = getattr(batch_fn, "last_regions", None)
+                image_paths = getattr(batch_fn, "last_image_paths", None)
+                good_view = getattr(batch_fn, "last_good_view", None)
             use_good_target = bool(getattr(raw.cfg, "good_view_target", False))
             if use_good_target and good_view is None:
                 raise RuntimeError(
@@ -1136,6 +1158,7 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
                     image_keys=image_paths,
                     micro_index=micro_index,
                     grad_accum=grad_accum,
+                    sbpt_loss_mask=sbpt_loss_mask,
                 )
             if writer is not None:
                 micro_loss, parts, stats, micro_contrib = micro_outputs
@@ -1194,6 +1217,9 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
                         # 设备端比较；step 末写 TensorBoard 时才统一取回标量。
                         micro_max.setdefault(k, []).append(v.reshape(()))
             stats_window.update(stats)
+            if sbpt_loss_mask is not None and "sbpt_pair_ce" in stats:
+                _sbpt_ce_sum += float(stats["sbpt_pair_ce"])
+                _sbpt_ce_count += 1
             for _key, _value in stats.items():
                 if not _key.startswith("snc_pair_") or not _key.endswith("_n"):
                     continue
@@ -1213,6 +1239,20 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
                 cross_ce_active_microbatches += int(ce_tokens > 0)
                 cross_ce_counted_microbatches += 1
         stats = stats_window
+        if sbpt_runtime is not None:
+            if _sbpt_active_step:
+                sbpt_runtime.note_paired_step(grad_accum)
+                if _sbpt_ce_count > 0:
+                    _sbpt_ce_mean = _sbpt_ce_sum / _sbpt_ce_count
+                    sbpt_runtime.last_pair_ce = _sbpt_ce_mean
+                    stats["sbpt_active_step"] = 1.0
+                    stats["sbpt_pair_ce_step"] = _sbpt_ce_mean
+                    stats["sbpt_pair_ce_minus_log2"] = _sbpt_ce_mean - math.log(2.0)
+                    stats["sbpt_pair_ce_lt_log2"] = float(
+                        _sbpt_ce_mean < math.log(2.0))
+            else:
+                sbpt_runtime.note_natural_step(grad_accum)
+                stats["sbpt_active_step"] = 0.0
         for _prefix, (_n, _ce_sum) in snc_pair_step.items():
             stats[_prefix + "_n"] = _n
             stats[_prefix + "_donor_ce"] = _ce_sum / max(_n, 1.0)
@@ -1676,7 +1716,9 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
             save_checkpoint(tmp, raw, cfg, vocab_size, tokenizer_meta=tokenizer_meta,
                             save_dtype=save_dtype, optimizer=optimizer, step=step,
                             rng_state=_capture_rng(),
-                            global_micro_step=next_micro_step)
+                            global_micro_step=next_micro_step,
+                            sbpt_state=(sbpt_runtime.state_snapshot()
+                                        if sbpt_runtime is not None else None))
             os.replace(tmp, save_path)
             print(f"[ckpt] 周期保存 step {step} → {save_path}", flush=True)
 
@@ -2087,7 +2129,8 @@ def resolve_resume_micro_step(resume_blob, cfg):
 
 def save_checkpoint(path, model, cfg, vocab_size, tokenizer_meta=None, save_dtype="fp32",
                     optimizer=None, step=0, rng_state=None, flow_optimizer=None,
-                    flow_step=0, flow_target_steps=0, global_micro_step=None):
+                    flow_step=0, flow_target_steps=0, global_micro_step=None,
+                    sbpt_state=None):
     """落盘模型权重 + 续训所需完整状态（供 inference 加载与 training --resume 续训）。
 
     tokenizer_meta：字符级为 {"type": "char", "itos": [...]}，
@@ -2161,6 +2204,7 @@ def save_checkpoint(path, model, cfg, vocab_size, tokenizer_meta=None, save_dtyp
                 None if getattr(model, "content_word_head", None) is None
                 else {k: v.detach().cpu()
                       for k, v in model.content_word_head.state_dict().items()}),
+            **({"sbpt_state": sbpt_state} if sbpt_state is not None else {}),
         },
         path,
     )
@@ -2437,6 +2481,14 @@ def main():
                         help="C291：冻结全部 text_decoder 参数更新，保留输入到reader/encoder的梯度")
     parser.add_argument("--cross-text-gen-point", choices=["reader", "predictor"], default=None,
                         help="C302：I→T CE 读取 reader（旧行为）或共享 predictor 的同一 latent 节点")
+    parser.add_argument("--sbpt-step-period", type=int, default=None,
+                        help="DEV §2.2.304 SBPT：optimizer step 周期 q（0=关闭；默认关闭）")
+    parser.add_argument("--sbpt-step-paired", type=int, default=None,
+                        help="DEV §2.2.304 SBPT：每周期 p 个配对优化器步（0<p≤q）")
+    parser.add_argument("--sbpt-manifest", default=None,
+                        help="DEV §2.2.304 SBPT：配对 manifest JSON 路径")
+    parser.add_argument("--sbpt-parquet", default=None,
+                        help="DEV §2.2.304 SBPT：源 image/caption parquet 路径")
     parser.add_argument("--cross-txt-reader", choices=["attention", "relation_field", "linear"], default=None,
                         help="C28：文本 query 的图像源读取基元，默认 attention")
     parser.add_argument("--cross-txt-q-adapter", choices=["none", "lif", "gelu"],
@@ -3134,6 +3186,10 @@ def main():
         cross_text_decoder_grad_block=args.cross_text_decoder_grad_block,
         freeze_text_decoder=args.freeze_text_decoder,
         cross_text_gen_point=getattr(args, "cross_text_gen_point", None),
+        sbpt_step_period=getattr(args, "sbpt_step_period", None),
+        sbpt_step_paired=getattr(args, "sbpt_step_paired", None),
+        sbpt_manifest=(getattr(args, "sbpt_manifest", None) or ""),
+        sbpt_parquet=(getattr(args, "sbpt_parquet", None) or ""),
         cross_txt_reader=args.cross_txt_reader,
         cross_txt_q_adapter=args.cross_txt_q_adapter,
         cross_txt_q_adapter_steps=args.cross_txt_q_adapter_steps,
@@ -3300,6 +3356,12 @@ def main():
             _c785_val = getattr(args, _c785_field, None)
             if _c785_val is not None:
                 setattr(cfg, _c785_field, _c785_val)
+        # DEV §2.2.304 SBPT：纯训练分布 schedule/manifest 字段，resume 显式传入时覆盖
+        for _sbpt_field in ("sbpt_step_period", "sbpt_step_paired",
+                            "sbpt_manifest", "sbpt_parquet"):
+            _sbpt_val = getattr(args, _sbpt_field, None)
+            if _sbpt_val is not None:
+                setattr(cfg, _sbpt_field, _sbpt_val)
         # §2.2.275 PGCT 纯损失标量/掩码参数只在本轮 CLI 显式传入时覆盖 resume cfg；
         # 结构/容量（mode/basis/capacity/min_fit）不在此处覆盖，避免权重/队列形状错配。
         for _pgct_field in (
@@ -3650,11 +3712,21 @@ def main():
         # manifest 路径的 eval_gen 是独立流，可安全预取；单生成器路径与评估共享，
         # 后台线程会改变评估取到的样本，因此保持同步。
         _resume_data_skip_raw = getattr(args, "resume_data_skip", None)
+        _sbpt_need_state = (
+            int(getattr(cfg, "sbpt_step_period", 0) or 0) > 0
+            or int(getattr(cfg, "sbpt_step_paired", 0) or 0) > 0)
+        _sbpt_resume_state = (
+            resume_blob.get("sbpt_state")
+            if (resume_blob is not None and _sbpt_need_state) else None)
         _resume_data_skip = resolve_resume_data_skip(
             _resume_data_skip_raw,
             resume=bool(args.resume), start_step=start_step,
             batch_size=args.batch_size, grad_accum=args.grad_accum,
             has_manifest_train=bool(data_cfg and data_cfg.get("train")))
+        if _resume_data_skip_raw is None and _sbpt_resume_state is not None:
+            _resume_data_skip = (
+                int(_sbpt_resume_state.get("natural_micro_steps", 0))
+                * int(args.batch_size))
         if _resume_data_skip < 0:
             raise ValueError("--resume-data-skip 必须 >= 0")
         if _resume_data_skip > 0:
@@ -3664,8 +3736,11 @@ def main():
                 raise ValueError("--resume-data-skip 需要 manifest train 配置（独立 eval 流）")
             for _ in range(_resume_data_skip):
                 next(gen)
-            _skip_src = ("--resume-data-skip" if _resume_data_skip_raw is not None
-                         else "自动 start_step×batch_size×grad_accum")
+            _skip_src = (
+                "--resume-data-skip" if _resume_data_skip_raw is not None
+                else ("sbpt_state.natural_micro_steps"
+                      if _sbpt_resume_state is not None
+                      else "自动 start_step×batch_size×grad_accum"))
             print(f"续训数据流跳过前 {_resume_data_skip} 个样本（{_skip_src}）")
         if data_cfg and data_cfg.get("train") and args.prefetch > 0:
             gen = prefetch_iterator(gen, args.prefetch)
@@ -3713,6 +3788,25 @@ def main():
         if int(pad_id) in _scon_ids or int(mask_id) in _scon_ids:
             raise ValueError(
                 "shared_concept_lexicon_ids 不能包含 pad/mask token")
+    sbpt_runtime = None
+    if (int(getattr(cfg, "sbpt_step_period", 0) or 0) > 0
+            or int(getattr(cfg, "sbpt_step_paired", 0) or 0) > 0):
+        from training.sbpt import SBPTRuntime, validate_sbpt_config
+        validate_sbpt_config(cfg, batch_size=args.batch_size, grad_accum=args.grad_accum)
+        if args.data != "real" or not (data_cfg and data_cfg.get("train")):
+            raise ValueError("sbpt Stage 1 需要 --data real 且 manifest train 数据流")
+        sbpt_runtime = SBPTRuntime(
+            cfg, tokenizer, pad_id, cfg.text_len, cfg.image_size,
+            str(cfg.sbpt_manifest), str(cfg.sbpt_parquet))
+        if _sbpt_resume_state is not None:
+            sbpt_runtime.set_state(_sbpt_resume_state)
+        else:
+            sbpt_runtime.seed_natural_from_skip(
+                _resume_data_skip // max(1, int(args.batch_size)))
+        if rank == 0:
+            print(f"[sbpt] enabled period={cfg.sbpt_step_period} "
+                  f"paired={cfg.sbpt_step_paired} pairs={len(sbpt_runtime.pairs)} "
+                  f"state={sbpt_runtime.state_snapshot()}", flush=True)
     validate_cross_modal_config(cfg)
     validate_tokenizer_frontend(cfg, tokenizer)
     # —— DEV §2.2.128 / C407：target-side minimal pair 词对（默认关闭）——
@@ -4113,7 +4207,7 @@ def main():
           max_grad_norm=args.max_grad_norm, grad_accum=args.grad_accum,
           diag_every=args.diag_every, schedule_steps=args.schedule_steps,
           start_micro_step=resume_micro_step, ccosf_cal_batch=ccosf_cal_batch,
-          tracking_optin=args.tracking_optin)
+          tracking_optin=args.tracking_optin, sbpt_runtime=sbpt_runtime)
 
     flow_optimizer = None
     flow_step = int(resume_blob.get("flow_step", 0)) if resume_blob else 0
@@ -4173,7 +4267,9 @@ def main():
                         optimizer=optimizer, step=max(start_step, args.steps),
                         rng_state=_capture_rng(), flow_optimizer=flow_optimizer,
                         flow_step=flow_step, flow_target_steps=flow_target_steps,
-                        global_micro_step=getattr(raw, "global_micro_step", None))
+                        global_micro_step=getattr(raw, "global_micro_step", None),
+                        sbpt_state=(sbpt_runtime.state_snapshot()
+                                    if sbpt_runtime is not None else None))
         os.replace(tmp, args.save)
 
     # —— 健康断言门控（冒烟真实度优化）：保存后、评测前检查塌缩指标，失败 exit 1 ——

@@ -74,6 +74,13 @@ TRUNK_GROUPS: tuple[TrackingGroup, ...] = (
         contrib=("jepa", "recon", "cross"),
     ),
     TrackingGroup(
+        "trunk_sbpt",
+        stats=("sbpt_*",),
+        parts=(),
+        contrib=(),
+        enabled=lambda c: int(getattr(c, "sbpt_step_period", 0) or 0) > 0,
+    ),
+    TrackingGroup(
         "trunk_geometry_core",
         stats=(
             "z_std_img", "z_std_txt", "cross_cos_sim", "txt_acc",

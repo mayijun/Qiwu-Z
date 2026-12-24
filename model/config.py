@@ -807,6 +807,27 @@ PRESETS["0.3b_stream"] = {
     "sample_contrast_weight": 0.0,
 }
 
+# 0.3B 文本长度阶梯（text_max_len=128/256/512）：基于 0.3b 完整架构，
+# 使用默认 patch 文本前端（可训练文本嵌入 + 位置表，配 LLaDA 等词表），
+# 用于多 caption 拼接 / 纯文本冒烟 / 图+文本指令的逐级文本长度实验。
+# 注意：不继承 `0.3b_stream` 的冻结 SigLIP2 文本塔（塔 max_position_embeddings=64，
+# text_max_len>64 会在构造/运行期显式报错）；需要冻结塔长文本时另做分段编码。
+PRESETS["0.3b_text128"] = {
+    **PRESETS["0.3b"],
+    "text_max_len": 128,
+    "text_frontend": "patch",
+}
+PRESETS["0.3b_text256"] = {
+    **PRESETS["0.3b"],
+    "text_max_len": 256,
+    "text_frontend": "patch",
+}
+PRESETS["0.3b_text512"] = {
+    **PRESETS["0.3b"],
+    "text_max_len": 512,
+    "text_frontend": "patch",
+}
+
 
 def validate_sequence_mean_memory_config(cfg, *, distributed=False):
     """Validate the opt-in C127 exact-row FIFO without changing C103 defaults."""

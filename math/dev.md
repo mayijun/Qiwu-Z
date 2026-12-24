@@ -28835,7 +28835,7 @@ R_\gamma(x):=\frac{x}{\sqrt{\frac1d\sum_{j=1}^d x_j^2+\epsilon}}\odot\gamma,
 
 **连续性与小 batch / 三档代价。** \(R_\gamma\) 对 \(x\) 与 \(\gamma\) 连续（\(\epsilon>0\)），不引入量化瓶颈，保持 \(Z\) 连续；无 dropout、无 batch 统计，CPU tiny/small、0.3B–7B 与大规模同构。参数量增加 \(d\)（对比 LayerNorm 的 \(2d\)、scalar_rms 的 1）；每 token 计算为一次平方均值 + rsqrt + 逐元素乘加，无额外显存，可用 PyTorch 原生算子与 bf16/AMP（内部 fp32 归约，cast 回原 dtype）。当前仅 opt-in：`core_norm_kind="rms"`；`layernorm` 仍为默认，`0.3b_real` 保留 `scalar_rms` 历史 pin。
 
-**验证与否定条件。** Lean：`ScalarFrameTrunk.per_dim_rms_not_covariant` 通过；Python：`_make_norm('rms')` 形状/无 bias/初始化/输出 RMS/单样本梯度测试通过（全量 `pytest tests/ -q` 298 passed）。训练层面对照已预注册 C962（`experiments/2026-12-24_c962-per-dim-rms-qk-norm-s300/`，同初始化/同数据流/重建 core，单变量 `core_norm_kind="rms"` 对 C959 LN 基线；另含 `core_qk_norm` 轻量臂），当前排队/等待远端空闲；主指标仍为 detail497 source-faithfulness support log-odds 配对 CI。若 300 步对照无正信号或健康/审计失败，记为阴性/不确定，不因“主流都在用”直接改默认。
+**验证与否定条件。** Lean：`ScalarFrameTrunk.per_dim_rms_not_covariant` 通过；Python：`_make_norm('rms')` 形状/无 bias/初始化/输出 RMS/单样本梯度测试通过（全量 `pytest tests/ -q` 298 passed）。训练层面对照已预注册 C962（`experiments/2026-12-24_c962-per-dim-rms-qk-norm-s300/`，同初始化/同数据流/重建 core，单变量 `core_norm_kind="rms"` 对 C959 LN 基线；另含 `core_qk_norm` 轻量臂）；C962 已完成：per-dim RMS 主指标 `support_log_odds` own−donor 配对 Δ `+0.04165 [+0.01404,+0.06689]`（positive_screen，但 own CE/top1/A text/image 次指标混合），`core_qk_norm` 主指标 `+0.03441 [-0.00544,+0.07326]`（no_significant_difference）；单 seed 300 步不改默认，默认仍 `layernorm`/`core_qk_norm=False`。
 
 ---
 
@@ -29065,3 +29065,90 @@ z_{k+1}=z_k+\Delta_k(z_k,c,k)\,v_\theta(z_k,c,k)
 13. PSCO 作为可选投影的角色边界与部分收缩/切向保持条件（T13；复用 T6/RegionConditionedTransport，不证消融收益）。
 
 **可证伪的下一步（只读/推导优先，非实现许可）。** 先在固定 ckpt、固定条件与相同候选预算上只读检验：(a) 跨模态条件下共享/受约束与私有/切向分量的统计可分离性，以及点 MSE 与区域/掩码目标在自由方向上的差异；(b) 条件已满足样本上恒等路径/更新幅度是否退化到零，条件必须改变样本是否出现非零位移；(c) 沿路径的中间有效性、步长误差与停止点是否随预算按 T3 缩放；(d) S2 候选覆盖率与验证器排序是否分离（优先复用 §4.1.13 V0–V10 口径）；(e) 对 loop 实现做 \(K\) 与步长上下界的二维扫描（含训练期可变深度 vs 固定深度对照），检验 T9–T11 的边界与任意时刻可用性。任何结果都需预注册与配对统计；若自由方向不可操作化、或候选覆盖为 0、或验证器无分离、或 K/步长扫描不改善准确率/算力前沿、或固定深度外推不可用，则不能声称 SPT/PSCO/反馈训练或可控深度/步长有效，也不得转入实现或改默认。
+
+---
+
+<a id="sec-2.2.304"></a>
+## §2.2.304 源平衡配对训练分布（SBPT，DEV；只改训练样本分布，不改损失公式/模型结构/默认；未实现、未预注册）
+
+**状态与动机。** DEV 候选，未实现、未预注册、未改默认。C958 深入分解（`experiments/2026-12-24_c958-ctrl-s5300-1600step-source-curve/report.md` §4）发现：在 detail497 的 9984 个 target positions 中，`source_decidable` 只有 497 个（4.98%），其余 95.02% 是可见 `query_context`；s3700→s5300 全位置 own CE 改善主要来自 query_context（token 加权 CE 4.621→4.384），而唯一必须读源的 source_decidable token 的 CE 反而从 3.797 恶化到 3.993、exact top1 命中 108→77/497、own−query_only 支持差 1.177→.981，既非 allowed 也非 contra 的预测 73.6%→81.7%。这不是“训练不够久”，而是训练/评测目标的**分布错位**：全词表 CE 被大量低源互信息的上下文/通用 token 主导，模型可以靠上下文先验/第三类 token 降低总损失而不用源。本节在数学上比较策略并给出一个**只改数据分布、损失仍是既有标准 CE** 的候选：源平衡配对训练分布（Source-Balanced Paired Training, SBPT）。
+
+### 304.1 问题形式化：条件熵分解与源无关地板
+
+记 query 上下文为 \(Q\)，源为 \(Z\)，被监督的 source-decidable 目标词为 \(Y\in\mathcal V\)，模型条件分布 \(p_\theta(y\mid q,z)\)。自然流风险（对单个被监督位置）
+\[
+R_{\rm nat}(\theta)=\mathbb E_{(Q,Z,Y)\sim P_{\rm nat}}[-\log p_\theta(Y\mid Q,Z)].
+\]
+允许任意源无关预测器 \(p_0(y\mid q)\) 时，其最小风险是条件熵
+\[
+\min_{p_0} R_{\rm nat}(p_0)=H(Y\mid Q)
+= I(Z;Y\mid Q)+H(Y\mid Q,Z).
+\]
+（离散有限分布恒等式；条件互信息超额风险恒等式见既有 Lean `SourceNecessity.excess_risk_eq_mutualInfo`，其父节 §2.2.125 已归档，这里只作代数引用。）当自然流中大部分监督词可由语言先验/上下文预测（\(H(Y\mid Q)\) 小）或 \(I(Z;Y\mid Q)\) 占比极低时，源无关解已经有很低的平均 CE；进一步只对 token 加权只会缩放梯度/改变优化速度，**不改变最小化点**，不能在函数类内保证源被使用（若某源无关解可达，加权风险仍偏好它）。且单差 margin 类目标可被 per-token 先验偏移满足（§2.2.298 S1–S7 已指出）；decoder 源注意力/门/残差/帧与源替换 CE/margin 族已经多轮关闭（§2.2.288–296、裁闭清单），本节不重开这些方向，也不新增 decoder source 损失项。
+
+### 304.2 SBPT：平衡配对分布（标准 CE 不变）
+
+一个**配对单元** \(u=(q,z^+,y^+;z^-,y^-)\) 要求：
+1. 同一带 mask 的 query \(q\)（同一上下文与同一被 mask 位置集合）；
+2. 两个不同源 \(z^+\neq z^-\)（不同图像/图像 token 内容）与两个不同目标词 \(y^+\neq y^-\)（例如不同颜色/数字），且各自与源语义一致；
+3. 训练流按等概率取两个成员。令
+\[
+P_{\rm pair}(q,z,y)=\mathbb E_u\Big[\tfrac12\,\delta_{(q,z^+,y^+)}
++\tfrac12\,\delta_{(q,z^-,y^-)}\Big].
+\]
+训练损失**仍是既有全词表交叉熵**（不新增正则、不改 logits、不改任何架构/参数）：
+\[
+R_{\rm SBPT}(\theta)=
+\frac12\,\mathbb E_u\Big[-\log p_\theta(y^+\mid q,z^+)
+-\log p_\theta(y^-\mid q,z^-)\Big].
+\]
+关键区别在数据分布：在给定 \(q\) 下，两个目标词被强制等概率出现，且由不同源分别支持；因此**源无关预测器必须同时给两个互斥词分配概率**，其损失有不可避免的 \(\log 2\) 地板；而要低于地板必须让预测依赖具体源 \(z\)。
+
+### 304.3 核心命题（Lean 9 条已通过；文件 `lean-math/LeanMath/Encoder/SourceBalancedPairing.lean`）
+
+- **T1（源无关配对地板，复用并加强 S26a）**：对同一 \(q\)，若某源无关分布给两个不同目标词的概率 \(p_+=p(y^+\mid q)>0,p_-=p(y^-\mid q)>0\) 满足 \(p_++p_-\le1\)（完整词表中的必然约束），则
+  \[
+  \frac{-\log p_+-\log p_-}{2}\ge\log2,
+  \]
+  且等号当且仅当 \(p_+=p_-=1/2\) 且全部词表质量落在两词上（Lean `pair_avg_ce_ge_log_two`、`pair_avg_ce_eq_log_two_iff`）。若词表还有第三词质量，则严格 \(>\log2\)。
+- **T2（源使用证书）**：若配对平均 CE \(<\log2\)，则必有 \(1<p_++p_-\)（Lean `pair_avg_ce_lt_log_two_imp_one_lt_sum`）。同一源无关 query 分布在两个不同词上的概率和不可能 \(>1\)，故此时预测必然依赖 source；这是一个可在线监控的有限概率证书（配对 CE 降到 \(\log2\) 以下 ⇔ 不可能仍由同一源无关分布解释）。它不证明语义正确、区域绑定或泛化。
+- **T3（先验偏移不能压过地板）**：设两候选词用加性 token 先验 logits \(b_1,b_2\) 的 softmax 预测，源无关配对 CE 可闭式写成
+  \[
+  \mathrm{CE}_{\rm prior}(b_1,b_2)
+  =\log\!\left(e^{b_1}+e^{b_2}\right)-\frac{b_1+b_2}{2}
+  =\log\!\left(e^{d}+e^{-d}\right),\quad d=\frac{b_1-b_2}{2}.
+  \]
+  由 \(e^d+e^{-d}-2=(e^{d/2}-e^{-d/2})^2\ge0\) 得 \(\mathrm{CE}_{\rm prior}\ge\log2\)，等号当且仅当 \(b_1=b_2\)（Lean `twoClassPriorAvgCE_ge_log_two`、`twoClassPriorAvgCE_eq_log_two_iff`、`twoClassPriorAvgCE_eq_log_exp_sum`）。因此加性 token 先验偏移（频率/词表偏差）不能把配对 CE 压到 \(\log2\) 以下，偏斜只会更差；这与单差 margin 可被先验满足不同，是 SBPT 相对于旧 CE/margin 族的关键数学差别。
+- **T4（源相关见证）**：若两个源各自以概率 1 预测正确目标词，则配对 CE \(=0<\log2\)（Lean `pair_avg_ce_source_aware_witness`）。说明高于 \(\log2\) 的损失确实可由源条件化消去；这只是理想存在见证，不证明当前尝试的函数类/有限步训练可达。
+- **T5（条件互信息分解，引用 N2）**：在均衡配对、目标由源决定的二值情况下，边际分布 \(Y\mid Q\) 为 \((1/2,1/2)\)，故 \(H(Y\mid Q)=\log2\)、\(H(Y\mid Q,Z)=0\)、\(I(Z;Y\mid Q)=\log2\)；均衡配对把被监督位置的“源可解释风险份额”推到最大，而自然流中该份额被大量 \(I(Z;Y\mid Q)\approx0\) 的上下文/通用词稀释。K 个等概率候选目标的一般形式地板为 \(\log K\)（§3.19.8.22 S27a 已有 Lean `SyntheticFactorCE` 证明；本节 Lean 新证 K=2 的等号刻划、源使用证书、先验偏移地板与源相关见证）。
+
+### 304.4 与其它候选的数学比较与不重开声明
+
+| 策略 | 数学性质/代价 | 结论 |
+|---|---|---|
+| 对 source token 加权 CE / 掩码 token 重加权 | 不改变风险最小点（Bayes 解相同），只缩放梯度/方差；单独不能保证源被使用 | 不能作为唯一机制；旧 §2.2.43 等已说明 |
+| 单差源 margin / source-swap / source-necessary CE | 单差可被 per-token 先验偏移满足（S1–S7）；双差需控制词/额外前向；已属关闭族（不重开） | 不选；不恢复旧 family |
+| decoder source attention 路由/门/残差/帧 | 已多轮 pilot 关闭（§2.2.288–296）；无法证明样本特异内容 | 不重开、不新增 decoder 源项 |
+| MT-LRA / token 前端 adapter | §2.2.297 已由 C910/C919 pilot FAIL 关闭 | 不重开 |
+| **SBPT（本节）** | **只改训练数据分布；标准 CE 不变；源无关地板 \(\log2\)、先验不能破地板、配对 CE<\(\log2\) 是源使用证书；B=1 可按对累积** | **推荐先做 Stage 0 数据审计与独立预注册短测；不直接默认** |
+
+SBPT 不是“新增 decoder 源损失”，而是与 §2.2.80 平衡候选 cloze 同属“让源无关解损失有正下界”的数据/任务设计原则，区别是作用于真实跨模态配对数据流而非合成单步任务，且不引入任何新 logits/头/前向分支。**风险继承 C328 教训**：§2.2.80 的平衡候选标准 CE 在 p0h 合成简化任务上 100 步未能让 pooled reader/decoder 学出逐样本 source 内容（源无关解仍占优），说明有 \(\log2\) 地板不保证当前函数类与优化预算能学到源条件；因此 SBPT 必须在已有源信号的 base 上小步测试，并以配对 CE 是否降到 \(\log2\) 以下作为硬停止/继续门，而不是直接长训。
+
+### 304.5 B=1、梯度累积、checkpoint、GPU 与三档边界
+
+- **B=1 与梯度累积**：单个 microbatch 仍 \(B=1\)，显存峰值不变；一个优化步取 \(g=2m\) 个 microbatch（每对占 2 个）时，步内损失精确等于 \(m\) 对配对 CE 的平均；\(g=1\) 时交替采样 +/− 成员是无偏估计但方差更大，不能声称单步最优。配对只通过**跨 microbatch 累积**而非样本间 batch 统计实现，不依赖 BatchNorm/队列/M̄，因此不需要可估计样本方差旁路；不改变小 batch 的 optimizer/裁剪语义。
+- **有效 batch 与算力口径**：每个优化步若配对 2m 个样本，则与基线 2m 个自然样本相比模型参数量、state_dict、单样本前向 FLOPs/激活峰值不变；不是免费午餐（同样的 2m 个样本预算被用于配对而非普通自然流，需与同等样本量基线比较）；配对图像/字幕离线挖掘/校验是一次性数据成本，训练期没有额外前向或参数。
+- **checkpoint/resume**：需要把配对采样器状态（配对表游标/确定性 shuffle/epoch、当前对是否只消费一半、RNG 状态）写入 checkpoint；恢复时从对边界继续或显式重复当前对，保证 optimizer step 的配对平衡语义不被 resume 静默破坏；不新增模型/optimizer 状态（如使用 EMA/队列须另证）。
+- **三档代价**：tiny/CPU 可做有限配对分布/CE/先验平衡的快速单测与小模型 smoke；中型 GPU 照旧 B=1/g=4 bf16；大型不改参数可扩展性，只多一个数据流采样器；需要检查 paired-only 数据量能否覆盖模型（若配对样本过少，模型可能记住少量配对而不是学习通用源内容，因此必须考虑与自然流混合比例、held-out 配对评测与每变体样本量，具体比例/混合必须预注册）。
+
+### 304.6 可证伪的下一步与边界
+
+**Lean 已证（仅有限实数/概率代数）**：T1–T4 的 9 条声明（含 3 条辅助恒等式/不等式），`lake env lean LeanMath/Encoder/SourceBalancedPairing.lean` 通过；`SourceNecessity.excess_risk_eq_mutualInfo` 仅引用其有限离散代数恒等式，不声称归档方向重开。**未证/不能从本节推出**：真实训练数据中存在足够、干净、与评测集不重叠的配对单元；平衡分布能被当前模型在有限步内学会；SGD 收敛、B=1/g=1 稳定性、反塌缩、增益不污染 A text/图像保真、语义对齐、泛化或 GPU 实际加速。
+
+**Stage 0（只读数据审计，先于实现/训练）**：
+1. 从与 C780/C893/C958 评测集不重叠的训练切分挖掘配对单元：同一 masked query/上下文、不同图像（hash/内容独立）、不同细节目标词且各自图-文匹配正确；统计 per-attribute pair 数、query 结构、目标词分布；不得使用评测 manifest 行或已有 evaluation pairs；若干净配对数量远小于训练所需，停止而非造假或泄漏评测。
+2. 固定现有 base（须已有源信号：own−donor>0 且 change agreement>0；如当前 active s5300 或预注册冻结的 base），只读检查该 base 在候选配对上的平均 CE 与 \(\log2\) 的距离，确认不是 C328 的完全源无关起点；检查每类配对（颜色/数字/对象）是否可学。
+
+**Stage 1（独立预注册小步实验，非默认许可）**：
+- 从冻结 base 做 100→300 步（按稳定性逐段加长）B=1/g=4，比较“自然流 vs 同预算配对/混合流”（一次只改一个变量；混合比例事前固定）；主监控：配对 CE 是否 \(<\log2\)（证书）与 held-out C960/C893/C958 的 source_decidable CE/top1、own−donor/own−query_only、number/color 子类；守卫：A text/image 单模态保真、nonfinite、梯度/反塌缩健康；若配对 CE 持续 ≥\(\log2\)、或 A/反塌缩退化、或子类继续退化，立即按预注册停止，不扫权重/不扩展/不设默认。
+- 只有配对 CE 降到 \(\log2\) 以下且 held-out 细节词源忠实性显著改善、单模态与反塌缩不退化时，才讨论扩大数据/下一步默认门；当前**无实现、无训练、默认不变**。

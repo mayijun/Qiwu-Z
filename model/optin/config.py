@@ -931,3 +931,12 @@ class OptInConfig:
                                             # source_gate 须来自固定 dev 子集只读评测，不得反传
     source_gate_value: bool = False         # 只读评测门结果注入（dev/eval_source_gate.py 的 decision.source_gate）；
                                             # 只影响 w_gen 调度，不参与反传，False ⇒ 旧行为
+
+    # —— DEV §2.2.304 SBPT Stage 1（默认关闭；不改默认路径）——
+    # 训练优化器步按确定性周期混入配对成员：同一 all-mask query 长度、同一受监督位置 p、
+    # 不同目标 token/图像（B=1 + 偶数 grad_accum 时每 paired step 精确含整对）。
+    # 只把跨模态文本 CE 的 loss_valid 掩到 p；模型/其他损失不变。
+    sbpt_step_period: int = 0      # 0=关闭；周期 q（optimizer steps）
+    sbpt_step_paired: int = 0      # 每周期 p 个 paired step；要求 0<p≤q
+    sbpt_manifest: str = ""        # 配对 manifest JSON（encode_text add_special_tokens=False 口径）
+    sbpt_parquet: str = ""         # 源 image/caption parquet 路径（按 manifest row 取图）

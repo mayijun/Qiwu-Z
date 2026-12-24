@@ -132,6 +132,69 @@ class DeterministicProbeStreamTests(unittest.TestCase):
         self.assertTrue(torch.isfinite(image_det).all()); self.assertEqual(image_default.shape, image_det.shape)
 
 
+class ConcatCaptionTests(unittest.TestCase):
+    def test_concat_variable_caption_count_keeps_first_default(self):
+        from data_prepare.hf_datasets import _select_text
+        for k in (1, 2, 5, 8):
+            caps = [f'cap{i}' for i in range(k)]
+            joined = _select_text(caps, 'concat', caption_separator='|')
+            self.assertEqual(joined, '|'.join(caps))
+            self.assertEqual(_select_text(caps, 'first'), caps[0])
+        self.assertEqual(
+            _select_text(['', 'a', None, 'bb'], 'concat', caption_separator='|'),
+            'a|bb')
+        self.assertEqual(_select_text([], 'concat'), '')
+        self.assertEqual(_select_text('single', 'concat'), 'single')
+
+    def test_concat_stream_yields_each_image_once_with_all_captions(self):
+        from PIL import Image
+        import numpy as np
+        from data_prepare.hf_datasets import _make_stream
+        class T:
+            pad_id = 0; mask_id = 4; eos_id = 9
+            def encode(self, text, length):
+                ids = [ord(c) % 90 + 1 for c in text][:length]
+                return ids + [0] * (length - len(ids))
+        img = Image.fromarray(np.zeros((8, 8, 3), dtype='uint8'))
+        ds = [{'image': img, 'caption': ['aa', 'bb', 'cc']}]
+        first = next(_make_stream(ds, 'image', 'caption', T(), 0, 32, 8,
+                                  text_selection='first', repeat=False))
+        joined = next(_make_stream(ds, 'image', 'caption', T(), 0, 32, 8,
+                                   text_selection='concat', caption_separator='|',
+                                   repeat=False))
+        self.assertEqual(len(first), 2)
+        self.assertEqual(sum(x != 0 for x in first[1]), 2)
+        self.assertEqual(sum(x != 0 for x in joined[1]), 8)
+
+    def test_concat_tokenid_separator_uses_given_id_between_captions(self):
+        from data_prepare.hf_datasets import encode_caption_concat, _make_stream
+        from PIL import Image
+        import numpy as np
+        class T:
+            pad_id = 0; mask_id = 4
+            def encode_unpadded(self, text):
+                return [ord(c) for c in text]
+            def encode(self, text, length):
+                ids = self.encode_unpadded(text)[:length]
+                return ids + [0] * (length - len(ids))
+        tok = T()
+        ids = encode_caption_concat(tok, ['a', 'bb', 'ccc'], 7, 10, 0)
+        self.assertEqual(ids, [97, 7, 98, 98, 7, 99, 99, 99, 0, 0])
+        img = Image.fromarray(np.zeros((8, 8, 3), dtype='uint8'))
+        ds = [{'image': img, 'caption': ['a', 'bb', 'ccc']}]
+        item = next(_make_stream(ds, 'image', 'caption', tok, 0, 10, 8,
+                                 text_selection='concat', caption_separator=7,
+                                 repeat=False))
+        self.assertEqual(item[1], ids)
+        self.assertEqual(_make_stream(ds, 'image', 'caption', tok, 0, 10, 8,
+                                      text_selection='first', repeat=False)
+                         .__next__()[1], [97, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+        with self.assertRaises(ValueError):
+            encode_caption_concat(tok, ['a'], 'bos', 10, 0)
+        with self.assertRaises(ValueError):
+            encode_caption_concat(tok, ['a'], True, 10, 0)
+
+
 class RobotDefaultTests(unittest.TestCase):
     def test_single_sample_forward_and_accumulated_update_defaults(self):
         from model.config import DEFAULTS; self.assertEqual(DEFAULTS.batch_size, 1); self.assertEqual(DEFAULTS.grad_accum, 4)

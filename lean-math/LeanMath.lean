@@ -289,6 +289,7 @@ import LeanMath.Encoder.PooledSemanticTarget
 import LeanMath.Encoder.CrossModalPairedMean
 import LeanMath.Encoder.DCMidpointResidual
 import LeanMath.Encoder.ColorCounterfactualSource
+import LeanMath.Encoder.SourceBalancedPairing
 import LeanMath.Encoder.SyntheticFactorCE
 import LeanMath.Encoder.ReadoutRowInvariance
 import LeanMath.Encoder.ClassPriorDrift
