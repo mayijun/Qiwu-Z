@@ -2946,6 +2946,7 @@ class TrainDefaults:
     ledger: str = ""  # 数据台账 SQLite（空=关）
     logdir: str = "runs/tensorboard"  # 空字符串关闭 TensorBoard
     diag_every: int = 25  # 重诊断/IPR/M̄ 健康统计间隔；首尾步始终采集
+    tracking_optin: str = ""  # 训练日志 opt-in 分组（逗号分隔或 all；默认仅 trunk 核心指标）
     # C887：确定性运行时（math-SDPA，关 flash/mem；cudnn deterministic；确定性算法；
     # CUBLAS_WORKSPACE_CONFIG 缺省 :4096:8）。同 seed 逐位复现；C888 实测保留 flash/mem
     # 仅快 4–9% 却破坏复现；--deterministic 0 恢复旧快路径。

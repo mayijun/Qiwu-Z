@@ -4007,3 +4007,58 @@ class SourceCosGateTests(unittest.TestCase):
         self.assertEqual(
             set(dec_on.state_dict()) - set(dec_off.state_dict()),
             {'source_cross_attn.cos_gate_logits'})
+
+
+class TrackingPolicyTests(unittest.TestCase):
+    def test_trunk_whitelist_and_optin_groups(self):
+        from training.tracking import build_tracking_policy
+        cfg = build_config('tiny')
+        policy = build_tracking_policy(cfg, '')
+        self.assertTrue(policy.allow_stat('z_std_img'))
+        self.assertTrue(policy.allow_stat('mbar_final_window_image_g'))
+        self.assertTrue(policy.allow_part('jepa'))
+        self.assertTrue(policy.allow_contrib('loss_contrib_recon'))
+        self.assertTrue(policy.allow_part('token_window_n_img'))
+        # 未列入 trunk/opt-in 的新键与旧实验键一律不记录（fail-closed）。
+        self.assertFalse(policy.allow_part('asv_verifier'))
+        self.assertFalse(policy.allow_contrib('loss_contrib_asv_verifier'))
+        self.assertFalse(policy.allow_stat('brand_new_untracked_metric'))
+        # 文本长度由 train.py 显式汇总写出，统计字典里的重复键不再二次记录。
+        self.assertFalse(policy.allow_stat('txt_nonpad_tokens'))
+        self.assertEqual(
+            set(policy.filter_stats({'z_std_img': 1.0, 'txt_nonpad_tokens': 2.0})),
+            {'z_std_img'})
+        legacy = build_tracking_policy(cfg, 'legacy_features')
+        self.assertTrue(legacy.allow_part('asv_verifier'))
+        self.assertTrue(legacy.allow_contrib('loss_contrib_asv_verifier'))
+        all_on = build_tracking_policy(cfg, 'all')
+        self.assertTrue(all_on.allow_stat('mbar_seq_ema_fast_image_g'))
+        self.assertTrue(all_on.allow_part('token_local_center_energy_img'))
+        with self.assertRaises(ValueError):
+            build_tracking_policy(cfg, 'no_such_group')
+
+    def test_train_loop_default_drops_legacy_and_optin_restores(self):
+        from training.train import train
+        cfg = build_config(
+            'tiny', dim=16, hidden_dim=16, depth=1, heads=4, image_size=16,
+            patch_size=8, text_max_len=8, psi_enabled=False, anchor_frozen=False,
+            flow_enabled=False, score_enabled=False, token_spectral_weight=0.0,
+            escape_loss_weight=0.0, higher_order_weight=0.0, gram_anchor_weight=0.0,
+            curriculum_enabled=False, pac_enabled=False)
+        def run(tracking_optin):
+            model = MultimodalJEPA(cfg, 11)
+            samples = iter([(torch.randn(1, 3, 16, 16), torch.tensor([[1, 4, 0, 0]])) for _ in range(2)])
+            writer = RecordingWriter()
+            train(model, lambda: next(samples), pad_id=0, mask_id=10,
+                  device=torch.device('cpu'), steps=1, lr=0.0001, optim='adamw',
+                  writer=writer, max_grad_norm=1.0, grad_accum=1, diag_every=1,
+                  schedule_steps=1, tracking_optin=tracking_optin)
+            return writer
+        default_writer = run('')
+        self.assertIn(('train/loss', 1), default_writer.scalars)
+        self.assertNotIn(('train/asv_verifier', 1), default_writer.scalars)
+        self.assertNotIn(('train/loss_contrib_asv_verifier', 1), default_writer.scalars)
+        self.assertNotIn(('train/cov', 1), default_writer.scalars)
+        optin_writer = run('legacy_features')
+        self.assertIn(('train/asv_verifier', 1), optin_writer.scalars)
+        self.assertIn(('train/loss_contrib_asv_verifier', 1), optin_writer.scalars)

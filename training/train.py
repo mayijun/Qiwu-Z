@@ -63,6 +63,7 @@ from training.losses import (
     text_reconstruction_loss,
     valid_token_rows,
 )
+from training.tracking import build_tracking_policy
 from training.train_config import DEFAULTS
 
 
@@ -883,7 +884,7 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
           writer=None, optimizer=None, start_step=0,
           save_path=None, save_every=0, save_dtype="fp32", vocab_size=0, tokenizer_meta=None,
           max_grad_norm=1.0, grad_accum=4, diag_every=25, schedule_steps=None,
-          start_micro_step=None, ccosf_cal_batch=None):
+          start_micro_step=None, ccosf_cal_batch=None, tracking_optin=""):
     """通用训练循环：从 batch_fn 拉 (img, txt)，跑「编码→对齐/推理→解码」。
 
     resume 时传入已恢复状态的 optimizer 与 start_step，从 start_step+1 继续；
@@ -905,6 +906,8 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
     model.train()
     raw = _unwrap(model)
     cfg = raw.cfg
+    track_policy = build_tracking_policy(cfg, tracking_optin or "")
+    track_summary_logged = False
     if getattr(raw, "sequence_mean_memory", None) is not None \
             and raw.sequence_mean_memory.enabled \
             and dist.is_available() and dist.is_initialized():
@@ -1525,8 +1528,8 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
 
         if writer is not None:
             loss_value = float(loss.detach())
-            parts_cpu = _as_float_values(parts)
-            stats_cpu = _as_float_values(stats)
+            parts_cpu = _as_float_values(track_policy.filter_parts(parts))
+            stats_cpu = _as_float_values(track_policy.filter_stats(stats))
             total_norm_value = float(total_norm)
             writer.add_scalar("train/loss", loss_value, step)
             for k, v in parts_cpu.items():
@@ -1538,6 +1541,8 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
                 writer.add_scalar(f"train/{k}", v, step)
             micro_max_cpu = {}
             for k, values in micro_max.items():
+                if not track_policy.allow_part(k):
+                    continue
                 stacked = torch.stack(values)
                 argmax = int(stacked.argmax().item())
                 max_value = float(stacked.max())
@@ -1593,11 +1598,11 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
                         f"data/source_frac/{tag}",
                         source_counts.get(source, 0) / max(1, samples_this_step), step,
                     )
-            contrib_cpu = _as_float_values(contrib)
-            contrib_sum_value = 0.0
-            for k, v in contrib_cpu.items():
+            contrib_all = _as_float_values(contrib)
+            # 对账和残差始终按全部贡献项求和，过滤只影响逐项标量，不改变对账口径。
+            contrib_sum_value = sum(contrib_all.values())
+            for k, v in track_policy.filter_contrib(contrib_all).items():
                 writer.add_scalar(f"train/{k}", v, step)
-                contrib_sum_value += v
             writer.add_scalar("train/loss_contrib_sum", contrib_sum_value, step)
             writer.add_scalar("train/loss_recon_residual", loss_value - contrib_sum_value, step)
             for name, norm in _as_float_values(group_norms).items():
@@ -1646,6 +1651,15 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
                     ),
                     step,
                 )
+            if not track_summary_logged and rank == 0:
+                track_summary_logged = True
+                _dropped = len(track_policy.dropped_keys)
+                if _dropped:
+                    print(
+                        f"[tracking] 仅记录 trunk 指标（抑制 {_dropped} 个非 trunk/opt-in 键；"
+                        "如需详细诊断/历史实验项，使用 --track-optin <组,...> 或 all）",
+                        flush=True,
+                    )
 
         log_time = time.time() - t_log
         if writer is not None:
@@ -2809,6 +2823,8 @@ def main():
                         help="训练结束后断言潜空间/读出/对齐空间健康指标，任一塌缩则 exit 1")
     parser.add_argument("--diag-every", type=int, default=None,
                         help="重诊断/IPR/M̄ 健康统计的采集间隔（步）；首尾步始终采集，损失与 M̄ 训练状态每步更新")
+    parser.add_argument("--track-optin", type=str, default=None,
+                        help="显式启用训练日志 opt-in 分组（逗号分隔: mbar_detail,token_detail,cross_pred_detail,pooled_detail,sample_contrast_detail,legacy_features；或 all）；默认仅 trunk")
     parser.add_argument("--health-samples", type=int, default=None,
                         help="健康断言平均的 batch 数（默认见 model/config.py；降低小 batch 统计噪声）")
     parser.add_argument("--health-expect-collapse", action="store_true",
@@ -4096,7 +4112,8 @@ def main():
           vocab_size=vocab_size, tokenizer_meta=tokenizer_meta,
           max_grad_norm=args.max_grad_norm, grad_accum=args.grad_accum,
           diag_every=args.diag_every, schedule_steps=args.schedule_steps,
-          start_micro_step=resume_micro_step, ccosf_cal_batch=ccosf_cal_batch)
+          start_micro_step=resume_micro_step, ccosf_cal_batch=ccosf_cal_batch,
+          tracking_optin=args.tracking_optin)
 
     flow_optimizer = None
     flow_step = int(resume_blob.get("flow_step", 0)) if resume_blob else 0
