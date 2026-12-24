@@ -5,7 +5,7 @@
 > **相关实验方向**：[损失目标、蒸馏与训练目标](../../docs/experiments/experiment-index/loss-objective.md)
 > **相关功能页**：[损失目标](loss-objective.md) · [训练协议](training-protocol.md) · [读出探针](readout-probe.md) · [区域 Grounding](region-grounding.md)
 > 返回 [功能索引](README.md) · [math.md](../../math.md) · [章节路由](../section-index.md)
-> 共 **92** 条（现行 0 / DEV 88 / 归档 4 / 混合 0）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
+> 共 **94** 条（现行 0 / DEV 90 / 归档 4 / 混合 0）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
 
 | 章节 | 功能 / 主题（检索关键词） | 状态 | Lean 证明（lean-math） |
 |---|---|---|---|
@@ -13,7 +13,7 @@
 | [§2.2.16 C5](../dev.md#sec-2.2.16-c5) | 能量—秩解耦与教师稠密 grounding：escape、PR 铰链、字符区间、软蒸馏 | DEV | [MinimumParticipationRatio.lean](../../lean-math/LeanMath/AntiCollapse/Spectral/MinimumParticipationRatio.lean) |
 | [§2.2.16 C6](../dev.md#sec-2.2.16-c6) | 逐 token 冻结锚回归：表示级逃逸、有效位均方、常数在线方向导数与 Jacobian 边界 | DEV | [FrozenTokenAnchor.lean](../../lean-math/LeanMath/Encoder/FrozenTokenAnchor.lean) |
 | [§2.2.16 C7](../dev.md#sec-2.2.16-c7) | 居中冻结锚几何：去均值、有效位均方、能量恒等式、方向导数、负方向 witness | DEV | [CenteredFrozenAnchor.lean][cfa] |
-| [§2.2.16 C8](../dev.md#sec-2.2.16-c8) | 锚能量归一化+门控序列内 PR：在线 L=1、梯缩、Cw、动态 r | DEV | [RankDeficiencyMemory.lean](../../lean-math/LeanMath/AntiCollapse/SecondOrder/RankDeficiencyMemory.lean) · [CenteredAnchorEnergyGate.lean][caeg] · [CenteredAnchorSequenceNorm.lean](../../lean-math/LeanMath/Encoder/CenteredAnchorSequenceNorm.lean) |
+| [§2.2.16 C8](../dev.md#sec-2.2.16-c8) | 锚能量归一化+门控序列内 PR：在线 L=1、梯缩、Cw、动态 r | DEV | [RankDeficiencyMemory.lean](../../lean-math/LeanMath/AntiCollapse/SecondOrder/RankDeficiencyMemory.lean) · 等3个 |
 | [§2.2.16 C9](../dev.md#sec-2.2.16-c9) | 锚谱插值 top-r：β 能量保持、1/d 归一化、PR 恒等式与空/单 token/低能量边界 | DEV | [AnchorSpectralInterpolation.lean](../../lean-math/LeanMath/Encoder/AnchorSpectralInterpolation.lean) |
 | [§2.2.16 C10](../dev.md#sec-2.2.16-c10) | 单侧弱方向地板：top1 豁免、λ_{2:r}≥α 零集、零谱导数 −2、N≤2 旁路 | DEV | [WeakDirectionFloor.lean](../../lean-math/LeanMath/AntiCollapse/Spectral/WeakDirectionFloor.lean) |
 | [§2.2.16 C11](../dev.md#sec-2.2.16-c11) | block5 逐 token 余弦锚：方向保持、mask 均值、空集/零向量边界与 E1 梯度预检 | DEV | [IntermediateCosineAnchor.lean](../../lean-math/LeanMath/Encoder/IntermediateCosineAnchor.lean) |
@@ -43,7 +43,7 @@
 | [§2.2.16 C47](../dev.md#sec-2.2.16-c47) | 文本 decoder valid 协议：内容/pad 隔离与物理绝对位置/no-valid 训练—探针一致性 | DEV | [DecoderValidProtocol.lean](../../lean-math/LeanMath/Encoder/DecoderValidProtocol.lean) |
 | [§2.2.16 C48](../dev.md#sec-2.2.16-c48) | 固定外部教师 memory 的跨模态关系 KL 预检；区分于已排除的 EMA 塌缩队列；含 forward/backward profile 与 torch.compile 失败记录 | DEV | — |
 | [§2.2.16 C51](../dev.md#sec-2.2.16-c51) | 高秩冻结前端、全 mask query 下把 cross-CE 从 replaced-active 扩为全部有效位置；与 C49 同配方单变量 100 步复验 | DEV | — |
-| [§2.2.16 C52](../dev.md#sec-2.2.16-c52) | dense 全 mask cross-CE 排除 special/句界 ID，只过滤跨模态目标 | DEV | [CenteredPrediction.lean](../../lean-math/LeanMath/Encoder/CenteredPrediction.lean) · [CounterfactualSourceRanking.lean](../../lean-math/LeanMath/Encoder/CounterfactualSourceRanking.lean) · [DenseCrossModalCE.lean](../../lean-math/LeanMath/Encoder/DenseCrossModalCE.lean) · 等5个 |
+| [§2.2.16 C52](../dev.md#sec-2.2.16-c52) | dense 全 mask cross-CE 排除 special/句界 ID，只过滤跨模态目标 | DEV | [CenteredPrediction.lean](../../lean-math/LeanMath/Encoder/CenteredPrediction.lean) · 等5个 |
 | [§2.2.16 C53](../dev.md#sec-2.2.16-c53) | C18/C20 冻结frontend时曾连带冻结随机SigLIP连接器；仅豁免patch_embed.proj，其余冻结与PAC分组不变 | DEV | [FrozenFrontendAblation.lean][ffa] |
 | [§2.2.16 C54](../dev.md#sec-2.2.16-c54) | C49/C53 pooled Z train128→eval 双向 kernel ridge；明确 λ、训练拟合、1-based 行 rank 与 mapped 行列指标 | DEV | — |
 | [§2.2.16 C55](../dev.md#sec-2.2.16-c55) | 原生 SigLIP 文本 right-pad/attention mask/末位 EOS 前提审计；位置、左右 pad、截断、词序/随机内容控制… | DEV | — |
@@ -96,17 +96,13 @@
 | [§2.2.129](../dev.md#sec-2.2.129) | own−donor 对比的精确抵消：Δ 只由两个词坐标的源效应决定 | DEV | — |
 | [§2.2.139](../dev.md#sec-2.2.139) | 单差 CE 间隔的先验敏感性：生成式门必须带功效对照，先验无关读数用双差或真词 logit 差 Δℓ | DEV | — |
 | [§2.2.149](../archive.md#sec-2.2.149) | 源必要内容对比项 SNC：把 C529 的双差测量写成损失 | 归档 | — |
-| [§2.2.172](../dev.md#sec-2.2.172) | pooled 侧损失的性能点错配 | DEV | [PooledPerformancePoint.lean](../../lean-math/LeanMath/InfoTheory/PooledPerformancePoint.lean) · [PooledTapMismatch.lean](../../lean-math/LeanMath/InfoTheory/PooledTapMismatch.lean) |
+| [§2.2.172](../dev.md#sec-2.2.172) | pooled 侧损失的性能点错配 | DEV | [PooledPerformancePoint.lean](../../lean-math/LeanMath/InfoTheory/PooledPerformancePoint.lean) |
 |  [§2.2.180](../archive.md#sec-2.2.180)  |  源条件答案 CE：SNC 二候选零集不约束第三词  |  归档  |  [SourceAnswerCrossEntropy.lean](../../lean-math/LeanMath/Encoder/SourceAnswerCrossEntropy.lean)  |
 |  [§2.2.183](../archive.md#sec-2.2.183)  |  教师筛选的跨模态难负例 pairwise hinge：top-32 近邻、教师次序/高重合过滤、逐 query 均值与局部间隔证书  |  归档  |  —  |
 | [§2.2.189](../dev.md#sec-2.2.189) | 源类别信息层级线性可读性诊断：reader 保留、decoder 压缩、LM head 失配 | DEV | — |
 | [§2.2.193](../dev.md#sec-2.2.193) | 自然 caption 的 hidden 源衰减诊断：闭式词表头不改善源依赖 | DEV | — |
-
-[cfa]: ../../lean-math/LeanMath/Encoder/CenteredFrozenAnchor.lean
-[caeg]: ../../lean-math/LeanMath/Encoder/CenteredAnchorEnergyGate.lean
-[cca]: ../../lean-math/LeanMath/Encoder/CenteredCosineAnchor.lean
-[ffa]: ../../lean-math/LeanMath/Encoder/FrozenFrontendAblation.lean
-[npd]: ../../lean-math/LeanMath/Encoder/NativePoolerDistill.lean
+| [§2.2.298](../dev.md#sec-2.2.298) | 源忠实性评测契约 v2：单模态保真/条件覆盖/配对源忠实性；support log-odds/mass、matched-swap；Lean S1–S7；cluster bootstrap/MDE80；self-test 20/20 | 评测契约（已实现） | [SourceFaithfulnessMetrics.lean](../../lean-math/LeanMath/Decoder/SourceFaithfulnessMetrics.lean) |
+| [§2.2.301](../dev.md#sec-2.2.301) | 源忠实性 demand–supply 诊断（SF-DS）：以配对对比定义 demand q、tap 探针 supply k_t/k_dec 与代数分账 G；只读，未实现 | DEV | — |
 
 [cfa]: ../../lean-math/LeanMath/Encoder/CenteredFrozenAnchor.lean
 [caeg]: ../../lean-math/LeanMath/Encoder/CenteredAnchorEnergyGate.lean

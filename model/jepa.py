@@ -212,6 +212,8 @@ class MultimodalJEPA(nn.Module):
             core_norm_kind=str(getattr(cfg, "core_norm_kind", "layernorm")),
             core_ema_blocks=int(getattr(cfg, "core_ema_blocks", 0) or 0),
             core_qk_norm=bool(getattr(cfg, "core_qk_norm", False)),
+            image_connector_token_adapter_rank=int(
+                getattr(cfg, "image_connector_token_adapter_rank", 0) or 0),
             gauge_position=str(getattr(cfg, "image_gauge_fix_position", "post_core")),
             pooled_protect_rank=int(getattr(cfg, "pooled_protect_rank", 0) or 0),
             pooled_protect_basis=str(getattr(cfg, "pooled_protect_basis", "") or ""),
@@ -348,6 +350,8 @@ class MultimodalJEPA(nn.Module):
             core_norm_kind=str(getattr(cfg, "core_norm_kind", "layernorm")),
             core_ema_blocks=int(getattr(cfg, "core_ema_blocks", 0) or 0),
             core_qk_norm=bool(getattr(cfg, "core_qk_norm", False)),
+            image_connector_token_adapter_rank=int(
+                getattr(cfg, "image_connector_token_adapter_rank", 0) or 0),
             gauge_position=str(getattr(cfg, "image_gauge_fix_position", "post_core")),
             pooled_protect_rank=int(getattr(cfg, "pooled_protect_rank", 0) or 0),
             pooled_protect_basis=str(getattr(cfg, "pooled_protect_basis", "") or ""),
@@ -3120,6 +3124,11 @@ class MultimodalJEPA(nn.Module):
         if getattr(self, "frozen_bank_head", None) is not None:
             allowed_missing += ("frozen_bank_head.",
                                 "frozen_bank_queue_image.", "frozen_bank_queue_text.")
+        if int(getattr(self.cfg, "image_connector_token_adapter_rank", 0) or 0) > 0:
+            # DEV §2.2.297 MT-LRA：旧 ckpt 没有图像连接器低秩残差 B；
+            # 从任意已有 ckpt 初始化时允许缺失（B 从零初始化开始）。
+            allowed_missing += ("image_online.connector_token_adapter.B",
+                                "image_target.connector_token_adapter.B")
         if int(getattr(self.cfg, "text_connector_adapter_rank", 0) or 0) > 0:
             # DEV §2.2.142（TCA）：旧 ckpt 没有低秩旁路 A/B；A 用当前初始化、
             # B 为零初始化，因此从任意已有 ckpt 增量训练时允许缺失。

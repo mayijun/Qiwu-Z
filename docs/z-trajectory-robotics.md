@@ -222,7 +222,80 @@
 
 **边界**：Lean 只证标量/有限代数与通用函数复合性质；不证明学习到的动力学、统计意义上的方向可辨识性、高维区域投影、反馈收敛/稳定性、策略成功、多模态对齐、时间表示有效性或训练收益；相对条件部分只覆盖标量闭区间、固定位移区域与固定锚点，方向确定性只证端点+固定条件/区间下的有限代数互斥或不可辨识，不证高维流形/椭球投影、学习到的方向/幅度场、状态依赖 \(D(c;Z_1)\) 的收敛/等变、真实自然语言“更亮一点”的语义接地与幅度校准、跨图像泛化或重复指令漂移。方向仍必须由任务 tuple、接口端口与非内容控制给定；动力学只能学“给定角色后怎么走”。
 
-## 7. 机器人场景的关键开放问题
+## 7. 机器人多模态 encoder 架构候选：几何无关 good-view 通用对齐（GGA，Phase 0）
+
+> **候选方案定位**：本节把 [math/dev.md §2.2.299](../math/dev.md#sec-2.2.299) 的几何无关对齐与 [§2.2.300](../math/dev.md#sec-2.2.300) 的 Phase 0 推导落成机器人多模态 encoder 架构计划；不是实现方案、不写参数开关、不记录实验结论。几何条件注入、跨视角交互、预测器与 decoder 的具体结构均需预注册实验比较。
+
+### 7.1 设计原则（由通用对齐理论导出）
+
+| 原则 | 含义 | 对应依据 |
+|---|---|---|
+| 无离散 eye/camera ID | 相机身份不作为可学习 embedding；连续几何/时间条件 \(c_i\) 与传感器种类 `sensor_kind` 分离 | §2.2.299 几何无关对旋转；§2.2.300 相对几何规范不变 |
+| 相机是变长观测集合 | 任意基线、位姿、数量的相机作为同一视觉模态观测集合进入共享 Z，不按相机分器官/分参数 | §2.2.300 置换等变；§2.15 通用 Z-Core |
+| 对齐来自 good-view 配对 | 正样本是同一世界状态/事件的两次观测；仅共享 trunk 或共享 encoder 权重不替代配对 | §2.2.299 拉回恒等/共享 π；Lean `GoodView` |
+| 跨视角同状态配对定帧 | 单通道目标有旋转定帧缺口；跨视角同状态配对 + 白化 frame 使各相机落入同一 Z 规范 | §2.2.299 `cross_view_gauge_unique`、`per_channel_gauge_witness` |
+| 共享世界覆盖优先 | 视野不重叠/遮挡导致 \(\pi_{c_1}\ne\pi_{c_2}\) 时不强行对齐，按 overlap 建边或退化到时间/本体配对 | §2.2.299 命题 5（PRH Theorem 2 边界） |
+| 几何不进入共享 Z 同状态预测 | 已对齐共享 Z 上同状态线性预测只退化为恒等/规范旋转；几何应作用于 view/private token、decoder 渲染、3D 世界状态或跨状态动力学 | §2.2.300 推导 3；Lean `linearPredictor_*` |
+| 反塌缩与小 batch | 白化 frame/旋转不变抗塌缩；\(B=1\) 不依赖大批量统计 | §2.2.299 目标；仓库小 batch 规则 |
+| 内容只经 Z | 所有跨模态内容经统一 Z；decoder 只从 Z 与该视角连续几何条件读取，无 encoder→decoder 旁路 | Architecture §2.6；source-faithfulness/v2 |
+
+### 7.2 总体结构（候选，不预设实现）
+
+```
+观测集合 O_t = { o_i = (sensor_kind, x_i, c_i, valid/overlap mask) }
+        │
+        ├─ 类型专用厚前端（同 sensor_kind 共享权重）
+        │    - RGB / depth / event：共享视觉厚前端
+        │    - proprio / IMU / tactile / audio：各自模态厚前端
+        │    - 连续几何/时间条件 c_i 经零初始化条件模块注入（初始退化为恒等）
+        │
+        ├─ 跨视角几何交互（overlap-aware 稀疏边）
+        │    - 仅对可见/有重叠 view 建边；相对位姿 Δ_ij 作 attention bias/条件
+        │    - 变长集合、置换等变；不含离散相机 ID 或固定相机槽位
+        │
+        ▼
+共享 trunk / shared_online → 统一 Z（观测槽位 + 世界槽位）
+        │
+        ├─ 世界模型：P(Z_t, a_t, Δt) → Z_{t+1}
+        ├─ 跨视角/时间预测：P_Δ（辅助，边界见 §7.4）
+        └─ 输出 decoder：D_m(Z, c_m) → 单模态输出
+```
+
+- **观测接口**：`sensor_kind` 只选择厚前端类型；几何条件 \(c_i\) 包含相对/绝对位姿的连续表示、内参、时间偏移、云台/关节角、有效性；mask/overlap 只作数据侧门控，不进入可学习身份 embedding。
+- **厚前端与 trunk**：沿用既有“模态厚前端 + `share_trunk` + 共享 Z”结构；同一 `sensor_kind` 的多个相机共享前端权重，不因相机数量增加参数；几何条件模块零初始化，初始等价于不启用条件。
+- **跨视角几何交互**：对 overlap 边做相对位姿条件化的 cross-attention/聚合，将 view tokens 融合为共享 Z 世界槽位；无 overlap 不建边；置换等变与相机增删由集合接口和 mask 支持。
+- **世界模型与 decoder**：几何条件预测器 \(P_\Delta\)/动作条件转移 \(P(Z_t,a_t,\Delta t)\) 只作用在跨时间/跨状态转移或 view/private token；decoder 从统一 Z 与目标视角几何 \(c_m\) 渲染该视角观测，不能旁路读取 encoder 特有内容。
+- **首版验证配置**：复用所选定预置的 thick frontend + `share_trunk` + 统一 Z 接口；是否新增 geometry adapter/跨视角交互模块均作为 opt-in 候选，不改变现有默认。
+
+### 7.3 正样本与损失（候选）
+
+- **正样本优先级**：同 timestamp 同世界状态跨相机配对（按 overlap/同步质量赋权）> 同场景时间近邻配对 > 视觉-本体-触觉/动作结果同事件配对 > 可变基线/视角/内参/位姿仿真增广。
+- **数据源边界**：VR 人眼双目只作为 good-view 数据源之一，必须配合可变基线增广、仿真或机器人多相机数据；不将人眼固定 IPD/左右眼身份当先验。
+- **排除 bad views**：单观测 corruption、压缩/噪声/裁剪不作为正样本；纯 next-frame/next-token prefix-continuation 不充当主对齐损失。
+- **损失候选**：good-view 配对平方距离 + 旋转不变白化/抗塌缩（对应 §2.2.299）；跨视角同状态定帧；几何条件跨视角交互/预测（超出 identity-predictor 定理，需 Phase 0 后补数学/Lean）；decoder 源忠实性与机器人动作条件动力学。任何默认改动须待 Phase 1+ 证据与预注册。
+
+### 7.4 Phase 0 数学/Lean 进展与评测协议草案
+
+- **已完成的数学与 Lean 前置**：§2.2.299 给出几何无关 pullback、旋转轨道对齐、跨视角定帧与 2D 定帧反例（[GeometryAgnosticViewAlignment.lean](../lean-math/LeanMath/Encoder/GeometryAgnosticViewAlignment.lean)）；§2.2.300 给出相对位姿/时间规范不变、变长集合置换等变与共享 Z 线性预测器边界（[GeometryConditionedViewFusion.lean](../lean-math/LeanMath/Encoder/GeometryConditionedViewFusion.lean)），`lake build` 通过、无 `sorry`/新公理。
+- **关键结论**：共享 Z 的同状态跨视角预测在已对齐坐标下唯一退化为恒等/规范旋转（§2.2.300 推导 3）；几何条件不能替代 good-view 对齐，只能作用于 view/private token、几何条件 decoder、含 3D/深度的世界状态或跨状态动力学。
+- **评测协议草案（阈值待预注册，不在文档冻结）**：
+  1. 对齐/规范：跨相机 held-out 正交 Procrustes 残差、有效共享维度、置换/相机 dropout 等变、跨视角配对臂 vs 无配对臂 gauge 对照；
+  2. 几何泛化与反捷径：held-out 基线/位姿/相机数/移动相机轨迹、全局坐标变换/时钟平移输入反事实、pose 不得成为相机 ID 捷径、共享 Z 预测器退化检查与几何增益通路消融；
+  3. 反塌缩与小 batch：有效 rank、白化残差、\(B=1,g=4\) 与 \(g=1\) 旁路路径；
+  4. 源与读出：source-faithfulness/v2，decoder 仅从 Z + 连续几何条件读取，无旁路；
+  5. 成本与失败边界：不同相机数下 token/显存/FLOPs/延迟；无重叠/遮挡/异步延迟不得强行对齐；失败归约到 kernel mismatch/mask 边界。
+
+### 7.5 阶段计划（候选，全部受预注册门禁）
+
+| 阶段 | 内容 | 退出条件 |
+|---|---|---|
+| Phase 0 理论与预注册 | §2.2.299/§2.2.300 数学 + Lean + 评测协议草案；补几何条件交互/predictor 扩展；预注册 | Lean 通过、协议与阈值冻结、无默认修改 |
+| Phase 1 合成多相机 CPU 冒烟 | 3D 合成场景随机基线/位姿/FOV/相机数/dropout；tiny CPU | 未见 baseline/pose 的 Procrustes 残差与有效共享维度改善；\(B=1\) 稳定；无塌缩 |
+| Phase 2 真实多相机/VR | 机器人 RGB/深度多相机 + VR stereo（可变基线增广）；对照离散 eye embedding/无几何条件 | 未见 rig 迁移优于 eye embedding；无相机 ID 捷径；源忠实性不退化 |
+| Phase 3 机器人多模态扩展 | proprio/IMU/tactile/audio 厚前端 + 动作条件 world model + decoder | 跨模态同事件配对有效；下游深度/接触/动作读出增益；三档成本说明 |
+| Phase 4 在线持续训练 | checkpoint 增量更新、校准漂移、相机增删、小 batch 在线 | 恢复一致、无全量 batch 依赖、不回退既有模态 |
+
+## 8. 机器人场景的关键开放问题
 
 | 问题 | 为什么关键 | 需要什么证据 |
 |---|---|---|
@@ -237,9 +310,13 @@
 | Flow 是否真正使用条件与时间 | 条件可能被忽略，速度场学成均值 | 条件交换/条件 dropout/时间条件消融 |
 | 在线闭环是否稳定 | 预测误差会经反馈累积 | rollout 误差、闭环修正、保存恢复、延迟鲁棒性 |
 | 计算/延迟是否满足控制 | 时间 token/记忆/ODE 可能拖慢实时回路 | 延迟、显存、token 预算、步数与控制频率 |
+| 几何无关对齐是否跨未见基线/位姿/相机数泛化 | 机器人相机配置可变，固定 eye ID 或人眼基线不可外推 | held-out rig 的 Procrustes 残差、有效共享维度、置换/相机增删不变性 |
+| 几何条件交互是否真正使用几何而非退化为恒等/相机 ID 捷径 | 共享 Z 同状态线性预测器必然退化为规范旋转，需要辨明几何增益所在通路 | pose/时间反事实、相机 ID 探针、view/private token、decoder 读出与动力学转移消融 |
+| 变长多相机 token/交互成本是否满足在线控制 | 相机数、分辨率与跨视角交互会放大 token 与延迟 | token 数、显存/FLOPs、\(B=1\) 峰值、稀疏 overlap 交互与延迟预算 |
 
-## 8. 文档边界
+## 9. 文档边界
 
 - 本文是 [Architecture.md §2.6/§2.7/§2.8](../Architecture.md) 的候选方案展开，**不是实现方案或默认配置**；
 - 表中评级均为设计预期，需通过 [math/dev.md](../math/dev.md) 推导、Lean 验证与预注册实验比较；
-- 具体时间表示、对齐机制、区域/轨迹目标、输入角色协议与 PSCO/Flow 组合，不在架构层预先判定优劣。
+- 具体时间表示、对齐机制、区域/轨迹目标、输入角色协议与 PSCO/Flow 组合，不在架构层预先判定优劣；
+- §7 的机器人多模态 encoder 架构计划同样只是候选方案；GGA 的 Phase 0 数学/Lean 见 [math/dev.md §2.2.299](../math/dev.md#sec-2.2.299) 与 [§2.2.300](../math/dev.md#sec-2.2.300)，Phase 0 尚未实现、未预注册冻结、未改默认。

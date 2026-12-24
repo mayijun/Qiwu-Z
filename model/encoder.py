@@ -52,6 +52,67 @@ def masked_token_mean(x, valid):
     return (x * weights).sum(dim=1) / weights.sum(dim=1).clamp_min(1.0)
 
 
+def dct_orthonormal_frame(dim, rank):
+    """DEV §2.2.297 MT-LRA：固定 DCT-II 非零模式列正交帧 A [dim, rank]。
+
+    A[:,k] = sqrt(2/dim) * cos(pi * (h+0.5) * (k+1) / dim)，k=0..rank-1；
+    列正交（A^T A = I），不消耗 RNG，不进入 state_dict（非持久 buffer）。
+    """
+    dim = int(dim)
+    rank = int(rank)
+    if not (1 <= rank < dim):
+        raise ValueError(f"MT-LRA rank 必须满足 1 <= rank < dim，得到 rank={rank}, dim={dim}")
+    h = torch.arange(dim, dtype=torch.float64)
+    k = torch.arange(1, rank + 1, dtype=torch.float64)
+    frame = math.sqrt(2.0 / dim) * torch.cos(
+        math.pi * (h[:, None] + 0.5) * k[None, :] / dim)
+    return frame.to(torch.float32).contiguous()
+
+
+class ImageConnectorTokenAdapter(nn.Module):
+    """DEV §2.2.297 MT-LRA：冻结图像连接器 token 输出的零均值低秩残差。
+
+    输入 tower token u_t [B,L,D]、冻结 connector 输出 p_t [B,L,H]；
+    逐样本中心化 u~_t = u_t - mean_t(u_t)，Delta p_t = A B u~_t，
+    p'_t = p_t + Delta p_t。A 固定正交（非持久 buffer），B 零初始化且是
+    唯一新增可训练参数；B=0 时前向/旧参数梯度逐位保持旧路径。
+    仅用于 image_frontend=siglip2；T2 均值保持仅在连接器输出层成立，
+    下游冻结前端/core 的非线性混合不由本模块保证。
+    """
+    def __init__(self, hidden_dim, tower_dim, rank):
+        super().__init__()
+        self.hidden_dim = int(hidden_dim)
+        self.tower_dim = int(tower_dim)
+        self.rank = int(rank)
+        self.register_buffer(
+            "A", dct_orthonormal_frame(self.hidden_dim, self.rank), persistent=False)
+        self.B = nn.Parameter(torch.zeros(self.rank, self.tower_dim))
+
+    def forward(self, tokens, tower_feat):
+        if tokens.ndim != 3 or tower_feat is None or tower_feat.ndim != 3:
+            raise ValueError("MT-LRA 需要 tokens [B,L,H] 与 tower_feat [B,L,D]")
+        if tokens.shape[:2] != tower_feat.shape[:2]:
+            raise ValueError(
+                f"MT-LRA tokens/tower_feat token 维不匹配: {tuple(tokens.shape)} vs "
+                f"{tuple(tower_feat.shape)}")
+        if int(tower_feat.shape[-1]) != self.tower_dim:
+            raise ValueError(
+                f"MT-LRA tower_feat dim {tower_feat.shape[-1]} != {self.tower_dim}")
+        if tokens.shape[-1] != self.hidden_dim:
+            raise ValueError(
+                f"MT-LRA tokens dim {tokens.shape[-1]} != {self.hidden_dim}")
+        compute_dtype = (
+            torch.float32 if tokens.dtype in (torch.float16, torch.bfloat16)
+            else tokens.dtype)
+        A = self.A.to(device=tokens.device, dtype=compute_dtype)
+        B = self.B.to(dtype=compute_dtype)
+        u = tower_feat.to(dtype=compute_dtype)
+        uc = u - u.mean(dim=1, keepdim=True)
+        coeff = F.linear(uc, B)          # [B,L,r]
+        delta = F.linear(coeff, A)        # [B,L,H]：A [H,r] 作为 out×in 权重
+        return tokens + delta.to(dtype=tokens.dtype)
+
+
 def _pooled_protect_matrix(path, side, rank, dim, mode="head"):
     """构造行向量前向使用的斜投影 ``R``（``[dim, dim]``）。
 
@@ -1168,7 +1229,8 @@ class ImageEncoder(ZOutputCenterMixin, nn.Module):
                  semantic_pool_block_basis="",
                  semantic_pool_block_shrink=False,
                  semantic_pool_block_shrink_warmup=40,
-                 z_mean_feature_norm=False, z_mean_feature_norm_eps=1e-6):
+                 z_mean_feature_norm=False, z_mean_feature_norm_eps=1e-6,
+                 image_connector_token_adapter_rank=0):
         super().__init__()
         hidden_dim = hidden_dim or dim
         self.frontend_name = image_frontend
@@ -1254,6 +1316,19 @@ class ImageEncoder(ZOutputCenterMixin, nn.Module):
                 # §2.2.287 CORE-MS：零初始化每模态 W_m，s⁺ = s + W_m c。
                 self.semantic_core_residual = nn.Linear(dim, dim, bias=False)
                 nn.init.zeros_(self.semantic_core_residual.weight)
+        self.connector_token_adapter = None
+        _icr = int(image_connector_token_adapter_rank or 0)
+        if _icr > 0:
+            if image_frontend != "siglip2":
+                raise ValueError(
+                    "image_connector_token_adapter_rank>0 需要 image_frontend=siglip2")
+            if _icr >= int(hidden_dim):
+                raise ValueError(
+                    f"image_connector_token_adapter_rank 必须 < hidden_dim={hidden_dim}，"
+                    f"得到 {_icr}")
+            _tower_dim = int(self.patch_embed.vision.config.hidden_size)
+            self.connector_token_adapter = ImageConnectorTokenAdapter(
+                hidden_dim, _tower_dim, _icr)
         nn.init.trunc_normal_(self.pos_embed, std=0.02)
         nn.init.trunc_normal_(self.mask_token, std=0.02)
 
@@ -1261,9 +1336,12 @@ class ImageEncoder(ZOutputCenterMixin, nn.Module):
                 update_frame_stats=False):
         if self.frontend_name == "siglip2":
             # 原始 patch 掩码必须在双向视觉塔注意力之前生效；不能先编码完整图像再覆盖特征。
-            if self.semantic_pool is not None:
+            if (self.semantic_pool is not None
+                    or self.connector_token_adapter is not None):
                 tokens, tower_feat = self.patch_embed(
                     x, patch_mask=mask, return_feat=True)  # [B,N,d_hidden], [B,N,D]
+                if self.connector_token_adapter is not None:
+                    tokens = self.connector_token_adapter(tokens, tower_feat)
             else:
                 tokens = self.patch_embed(x, patch_mask=mask)  # [B,N,d_hidden]
                 tower_feat = None

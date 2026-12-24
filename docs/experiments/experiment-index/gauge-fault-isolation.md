@@ -58,7 +58,6 @@
 | 2026-12-16 | [2026-12-16_dynamics-gauge-toy-v35](../../../experiments/2026-12-16_dynamics-gauge-toy-v35/README.md) | G4/v35：anytime-valid 漂移检测——e-process vs 分块检验（DEV… | — | — |
 | 2026-12-16 | [2026-12-16_dynamics-gauge-toy-v34](../../../experiments/2026-12-16_dynamics-gauge-toy-v34/README.md) | G4/v34：分位校准的失效检测——漂移下证书必须自己作废（DEV §2.2.124.2） | — | — |
 | 2026-12-16 | [2026-12-16_dynamics-gauge-toy-v33](../../../experiments/2026-12-16_dynamics-gauge-toy-v33/README.md) | G4/v33：DKW 分位校准——相关故障下可用的认证口径（DEV §2.2.124.2） | — | [数据/评测][] |
-| 2026-12-16 | [C555](../../../experiments/2026-12-16_c555-semantic-anchor-block/README.md) | C555 语义锚定块（§2.2.171）：把定帧做成结构，读出侧单变量 | 状态：已完成（离线读数，2026-12-16 10:4x） | [读出/探针][]、[Encoder/主干][] |
 
 [语义对齐]: alignment-coordinate.md
 [Decoder 源消费]: decoder-source.md

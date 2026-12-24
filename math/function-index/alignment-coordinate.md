@@ -5,18 +5,18 @@
 > **相关实验方向**：[语义对齐、坐标帧与跨模态对应](../../docs/experiments/experiment-index/alignment-coordinate.md) · [Gauge、故障隔离与可靠性门控](../../docs/experiments/experiment-index/gauge-fault-isolation.md) · [Decoder 源消费、reader 与源条件通路](../../docs/experiments/experiment-index/decoder-source.md)
 > **相关功能页**：[规范帧、故障隔离与可靠性门控](gauge-fault-isolation.md) · [Decoder、源消费、Flow Matching 与生成](decoder-flow.md) · [读出、探针、检索与文本输出头](readout-probe.md) · [损失目标、跨模态 CE、对比与蒸馏](loss-objective.md)
 > 返回 [功能索引](README.md) · [math.md](../../math.md) · [全量章节路由](../section-index.md) · [现行契约](../current-contract.md)
-> 共 **107** 条（现行 9 / DEV 74 / 归档 24 / 混合 0）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
+> 共 **109** 条（现行 9 / DEV 76 / 归档 24 / 混合 0）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
 
 | 章节 | 功能 / 主题（检索关键词） | 状态 | Lean 证明（lean-math） |
 |---|---|---|---|
-| [§2.2.17](../active.md#sec-2.2.17) | W3/W3b/W4 共同 Z 接口：解码器非干涉、共享逐位置预测、target-query valid、逐 token PSCO、有效统计与成本边界（主要路径已实施… | 现行 | [CrossPredictionRouting.lean](../../lean-math/LeanMath/Encoder/CrossPredictionRouting.lean) · [SharedZBoundary.lean](../../lean-math/LeanMath/Encoder/SharedZBoundary.lean) |
-| [§2.2.17 C49](../active.md#sec-2.2.17-c49) | cross-prediction target query→source reader 路由：图像 img_from_txt、文本 txt_from_img | 现行 | [CrossPredictionRouting.lean](../../lean-math/LeanMath/Encoder/CrossPredictionRouting.lean) |
+| [§2.2.17](../active.md#sec-2.2.17) | W3/W3b/W4 共同 Z 接口：解码器非干涉、共享逐位置预测、逐 token PSCO、有效统计与成本边界 | 现行 | [CrossPredictionRouting.lean][cpr] · [SharedZBoundary.lean](../../lean-math/LeanMath/Encoder/SharedZBoundary.lean) |
+| [§2.2.17 C49](../active.md#sec-2.2.17-c49) | cross-prediction target query→source reader 路由：图像 img_from_txt、文本 txt_from_img | 现行 | [CrossPredictionRouting.lean][cpr] |
 | [§2.2.19](../active.md#sec-2.2.19) | 教师 Gram 锚定跨模态对齐（TGA）：pooled Z 跨模态 Gram 回归冻结 SigLIP2 teacher Gram | 现行 | — |
-| [§2.2.20](../active.md#sec-2.2.20) | 逐样本跨模态教师蒸馏（CPD/CPD-C）：无 bias 线性适配器 pooled Z→teacher pooler；B=1 | 现行 | — |
-| [§2.2.21](../active.md#sec-2.2.21) | 冻结教师记忆检索蒸馏（TMRD）：FIFO M=64 历史配对学生 pooled Z + 冻结 teacher | 现行 | — |
-| [§2.2.23](../active.md#sec-2.2.23) | 线性等距前端投影（isoproj）：冻结 W（WᵀW=I）等距映射 teacher 特征到 hidden_dim，保内积/Gram | 现行 | — |
-| [§2.2.30](../active.md#sec-2.2.30) | 教师 pooler 全局 token：g=LN(R·t_pooler)；Z_sample=[g; z_content]，g 仅样本级对比/探针 | 现行 | — |
-| [§2.2.42](../archive.md#sec-2.2.42) | 教师可辨识性分层与 source-CE：固定候选集 margin、own/other/zero 码长差；非 CMI/语义负例证明 | 归档 | — |
+| [§2.2.20](../active.md#sec-2.2.20) | 逐样本跨模态教师蒸馏（CPD/CPD-C）：无 bias 线性适配器 pooled Z→teacher pooler | 现行 | — |
+| [§2.2.21](../active.md#sec-2.2.21) | 冻结教师记忆检索蒸馏（TMRD）：FIFO M=64 历史配对 pooled Z + 冻结 teacher | 现行 | — |
+| [§2.2.23](../active.md#sec-2.2.23) | 线性等距前端投影（isoproj）：冻结 W（WᵀW=I）映射 teacher 特征到 hidden_dim | 现行 | — |
+| [§2.2.30](../archive.md#sec-2.2.30) | 教师 pooler 全局 token：g=LN(R·t_pooler)；Z_sample=[g; z_content]，g 仅样本级 | 归档 | — |
+| [§2.2.42](../archive.md#sec-2.2.42) | 教师可辨识性分层与 source-CE：固定候选集 margin、own/other/zero 码长差 | 归档 | — |
 | [§2.2.92](../dev.md#sec-2.2.92) | 语义对齐的度量纪律与"无标签配对映射"证书：微平均＝先验加权、恒等坐标零迁移 | DEV | — |
 | [§2.2.108](../dev.md#sec-2.2.108) | 语义对齐的两个独立通道：无标签 instance 容量门禁，与正交不变的二阶 RSA | DEV | — |
 | [§2.2.110](../dev.md#sec-2.2.110) | 源通道是实例盲的通用通道：full≈mean、centered 只在被解蔽后有用、换图只值 0.001 nat | DEV | — |
@@ -47,15 +47,15 @@
 | [§2.2.166](../dev.md#sec-2.2.166) | 关系队列的陈旧偏差：损失误差被行漂移线性控制 | DEV | — |
 | [§2.2.167](../dev.md#sec-2.2.167) | 联合 Gram 的权重分配：配对项在均匀平均里只占 \(1/n\) | DEV | — |
 | [§2.2.169](../dev.md#sec-2.2.169) | 共享适配器定住 gauge：外部教师目标下"一个 W"迫使两模态同一帧 | DEV | — |
-| [§2.2.171](../dev.md#sec-2.2.171) | 语义锚定块：把 gauge 做成结构 | DEV | — |
+| [§2.2.171](../archive.md#sec-2.2.171) | 语义锚定块：把 gauge 做成结构 | 归档 | — |
 | [§2.2.173](../dev.md#sec-2.2.173) | CCA 共享帧：把“对齐”定义为同一坐标 | DEV | [CCAGaugeInvariance.lean](../../lean-math/LeanMath/InfoTheory/CCAGaugeInvariance.lean) |
 | [§2.2.174](../dev.md#sec-2.2.174) | 池化蒸馏：用逐 token 稠密目标学“定帧” | DEV | — |
 | [§2.2.175](../dev.md#sec-2.2.175) | 岭白化帧 λ、教师锚定与 Z 秩：λ 一阶旋钮，瓶颈 256 维 | DEV | — |
 | [§2.2.178](../archive.md#sec-2.2.178) | 池化全宽 skip：把前端已有的对齐结构上保住 | 归档 | [PooledSkipNoLoss.lean](../../lean-math/LeanMath/InfoTheory/PooledSkipNoLoss.lean) |
-| [§2.2.179](../dev.md#sec-2.2.179) | 规范坐标蒸馏：把 16k 行标定的共享坐标蒸馏进 z | DEV | [CanonicalHeadRank.lean](../../lean-math/LeanMath/InfoTheory/CanonicalHeadRank.lean) |
+| [§2.2.179](../archive.md#sec-2.2.179) | 规范坐标蒸馏：把 16k 行标定的共享坐标蒸馏进 z | 归档 | [CanonicalHeadRank.lean][chr] |
 | [§2.2.182](../dev.md#sec-2.2.182) | 帧保持的 head 初始化：1024→256 投影把规范子空间保住 | DEV | — |
 | [§2.2.185](../dev.md#sec-2.2.185) | 规范坐标目标来源：教师语义空间取代 masked-mean，及 core 各向异性损失 | DEV | — |
-| [§2.2.186](../dev.md#sec-2.2.186) | 规范帧作为 \(Z\) 的固定坐标接口：可读充要条件、core 隔离、池化交换与漂移前提 | DEV | [CanonicalHeadRank.lean](../../lean-math/LeanMath/InfoTheory/CanonicalHeadRank.lean) |
+| [§2.2.186](../dev.md#sec-2.2.186) | 规范帧作为 \(Z\) 的固定坐标接口：可读充要条件、core 隔离、池化交换与漂移前提 | DEV | [CanonicalHeadRank.lean][chr] |
 | [§2.2.199](../dev.md#sec-2.2.199) | 内容坐标帧：QR 只保子空间、W_raw 才保跨模态坐标语义 | DEV | [CoordinateFrameAlignment.lean](../../lean-math/LeanMath/InfoTheory/CoordinateFrameAlignment.lean) |
 | [§2.2.200](../dev.md#sec-2.2.200) | 保护内容坐标的训练期不变性：冻结保护 head 行/bias | DEV | [ProtectedHeadFreeze.lean](../../lean-math/LeanMath/InfoTheory/ProtectedHeadFreeze.lean) |
 | [§2.2.202](../dev.md#sec-2.2.202) | 自适应坐标帧：绑定均值、在线 ridge/CCA、可学习子空间与对偶软保护 | DEV | [AdaptiveCoordinateFrame.lean](../../lean-math/LeanMath/InfoTheory/AdaptiveCoordinateFrame.lean) |
@@ -67,57 +67,63 @@
 | [§2.2.218](../dev.md#sec-2.2.218) | 全局均值能量势垒损失（B2） | DEV | [InstanceContentBinding.lean][icb] |
 | [§2.2.217](../dev.md#sec-2.2.217) | Z 输出端结构性因果 running-mean 去共模（B1） | DEV | [InstanceContentBinding.lean][icb] |
 | [§2.2.221](../dev.md#sec-2.2.221) | Decoder message 源内容线（C，max-pool 内容线与凸组合预算） | DEV | [InstanceContentBinding.lean][icb] |
-| [§2.2.222](../dev.md#sec-2.2.222) | Z 输出端因果 running-mean 去共模：W 滞后界与 W=50 双臂（C669 semantic_fail） | DEV | [InstanceContentBinding.lean][icb] |
+| [§2.2.222](../dev.md#sec-2.2.222) | Z 输出端因果 running-mean 去共模：W 滞后界与 W=50（C669 semantic_fail） | DEV | [InstanceContentBinding.lean][icb] |
 | [§2.2.223](../dev.md#sec-2.2.223) | Token 级样本特异诊断：能量正交分解、pooled 盲区与层间定位（草案未训练） | DEV | [InstanceContentBinding.lean][icb] |
 | [§2.2.224](../dev.md#sec-2.2.224) | 样本间内容绑定（ICB）：全局中心化均值—残差双通道（草案未训练） | DEV | [InstanceContentBinding.lean][icb] |
 | [§2.2.225](../dev.md#sec-2.2.225) | Head/core 输出接口均值—残差因子化与配对内容门禁（草案未训练） | DEV | [InstanceContentBinding.lean][icb] |
-| [§2.2.226](../dev.md#sec-2.2.226) | Raw token-mean teacher-anchor regression（RTA）：约束 raw mean 回归教师 g；C675 G1–G4 FAIL | DEV | [InstanceContentBinding.lean][icb] |
-| [§2.2.256](../archive.md#sec-2.2.256) | PSA 可预测子空间对齐（CCA 投影 P_m）；C785 G1 PASS、G2 pr_img FAIL（.897/.896<.90） | 归档 | [PredictableSubspaceTarget.lean](../../lean-math/LeanMath/InfoTheory/PredictableSubspaceTarget.lean) |
-| [§2.2.227](../dev.md#sec-2.2.227) | Semantic attention-pooled mean channel + mean–residual factorization（SAP）：可学习注意力池化语义 token 替换旧均值通道 | DEV | [InstanceContentBinding.lean][icb] |
-| [§2.2.243](../dev.md#sec-2.2.243) | semantic-pool 输出端因果去共模：平移恒等式、RTA 梯度分离、残余均值能量上界（C746 候选） | DEV | [InstanceContentBinding.lean][icb] |
-| [§2.2.228](../dev.md#sec-2.2.228) | 当前损失对称性与不可辨识性：共模平移、逐模态正交/尺度、RTA 均值—中心化分解与 raw cos witness | DEV | [InstanceContentBinding.lean][icb] |
-| [§2.2.229](../dev.md#sec-2.2.229) | SAP 单查询池化可辨识性边界：线性 head 等价 value projection、秩/非线性/query 约束、本地代理与端到端分离 | DEV | [InstanceContentBinding.lean][icb] |
+| [§2.2.226](../dev.md#sec-2.2.226) | Raw token-mean teacher-anchor regression（RTA）：raw mean 回归教师 g；C675 G1–G4 FAIL | DEV | [InstanceContentBinding.lean][icb] |
+| [§2.2.256](../archive.md#sec-2.2.256) | PSA 可预测子空间对齐（CCA 投影 P_m）；C785 G1 PASS、G2 pr_img FAIL | 归档 | [PredictableSubspaceTarget.lean](../../lean-math/LeanMath/InfoTheory/PredictableSubspaceTarget.lean) |
+| [§2.2.227](../dev.md#sec-2.2.227) | 语义注意力池化均值通道 + 均值—残差因子化（SAP）：注意力池化 token 替换旧均值通道 | DEV | [InstanceContentBinding.lean][icb] |
+| [§2.2.243](../dev.md#sec-2.2.243) | semantic-pool 输出端因果去共模：平移恒等式、RTA 梯度分离、残余均值能量上界 | DEV | [InstanceContentBinding.lean][icb] |
+| [§2.2.228](../dev.md#sec-2.2.228) | 当前损失对称性与不可辨识性：共模平移、逐模态正交/尺度、RTA 均值—中心化分解 | DEV | [InstanceContentBinding.lean][icb] |
+| [§2.2.229](../dev.md#sec-2.2.229) | SAP 单查询池化可辨识性边界：线性 head 等价 value projection、秩/非线性/query 约束与端到端分离 | DEV | [InstanceContentBinding.lean][icb] |
 | [§2.2.230](../dev.md#sec-2.2.230) | 语义通道梯度稀释与污染：1/L、共同模梯度、共同平移不变条件与下一臂候选 | DEV | [InstanceContentBinding.lean][icb] |
 | [§2.2.231](../dev.md#sec-2.2.231) | C679/C680 数学补充：seed×treatment 不可辨识、线性可读性与优化增益分离、残差投影几何 | DEV | [InstanceContentBinding.lean][icb] |
 | [§2.2.232](../dev.md#sec-2.2.232) | C679/C680 step-level 重分析：延迟相变、固定 2-epoch 右删失与决策边界 | DEV | [InstanceContentBinding.lean][icb] |
-| [§2.2.259](../dev.md#sec-2.2.259) | WC-RTA 教师 CCA 分级加权；C791 PASS，端到端/诊断未默认化 | DEV | [WeightedCanonicalTarget.lean](../../lean-math/LeanMath/InfoTheory/WeightedCanonicalTarget.lean) |
+| [§2.2.259](../archive.md#sec-2.2.259) | WC-RTA 教师 CCA 分级加权；C791 PASS，端到端/诊断未默认化 | 归档 | [WeightedCanonicalTarget.lean](../../lean-math/LeanMath/InfoTheory/WeightedCanonicalTarget.lean) |
 | [§2.2.260](../dev.md#sec-2.2.260) | 可预测语义目标可辨识性边界：同纤维 pair margin=0；Lean 过；未实现 | DEV | [PredictabilityTarget.lean](../../lean-math/LeanMath/InfoTheory/PredictabilityTarget.lean) |
 | [§3.1](../active.md#sec-3.1) | 从共享性假设到硬对齐 | 现行 | — |
 | [§3.2](../active.md#sec-3.2) | 编译器/解释器与交叉掩码（plan P6） | 现行 | — |
 | [§3.25](../dev.md#sec-3.25) | 源 Z 可分特异信息审计：词 presence AUC 0.60、图像间方差 29.3%，caption MRR 近 null | DEV | — |
 | [§3.25.2](../dev.md#sec-3.25.2) | 设计影响：先做能读出词级信号的读出器，不继续换条件编码 | DEV | — |
-| [§2.2.261](../dev.md#sec-2.2.261) | 可预测性目标与 pair margin 度量边界：pair margin 非门；改 R²(μ)/edited-token 主门；C803–C809 PASS | DEV | — |
+| [§2.2.261](../dev.md#sec-2.2.261) | 可预测性目标与 pair margin 度量边界：pair margin 非门；改 R²(μ)/edited-token 主门 | DEV | — |
 | [§2.2.262](../archive.md#sec-2.2.262) | PG-JS/PG-FCL/PG-DO 大纲；C813 全负，停止调参 | 归档 | P1/P2/P3 脊柱：[PredictabilityGradedJoint.lean][pjg]；PG-FCL 代数：[FiberConditionalLikelihood.lean][fcl] |
 | [§2.2.263](../archive.md#sec-2.2.263) | 可预测性权重脊柱有限代数；Lean 9 定理；不证收敛/未实现 | 归档 | [PredictabilityGradedJoint.lean][pjg] |
 | [§2.2.264](../archive.md#sec-2.2.264) | PG-FCL fiber 条件蒸馏：KL/CE 非负、K=2 闭式与梯度；Lean 15 定理 | 归档 | [FiberConditionalLikelihood.lean][fcl] |
-| [§2.2.265](../archive.md#sec-2.2.265) | 上下文条件化 fiber（CG-RC/CG-FCL-C/CG-MCE）；Lean 10 定理；C817 全负，仅 CG-MCE B2 pending | 归档 | [ContextConditionalFiber.lean](../../lean-math/LeanMath/InfoTheory/ContextConditionalFiber.lean) |
+| [§2.2.265](../archive.md#sec-2.2.265) | 上下文条件化 fiber（CG-RC/CG-FCL-C/CG-MCE）；Lean 10；C817 全负 | 归档 | [ContextConditionalFiber.lean](../../lean-math/LeanMath/InfoTheory/ContextConditionalFiber.lean) |
 | [§2.2.266](../dev.md#sec-2.2.266) | CG-MCE-M 嵌套掩码上下文 token 软蒸馏；Lean 过；opt-in 默认关，未授权训练 | DEV | [MaskedTokenConditionalCE.lean](../../lean-math/LeanMath/InfoTheory/MaskedTokenConditionalCE.lean) |
-| [§2.2.267](../dev.md#sec-2.2.267) | PGCT 三分量正交分解+连续分级权重；Lean 24 定理；K/H/T 候选；未实现 | DEV | [PredictabilityDecomposedTarget.lean][pdt]（24 定理；不证估计/泛化/收益） |
-| [§2.2.268](../dev.md#sec-2.2.268) | NFM-Z token 均值通道+零和残差；Lean 14 条；C825 100 步 G0/G1 PASS、G2 FAIL | DEV | [NormalizedMeanResidual.lean](../../lean-math/LeanMath/InfoTheory/NormalizedMeanResidual.lean) |
-| [§2.2.269](../archive.md#sec-2.2.269) | QCD-S query/self 读零和残差、source 读完整 m+r；Lean 9 条；opt-in 默认关；C827/C829 FAIL | 归档 | [CenteredDecoderSourceDecoupling.lean](../../lean-math/LeanMath/InfoTheory/CenteredDecoderSourceDecoupling.lean) |
-| [§2.2.270](../archive.md#sec-2.2.270) | zoc 与 QCD-S 复合边界；Lean 共 9 条；C829 200/300 步仍 G2 FAIL，stop-grad 必要 | 归档 | [CenteredDecoderSourceDecoupling.lean](../../lean-math/LeanMath/InfoTheory/CenteredDecoderSourceDecoupling.lean) |
-| [§2.2.271](../dev.md#sec-2.2.271) | TGC-RTA 训练期窗口居中；Lean 4 条；C833/C834 300 步 G2/G3 PASS；默认启用 | DEV·默认 | [TargetGaugeCentering.lean](../../lean-math/LeanMath/InfoTheory/TargetGaugeCentering.lean) |
+| [§2.2.267](../archive.md#sec-2.2.267) | PGCT 三分量正交分解+连续分级权重；Lean 24 定理；K/H/T 候选；未实现 | 归档 | [PredictabilityDecomposedTarget.lean][pdt]（24 定理；不证估计/泛化/收益） |
+| [§2.2.268](../dev.md#sec-2.2.268) | NFM-Z token 均值通道+零和残差；Lean 14；C825 100 步 G0/G1 PASS、G2 FAIL | DEV | [NormalizedMeanResidual.lean](../../lean-math/LeanMath/InfoTheory/NormalizedMeanResidual.lean) |
+| [§2.2.269](../archive.md#sec-2.2.269) | QCD-S query/self 读零和残差、source 读完整 m+r；Lean 9；C827/C829 FAIL | 归档 | [CenteredDecoderSourceDecoupling.lean][cdsd] |
+| [§2.2.270](../archive.md#sec-2.2.270) | zoc 与 QCD-S 复合边界；Lean 9；C829 200/300 步 G2 FAIL | 归档 | [CenteredDecoderSourceDecoupling.lean][cdsd] |
+| [§2.2.271](../dev.md#sec-2.2.271) | TGC-RTA 训练期窗口居中；Lean 4；C833/C834 300 步 G2/G3 PASS；默认启用 | DEV·默认 | [TargetGaugeCentering.lean](../../lean-math/LeanMath/InfoTheory/TargetGaugeCentering.lean) |
 | [§2.2.272](../archive.md#sec-2.2.272) | PGCT 候选 K 探针 C836：rest64 与 q_sum 门 FAIL；停止 | 归档 | 复用 §2.2.267 |
-| [§2.2.273](../dev.md#sec-2.2.273) | C837 四分量正交分解；Lean 共 27 条；holdout 主门全 PASS；未实现 | DEV | [PredictabilityDecomposedTarget.lean][pdt] |
-| [§2.2.275](../dev.md#sec-2.2.275) | PGCT 单目标修正；Lean 44 条；opt-in 默认 weight=0；C842/C844 G2 FAIL 停止 | DEV | [PredictabilityDecomposedTarget.lean][pdt] |
+| [§2.2.273](../archive.md#sec-2.2.273) | C837 四分量正交分解；Lean 共 27 条；holdout 主门全 PASS；未实现 | 归档 | [PredictabilityDecomposedTarget.lean][pdt] |
+| [§2.2.274](../archive.md#sec-2.2.274) | masked-view 同模态上下文与增量增益恒等式；Lean 28 条；C838 独立 train 全门 PASS | 归档 | — |
+| [§2.2.275](../archive.md#sec-2.2.275) | PGCT 单目标修正；Lean 44 条；opt-in 默认 weight=0；C842/C844 G2 FAIL 停止 | 归档 | [PredictabilityDecomposedTarget.lean][pdt] |
 | [§2.2.276](../archive.md#sec-2.2.276) | PGCT 迹归一化 W̃=dW/tr(W)；C844 G3 PASS、G2 语义 FAIL，尺度假设证伪 | 归档 | [PredictabilityDecomposedTarget.lean][pdt] |
-| [§2.2.277](../dev.md#sec-2.2.277) | OOD-PGCT 共享/私有双通道；Lean 7 条共 51；C846 G1 共享语义 .173 FAIL，保留 μ_pr | DEV | [PredictabilityDecomposedTarget.lean][pdt] |
+| [§2.2.277](../archive.md#sec-2.2.277) | OOD-PGCT 共享/私有双通道；Lean 7 条共 51；C846 G1 共享语义 .173 FAIL，保留 μ_pr | 归档 | [PredictabilityDecomposedTarget.lean][pdt] |
 | [§2.2.278](../archive.md#sec-2.2.278) | BL-TCA 共享锚+私有 μ_pr；C847/C848 PASS；C849 100 步 G2/G3 FAIL 停止 | 归档 | [PredictabilityDecomposedTarget.lean][pdt] |
-| [§2.2.279](../dev.md#sec-2.2.279) | OBDC 固定正交分块全 d 覆盖；Lean 共 72；C852 100 步 G2/G3 FAIL 停止 | DEV | [PredictabilityDecomposedTarget.lean][pdt] |
-| [§2.2.282](../dev.md#sec-2.2.282) | BSP-SAP 共享/私有双 query+head；Lean 共 101；C858 100 步 G2/G3 FAIL 停止 | DEV | [PredictabilityDecomposedTarget.lean][pdt] |
-| [§2.2.283](../dev.md#sec-2.2.283) | CAS-BSP 在线 OLS 私有标量；Lean 共 110；C860 100 步 G2/G3/source FAIL 停止 | DEV | [PredictabilityDecomposedTarget.lean][pdt] |
-| [§2.2.284](../dev.md#sec-2.2.284) | DC-BSP detached 校准+raw-space 私有损失；Lean 共 118；C863 G2 raw 差 .07pp FAIL | DEV | [PredictabilityDecomposedTarget.lean][pdt] |
-| <a id="sec-2.2.285"></a>[§2.2.285](../dev.md#sec-2.2.285) | OGC/ZOC+DC-BSP；Lean 共 144；C866 100 步 PASS、C869 200 步 G2/G3 FAIL | DEV | [PredictabilityDecomposedTarget.lean][pdt]（新增 12 条共 144） |
-| [§2.2.280](../dev.md#sec-2.2.280) | E-OBDC 等权欧氏；Lean 共 78；C854 100 步 G2 PASS、G3 shared +4.56% FAIL | DEV | [PredictabilityDecomposedTarget.lean][pdt] |
+| [§2.2.279](../archive.md#sec-2.2.279) | OBDC 固定正交分块全 d 覆盖；Lean 共 72；C852 100 步 G2/G3 FAIL 停止 | 归档 | [PredictabilityDecomposedTarget.lean][pdt] |
+| [§2.2.282](../archive.md#sec-2.2.282) | BSP-SAP 共享/私有双 query+head；Lean 共 101；C858 100 步 G2/G3 FAIL 停止 | 归档 | [PredictabilityDecomposedTarget.lean][pdt] |
+| [§2.2.283](../archive.md#sec-2.2.283) | CAS-BSP 在线 OLS 私有标量；Lean 共 110；C860 100 步 G2/G3/source FAIL 停止 | 归档 | [PredictabilityDecomposedTarget.lean][pdt] |
+| [§2.2.284](../archive.md#sec-2.2.284) | DC-BSP detached 校准+raw-space 私有损失；Lean 共 118；C863 G2 raw 差 .07pp FAIL | 归档 | [PredictabilityDecomposedTarget.lean][pdt] |
+| <a id="sec-2.2.285"></a>[§2.2.285](../archive.md#sec-2.2.285) | OGC/ZOC+DC-BSP；Lean 共 144；C866 100 步 PASS、C869 200 步 G2/G3 FAIL | 归档 | [PredictabilityDecomposedTarget.lean][pdt]（新增 12 条共 144） |
+| [§2.2.280](../archive.md#sec-2.2.280) | E-OBDC 等权欧氏；Lean 共 78；C854 100 步 G2 PASS、G3 shared +4.56% FAIL | 归档 | [PredictabilityDecomposedTarget.lean][pdt] |
 | [§2.2.287](../archive.md#sec-2.2.287) | CORE-MS 核心均值语义残差；Lean 11 条；opt-in 默认关；C872 100 步 G2/G3 FAIL | 归档 | [CoreMeanSemanticResidual.lean](../../lean-math/LeanMath/InfoTheory/CoreMeanSemanticResidual.lean) |
-| <a id="sec-2.2.288"></a>[§2.2.288](../archive.md#sec-2.2.288) | QLR-SAP query lr 解耦（默认关）；Lean 5；C874 G0/G1/G3 PASS、仅 G2 zeroattn FAIL | 归档 | [SemanticPoolQueryLR.lean](../../lean-math/LeanMath/Encoder/SemanticPoolQueryLR.lean) |
-| <a id="sec-2.2.289"></a>[§2.2.289](../archive.md#sec-2.2.289) | RSRA reader 仅读零和残差 r、decoder/CE 读全 Z；Lean 9；C876 200 步 zeroattn −.05286 FAIL | 归档 | [ReaderSourceResidual.lean](../../lean-math/LeanMath/Encoder/ReaderSourceResidual.lean) |
-| <a id="sec-2.2.290"></a>[§2.2.290](../archive.md#sec-2.2.290) | DSVR 源值去均值（K/reader/CE 不变）；Lean 9；C878 G2 +.02009/G3 FAIL | 归档 | [DecoderSourceValueResidual.lean](../../lean-math/LeanMath/Encoder/DecoderSourceValueResidual.lean) |
-| <a id="sec-2.2.291"></a>[§2.2.291](../archive.md#sec-2.2.291) | DSKR 源键去均值（V 完整、cosine qk）；Lean 11；C880 G2 own CE +.03747 FAIL | 归档 | [DecoderSourceKeyResidual.lean](../../lean-math/LeanMath/Encoder/DecoderSourceKeyResidual.lean) |
-| <a id="sec-2.2.292"></a>[§2.2.292](../archive.md#sec-2.2.292) | LARM-SCA 逐头 gate 混合完整/残差 K；Lean 17；C881 G2 +.0948/zeroattn 转负 FAIL | 归档 | [DecoderSourceKeyMix.lean](../../lean-math/LeanMath/Encoder/DecoderSourceKeyMix.lean) |
-| <a id="sec-2.2.293"></a>[§2.2.293](../archive.md#sec-2.2.293) | CAG-SM 门控消息幅度残差；Lean 30；C882 G2 +.1194/zeroattn 转负/G3 +.31% FAIL | 归档 | [DecoderSourceCosGate.lean](../../lean-math/LeanMath/Encoder/DecoderSourceCosGate.lean) |
+| <a id="sec-2.2.288"></a>[§2.2.288](../archive.md#sec-2.2.288) | QLR-SAP query lr 解耦；Lean 5；C874 仅 G2 zeroattn FAIL 停止 | 归档 | [SemanticPoolQueryLR.lean](../../lean-math/LeanMath/Encoder/SemanticPoolQueryLR.lean) |
+| <a id="sec-2.2.289"></a>[§2.2.289](../archive.md#sec-2.2.289) | RSRA reader 读零和残差 r、decoder/CE 读全 Z；Lean 9；C876 200 步 zeroattn FAIL | 归档 | [ReaderSourceResidual.lean](../../lean-math/LeanMath/Encoder/ReaderSourceResidual.lean) |
+| <a id="sec-2.2.290"></a>[§2.2.290](../archive.md#sec-2.2.290) | DSVR 源值去均值；Lean 9；C878 G2/G3 FAIL | 归档 | [DecoderSourceValueResidual.lean](../../lean-math/LeanMath/Encoder/DecoderSourceValueResidual.lean) |
+| <a id="sec-2.2.291"></a>[§2.2.291](../archive.md#sec-2.2.291) | DSKR 源键去均值；Lean 11；C880 G2 own CE FAIL | 归档 | [DecoderSourceKeyResidual.lean](../../lean-math/LeanMath/Encoder/DecoderSourceKeyResidual.lean) |
+| <a id="sec-2.2.292"></a>[§2.2.292](../archive.md#sec-2.2.292) | LARM-SCA 逐头 gate 混合完整/残差 K；Lean 17；C881 G2 FAIL | 归档 | [DecoderSourceKeyMix.lean](../../lean-math/LeanMath/Encoder/DecoderSourceKeyMix.lean) |
+| <a id="sec-2.2.293"></a>[§2.2.293](../archive.md#sec-2.2.293) | CAG-SM 门控消息幅度残差；Lean 30；C882 G2/G3 FAIL | 归档 | [DecoderSourceCosGate.lean](../../lean-math/LeanMath/Encoder/DecoderSourceCosGate.lean) |
+| [§2.2.299](../dev.md#sec-2.2.299) | 几何无关 good-view 通用对齐（GGA）：单射渲染 + 共享 π 旋转唯一极小元 ⇒ 通道只差正交旋转；白化 frame + 配对强制定帧；未实现/未预注册 | DEV | [GeometryAgnosticViewAlignment.lean](../../lean-math/LeanMath/Encoder/GeometryAgnosticViewAlignment.lean) |
+| [§2.2.300](../dev.md#sec-2.2.300) | GGA Phase 0：相对位姿/时间规范不变、变长视角置换等变聚合；共享 Z 同状态线性预测器退化为恒等/规范旋转；Lean 12 条；未实现 | DEV | [GeometryConditionedViewFusion.lean](../../lean-math/LeanMath/Encoder/GeometryConditionedViewFusion.lean) |
 
 [pdt]: ../../lean-math/LeanMath/InfoTheory/PredictabilityDecomposedTarget.lean
 [icb]: ../../lean-math/LeanMath/Encoder/InstanceContentBinding.lean
 [pjg]: ../../lean-math/LeanMath/InfoTheory/PredictabilityGradedJoint.lean
 [fcl]: ../../lean-math/LeanMath/InfoTheory/FiberConditionalLikelihood.lean
+[cpr]: ../../lean-math/LeanMath/Encoder/CrossPredictionRouting.lean
+[cdsd]: ../../lean-math/LeanMath/InfoTheory/CenteredDecoderSourceDecoupling.lean
+[chr]: ../../lean-math/LeanMath/InfoTheory/CanonicalHeadRank.lean

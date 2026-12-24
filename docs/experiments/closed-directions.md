@@ -1,6 +1,8 @@
 # 已关闭方向与停止清单（原 §2）
 
 > 本清单整合 2026-12-09 暂停清单与后续读数关闭项；除非出现新数学前提、不同统计单位或新证据，不要换名重试。逐项完整读数/边界见 [closed-directions-details.md](archive/closed-directions-details.md)；默认状态与下一步见 [current-status.md](current-status.md)。
+>
+> 注：§2.5、§2.7–§2.15、§2.17 已按当前 Architecture.md 不兼容口径移入 [archive/architecture-incompatible-2026-12-23.md](archive/architecture-incompatible-2026-12-23.md)；本页仅保留其余方向。
 
 <a id="plan-2026-12-09"></a>
 ### 2.1 2026-12-09 方案调整（先区分更新失效与泛化失效）
@@ -28,77 +30,28 @@
 - 停止在 C813 冻结数据与 fiber 构造上调温度/RFF 宽度/KRR-CCA 正则/bootstrap/阈值/G 网格/估计器重跑 PG-JS/PG-FCL/PG-DO；裁决 `pg_fiber_all_candidates_negative`（无候选过 M1–M6），不得直接实现为训练损失。
 - 不扩大为所有 fiber/分布几何目标永久无效；重开须新条件变量（编辑操作、mask/同模态上下文、动作、时间轨迹）+新数学/Lean+冻结探针+预注册（[DEV §2.2.262](../../math/dev.md#sec-2.2.262)）。
 
-### 2.5 2026-12-21 C812 预注册长程联合门停止项
-
-- 停止 C812 四臂联合门（WC-RTA shared-only soft32_rho2 + cap1.95/0 × seed44/43，s600→s1800 fresh stream）：裁决 `c812_joint_gate_fail`，cap `cap_seed_mixed_or_inconclusive`；不追跑、不加 seed/臂/加长、不改 G4 阈值后重判。
-- 不关闭 WC-RTA 本身或所有反塌缩秩门；C819 归因仅 post-hoc，对可预测 μ 设秩地板需新数学/Lean/预注册。默认仍 cap `0.0/hard`、WC-RTA opt-in。
-
 ### 2.6 2026-12-22 C817 pooled CG-RC / CG-FCL-C 停止项
 
 - 停止在 C817 冻结包/特征表/阈值/seeds/估计量/分母下修补 pooled CG-RC 与 CG-FCL-C：裁决 `context_conditional_fiber_all_negative`、`selection=null`（CG-RC 败 G_C3/G_C4，CG-FCL-C 另败 G_C2）。
 - 不关闭 CG-MCE token 级 Stage B2（需独立 token 校准协议与另一次批准，C821/C822 不替代），也不关闭新条件变量路线。
 
-### 2.7 2026-12-22 C849/C852/C854/C858/C860 分块私有目标当前定义停止项
-
-- 停止 BL-TCA §2.2.278（C849）、OBDC §2.2.279（C852）与 E-OBDC §2.2.280（C854）当前 100 步定义：G2 语义非劣与/或 G3 固定目标 FAIL；不扩 200/seed、不调 λ_p/α/γ/权重/基/operator/门、不换名重试。
-- 停止 BSP-E-OBDC §2.2.282（C858）与 CAS-BSP §2.2.283（C860）当前定义：C858 语义非劣与 private 绝对 rel_zero 2.554 FAIL；C860 语义非劣/source zeroattn/shared FAIL，s≈.02 压低私有梯度（静态 OLS 最优≠在线可学性）。
-- 不关闭“保留全 d TGC-RTA 语义锚+有界私有项”、块保持/参数解耦与私有幅度校准方向；重开须新数学/Lean 处理校准—梯度解耦、语义非劣与 source 稳定性后再预注册。
-
-### 2.8 2026-12-22 C869 DC-BSP + OGC/ZOC 200 步扩展停止项
-
-- 停止 C869 独立 200 步扩展（`extension_fail_stop_200`）：C866 100 步全门 PASS 未维持——G2 raw 语义差 −6.25pp miss 1.25pp、G3 shared +3.36% >1.00×；private −94.18%/rel_zero 过。不扩 300/400、不调参/改门/换名。
-- 不否定 §2.2.285 有限代数或 OGC 真实执行；重开须新数学/Lean 解释 100→200 反转与 shared/private 权衡（[DEV §2.2.285](../../math/dev.md#sec-2.2.285)）。
-
-### 2.9 2026-12-23 C874 QLR-SAP 当前定义停止项
-
-- 停止 QLR-SAP §2.2.288 当前定义（C874 `pilot_fail_stop_100`）：G0/G1/G3 PASS，仅 G2 `qlr_s100_zeroattn_noninferior_0.02` FAIL（zeroattn delta `.0666→.0367`，差 .00997）；拟合/语义改善。不扩 200/调参/调倍率/扩 seed/改门/换名。
-- 不关闭 SAP 查询优化/头解耦方向；重开须新数学/Lean 处理“语义拟合加速 vs decoder 源消费”耦合。默认 `semantic_pool_query_lr_scale=0.0`。
-
-## 2.10 RSRA（读者源残差注意力，§2.2.289，C875/C876 关闭）
-
-- 定义：仅 `CrossModalReader._attend` 对有效源 token 去均值读 `Z=sg(s)+r`，decoder 直连源/CE 仍读完整 Z；无新参数/state，默认关闭。
-- 关闭依据：C875 100 步 67/67 PASS；C876 独立 200 步 `extension_fail_stop_200`，唯一 G2 `rsrc_s200_zeroattn_pos` FAIL（zeroattn−own `−.0529`），reader 残差注意力贡献转负。禁止调参/改门/扩 seed/换名重试；`reader_source_residual=False`。
-- 证据：[C876 report](../../experiments/2026-12-23_c876-rsra-200-extension/report.md)、[archive §2.2.289](../../math/archive.md#sec-2.2.289)。
-
-## 2.11 DSVR（解码器直连源值残差化，§2.2.290，C878 关闭）
-
-- 定义：仅 `SourceCrossAttention` V 投影按有效源 token 去均值（K/权重、reader/CE 全 Z），无新参数/state，默认关闭。
-- 关闭依据：C878 100 步 `pilot_fail_stop_100`：G2 own CE `+.02009` 超门、G3 shared `+1.35%` >1.00×。禁止调参/扩步/扩 seed/改门/换名；`decoder_source_value_residual=False`。
-- 证据：[C878 report](../../experiments/2026-12-23_c878-dsvr-100-pilot/report.md)、[archive §2.2.290](../../math/archive.md#sec-2.2.290)。
-
-## 2.12 DSKR（解码器直连源键残差化，§2.2.291，C880 关闭）
-
-- 定义：仅 `SourceCrossAttention` K 投影按有效源 token 去均值（V/reader/CE 全 Z；要求 cosine qk），无新参数/state，默认关闭。
-- 关闭依据：C880 100 步 `pilot_fail_stop_100`：仅 G2 `dskr_s100_own_ce_noninferior_ctrl_0.02` FAIL（own CE `+.03747`>+.02），其余门过。禁止调参/扩步/扩 seed/改门/换名；`decoder_source_key_residual=False`。
-- 证据：[C880 report](../../experiments/2026-12-23_c880-dskr-100-pilot/report.md)、[archive §2.2.291](../../math/archive.md#sec-2.2.291)。
-
-## 2.13 LARM-SCA（可学习逐头凸混合源注意力路由，§2.2.292，C881 关闭）
-
-- 定义：每头 gate logit（0 init）混合完整 K 与有效 token 去均值残差 K 消息（同完整 V）；+H 参数/1 state key，默认关闭。
-- 关闭依据：C881 100 步 `pilot_fail_stop_100`：G2 own CE `+.0948`、zeroattn−own 转负 FAIL；G0/G1/G3 过、门未饱和。禁止调参/改初值/改门/扩 seed/换名；`decoder_source_key_mix=False`。
-- 证据：[C881 report](../../experiments/2026-12-23_c881-larm-100-pilot/report.md)、[archive §2.2.292](../../math/archive.md#sec-2.2.292)。
-
-## 2.14 CAG-SM（余弦对齐门控的源消息幅度残差，§2.2.293，C882 关闭）
-
-- 定义：逐 token 门 `g_t=2σ(a cos(h_t,m_t)+b)` 缩放 out_proj 后消息；`a=b=0` 恒等基线，不改 K/V/注意力/方向；+2 标量/1 state key，默认关闭。
-- 关闭依据：C882 100 步 `pilot_fail_stop_100`：G2 own CE `+.1194`、zeroattn 转负、G3 shared `+.31%` FAIL；门学到 `a≈.008, b≈−.161`（近全局缩小 ~8%）。禁止调参/改初值/改门/扩 seed/换名；`decoder_source_cos_gate=False`。
-- 证据：[C882 report](../../experiments/2026-12-23_c882-cag-100-pilot/report.md)、[archive §2.2.293](../../math/archive.md#sec-2.2.293)。
-
-## 2.15 UWI（学习式置信度头加权 JEPA，§2.2.294，C883 关闭）
-
-- 定义：`jepa_loss_kind="uncertainty"`，预测器新增标量置信度头（weight `[1,1024]` 零初始化、bias `[1]=8.0`），逐 token 置信度权重 `w=exp(-4)+(1-exp(-4))σ(a·h+b)`，损失 `w(1-cos)-0.25 log w`；仅 opt-in，默认 `cosine` 且旧 ckpt 键不变。注意：同 §2.2.294 的 `uncertainty_feedback` 是无头闭式负反馈独立分支，C883 未测试、未据此关闭。
-- 关闭依据：C883 100 步 `pilot_fail_stop_100`：G0/G1/G2 PASS（source own CE `−0.1185`、zeroattn−own 转正、val256 raw `−0.59pp`/centered 持平、fit 改善），但 G3 fixed shared mean `+0.0596%`（`0.11907343→0.11914445`）越过严格 `1.00×` 门槛 FAIL；G4 `uwise_head_learned_bias` FAIL（保存 ckpt bias 仍为 8.0；bf16 在 8.0 处 ULP=0.0625，且权重全程 `0.99967–0.99991`、low fraction=0，机制未形成有效 downweight）。按预注册不调参、不放宽门槛、不扩 200 步、不换名重试；学习头分支关闭，`jepa_loss_kind="uncertainty"` 保留关闭 opt-in。
-- 证据：[C883 report](../../experiments/2026-12-23_c883-uwise-100-pilot/report.md)。
-- 补充关闭 UFB（同 §2.2.294 的无头闭式反馈分支，C885）：100 步 `pilot_fail_stop_100`；G0/G1/G3/G4 PASS，G2 source own CE `6.131116→6.349640`（+.218524>+.02）且 zeroattn−own 转负 `+.089260→−.082801`。不调参/放宽门槛/扩 200/换名；默认仍 `jepa_loss_kind="cosine"`。证据：[C885 report](../../experiments/2026-12-23_c885-ufb-100-pilot/report.md)。
-
-## 2.17 CCOSF（decoder 源正交帧，§2.2.296，C900 关闭）
-
-- 定义：decoder `SourceCrossAttention` 消息 `m` 经逐 token 块对角正交帧 `m_eff=R(θ)m` 后再走固定 gate 残差；W `[d/2,d]` 零初始化、专用 base-lr 组，opt-in 默认 `decoder_source_orthogonal_frame=False`。
-- 关闭依据：C900 100 步预注册（用户批准 A1/B1，冻结 SHA `3e0ca3d4…f172`，seed42/B=1/g=4）`pilot_fail_stop_100`：B1 source_decidable grounded accuracy `35/497 → 36/497`（Δ +0.00201，CI [0,+.00604]，< +0.03 且非改善），A `text_self_ce` Δ +0.183 > +0.10，C donor change agreement Δ −0.0564 < −0.03；仅 contradiction 非劣、A image_mse 略好、fixed shared/private（−0.48%/+2.77%）与结构/guard（accept 81/reject 19）PASS。按预注册停止，不扩 200 步、不调阈值/参数/seed、不换名重试；不改生产默认与 `math/current-contract.md`。
-- 证据：[C900 report](../../experiments/2026-12-23_c900-ccosf-pilot100/report.md)、[DEV §2.2.296](../../math/dev.md#sec-2.2.296)。
-
 ## 2.16 CD-NRD / RTA-SP-CDNRD（§2.2.281 / §2.2.286，C864/C867/C868/C873 关闭）
 
 - 定义：§2.2.281 条件 dropout 嵌套残差分解 + 在线可预测性场，默认关 `raw_teacher_cdnrd_weight=0.0`；§2.2.286 后继 RTA-SP-CDNRD 变体 A（每步显式 TGC-RTA 主锚点 + predictor-only 辅助项），默认关 `raw_teacher_cdnrd_rta_sp=0`、`raw_teacher_cdnrd_rta_sp_lambda=0.0`。
 - 关闭依据：§2.2.281 阶段 3 C864 两臂与 C867 三臂均 `pilot_fail_stop_100`：G0/G1 通过，但 CD-NRD 处理臂 G2 语义 val256 raw/centered 比 ctrl 低 12–16pp、train256 低 15–18pp，G3 shared 高 25–26%、private image 超 1.10×；uniform 与 soft 失败幅度接近，问题在基础目标稀释/耦合而非软权重公式。后继 §2.2.286 变体 A C868 100 步全门 PASS，但独立 200 步 C873 `extension_fail_stop_200`：G0/G1/G2 PASS，唯一 G3 `rtasp_s200_shared_mean_noninferior_1.00x` FAIL（shared mean `.0913397→.0916352`，+0.3235%）。不扩 300/不调参/不改门/不换名重试；默认不变。
-- 证据：[C864 README](../../experiments/2026-12-22_c864-cdnrd-stage3-softweight-pilot/README.md)、[C867 verdict](../../experiments/2026-12-22_c867-cdnrd-stage3-control-three-arm-pilot/verdict.json)、[C868 report](../../experiments/2026-12-22_c868-rta-sp-cdnrd-variant-a-two-arm-pilot/report.md)、[C873 report](../../experiments/2026-12-23_c873-rta-sp-cdnrd-variant-a-200-extension/report.md)、[DEV §2.2.281](../../math/dev.md#sec-2.2.281)、[DEV §2.2.286](../../math/dev.md#sec-2.2.286)。
+- 证据：[C864 README](../../experiments/2026-12-22_c864-cdnrd-stage3-softweight-pilot/README.md)、[C867 verdict](../../experiments/2026-12-22_c867-cdnrd-stage3-control-three-arm-pilot/verdict.json)、[C868 report](../../experiments/2026-12-22_c868-rta-sp-cdnrd-variant-a-two-arm-pilot/README.md)、[C873 report](../../experiments/2026-12-23_c873-rta-sp-cdnrd-variant-a-200-extension/README.md)、[DEV §2.2.281](../../math/dev.md#sec-2.2.281)、[DEV §2.2.286](../../math/dev.md#sec-2.2.286)。
+
+## 2026-12-23 C910 MT-LRA 100 步 1-step screen FAIL（关闭）
+
+- 机制：§2.2.297 零均值低秩连接器适配器 `p'_t=p_t+A B (u_t -\bar u_t)`，rank=32，固定 DCT 正交 A，B 零初始化；A1/B1 口径。
+- 预注册冻结：`experiments/2026-12-23_c910-mtlra-pilot100/raw/preregistration_frozen.json`（SHA `4ba55eab…1215`）；两臂 100 步 B=1/g=4 seed42 C887 确定性 recipe，p0h_s400 旧 ckpt + flickr manifest。
+- 结果：B1 source_decidable grounded accuracy ctrl 35/497 (.07042) → mtlra 35/497 (.07042)，Δ=0.0 [0,0]，**主门 FAIL**；contradiction_rate 均 .03018；A/C non-inferiority PASS；两臂 finite，ckpt 三处 B key、online norm .2847/target .1328/anchor 0。
+- 关闭规则：100 步 screen FAIL 后不设默认、不扩 200 步、不调参/重试/换名；不改 `math/current-contract.md`；证据 [C910](../../experiments/2026-12-23_c910-mtlra-pilot100/README.md)。
+- 后续审计注记（2026-12-23）：[C911](../../experiments/2026-12-23_c911-eval-protocol-audit/README.md)/[C912](../../experiments/2026-12-23_c912-eval-decoder-source-fix/README.md) 发现本轮冻结 `reconstruction_eval` B/C 漏传 decoder source token，关闭了 C713 默认的 decoder source cross-attn 通路，故本 FAIL 不是对 MT-LRA 机制有效性的否证；但两臂 ckpt 已清理且不自动重开/扩步，任何重评须用新 evaluator SHA `9912ab1a…4370` 并新独立预注册与用户批准。
+- 新 evaluator 复评（2026-12-23 **C919**，用户批准重开）：按 C918 `source-faithfulness/v1` 与 evaluator SHA `a6b4c47e…f449` 独立预注册（`3b1a65c3…de11`，p0h_s400，100 步 B=1/g=4）复评 ctrl_s100 vs mtlra_s100(rank32)，训练数值逐项复现 C910。主门 `source_decidable support_log_odds own−donor` Δ **+.00611 nat [−.01044,+.02236]**（规则 ≥+.10且 CI>0）**FAIL**；次要 C donor change_agreement Δ −.03989 [−.07024,−.01016] **FAIL**；A/健康/ckpt audit PASS，exact-token 38→35/497（仅诊断）。结论：C910 的失败不能归因于 evaluator 缺陷；MT-LRA 仍关闭，不设默认/不扩 200/不调参重试/不改契约（[C919](../../experiments/2026-12-23_c919-mtlra-reeval-prereg/README.md)）。
+
+## 2026-12-23 C925–C930 decoder source 后验小杠杆只读诊断关闭（不训练、不改默认）
+
+- 对象：在 c753 + C893 detail 497 + `source-faithfulness/v1` 上只读测试 attention 温度 β (C925)、注入深度 (C926)、源非线性/token-selective 上限 (C927)、逐通道乘性读出 α (C928)、query 替换为 Z/Z+pos (C929)、LM head 行范数归一化 (C930)。
+- 结果：C925 β0/1 近同、β↑单调略降（entropy .9915、eff keys 233.5/256）；C926 pre-final 注入 +.174~+.179 远低于默认 +.5906；C927 RBF/MLP/MIL 仅比线性 +.01~.03、number ≤多数类；C928 最大 +.0038 nat 无意义；C929 query 替换近同（+.5913/+.5914 vs +.5906）；C930 主读数 +2.457 但 own allowed_logprob −4.34→−8.60、zero CE delta −1.542、donor change_agreement 下降，判为 head 校准/类先验几何扭曲的非机制收益。
+- 关闭规则：不实现温度/深度/query/乘性读出/head 归一化默认，不据 C930 主读数改动评测门；source-faithfulness 主读数须与 CE/zero-branch/A 健康联合解读（度量仅对全局共同平移不变，对词表行范数相对比例不具不变性）。证据：各 C925–C930 `README.md`（raw 仅本机）。

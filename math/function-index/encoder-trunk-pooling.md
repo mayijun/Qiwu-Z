@@ -41,3 +41,4 @@
 | [§2.14.5](../dev.md#sec-2.14.5) | 非单射与梯度可达性边界 | DEV | — |
 | [§2.14.6](../dev.md#sec-2.14.6) | 复杂度、参数与 GPU 路径 | DEV | — |
 | [§2.2.243](../dev.md#sec-2.2.243) | semantic-pool 输出端因果去共模：因子化平移恒等式、RTA 梯度分离、残余均值能量占比上界与 C746 候选 | DEV | [InstanceContentBinding.lean](../../lean-math/LeanMath/Encoder/InstanceContentBinding.lean) |
+| [§2.2.297](../dev.md#sec-2.2.297) | 零均值 Token 低秩连接器适配器（MT-LRA）：冻结 connector token 输出逐样本中心化 + 零初始化低秩残差（固定正交基），保留 token 均值；Lean 不变量 + C910 100 步两臂 pilot B1 主门 FAIL/方向关闭；默认仍关闭 | DEV（已关闭，不重试） | [ConnectorTokenAdapter.lean](../../lean-math/LeanMath/Encoder/ConnectorTokenAdapter.lean) |

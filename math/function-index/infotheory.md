@@ -40,4 +40,4 @@
 | [§8.6](../archive.md#sec-8.6) | 关键难点 2：跨模态 $\rho$ 的「模态饥饿」——新的塌缩模式 | 归档 | — |
 | [§8.7](../archive.md#sec-8.7) | 规模缩减到底省在哪 | 归档 | — |
 | [§8.8](../archive.md#sec-8.8) | 前提核对（对照 math.md 既有契约） | 归档 | — |
-| [§2.2.281](../dev.md#sec-2.2.281) | 条件 dropout 嵌套残差分解与在线可预测性场 CD-NRD：条件子空间嵌套投影 \(P_{\mathcal A}\)、残差能量 \(r_{\mathcal A}\) 与增量 \(g_{\mathcal B\mid\mathcal A}\)、两条链式分解与交互项 \(\iota\)、分辨率谱 \(\rho(\lambda)\) 与半可预测连续定义、条件 dropout 无偏测量与权重分离、自证塌缩反例、阶段 3 软权重 Lean 待证命题清单（未证） | DEV（数学+Lean 阶段 0 通过；阶段 1 C855 61/61 PASS；阶段 2 opt-in 实现+CPU 269+C857 smoke 35/35 PASS，默认关闭/旧路径不变；阶段 3 待做，§11 Lean 清单 A1–A10 与参数化学习进度软权重族 B1–B4 已证，待预注册冻结具体数值/门） | [PredictabilityDecomposedTarget.lean](../../lean-math/LeanMath/InfoTheory/PredictabilityDecomposedTarget.lean)（§2.2.281 新增 10 项命题/13 条主定理 + 辅助引理，build 通过） |
+| [§2.2.281](../dev.md#sec-2.2.281) | 条件 dropout 嵌套残差分解与在线可预测性场 CD-NRD：嵌套投影、残差/增量能量、链式分解与交互项、条件 dropout 无偏测量；§9 Lean 清单 | DEV（阶段 1/2 PASS；默认关） | [PredictabilityDecomposedTarget.lean](../../lean-math/LeanMath/InfoTheory/PredictabilityDecomposedTarget.lean)（§2.2.281 共 13 条主定理） |

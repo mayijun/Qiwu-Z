@@ -48,6 +48,7 @@
 |---|---|
 | **当前实验方案与停止清单（2026-12-09）** | [停止清单 §2.1](docs/experiments/closed-directions.md#plan-2026-12-09)：先只读复核跨 step 的实际更新，再区分固定集合可优化性与未见流泛化；暂停扫描 C96/C100/C103/C105、直接最大化 \(C_{IT}\) 和重启 pooled 教师蒸馏，不延长、不扩大 B |
 | 已停止 / 归档实验方向（2026-12-14 整理） | [archive.md](math/archive.md)：§2.2.25/29/32/33/34/36 与 §2.2.47/48/50/51/52/56/71 等；均因正文自身明确否定、停止或排除而迁入，原位保留 `<a id>` 指针 |
+| 与 Architecture.md 不兼容归档（2026-12-23） | [archive.md](math/archive.md)：§2.2.30/38/39/46/49/122/135/171/179/259/267/273–275/277/279–285/296 与 §3.19.8.6–8（固定划分、固定锚/规范坐标、槽位与教师 bank 读出、own-CE 主门口径）；原位保留指针 |
 | 符号与源码映射 | [§0](math/active.md#sec-0) |
 | Lean 形式化对照 | [§1.0](math/active.md#sec-1.0) · [lean-math/README.md](lean-math/README.md) |
 | JEPA / 掩码 / EMA / 独立长度与有效目标归一化 | [§2.2.1](math/active.md#sec-2.2.1)–[§2.2.4](math/active.md#sec-2.2.4)、[§2.2.17](math/active.md#sec-2.2.17) |

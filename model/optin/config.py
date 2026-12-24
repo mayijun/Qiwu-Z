@@ -15,6 +15,10 @@ class OptInConfig:
     # patch_embed.proj。独立随机投影可各自旋转教师空间，破坏原生跨模态
     # 对齐；共享投影是归纳偏置，不是保距/保序定理，效果由探针判定。
     share_frontend_proj: bool = False
+    # DEV §2.2.297 MT-LRA：冻结 SigLIP 图像连接器 token 输出上的零均值低秩残差
+    # p'_t = p_t + A B (u_t - mean_t u_t)，A 固定 DCT 正交基、B 零初始化；
+    # 0=关闭（不建模块、逐位旧路径）；>0 需 image_frontend=siglip2 且 rank<hidden_dim。
+    image_connector_token_adapter_rank: int = 0
     # 前端投影类型：mlp=原两层 GELU（默认）；linear_iso=冻结线性等距
     # WᵀW=I，保留 SigLIP teacher 内积/跨模态 Gram（§2.2.23）。
     frontend_proj_kind: str = "mlp"  # mlp | linear_iso

@@ -8,22 +8,22 @@
 > **维护**：新实验完成后，按涉及的问题方向在一个或多个方向页追加一行（跨方向则各页都挂），并同步更新其「其他方向」；「其他方向」使用页内引用式链接（行内 `[方向][]`，页底 `[方向]: xxx.md`），新方向首次出现时需补定义。分类由标题/目录关键词辅助 + 人工校正，发现误分直接改对应方向页。
 > 返回 [实验文档索引](../../../Experiments.md)
 
-当前共 279 个去重实验条目、588 条方向归属（多标签平均 2.11 个方向/实验；口径为 `scripts/repo_tool.py exp status` 对方向页表格行的去重统计，快照 2026-12-22；另有 624 个已归档实验 / 1241 条归属见 [archive/experiment-index-history.md](../archive/experiment-index-history.md)）。
+当前共 258 个去重实验条目、531 条方向归属（多标签平均 2.06 个方向/实验；口径为 `scripts/repo_tool.py exp status` 对方向页表格行的去重统计，快照 2026-12-23；另有 647 个已归档实验 / 1300 条归属见 [archive/experiment-index-history.md](../archive/experiment-index-history.md)；与当前 Architecture.md 不兼容而移出的记录另见 [archive/architecture-incompatible-2026-12-23.md](../archive/architecture-incompatible-2026-12-23.md)）。
 
 | 方向 | 关注问题 | 入口 |
 |---|---|---|
-| **语义对齐、坐标帧与跨模态对应**（74） | 跨模态共享坐标/语义对齐：W_raw/QR 坐标保护帧、CCA/Procrustes/规范帧、语义锚定块、教师锚点与 frame transfer/标定、共享坐标与跨模态语义/身份对齐。 | [alignment-coordinate.md](alignment-coordinate.md) |
-| **Decoder 源消费、reader 与源条件通路**（73） | decoder/reader 是否真正消费源内容：own/other/zero/donor 反事实、source-necessary/SNC、源残差与 skip、cross-attention（M4/M4b）、gate/cap/softc… | [decoder-source.md](decoder-source.md) |
-| **反塌缩、表示几何与谱健康**（62） | 反塌缩与表示几何：PR/参与比、谱势/能量、有效秩/rank、尾塌/共模/方差/高阶/健康、token 几何与 dead dims、各类 PR 守卫（token/window/between-mean/FIFO）与几何门禁诊断。 | [anticollapse-geometry.md](anticollapse-geometry.md) |
+| **语义对齐、坐标帧与跨模态对应**（60） | 跨模态共享坐标/语义对齐：W_raw/QR 坐标保护帧、CCA/Procrustes/规范帧、语义锚定块、教师锚点与 frame transfer/标定、共享坐标与跨模态语义/身份对齐。 | [alignment-coordinate.md](alignment-coordinate.md) |
+| **Decoder 源消费、reader 与源条件通路**（103） | decoder/reader 是否真正消费源内容：own/other/zero/donor 反事实、source-necessary/SNC、源残差与 skip、cross-attention（M4/M4b）、gate/cap/softc… | [decoder-source.md](decoder-source.md) |
+| **反塌缩、表示几何与谱健康**（60） | 反塌缩与表示几何：PR/参与比、谱势/能量、有效秩/rank、尾塌/共模/方差/高阶/健康、token 几何与 dead dims、各类 PR 守卫（token/window/between-mean/FIFO）与几何门禁诊断。 | [anticollapse-geometry.md](anticollapse-geometry.md) |
 | **归一化、中心化与尺度/温度**（15） | 归一化与尺度：LayerNorm / scalar RMS / RMSNorm、QK norm、token/序列中心化与 position centered、标准化/温度/logit scaling、q-adapter 归一与 scale… | [normalization-scaling.md](normalization-scaling.md) |
 | **记忆系统、M̄ 与矩统计**（8） | 记忆系统与统计矩：M̄（W/B、Chan/EMA、二阶/高阶矩、FIFO/窗口统计、token/序列矩）、记忆库/参考锚点/版本化记忆、陈旧性与统计可估计边界；memory-bank 匹配与统计摘要实验。 | [memory-moments.md](memory-moments.md) |
-| **损失目标、蒸馏与训练目标设计**（62） | 训练目标与损失设计：JEPA/重建/cross-pred/CE/margin/对比/InfoNCE/HSIC/蒸馏/辅助损失、损失权重/课程/PAC/正则项/多目标调度与目标形式诊断。 | [loss-objective.md](loss-objective.md) |
-| **读出、线性探针与检索/语义测量**（85） | 表示如何读出与测量：线性/岭回归/非线性探针、readout/head-only、检索（i2t/t2i/MRR/top1/候选 CE）、语义/属性/词义/颜色探针、CCA/身份可读性、探针协议与指标审计。 | [readout-probe.md](readout-probe.md) |
-| **Encoder、主干与池化/序列结构**（44） | 编码器与主干结构：frontend/SigLIP 塔、core/trunk（hybrid/transformer/mamba/SSM）、attention、pooling/mean-last-max、token/patch、层/宽度/位置… | [encoder-trunk-pooling.md](encoder-trunk-pooling.md) |
+| **损失目标、蒸馏与训练目标设计**（44） | 训练目标与损失设计：JEPA/重建/cross-pred/CE/margin/对比/InfoNCE/HSIC/蒸馏/辅助损失、损失权重/课程/PAC/正则项/多目标调度与目标形式诊断。 | [loss-objective.md](loss-objective.md) |
+| **读出、线性探针与检索/语义测量**（70） | 表示如何读出与测量：线性/岭回归/非线性探针、readout/head-only、检索（i2t/t2i/MRR/top1/候选 CE）、语义/属性/词义/颜色探针、CCA/身份可读性、探针协议与指标审计。 | [readout-probe.md](readout-probe.md) |
+| **Encoder、主干与池化/序列结构**（42） | 编码器与主干结构：frontend/SigLIP 塔、core/trunk（hybrid/transformer/mamba/SSM）、attention、pooling/mean-last-max、token/patch、层/宽度/位置… | [encoder-trunk-pooling.md](encoder-trunk-pooling.md) |
 | **多模态接入、路由、槽位与对应性**（16） | 多模态扩展与生命周期：动态模态接入/退役/注册表、缺失模态、slot/自适应槽位/事件读出、路由 R0–R3、new-modality 对应性门 G1–G5（对应 ≠ 帧）与共享/私有分解、多视图/跨视图共享坐标。 | [multimodal-access-routing.md](multimodal-access-routing.md) |
-| **动力学定帧（Gauge）、故障隔离与可靠性门控**（52） | 动力学/多模态定帧与动态故障可靠性：gauge/规范帧、数据支持图与树/森林、故障隔离与静默损坏、一致性/可靠性证书、参考多数票与阈值、门控/掩码决策、反馈闭环、fail-closed 与代价不对称阈值、退役重定帧。 | [gauge-fault-isolation.md](gauge-fault-isolation.md) |
+| **动力学定帧（Gauge）、故障隔离与可靠性门控**（51） | 动力学/多模态定帧与动态故障可靠性：gauge/规范帧、数据支持图与树/森林、故障隔离与静默损坏、一致性/可靠性证书、参考多数票与阈值、门控/掩码决策、反馈闭环、fail-closed 与代价不对称阈值、退役重定帧。 | [gauge-fault-isolation.md](gauge-fault-isolation.md) |
 | **动力学、Flow/Score、动作与轨迹**（14） | 动力学与生成轨迹：Flow/score/DSM、flow-stage、动作条件、IDM/FDM/O2LaF、逆动力学、轨迹预算/rollout/闭环、PSCO 算子、自反馈修正与生成轨迹。 | [dynamics-flow-action.md](dynamics-flow-action.md) |
 | **Decoder 文本输出、LM Head 与生成解码**（17） | decoder 输出侧与文本生成：LM head/输出头方向与标定、logit 校准/温度/岭回归、cloze 标定、文本生成/重建/answer、decoder 隐状态压缩与输出健康；与 decoder-source 同时挂接。 | [decoder-output-head.md](decoder-output-head.md) |
-| **数据、评测与实验协议审计**（34） | 数据与评测纪律：数据集/配对（Flickr/COCO/OCR）、eval 窗口/去重/泄漏审计、多 caption 假负例、teacher mask 协议、显著性/bootstrap/置换检验、仪器 tap 错配、manifest/读取容… | [data-eval-protocol.md](data-eval-protocol.md) |
+| **数据、评测与实验协议审计**（36） | 数据与评测纪律：数据集/配对（Flickr/COCO/OCR）、eval 窗口/去重/泄漏审计、多 caption 假负例、teacher mask 协议、显著性/bootstrap/置换检验、仪器 tap 错配、manifest/读取容… | [data-eval-protocol.md](data-eval-protocol.md) |
 | **训练、优化器、调度与恢复**（18） | 训练过程与工程：优化器（AdamW/8bit/fp32）、学习率/分组 lr/schedule、梯度累积/裁剪/梯度归因、seed 方差与跨批波动、检查点/保存恢复/续训、dtype/性能/显存/吞吐、训练稳定性与实验运维。 | [training-optimizer.md](training-optimizer.md) |
 | **区域—短语 Grounding 与区域源选择性**（12） | 区域/短语级对应与定位：phrase→region/box/crop 候选、跨图区域-短语检索、区域 mask/crop/oracle 干预、区域源必要性与区域擦除归因、recolor/区域查询门禁与 grounding 体检。 | [region-grounding.md](region-grounding.md) |

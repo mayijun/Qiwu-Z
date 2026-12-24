@@ -184,6 +184,31 @@ theorem residual_sqNorm_le {L D H r : ℕ} (A : Fin H → Fin r → ℝ)
     exact Finset.sum_le_sum (fun k _ => hC k)
   simpa [Finset.sum_const, Finset.card_univ, Fintype.card_fin, nsmul_eq_mul] using hsum
 
+
+/-- 固定下游梯度 `g` 对适配器残差输出的线性化一阶项（有限和形式）。 -/
+def gradInner {L H : ℕ} (g : Fin L → Fin H → ℝ) (X : Fin L → Fin H → ℝ) : ℝ :=
+  ∑ t : Fin L, ∑ h : Fin H, g t h * X t h
+
+/-- T5：`B` 的线性化梯度系数恒等式（有限和展开；非自动微分/优化收敛证明）。 -/
+theorem gradInner_residual_eq {L D H r : ℕ}
+    (A : Fin H → Fin r → ℝ) (B : Fin r → Fin D → ℝ)
+    (Uc : Fin L → Fin D → ℝ) (g : Fin L → Fin H → ℝ) :
+    gradInner g (residual A B Uc) =
+      ∑ t : Fin L, ∑ h : Fin H, ∑ k : Fin r, ∑ d : Fin D,
+        (g t h * A h k * Uc t d) * B k d := by
+  unfold gradInner residual
+  refine Finset.sum_congr rfl ?_
+  intro t _
+  refine Finset.sum_congr rfl ?_
+  intro h _
+  rw [Finset.mul_sum]
+  refine Finset.sum_congr rfl ?_
+  intro k _
+  rw [Finset.mul_sum, Finset.mul_sum]
+  refine Finset.sum_congr rfl ?_
+  intro d _
+  ring
+
 /-- 可加性/边界：残差只依赖当前样本中心化后的 token；不引入跨样本统计。 -/
 theorem adapterOut_depends_on_sample {L D H r : ℕ} (A : Fin H → Fin r → ℝ)
     (B : Fin r → Fin D → ℝ) (P : Fin L → Fin H → ℝ) (Uc : Fin L → Fin D → ℝ) :

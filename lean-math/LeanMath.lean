@@ -413,6 +413,7 @@ import LeanMath.Decoder.ConditionalCEGap
 import LeanMath.Decoder.SourceContentGain
 import LeanMath.Decoder.AdditiveContentPath
 import LeanMath.Decoder.SameCaptionVerification
+import LeanMath.Decoder.SourceFaithfulnessMetrics
 
 -- 读出接口 / 记忆 bank
 import LeanMath.Readout.WordReadoutBank
@@ -420,3 +421,5 @@ import LeanMath.Readout.SetVsMeanReadout
 import LeanMath.Encoder.DecoderSourceCosGate
 import LeanMath.Encoder.DecoderSourceOrthogonalFrame
 import LeanMath.Encoder.ConnectorTokenAdapter
+import LeanMath.Encoder.GeometryAgnosticViewAlignment
+import LeanMath.Encoder.GeometryConditionedViewFusion

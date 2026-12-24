@@ -5,7 +5,7 @@
 > **相关实验方向**：[多模态接入、路由、槽位与对应性](../../docs/experiments/experiment-index/multimodal-access-routing.md) · [Gauge、故障隔离与可靠性门控](../../docs/experiments/experiment-index/gauge-fault-isolation.md) · [Encoder、主干与池化/序列结构](../../docs/experiments/experiment-index/encoder-trunk-pooling.md)
 > **相关功能页**：[编码器、前端、主干与池化](encoder-trunk-pooling.md) · [规范帧、故障隔离与可靠性门控](gauge-fault-isolation.md) · [语义对齐、坐标帧与源接口](alignment-coordinate.md)
 > 返回 [功能索引](README.md) · [math.md](../../math.md) · [全量章节路由](../section-index.md) · [现行契约](../current-contract.md)
-> 共 **16** 条（现行 0 / DEV 16 / 归档 0 / 混合 0）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
+> 共 **18** 条（现行 0 / DEV 18 / 归档 0 / 混合 0）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
 
 | 章节 | 功能 / 主题（检索关键词） | 状态 | Lean 证明（lean-math） |
 |---|---|---|---|
@@ -25,3 +25,5 @@
 | [§2.15.7](../dev.md#sec-2.15.7) | 数学审查：共同坐标/度量非唯一、Z 信息上限、Bayes 单调性与 softmax 新源稀释、无配对对应不可辨识、单正例假负例、token 级监督；接口可行不等于语义对齐 | DEV | — |
 | [§2.15.8](../dev.md#sec-2.15.8) | 路由/Adapter：旧 query 白名单与路由隔离、模态内 softmax + 模态级门控、独立零门控残差、缺失模态协议、冻结/EMA/DDP 验收… | DEV | — |
 | [§2.15.9](../dev.md#sec-2.15.9) | 自适应变长槽位：保留完整 token、Mmax 候选 + 每样本 Kb/slot_valid、离散选择边界、Z 重构覆盖与 capacity_cap 回退、P/U 监督、成本与… | DEV | — |
+| [§2.2.299](../dev.md#sec-2.2.299) | 通用多相机/可变基线接入：相机观测为同一视觉模态的变长集合，不用离散 eye/camera ID；任意条件索引 C 下两通道只差正交旋转，跨视角配对统一全局规范；未实现/未预注册 | DEV | [GeometryAgnosticViewAlignment.lean](../../lean-math/LeanMath/Encoder/GeometryAgnosticViewAlignment.lean) |
+| [§2.2.300](../dev.md#sec-2.2.300) | GGA Phase 0 多相机接入：相对位姿/时间条件规范不变、变长视角集合置换等变；共享 Z 同状态预测器仅退化为规范旋转；评测协议草案；未实现/未预注册 | DEV | [GeometryConditionedViewFusion.lean](../../lean-math/LeanMath/Encoder/GeometryConditionedViewFusion.lean) |

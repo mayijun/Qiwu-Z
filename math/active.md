@@ -2081,36 +2081,9 @@ g^\top Jg=\frac{1}{\sqrt d}\sum_j\alpha_j\langle r_j,g\rangle^2\ge0 .
 > **2026-12-14 归档整理**：本节已迁入 [archive.md#sec-2.2.29](archive.md#sec-2.2.29)。归档依据：固定投影与共享适配器两条路线在 100–1600 步均否定（holdout 0–2%）；停止该线，不延长、不扫权重。 原 § 编号与锚点保留，旧链接仍可定位到本指针。
 
 <a id="sec-2.2.30"></a>
-#### 2.2.30 教师 pooler 全局 token（固定 JL 投影；默认关闭，零样本对齐已验证）
+#### §2.2.30 （已归档）
 
-> **状态（2026-12-11）：已实现、默认 0；零样本 holdout 直接检索 8.7%/3.9%（103 候选，随机 0.97%），own−other +0.0187；100 步训练后共享线性头 holdout 8.7%/12.6%、own−other +0.0709。** §2.2.29 的 margin–误差界表明：学习一个映射去复现教师对齐，需要误差 \(<0.01\)，而可学误差在 0.6 量级；因此改为**直接接入**教师最终 pooler 作为 Z 的全局 token，对齐由构造给出。
-
-**1. 定义。** 冻结教师最终 pooler 为 \(t^I,t^T\in\mathbb R^D\)（\(D=768\)；图像为 attention pooler 输出，文本为末位 token 经线性 head 的输出）。取固定共享 JL 投影 \(R\in\mathbb R^{d\times D}\)，行正交并乘 \(\sqrt{D/d}\)，定义全局 token
-\[
-g^I=\mathrm{LN}(R t^I),\qquad g^T=\mathrm{LN}(R t^T),
-\]
-其中 LN 为无仿射 LayerNorm（逐样本单位 RMS、零均值），防止尺度塌缩。样本级 Z 接口定义为
-\[
-Z_{\text{sample}}=[\,g;\ z_{\text{content}}\,],
-\]
-\(g\) 服务样本级对比、反塌缩与检索探针；**不进入 JEPA 预测上下文、掩码重建与 cross reader 的 source**，因为 \(t\) 来自全图/全文，进入被掩位置的上下文会造成信息泄漏。token 级消费者仍只读 \(z_{\text{content}}\)。
-
-**2. 命题。**
-- **(P1) 行空间内余弦精确保持。** \(R R^\top=\frac{D}{d}I_d\)，故 \(R^\top R=\frac{D}{d}P\)，\(P\) 是到 \(R\) 行空间的正交投影。对 \(x,y\) 在行空间内，\(\langle Rx,Ry\rangle=\frac{D}{d}\langle x,y\rangle\)，余弦精确不变；行空间外分量被正交丢弃。
-- **(P2) JL 近似。** 随机正交行 \(R\) 下，\(\mathbb E\langle Rx,Ry\rangle=\frac dD\langle x,y\rangle\)（缩放后无偏），且对 \(n\) 个点以高概率保距 \(1\pm\varepsilon\)，\(\varepsilon\sim\sqrt{\log n/d}\)。\(D/d=3\)、\(d=256\) 时失真有限，但 top1 会下降：只读实测教师 512 候选 3.7%/3.3% → 投影 256 维 1.8%/1.2%，own−other 几乎不变；103 候选实测 14.6%/10.7% → 8.7%/3.9%。
-- **(P3) 无训练、无塌缩、B=1 精确。** \(g\) 是冻结教师与固定 \(R\) 的确定性函数，训练不改变它；LN 固定尺度，常数塌缩不可能（除非教师 pooler 本身常数）；逐样本计算，无 batch 统计。
-- **(P4) 对齐上界。** \(g\) 的跨模态检索上界是教师 pooler 的检索（减去 JL 失真）；它不能超过教师，也不把内容 token 变成对齐。
-
-**3. 边界与不声称。**
-- 只保证**样本级 Z 接口**对齐；\(z_{\text{content}}\) 仍由 JEPA/recon/cross 塑造，未对齐。不声称 encoder 本身学会了对齐，也不声称 token grounding。
-- \(g\) 不参与 JEPA 预测/掩码重建（防泄漏）；因此 JEPA 目标不会把 \(g\) 的信息压回内容 token。若未来要让 encoder 学习使用 \(g\)，必须使用*掩码输入*的教师 pooler 作为可见上下文（不做全图池化），这是另一个需要推导与 Lean 的机制。
-- JL 失真、教师自身 3.7%/3.3%（512）与 14.6%/10.7%（103）都是上限；零样本实测 8.7%/3.9% 是当前事实，不外推到其他数据/模型。
-- 文本教师是末位 token 的线性 head，依赖 right-pad 协议；换 padding/长度需重新验证。
-- 不证明 \(g\) 与内容 token 的语义一致性，也不证明 decoder 使用 \(g\) 后的重建质量。C254（p0h、128 对、content-masked query、fp32 CE）进一步显示：把图像 \(g\) 作为唯一或追加 source token 时，content+other-g − content+own-g 为 −0.000176 nats，配对 95% CI [−0.000538,+0.000145]；追加 own-g 相对 content 为 +0.000445 nats [+0.000165,+0.000771]，g-only own/other 也跨 0。故**bank/检索空间的 g 有效不等于当前 reader/decoder 会按样本使用 g**；该阴性只覆盖直接 source 拼接，不排除其他可学习桥接、训练后 reader 或不同协议。详见 [C254](../experiments/2026-12-13_c254-teacher-g-source-counterfactual/README.md)。
-
-**4. 实现与门禁。** `teacher_global_token`（默认 False）；开启要求 SigLIP 双塔冻结、\(d\le D\)，创建 `teacher_global_proj` 固定 buffer（种子 `teacher_global_token_seed=20261211`，随 state_dict 保存，旧 ckpt 允许缺失）。样本级对比在开启时用 \((g^I,g^T)\) 取代 pooled Z；诊断输出 `teacher_global_norm_*` 与 `teacher_global_pair_cos`。单测覆盖 buffer 行正交/不训练、前向统计、B=1 与 ckpt 恢复。探针新增 `--sample-pooling global`，直接测零样本与训练后检索。验收：global 读出的 holdout 直接检索与 head-space 检索必须显著高于 1%；当前零样本已通过（8.7%/3.9%）。
-
-**5. 100 步结果（2026-12-11）。** `globaltok` 臂（共享线性头、center、queue 256、infonce）：训练正常（末步 loss 10.7455、contrast 约 4.9、无 NaN）。global 读出 direct 与零样本逐项相同（8.7%/3.9%、+0.0187）；**训练后的线性头 holdout i2t/t2i = 8.7%/12.6%、own−other +0.0709**，t2i 超过 direct g（3.9%）与教师 native（10.7%），i2t 持平；holdout margin 高于同 ckpt 的 train 子集（+0.0575），无记忆迹象。mean 读出仍 1.9%/1.0%、+0.0001，增益来自全局 token。边界：\(g\) 本身不可训练（训练不改变 direct 指标），线性头只是在固定 \(g\) 上重加权；t2i 超过教师 native 不声称超过教师全量能力；内容 token 仍未对齐。
+> **2026-12-23 归档整理**：本节已迁入 [archive.md#sec-2.2.30](archive.md#sec-2.2.30)。归档依据：固定教师 pooler JL 投影 / 教师 bank-key 读出与训练目标 / 固定语义锚定或规范坐标蒸馏，违反 Architecture.md §1.3（不预设固定语义维度）与 §2.3 可预测性边界由学习确定；对应 C198–C254/C555/C567 记录已迁入 docs archive。 原 § 编号与锚点保留，旧链接仍可定位到此指针。
 
 <a id="sec-2.2.31"></a>
 #### 2.2.31 目标编码器 EMA 的 cosine 调度（候选，默认 constant）
@@ -2281,93 +2254,14 @@ M^-=\mathrm{MSE}\big(D_I(R_I(\mathrm{sg}(q),s^-)),x\big),
 **6. 实现。** `model/optin/conditional_memory.py`（`FIFOBank`/`ReservoirBank`/`HardPairTokenBank`/`TeacherRecordBank`/`ConditionalSampleMemory`，含 `cf_image/cf_text` 教师 aux 与 teacher anchor/audit）；`model/sample_contrast.py` 的 `source_margin_loss`（可选 teacher gate）；`training/losses.py` 的 `hard_pair_token_routing_loss`（3d）与 `hard_pair_text_token_routing_loss`（3f，复用 `HardPairTokenBank` 存文本源 token）；`model/config.py` 的 `conditional_memory_*`、`source_margin_*`、`teacher_audit_*`、`hard_pair_token_*` 与 `hard_pair_text_token_*`（默认关闭）；`training/losses.py` 用 `contrast_queue` 拼接 fresh+hard、用 `stats_queue` 做 anti、用 `cf_*` 做 source margin、采集 teacher/student 审计行与两个方向的 token replay；`model/jepa.py` 的 `commit_sample_queue` 在 optimizer step 末提交 `hard_pair_token_bank` 与 `hard_pair_text_token_bank`。单测覆盖 fresh/hard/stats 分离、阈值、年龄、簇配额、状态恢复、B=1/g=4 前反向、source margin 排序/旁路/教师 gate、teacher anchor/audit、假负例计数、3d hard-pair token 路由与 3f 对称重建路由；两个 `min_count` 都在快照前生效。从不含新 bank 的旧 checkpoint 初始化时，`conditional_memory.*`、`hard_pair_token_bank.*` 与 `hard_pair_text_token_bank.*` 作为空运行状态允许缺失；其他权重仍按原规则校验。
 
 <a id="sec-2.2.38"></a>
-#### 2.2.38 冻结教师线性 key 映射（P0 frozen bank；默认关闭）
+#### §2.2.38 （已归档）
 
-> **状态（2026-12-13）：P0 冻结 bank 头已训练；固定 eval 集 holdout 从 100 步的 10.68%/8.74%（margin 0.0916）单调升到 400 步的 **20.39%/16.50%**（margin 0.1275）；旧 4.85%/0.0783 是随机头加载错误，旧 14.56%/7.77 是另一个 eval draw。`fbkey_fix`（100 步、内容 query）key 空间 1.94%/2.91%、内容 direct 0.97%、contrast 围绕 \(\ln257\)，仍低于门禁；400 步 bank 头则作为 opt-in 样本级接口（§2.2.38 第 7 条）。默认关闭，不进入主路径。**
-
-**1. 定义。** 冻结教师最终 pooler 为 \(t^I,t^T\in\mathbb R^D\)（\(D=768\)）。P0 bank 用共享无 bias 线性头 \(W\in\mathbb R^{d\times D}\) 在 detach 的冻结特征上训练 balanced SigLIP + 队列中心化（§2.2.36 4f）；训练后固定 \(W\)，定义教师 key
-\[
-k^I=\mathrm{norm}\big(Wt^I-\mu_k^I\big),\qquad
-k^T=\mathrm{norm}\big(Wt^T-\mu_k^T\big),
-\]
-其中 \(\mu_k\) 是 key 队列均值（detach，不含当前行）。学生内容 pooled \(z^I,z^T\) 经可训练无 bias 线性头 \(P\in\mathbb R^{d\times d}\) 得 query
-\[
-q^I=\mathrm{norm}\big(Pz^I-\mu_q^I\big),\qquad
-q^T=\mathrm{norm}\big(Pz^T-\mu_q^T\big),
-\]
-损失为 \(\mathcal L=\tfrac12[\mathrm{InfoNCE}(q^I,\mathcal K^T)+\mathrm{InfoNCE}(q^T,\mathcal K^I)]\)，正样本是同一配对样本的 key，负样本来自 FIFO。\(W\) 从已有 ckpt 恢复并冻结（buffer `teacher_global_proj`），只有 \(P\)（`teacher_key_head`）接收该损失梯度。
-
-**2. 命题。**
-
-- **(P1) 固定 key 的排序目标。** \(W\) 固定后 key 几何不随学生漂移，§2.2.36 命题 A（中心化是逐 query 偏置）、B（margin 保持）、C（有限 logit 下 softplus 无零解）逐条适用。Lean 对应 `centered_inner`/`margin_preserved`/`softplus_pos`。
-- **(P2) margin 保持的定量门槛。** 400 步 P0 bank 头在固定 eval 集 holdout 的 own−other 为 \(m=0.1275\)（100 步为 0.0916）。若学生 query 与理想 query 的单位误差 \(\|q-u\|\le\varepsilon\)，Cauchy–Schwarz 给出每个内积的扰动 \(\le2\varepsilon\)，保序需
-  \[
-  2\varepsilon<m \quad\Longrightarrow\quad \varepsilon<0.0637 .
-  \]
-  `sharednp` 1600 步的 \(\cos\approx0.86\) 对应单位误差 \(\sqrt{2(1-0.86)}\approx0.53\)，比该门槛大一个量级。故本实验检验的不是“key 是否够强”，而是“内容表示能否把映射误差压到 \(0.064\) 以下”。
-- **(P3) 信息上限。** \(W\) 是 \(t\) 的确定性函数，不增加关于配对身份的信息；若内容 pooled \(Z\) 在给定预算下不含可提取的配对身份（P0 阶梯与 1600 步 `control` 的 train cross \(R^2\approx5\%\)），任何线性 \(P\) 都不能凭空恢复。该结论是数据处理的直接推论；它不证明有限样本下不可学，只说明上限来源。
-
-**3. 实验与门禁。** `fbkey`：c66 init、0.3B、B=1/g=4、Flickr-only、100 步；`teacher_global_token=1`，`teacher_global_proj` 从 `fb_s100.pt` 的 `frozen_bank_head.shared_proj.net.weight`（\(256\times768\)）复制并冻结；`teacher_key_contrast_weight=1.0`、`infonce`、shared linear、queue 256、min_queue 32、temperature 0.07、bias 0、center。对照 `fbkey0` 同 R、同配方、weight 0。主指标沿用 §2.2.36：**内容 direct（103 候选）≥3%** 且 self \(R^2\) 下降不超过 0.05、token 能量不塌缩；同时报告 key 空间 holdout 检索（g-key 臂为 0–1%）作为诊断。未过门禁则否定本族，不再扫 key 头/权重/队列。
-
-**4. 边界与不声称。** \(W\) 只在 400 个配对样本上训练，0.0916 是固定 eval 集 holdout 估计（all 0.0969），不是语义真值；key 与 \(g\) 同源（教师最终 pooler），不是新信息源；\(P\) 空间对齐不等于原始 \(Z\) 余弦对齐，也不等于 encoder 核心学到身份；内容 direct 与 key 空间检索必须同时报告；不声称语义 grounding、跨数据域泛化或长训收益。
-
-**5. `fbkey` 100 步结果（2026-12-12，否定）。** 两臂同一 c66 初始化、同一冻结 \(R\)（`fb_s100.pt` 的 `frozen_bank_head` 权重）、\(B=1,g=4\)、100 步：
-
-| 臂 | 内容 direct holdout i2t/t2i | 内容 cross \(R^2\) holdout | 内容 self \(R^2\) | key 空间 holdout i2t/t2i | key own−other |
-|---|---:|---:|---:|---:|---:|
-| `fbkey0`（weight 0） | 1.94% / 0.97% | 0.0088 / 0.0120 | 0.278 / 0.319 | 不适用（无 query 头） | — |
-| `fbkey`（weight 1.0） | 0.97% / 0.97% | 0.0130 / 0.0123 | 0.296 / 0.325 | 0.97% / 0.00% | +0.0003 |
-
-- `fbkey_fix`（修复后重跑）的 `teacher_key_contrast` 在 step25/50/75/100 为 4.914/5.629/5.945/5.242，围绕 257 键均匀 floor \(\ln257=5.55\) 震荡，没有下降趋势；训练轨迹有效。
-- **key 空间检索（修复后有效）**：holdout i2t（图 query→文 key）**1.94%**（2/103）、t2i（文 query→图 key）**2.91%**（3/103），own−other +0.0085/+0.0052；all 512 约 0.2–0.4%。头确实学到一点配对 margin，但低于 3% 门禁。
-- 修复前记录的 0.97%/0.0003 来自随机 `teacher_key_head`（结构匹配 bug），已撤回；内容 direct 与训练轨迹不受影响。
-- 训练健康：`jepa` 0.144、`native_pool` 0.676、`var` 1.67、无 NaN/OOM；内容 self \(R^2\) 没有退化。但内容 direct 从 1.94% 降到 0.97%，cross \(R^2\) 仅从 0.0088/0.0120 升到 0.0130/0.0123。
-- 结论（内容侧）：**把 key margin 提高到 0.1275（400 步）仍没有把身份写进内容 \(Z\)**；误差门槛 \(\varepsilon<0.0637\) 没有被满足。该结果与 §2.2.36 的 400/800/6400 次采样阴性一致，说明瓶颈是内容表示而不是 key 质量/队列/头容量。key 空间头只学到很小的可迁移 margin，仍不足以检索。
-- 诊断：固定 eval 集上 P0 头空间 400 步 holdout 为 20.39%/16.50%（own−other 0.1275），fb head + LN 的 `g_only` 为 9.71%/0.97%，说明 LayerNorm/中心化路径主要损失 t2i 实例方向；这不是内容 direct 的替代。
-
-**6. 可训练 token 读出（§2.2.39 的前置结论）。** 上述否定把唯一未测的表示路径指向“冻结 token 上的可训练池化”：用掩码 attention pooling + 线性投影从冻结 SigLIP token 读出样本向量，key 仍用冻结 \(W\)。§2.2.28 的 `MaskedAttentionPool.lean` 已证权重非负、和为 1、范数界与空掩码零输出；C196 的只读 `token_readout_bound` 给出线性 flatten readout 在 307 train/103 holdout 上 2.91%/4.85%（i2t）的经验上界。该路线只服务样本级读出，不进 JEPA/decoder；若 100 步 key 空间 holdout 仍 <3%，则冻结 token 路线在本预算下也被否定，剩余可靠对齐只有确定性教师 pooler \(g\)。
-
-**7. 样本级接口对照（2026-12-13，opt-in）。** 固定 eval 集 512 对，比较 JL+LN、P0 bank 头及 hybrid；P0 头按 100/200/300/400 步递增（400 次/800/1200/1600 次配对采样）：
-
-| 表示 | 100 步 holdout | 200 步 | 300 步 | 400 步 | 400 步 i2t/t2i 语义 share |
-|---|---:|---:|---:|---:|---:|
-| `frozen_bank` / `bank_centered` | 10.68/8.74% | 14.56/12.62% | 15.53/16.50% | **20.39/16.50%** | 55.97/48.73% |
-| `hybrid_bank_0.5` | 10.68/5.83% | 15.53/15.53% | 15.53/17.48% | **19.42/20.39%** | 55.58/48.14% |
-| `g_jl_ln`（旧固定 JL+LN） | 8.74/3.88% | 同左 | 同左 | 同左 | 52.25/22.70% |
-| 内容 direct | 0.97/0.97% | 1.94/2.91% | 1.94/3.88% | 1.94/0.97% | 21.14/28.77% |
-| 随机 | 0.97/0.97% | — | — | — | 30.62/30.62% |
-
-- `bank_centered = normalize(Wt-μ)`（P0 头 + bank 队列均值，无 LayerNorm）；`hybrid_bank = [bank; 0.5*normalize(content)]`。400 步时 `hybrid_bank` 达到 holdout **19.42%/20.39%**、语义 **55.58%/48.14%**，双向均明显高于随机，是当前最强样本级 Z 接口。
-- 100→400 的 i2t 从 10.68% 升到 20.39%，t2i 从 8.74% 升到 16.50–20.39%；曲线在 400 步仍上升，但按预注册上限停止，不做 500 步长训。
-- 内容 encoder direct 仍 1.94%/0.97%、语义 21.14%/28.77%（低于随机）：接口收益来自教师 bank 头的线性校准/中心化，不是内容 encoder 学会身份。
-- 实现：`model/representation.py:teacher_bank_key`（opt-in）；默认 `hybrid_sample_z` 仍用 JL+LN。它只服务样本级读出/检索，不进入 JEPA/decoder；不声称组合/蕴含语义。
-- 边界：bank 头依赖配对采样与 train split 队列均值；换域/长训需重新确认；`hybrid_bank` 的 t2i 20.39% 是 103 候选的小样本估计。
+> **2026-12-23 归档整理**：本节已迁入 [archive.md#sec-2.2.38](archive.md#sec-2.2.38)。归档依据：固定教师 pooler JL 投影 / 教师 bank-key 读出与训练目标 / 固定语义锚定或规范坐标蒸馏，违反 Architecture.md §1.3（不预设固定语义维度）与 §2.3 可预测性边界由学习确定；对应 C198–C254/C555/C567 记录已迁入 docs archive。 原 § 编号与锚点保留，旧链接仍可定位到此指针。
 
 <a id="sec-2.2.39"></a>
-#### 2.2.39 冻结 token 上的可训练读出（token readout；默认关闭）
+#### §2.2.39 （已归档）
 
-> **状态（2026-12-12）：已实现、默认 `content`；`tokens` 100 步实验已跑并否定（见第 5 条）。** 动机是 §2.2.38 的 `fbkey` 内容侧否定：内容 pooled \(Z\) 无法把误差压到 \(0.0458\) 以下，而冻结 token 的只读线性界在 103 holdout 上仍有约 4.85%/13.59%（teacher token control，见本轮 `readout_fbkey.json`）。本机制不改变 JEPA/decoder，只把样本级 query 换成冻结 token 的可训练池化。
-
-**1. 定义。** 对冻结 SigLIP token 序列 \(z_j\in\mathbb R^D\)（图像 patch / 文本 token，\(D=768\)）和有效掩码 \(m_j\in\{0,1\}\)，可训练读出为
-\[
-s_j=\frac{\langle q,\mathrm{LN}(z_j)\rangle}{\sqrt D},\qquad
-w_j=\frac{m_j e^{s_j}}{\sum_{k}m_k e^{s_k}},\qquad
-p=\sum_j w_j z_j,\qquad
-u=Pp,
-\]
-其中 \(q\in\mathbb R^D\) 是每模态独立的可训练 query，\(P\in\mathbb R^{d\times D}\) 是无 bias 线性投影。\(u\) 作为 §2.2.36/§2.2.38 教师 key 的 query，key 仍是冻结 \(W t_{\text{pooler}}\)。全空掩码行输出零，损失按 paired 旁路；B=1 逐样本 softmax，不使用任何 batch 统计。
-
-**2. 命题（核心已在 Lean 中）。**
-- **(P1) 凸组合。** 非空掩码下 \(w_j\ge0\)、\(\sum_j w_j=1\)，故 \(p\) 位于有效 token 的凸包内；全空掩码时 \(p=0\)。Lean：`MaskedAttentionPool.alpha_nonneg` / `alpha_sum_one` / `pooled_of_mask_zero`。
-- **(P2) 范数界。** \(\|p\|\le\sum_j\|w_j z_j\|\)，即读出的范数不超过逐 token 范数的加权平均。Lean：`MaskedAttentionPool.norm_pooled_le`。该界不证明检索收益或梯度有界。
-- **(P3) 存在性，不保证可学。** 教师最终 pooler 本身就是“attention pooling + LN + MLP”的输出，因此存在一组 \((q,P)\)（以及更强的 MLP 形式）使 \(u\) 接近教师 key；这是存在性陈述，不证明 400/1600 次采样内优化可达，也不证明误差能压到 §2.2.38 的 \(0.045\) 门槛。
-- **(P4) 信息边界。** 读出只使用冻结 token，不能增加 token 中不存在的信息；C196 的线性 flatten readout 2.91%/4.85%（i2t，307 train/103 holdout）是经验参照，不是定理上界。本轮 `readout_fbkey.json` 的 teacher token control 为 4.85%/13.59%（i2t/t2i），说明 token 中仍存有可线性提取的跨模态身份。
-
-**3. 实验与门禁。** `tokenread`：c66 init、0.3B、Flickr-only、B=1/g=4、100 步；`teacher_global_token=1`，`teacher_global_proj` 复制 `fb_s100` 的冻结线性头；`teacher_key_contrast_weight=1.0`、`infonce`、queue 256、min_queue 32、temperature 0.07、bias 0、center、`--teacher-key-query-source tokens`。主指标：**key 空间 holdout i2t ≥3%** 且 own−other >0；同时报告内容 direct、self \(R^2\)、token 能量与训练健康。若 100 步达标，扩到 200/300/400；若仍 <3%，则冻结 token 路线在本预算下否定，停止该族，不再扫 pooling 结构/权重。
-
-**4. 边界与不声称。** 读出读取的是冻结教师 token（与学生前端同源），不是共享 core 的输出；它只服务样本级读出/检索，不进入 JEPA 目标、掩码重建、reader 或 decoder，因此不构成全图泄漏。读出空间对齐不等于原始 \(Z\) 余弦对齐，也不等于 encoder 核心学到身份；不声称语义 grounding、跨域泛化或长训收益。单 seed、100 步、单一 Flickr 域。
-
-**5. `tokenread` 100 步结果（2026-12-12，否定）。** c66 init、\(B=1,g=4\)、100 步：`teacher_key_contrast` 在 step25/50/75/100 为 5.566/5.570/6.070/5.031，围绕 \(\ln257=5.55\) 震荡，无下降趋势；key 空间 holdout i2t/t2i = 0.97%/0.97%（随机 0.97%），own−other 仅 +0.0040/+0.0053；内容 direct 0.97%/0.97%，cross \(R^2\) 0.0079/0.0116，self \(R^2\) 0.280/0.319；`jepa` 0.229、`native_pool` 0.407、`var` 1.35，训练健康。对照：只读 teacher token 线性 control 为 4.85%/13.59%，说明 token 中有可线性提取的身份；但 400 次采样下的单 query attention-pool + 线性投影没有学出来。**裁决：不扩步、不扫 pooling 结构/权重，冻结 token 路线在当前预算下否定；剩余可靠样本级对齐仍是确定性教师 pooler \(g\)。** 该否定不覆盖 6400 次采样、更强读出（多头/MLP）或从教师 pooler 初始化的变体。
+> **2026-12-23 归档整理**：本节已迁入 [archive.md#sec-2.2.39](archive.md#sec-2.2.39)。归档依据：固定教师 pooler JL 投影 / 教师 bank-key 读出与训练目标 / 固定语义锚定或规范坐标蒸馏，违反 Architecture.md §1.3（不预设固定语义维度）与 §2.3 可预测性边界由学习确定；对应 C198–C254/C555/C567 记录已迁入 docs archive。 原 § 编号与锚点保留，旧链接仍可定位到此指针。
 
 <a id="sec-2.2.40"></a>
 #### 2.2.40 样本条件 latent cross-attention 读出（新建样本级配置默认；工程选择，非对齐验证）

@@ -27,6 +27,8 @@ def add_optin_arguments(parser):
     parser.add_argument("--adaptive-frame-sync-readout",
                         type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
                         help="DEV §2.2.210：U→UR 时同步旋转 W_raw 的 C/c（q→qR）；默认 0")
+    parser.add_argument("--image-connector-token-adapter-rank", type=int, default=None,
+                        help="DEV §2.2.297 MT-LRA：冻结图像 connector token 输出的零均值低秩残差秩；0=关闭（默认）")
     parser.add_argument("--good-view-enabled", type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
                         help="多 caption + 图像 crop 的 good-view 总开关（默认关闭；需 parquet/HF manifest）")
     parser.add_argument("--good-view-data", type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
@@ -893,6 +895,8 @@ def add_optin_arguments(parser):
 def optin_config_kwargs(args, _scon_ids=(), _scon_prior=(), _scon_bias=(), _wp_holdout=()):
     """返回 opt-in MJEPAConfig 字段的关键字参数。"""
     return dict(
+        image_connector_token_adapter_rank=int(
+            args.image_connector_token_adapter_rank or 0),
         pooled_frame_weight=args.pooled_frame_weight,
         teacher_anchor_frame=bool(args.teacher_anchor_frame
                                   if args.teacher_anchor_frame is not None else 0.0),

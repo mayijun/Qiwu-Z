@@ -5,7 +5,7 @@
 > **相关实验方向**：[读出、线性探针与检索/语义测量](../../docs/experiments/experiment-index/readout-probe.md) · [Decoder 文本输出、LM Head 与生成解码](../../docs/experiments/experiment-index/decoder-output-head.md)
 > **相关功能页**：[语义对齐、坐标帧与源接口](alignment-coordinate.md) · [读出塌缩、初始化退化与逃逸](anticollapse-readout.md) · [损失目标、跨模态 CE、对比与蒸馏](loss-objective.md) · [区域—短语 Grounding 与区域源选择性](region-grounding.md)
 > 返回 [功能索引](README.md) · [math.md](../../math.md) · [全量章节路由](../section-index.md) · [现行契约](../current-contract.md)
-> 共 **71** 条（现行 5 / DEV 58 / 归档 8 / 混合 0）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
+> 共 **72** 条（现行 5 / DEV 59 / 归档 8 / 混合 0）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
 
 | 章节 | 功能 / 主题（检索关键词） | 状态 | Lean 证明（lean-math） |
 |---|---|---|---|
@@ -16,10 +16,10 @@
 | [§2.2.27](../active.md#sec-2.2.27) | 线性对比头：共享无 bias 线性投影替换 MLP，对比特征只能是 `Wz`；核方向不可见，对齐只发生在商空间 | 现行 | — |
 | [§2.2.28](../active.md#sec-2.2.28) | 样本级 attention pooling：共享 query 的 masked softmax 凸组合，替代 token mean；空集为零、无 batch 统计… | 现行 | — |
 | [§2.2.29](../archive.md#sec-2.2.29) | token 级教师锚定：固定共享投影 R（行正交×√(D/d)）把教师 token 投到 Z 空间，逐有效 token 余弦；token 匹配 ⇒ pooled/检索几何继承教师… | 归档 | — |
-| [§2.2.38](../active.md#sec-2.2.38) | 冻结教师线性 key 映射：P0 frozen bank 头作固定 key、内容 pooled Z 经线性头作 query；margin–误差门槛 | 现行 | — |
-| [§2.2.39](../active.md#sec-2.2.39) | 冻结 token 上的可训练读出：masked attention pooling + 线性投影作 teacher-key query | 现行 | — |
+| [§2.2.38](../archive.md#sec-2.2.38) | 冻结教师线性 key 映射：P0 frozen bank 头作固定 key、内容 pooled Z 经线性头作 query；margin–误差门槛 | 归档 | — |
+| [§2.2.39](../archive.md#sec-2.2.39) | 冻结 token 上的可训练读出：masked attention pooling + 线性投影作 teacher-key query | 归档 | — |
 | [§2.2.40](../active.md#sec-2.2.40) | 样本条件 latent cross-attention：masked mean 经零初始化低秩偏置生成 query；多 query/head 对同源 token 加权，输出仍为 d 维 | 现行 | [ConditionalCrossAttentionPool.lean](../../lean-math/LeanMath/Encoder/ConditionalCrossAttentionPool.lean) |
-| [§2.2.49](../dev.md#sec-2.2.49) | 冻结教师键读出：核不变性、读出一致≠raw Z 一致（二维反例）、中心化键常数读出非最优；A 在训练清单 4096 对拟合后冻结 | DEV | — |
+| [§2.2.49](../archive.md#sec-2.2.49) | 冻结教师键读出：核不变性、读出一致≠raw Z 一致（二维反例）、中心化键常数读出非最优；A 在训练清单 4096 对拟合后冻结 | 归档 | — |
 | [§2.2.51](../archive.md#sec-2.2.51) | 教师键 margin 与学习读出精度：余弦扰动界、margin 扰动界、分空间 δ/2 必要条件；原生 g 蒸馏 δ_nat≈0.020（需 ε<0.010… | 归档 | — |
 | [§2.2.52](../archive.md#sec-2.2.52) | 共享槽读出：同一组 K 个共享 query 的槽级对称 InfoNCE、FIFO 负例、中心化与方差下限；常数槽损失 log(Q+1)、K 容量边界 | 归档 | — |
 | [§2.2.57](../dev.md#sec-2.2.57) | 多 caption 文本→图像集成：caption0 map 不变，比较五句预测均值、逐句、分数集成与均值训练 map；image-level split、配对图像 bootstrap | DEV | — |
@@ -46,6 +46,7 @@
 | [§2.2.65o](../dev.md#sec-2.2.65o) | reader 源替换差分的序列共同能量与位置内分量 | DEV | — |
 | [§2.2.74](../dev.md#sec-2.2.74) | pooled Z 的 center/diag/去 PC/收缩白化与 train-only 选择 | DEV | — |
 | [§2.2.77](../dev.md#sec-2.2.77) | 文本 head excitation-only SADL（SADL-TX1）与配对置换不变性 | DEV | — |
+| [§2.2.301](../dev.md#sec-2.2.301) | 源忠实性 demand–supply 诊断（SF-DS）：tap 探针 supply 下界与 decoder 实现对比，只读定义草案 | DEV | — |
 | [§2.2.78](../dev.md#sec-2.2.78) | 文本 head 行空间可学习的参数化 | DEV | [HeadRowSpace.lean](../../lean-math/LeanMath/Encoder/HeadRowSpace.lean) · [HeadSpectrum.lean](../../lean-math/LeanMath/Encoder/HeadSpectrum.lean) |
 | [§2.2.79](../dev.md#sec-2.2.79) | 判别性 cloze：让常数解在任务上失败的上界与梯度 | DEV | [DiscriminativeCloze.lean](../../lean-math/LeanMath/Encoder/DiscriminativeCloze.lean) |
 | [§2.2.80](../dev.md#sec-2.2.80) | 文本锚定在线概念分类器：投影对齐、核盲区与塌缩点梯度 | DEV | [FrozenConceptAnchor.lean](../../lean-math/LeanMath/Encoder/FrozenConceptAnchor.lean) |
@@ -66,10 +67,10 @@
 |  [§2.2.113](../archive.md#sec-2.2.113)  |  词宽度证书：κ 的坐标不变性、κ 上界⇔R 上界与形状约束候选  |  归档  |  [ShapeCertificate.lean](../../lean-math/LeanMath/Encoder/ShapeCertificate.lean)  |
 | [§2.2.114](../archive.md#sec-2.2.114) | 集合值文本锚 MIL：去均值、logsumexp 界、共模塌缩排除与 C377 类间 CE | 归档 | — |
 | [§2.2.121](../dev.md#sec-2.2.121) | reader 带宽/接口：均匀汇聚差模抵消、top-k 锐化与实测阴性 | DEV | [ReaderTopK.lean](../../lean-math/LeanMath/Encoder/ReaderTopK.lean) |
-| [§2.2.122](../dev.md#sec-2.2.122) | extra readout slots：reader 行数扩容的接口与 G0 边界 | DEV | [ReaderSlots.lean](../../lean-math/LeanMath/Encoder/ReaderSlots.lean) |
+| [§2.2.122](../archive.md#sec-2.2.122) | extra readout slots：reader 行数扩容的接口与 G0 边界 | 归档 | [ReaderSlots.lean](../../lean-math/LeanMath/Encoder/ReaderSlots.lean) |
 | [§2.2.130](../dev.md#sec-2.2.130) | 重复观测下线性 CKA 的可靠性分解：单观测衰减可测，但不迁移到检索 | DEV | [ReliabilityCKA.lean](../../lean-math/LeanMath/Encoder/ReliabilityCKA.lean) |
 | [§2.2.131](../dev.md#sec-2.2.131) | 检索侧的单观测衰减：cosine 的分母膨胀、排序翻转，以及为什么 `CKA*` 不是检索上限 | DEV | [ReliabilityRetrieval.lean](../../lean-math/LeanMath/Encoder/ReliabilityRetrieval.lean) |
-| [§2.2.135](../dev.md#sec-2.2.135) | slot 专用低秩输出投影：共享 reader 同映射坍缩的检验 | DEV | [ReaderSlotProjection.lean](../../lean-math/LeanMath/Encoder/ReaderSlotProjection.lean) |
+| [§2.2.135](../archive.md#sec-2.2.135) | slot 专用低秩输出投影：共享 reader 同映射坍缩的检验 | 归档 | [ReaderSlotProjection.lean](../../lean-math/LeanMath/Encoder/ReaderSlotProjection.lean) |
 | [§2.2.145](../dev.md#sec-2.2.145) | 注意力集中度：池化不会放大差分，增益上界是 token 数 | DEV | — |
 | [§2.2.148](../archive.md#sec-2.2.148) | 词身份在 reader 输出处丢失，以及内容词辅助头 | 归档 | — |
 | [§2.2.160](../dev.md#sec-2.2.160) | 线性 head 的初始化基：教师残差最优 = 秩-k 截断、能量上界与换基不变 | DEV | — |

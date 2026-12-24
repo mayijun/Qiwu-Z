@@ -13,13 +13,13 @@
 | [§2.2.6](../dev.md#sec-2.2.6) | 潜预测损失的备选度量（含 GPU 友好性） | DEV | — |
 | [§2.2.18](../active.md#sec-2.2.18) | 样本级对比头与 B=1 FIFO 队列反塌缩（P1）：InfoNCE 默认/SigLIP 可选、队列负样本、样本级无偏方差/相关、当前 step 窗口防历史掩盖、`N>=d+1`… | 现行 | [PairedContrastive.lean](../../lean-math/LeanMath/Encoder/PairedContrastive.lean) · [SampleSigLIP.lean](../../lean-math/LeanMath/Encoder/SampleSigLIP.lean) |
 | [§2.2.24](../active.md#sec-2.2.24) | JEPA LN 后 L1/L2 目标：逐 token 无仿射 LayerNorm 后 L1/L2，target detach，B=1 有定义 | 现行 | — |
-| [§2.2.294](../dev.md#sec-2.2.294) | 逐 token 置信度加权 JEPA（opt-in 默认 cosine）：C870 单掩码残差→`w(1-cos)-λ log w`、w∈(e^-smax,1)，预测器标量置信度头；C883 学习头 uncertainty 100 步 `pilot_fail_stop_100` 关闭（fixed shared +0.06%、bf16 bias 学习门 FAIL）；Lean 29 条：非负/零集/单调/logistic 严格界/clip 最优权重与内点闭式/误差 Lipschitz/导数闭式/闭式负反馈 `w*=clip(prior/e,wmin,1)` 单调与最优；默认关闭；uncertainty_feedback 独立未验证 | DEV（学习头关闭） | [UncertaintyWeightedJepa.lean](../../lean-math/LeanMath/InfoTheory/UncertaintyWeightedJepa.lean) |
+| [§2.2.294](../dev.md#sec-2.2.294) | 逐 token 置信度加权 JEPA（opt-in）：可选置信度头 `w(1−cos)−λ log w`；Lean 29 条（非负/零集/单调/闭式最优/负反馈）；C883 学习头 100 步 FAIL 关闭，uncertainty_feedback 未验证 | DEV（学习头关闭） | [UncertaintyWeightedJepa.lean](../../lean-math/LeanMath/InfoTheory/UncertaintyWeightedJepa.lean) |
 | [§2.2.32](../archive.md#sec-2.2.32) | 跨模态全局预测：掩码内容池化 → 共享 predictor → 配对模态干净教师 g；无泄漏、B=1；精确命中继承对齐 | 归档 | — |
 | [§2.2.36](../archive.md#sec-2.2.36) | 教师键控的样本级对比：冻结教师 \(g\) 作队列 key、掩码内容池化作 query，中心化 + SigLIP/InfoNCE；不改主干 | 归档 | — |
 | [§2.2.41](../active.md#sec-2.2.41) | 共享 caption 内容 token 袋辅助预测：干净文本多热目标、图文 pooled Z 共享线性头与全词表 BCE；B=1 可算 | 现行 | [CaptionBagObjective.lean](../../lean-math/LeanMath/Reasoning/CaptionBagObjective.lean) |
 | [§2.2.43](../dev.md#sec-2.2.43) | 低预算概念袋校准：软标签 BCE、正权重不改变零梯度条件、边际 logit 驻点、缺词持续正梯度、共享头权重坐标梯度、停梯度内容零导数 | DEV | [CaptionBagCalibration.lean](../../lean-math/LeanMath/Reasoning/CaptionBagCalibration.lean) |
 | [§2.2.44](../dev.md#sec-2.2.44) | 外部验证器与伪配对闭环：正例只降类内自由度、负例排除塌缩、坐标只能由绝对锚固定；V1/V2/V3 有限代数命题 | DEV | [ValidatorPairing.lean](../../lean-math/LeanMath/Reasoning/ValidatorPairing.lean) |
-| [§2.2.46](../dev.md#sec-2.2.46) | 非对称教师键控对比：`both` 的半权重分解、零集严格松弛、单方向保留同尺度 \(0.5L_{i2t}\)；信息不对称假设与不可声称边界 | DEV | — |
+| [§2.2.46](../archive.md#sec-2.2.46) | 非对称教师键控对比：`both` 的半权重分解、零集严格松弛、单方向保留同尺度 \(0.5L_{i2t}\)；信息不对称假设与不可声称边界 | 归档 | — |
 | [§2.2.47](../archive.md#sec-2.2.47) | 教师相似度硬负例：子集损失 ≤ 全集（优化下界）、同规模 top-k 最硬性、硬/易 witness、假负例 \(\tau\) 门控与队列边界 | 归档 | — |
 | [§2.2.48](../archive.md#sec-2.2.48) | 配对教师键余弦对齐：非负/零集、单方向误差到距离、中心化单位查询空间的余弦迁移下界（键配对余弦减两侧误差，非 raw Z/direct 检索）、中心化键常数塌缩非最优… | 归档 | — |
 | [§2.2.50](../archive.md#sec-2.2.50) | 跨模态 pooled 残差：FIFO target 均值去共模、偏移不变性、中心化常数预测非零损失；C240 弱样本特异信号 +0.027/+0.013 | 归档 | — |
@@ -34,9 +34,9 @@
 | [§3.19.8.3](../dev.md#sec-3.19.8.3) | 读数 ceiling：G3/G4 使用教师同读出，区分 pooled 头、mean-token 与学生固定 W 的可达性 | DEV | — |
 | [§3.19.8.4](../dev.md#sec-3.19.8.4) | DC/AC 分解：token 项对样本均值的径向分量、末位槽位折中、权重与教师侧可达性 | DEV | — |
 | [§3.19.8.5](../dev.md#sec-3.19.8.5) | pooled 目标共模/实例尺度与去中心条件数；C403 非对称教师均值减法不是对称中心化，H4 强前提未被单独验证 | DEV | — |
-| [§3.19.8.6](../dev.md#sec-3.19.8.6) | 行均值读出的可辨识性与秩上界、语义槽位候选；`SemanticSlotRank` 只覆盖所证矩阵/投影命题 | DEV | — |
-| [§3.19.8.7](../dev.md#sec-3.19.8.7) | 读出层级：固定 W、训练行最小二乘、样本相关读出；S5 的 n≤d 插值零残差不是 held-out 上界；正规方程/右逆已 Lean | DEV | — |
-| [§3.19.8.8](../dev.md#sec-3.19.8.8) | 对称中心化实现边界：逐坐标 EMA 与标量广播 bug；受污染轮次的中心/塌缩结论不得外推 | DEV | — |
+| [§3.19.8.6](../archive.md#sec-3.19.8.6) | 行均值读出的可辨识性与秩上界、语义槽位候选；`SemanticSlotRank` 只覆盖所证矩阵/投影命题 | 归档 | — |
+| [§3.19.8.7](../archive.md#sec-3.19.8.7) | 读出层级：固定 W、训练行最小二乘、样本相关读出；S5 的 n≤d 插值零残差不是 held-out 上界；正规方程/右逆已 Lean | 归档 | — |
+| [§3.19.8.8](../archive.md#sec-3.19.8.8) | 对称中心化实现边界：逐坐标 EMA 与标量广播 bug；受污染轮次的中心/塌缩结论不得外推 | 归档 | — |
 | [§3.19.8.10](../dev.md#sec-3.19.8.10) | B=1 EMA 原型代理：S10 逐样本链式因子；β=0 不满足 S8 零和；旧“同类梯度同向同尺度”已撤回 | DEV | — |
 | [§3.19.8.11](../dev.md#sec-3.19.8.11) | 属性约束的闭式读出校准：增广最小二乘 S12/S13、类方向估计噪声与不可兼得边界；Lean 未形式化 | DEV | — |
 | [§3.19.8.12](../dev.md#sec-3.19.8.12) | 事后线性读出为何整体无效（S17 Fisher 比在可逆线性变换下不变）、均值读出的集合盲区（S18）、监督路径的属性能达性上界（S19：\(I(Y;z)\le I(Y;T)\)… | DEV | — |
@@ -52,4 +52,4 @@
 | [§3.19.10](../dev.md#sec-3.19.10) | frontend→Z 零初始化线性残差旁路：P1 零值等价、P2 梯度通路、P3 秩边界… | DEV | — |
 | [§2.2.242](../dev.md#sec-2.2.242) | 训练期原型辅助目标在 B=1 下的塌缩与可估计性：均匀/one-hot 塌缩驻点、EMA 中心不足、批内中心化/边际退化、结构防塌缩必要条件；Lean `PrototypeObjective`；C742 预注册未运行 | DEV | [PrototypeObjective.lean](../../lean-math/LeanMath/Encoder/PrototypeObjective.lean) |
 | [§2.2.244](../dev.md#sec-2.2.244) | 无固定 K 的动态原型集：分位数新奇度出生、对偶价格 margin 校正、one-hot 非驻点、近重复合并误差界；Lean `PrototypeObjective`；CPU 冒烟 | DEV | [PrototypeObjective.lean](../../lean-math/LeanMath/Encoder/PrototypeObjective.lean) |
-| [§2.2.286](../dev.md#sec-2.2.286) | RTA-SP-CDNRD：RTA 主锚点 + CD-NRD 辅助项 `λ w_S ℓ_S`、循环 `m,o,j,∅` 分层条件调度、stop-grad 变体 A；Lean 8 条 PASS；opt-in 变体 A 默认关闭；C868 100 步全门 PASS；C873 独立 200 步扩展 `extension_fail_stop_200`（G0/G1/G2 PASS，唯一 G3 shared mean +0.3235% 超 1.00× FAIL） | DEV（已实现 opt-in 默认关；C873 200 strict FAIL 停止） | [PredictabilityDecomposedTarget.lean](../../lean-math/LeanMath/InfoTheory/PredictabilityDecomposedTarget.lean)（8 条） |
+| [§2.2.286](../dev.md#sec-2.2.286) | RTA-SP-CDNRD：RTA 主锚 + CD-NRD 辅助 `λ w_S ℓ_S`、分层条件调度、stop-grad 变体 A；Lean 8 条；C868 100 步 PASS、C873 200 步仅 G3 shared FAIL 停止 | DEV（C873 停；默认关） | [PredictabilityDecomposedTarget.lean](../../lean-math/LeanMath/InfoTheory/PredictabilityDecomposedTarget.lean)（8 条） |

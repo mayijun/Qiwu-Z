@@ -860,6 +860,18 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
             "text_connector_adapter_rank>0 需要 text_frontend=siglip2_text")
     if float(getattr(cfg, "text_connector_adapter_scale", 1.0)) < 0.0:
         raise ValueError("text_connector_adapter_scale 必须非负")
+    _icr = int(getattr(cfg, "image_connector_token_adapter_rank", 0) or 0)
+    if _icr < 0:
+        raise ValueError("image_connector_token_adapter_rank 必须非负")
+    if _icr > 0:
+        if str(getattr(cfg, "image_frontend", "")) != "siglip2":
+            raise ValueError(
+                "image_connector_token_adapter_rank>0 需要 image_frontend=siglip2")
+        _ich = int(getattr(cfg, "hidden_dim", 0) or getattr(cfg, "dim", 0) or 0)
+        if _icr >= _ich:
+            raise ValueError(
+                "image_connector_token_adapter_rank 必须 < hidden_dim"
+                f"（rank={_icr}, hidden_dim={_ich}）")
     _zbs = str(getattr(cfg, "frontend_z_bypass_source", "frontend"))
     if _zbs not in ("frontend", "tower"):
         raise ValueError("frontend_z_bypass_source 只支持 frontend|tower")
@@ -2737,6 +2749,9 @@ def config_from_checkpoint(raw_cfg):
     """
     known = set(MJEPAConfig.__dataclass_fields__)
     values = dict(raw_cfg or {})
+    if "image_connector_token_adapter_rank" not in values:
+        # §2.2.297 旧 ckpt 没有 MT-LRA；缺省关闭以逐位恢复旧路径。
+        values["image_connector_token_adapter_rank"] = 0
     if "adaptive_frame" not in values:
         # C632 前的 checkpoint 不含在线帧；缺省必须逐位恢复旧路径。
         values["adaptive_frame"] = "off"
