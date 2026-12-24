@@ -350,6 +350,7 @@ import LeanMath.Encoder.PairedCrossMoment
 import LeanMath.Encoder.ClosedFormDistill
 import LeanMath.Encoder.CenteredClosedFormDistill
 import LeanMath.Encoder.ScalarFrameTrunk
+import LeanMath.Encoder.ResidualHyperConnection2
 import LeanMath.Encoder.QkRmsStability
 import LeanMath.Encoder.SharedSubspaceDistill
 import LeanMath.Encoder.TextConnectorAdapter

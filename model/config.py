@@ -56,7 +56,8 @@ class _TrunkConfig:
     # scalar_rms 与正交帧交换见 Lean ScalarFrameTrunk，仅作候选/显式覆盖保留）。
     # ""=沿用 encoder。
     trunk_backbone: str = "hybrid"  # transformer | mamba | hybrid | ""（沿用 encoder）
-    core_norm_kind: str = "layernorm"  # layernorm | scalar_rms
+    # DEV §2.2.302：rms = 主流逐维 gain RMSNorm（无中心化/无 bias，opt-in，非默认）。
+    core_norm_kind: str = "layernorm"  # layernorm | scalar_rms | rms
     # C645 / DEV §2.2.119.10：attention 块在 softmax 前对 Q/K 做逐头 RMS（Lean QkRmsStability）。
     # 默认 False = 逐字旧路径；只作用于 core（trunk），不影响前端与 decoder。
     core_qk_norm: bool = False
@@ -1512,8 +1513,8 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
     if _tb not in ("", "transformer", "mamba", "hybrid"):
         raise ValueError("trunk_backbone 只支持 空|transformer|mamba|hybrid")
     if str(getattr(cfg, "core_norm_kind", "layernorm")) not in (
-            "layernorm", "scalar_rms"):
-        raise ValueError("core_norm_kind 只支持 layernorm|scalar_rms")
+            "layernorm", "scalar_rms", "rms"):
+        raise ValueError("core_norm_kind 只支持 layernorm|scalar_rms|rms")
     if int(getattr(cfg, "core_ema_blocks", 0) or 0) < 0:
         raise ValueError("core_ema_blocks 必须非负")
     if int(getattr(cfg, "lr_warmup_steps", 0) or 0) < 0:

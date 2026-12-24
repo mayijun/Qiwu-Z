@@ -3,10 +3,12 @@
 > **关注问题**：decoder/reader 是否真正消费源内容：own/other/zero/donor 反事实、source-necessary/SNC、源残差与 skip、cross-attention（M4/M4b）、gate/cap/softcap/余弦覆盖/线性增益、reader 汇聚与源通路定位。
 > **相关方向**：[读出、线性探针与检索/语义测量](readout-probe.md)、[损失目标、蒸馏与训练目标设计](loss-objective.md)、[训练、优化器、调度与恢复](training-optimizer.md)、[数据、评测与实验协议审计](data-eval-protocol.md)
 > 返回 [方向索引](README.md) · [实验文档索引](../../../Experiments.md)
-> 共 **90** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
+> 共 **92** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
 
 | 日期 | 实验 | 标题/简报 | 状态/裁决 | 其他方向 |
 |---|---|---|---|---|
+| 2026-12-24 | [C959](../../../experiments/2026-12-24_c959-rms-vs-layernorm-s300/README.md) | C959 `layernorm` vs `scalar_rms` 300 步双臂源忠实性对照（重建 core） | `no_significant_difference`：主指标 RMS−LN Δ +.01584 [−.00445,+.03539]；次指标互有胜负；默认 `layernorm` 不变 | [归一化/尺度][] |
+| 2026-12-24 | [C957-ctrl](../../../experiments/2026-12-24_c957-ctrl-s3700-800step-source-curve/README.md) | C957-ctrl fresh-stream s2900→s3700（800 步）源忠实性观察 + 分层 | `fresh_high_not_sig_delta`：s3700 +.7997 v2 cluster [.491,1.163]、MDE .480；Δ +.0626 CI 跨0；own 持平/donor 走低、allowed_mass cluster>0、top1 own .2173 Δ CI>0、donor/zero agreement 首次 CI>0；own CE +.062/q_ce_delta +.634 变差；health/ckpt PASS，active s3700 | [数据/评测][] |
 | 2026-12-24 | [C957](../../../experiments/2026-12-24_c957-source-faithfulness-v2-evaluator/README.md) | C957 source-faithfulness/v2 evaluator + §2.2.298 更新 + self-test | `v2_implemented`：v1 字段全保留，增 cluster bootstrap、design effect/MDE80、subtype 分层、平衡加权；evaluator SHA `b817b373…e3a7`、self-test 20/20；C952 回填一致；不改模型/默认 | [数据/评测][] |
 | 2026-12-24 | [C956](../../../experiments/2026-12-24_c956-source-faithfulness-stage0-audit/README.md) | C956 source-faithfulness/v1 Stage 0 只读审计（detail497 + C952–C954 + C914） | `stage0_audit`：497/497 source_decidable 已单 token 双差；cluster deff 3.95/3.69、cluster CI [.360,.931]、MDE80 .408；加权口径敏感（.387–.844）；matched-swap MDE .198、CI 含 0；不改契约/默认 | [数据/评测][] |
 | 2026-12-24 | [C955](../../../experiments/2026-12-24_c955-ctrl-s2500-200step-source-curve/README.md) | C955 fresh-stream s2300→s2500（200 步）源忠实性观察 | `fresh_break_old_plateau`：s2500 +.6982，Δ +.0809 [+.0084,+.1546] 显著，首破旧 ~.60 平台；own CE 4.4402、text CE 3.9231/top1 .3256、image MSE .05579；health/ckpt PASS | [数据/评测][] |

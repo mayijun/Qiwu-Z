@@ -5,7 +5,7 @@
 > **相关实验方向**：[Encoder、主干与池化/序列结构](../../docs/experiments/experiment-index/encoder-trunk-pooling.md) · [归一化、中心化与尺度/温度](../../docs/experiments/experiment-index/normalization-scaling.md) · [多模态接入、路由、槽位与对应性](../../docs/experiments/experiment-index/multimodal-access-routing.md)
 > **相关功能页**：[多模态接入、路由、槽位与共享/私有](multimodal-access-routing.md) · [语义对齐、坐标帧与源接口](alignment-coordinate.md) · [损失目标、跨模态 CE、对比与蒸馏](loss-objective.md)
 > 返回 [功能索引](README.md) · [math.md](../../math.md) · [全量章节路由](../section-index.md) · [现行契约](../current-contract.md)
-> 共 **32** 条（现行 2 / DEV 29 / 归档 1 / 混合 0）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
+> 共 **34** 条（现行 2 / DEV 31 / 归档 1 / 混合 0）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
 
 | 章节 | 功能 / 主题（检索关键词） | 状态 | Lean 证明（lean-math） |
 |---|---|---|---|
@@ -42,3 +42,5 @@
 | [§2.14.6](../dev.md#sec-2.14.6) | 复杂度、参数与 GPU 路径 | DEV | — |
 | [§2.2.243](../dev.md#sec-2.2.243) | semantic-pool 输出端因果去共模：因子化平移恒等式、RTA 梯度分离、残余均值能量占比上界与 C746 候选 | DEV | [InstanceContentBinding.lean](../../lean-math/LeanMath/Encoder/InstanceContentBinding.lean) |
 | [§2.2.297](../dev.md#sec-2.2.297) | 零均值 Token 低秩连接器适配器（MT-LRA）：冻结 connector token 输出逐样本中心化 + 零初始化低秩残差（固定正交基），保留 token 均值；Lean 不变量 + C910 100 步两臂 pilot B1 主门 FAIL/方向关闭；默认仍关闭 | DEV（已关闭，不重试） | [ConnectorTokenAdapter.lean](../../lean-math/LeanMath/Encoder/ConnectorTokenAdapter.lean) |
+| [§2.2.302](../dev.md#sec-2.2.302) | 主流逐维 gain RMSNorm（`core_norm_kind="rms"`）：无中心化/无 bias、逐维 γ 校准；正齐次、非中心化、逐维 gain 不保一般正交帧等变（2 维 Lean witness）、B=1 无 batch 统计与秩边界；已实现 opt-in，默认仍 layernorm | DEV | [ScalarFrameTrunk.lean](../../lean-math/LeanMath/Encoder/ScalarFrameTrunk.lean) |
+| [§2.2.303](../dev.md#sec-2.2.303) | mHC n=2 双随机残差混合特例：`B(a)` 均值守恒、特征值 `1/2a−1`、乘积封闭、`a=1/2` 差模消除坍缩、max-范数非扩张与 hidden 帧兼容；Lean 6 条；仅推导未实现 | DEV | [ResidualHyperConnection2.lean](../../lean-math/LeanMath/Encoder/ResidualHyperConnection2.lean) |

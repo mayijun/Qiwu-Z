@@ -2475,7 +2475,8 @@ def main():
     parser.add_argument("--core-backbone", type=str, default=None,
                         help="已弃用别名：等价于 --trunk-backbone")
     parser.add_argument("--core-norm-kind", type=str, default=None,
-                        help="DEV §2.2.119(10r)：core 归一化 layernorm|scalar_rms")
+                        help="DEV §2.2.119(10r)/§2.2.302：core 归一化 "
+                             "layernorm|scalar_rms|rms")
     parser.add_argument("--core-qk-norm",
                         type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
                         help="C645 / DEV §2.2.119.10：core attention 在 softmax 前对 Q/K "

@@ -117,6 +117,30 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual(cfg.co_train_window_pr_weight, 100.0)
         self.assertEqual(cfg.co_train_window_pr_r, 32)
         self.assertEqual(cfg.co_train_window_pr_samples, 32)
+
+    def test_per_dim_rms_norm_opt_in(self):
+        import torch
+        from model.encoder import PerDimRMSNorm, _make_norm
+        cfg = build_config('tiny', core_norm_kind='rms')
+        self.assertEqual(cfg.core_norm_kind, 'rms')
+        with self.assertRaises(ValueError):
+            build_config('tiny', core_norm_kind='bad')
+        norm = _make_norm(8, 'rms')
+        self.assertIsInstance(norm, PerDimRMSNorm)
+        self.assertEqual(tuple(norm.weight.shape), (8,))
+        self.assertIsNone(getattr(norm, 'bias', None))
+        self.assertEqual(torch.unique(norm.weight).tolist(), [1.0])
+        x = torch.tensor([[1.0, 2.0, 0.0, -1.0, 0.5, 0.5, -2.0, 1.0]])
+        y = norm(x)
+        self.assertEqual(y.shape, x.shape)
+        self.assertTrue(torch.isfinite(y).all())
+        self.assertAlmostEqual(float(y.float().pow(2).mean().detach()), 1.0, places=5)
+        xb = x.clone().requires_grad_(True)
+        norm(xb).pow(2).mean().backward()
+        self.assertIsNotNone(xb.grad)
+        self.assertGreater(float(xb.grad.abs().sum()), 0.0)
+        self.assertIsNotNone(norm.weight.grad)
+        self.assertGreater(float(norm.weight.grad.abs().sum()), 0.0)
         self.assertEqual(cfg.co_train_mean_pr_weight, 100.0)
         self.assertEqual(cfg.co_train_mean_pr_r, 16)
         self.assertEqual(cfg.co_train_mean_pr_samples, 32)

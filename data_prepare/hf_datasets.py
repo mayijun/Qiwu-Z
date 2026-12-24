@@ -172,7 +172,8 @@ def _first_text(text):
 
 
 def real_batch_iterator(args, tokenizer, pad_id, text_len, image_size,
-                        shuffle_buffer=10000, seed=42, require_image_path=False):
+                        shuffle_buffer=10000, seed=42, require_image_path=False,
+                        text_selection="first", caption_separator=" "):
     """返回无限重复的 (image_tensor, text_ids) 生成器，来源是 HF datasets 流式。
 
     支持两类来源：
@@ -181,6 +182,7 @@ def real_batch_iterator(args, tokenizer, pad_id, text_len, image_size,
 
     shuffle_buffer>0 时对流做 buffer shuffle（HF `shuffle`），打乱连续同类样本，
     避免 VICReg 方差 / InfoNCE / BYOL 的 batch 统计偏差；buffer 越大越接近全局随机，越耗内存。
+    text_selection="concat" 时把每行全部非空 caption 按 caption_separator 拼接。
     """
     from datasets import load_dataset
 
@@ -194,12 +196,15 @@ def real_batch_iterator(args, tokenizer, pad_id, text_len, image_size,
         ds = _cast_raw_image_for_identity(ds, args.image_key)
     if shuffle_buffer > 0:
         ds = ds.shuffle(seed=seed, buffer_size=shuffle_buffer)
+    text_rng = random.Random(int(seed) + 104)
 
     def gen():
         while True:
             for ex in ds:
                 raw_img = ex.get(args.image_key)
-                text = _first_text(ex.get(args.text_key))
+                text = _select_text(
+                    ex.get(args.text_key), text_selection, text_rng,
+                    caption_separator=caption_separator)
                 if raw_img is None or not text:
                     continue
                 _path = _image_identity(ex, raw_img)
@@ -364,10 +369,12 @@ def _ocr_dedup_key(token):
 
 def _select_text(text, selection="first", rng=None, text_mode="caption",
                  ocr_separator=" ", ocr_max_tokens=0, ocr_dedup=False,
-                 ocr_lowercase=False):
+                 ocr_lowercase=False, caption_separator=" "):
     """Select caption text or join ordered OCR tokens for one sample.
 
-    Caption mode preserves the legacy first/random behavior.  OCR mode drops
+    Caption mode preserves the legacy first/random behavior; ``concat`` joins
+    all non-empty captions for the current image with ``caption_separator``,
+    supporting an arbitrary number of captions per row.  OCR mode drops
     blank entries and joins them with ``ocr_separator``.  ``ocr_dedup=True``
     removes duplicate NFKD-alphanumeric keys at first occurrence, preserving
     the first spelling and source order.  ``ocr_max_tokens=0`` keeps all
@@ -400,12 +407,14 @@ def _select_text(text, selection="first", rng=None, text_mode="caption",
         return str(ocr_separator).join(tokens)
     if text_mode != "caption":
         raise ValueError(f"unsupported text_mode={text_mode!r}")
-    if selection not in ("first", "random"):
+    if selection not in ("first", "random", "concat"):
         raise ValueError(f"unsupported text_selection={selection!r}")
     if isinstance(text, (list, tuple)):
         captions = [x for x in text if x]
         if not captions:
             return ""
+        if selection == "concat":
+            return str(caption_separator).join(str(x) for x in captions)
         if selection == "random":
             if rng is None:
                 raise ValueError("random text selection requires a local RNG")
@@ -547,13 +556,16 @@ def _make_stream(ds, image_key, text_key, tokenizer, pad_id, text_len, image_siz
                  good_view_crop=None, good_view_random_caption=None,
                  crop_scale=(0.5, 1.0), crop_ratio=(0.75, 1.333),
                  text_mode="caption", ocr_separator=" ", ocr_max_tokens=0,
-                 ocr_dedup=False, ocr_lowercase=False,
+                 ocr_dedup=False, ocr_lowercase=False, caption_separator=" ",
                  require_image_path=False, repeat=True):
     """单个数据集的无限流式生成器：顺序遍历完一轮后自动重头再来。
 
     ``augment=False`` 关闭随机水平翻转，供只读 checkpoint 探针在不同模型间使用
     完全相同的图像；默认 True 保持训练数据增强行为不变。``text_selection`` 是
     数据 manifest 的显式协议；random 使用独立 RNG，不改变模型初始化/mask RNG。
+    ``text_selection="concat"`` 把同一行 caption 字段中的全部非空 caption 按
+    ``caption_separator`` 拼成一条文本（支持不定数量，每张图仍只产出一个样本）；
+    最终 token 序列仍按既有 ``text_len`` 截断并 padding。
 
     ``good_view=True`` 时每个样本返回 ``(crop, ids_a, {"good_view": {...}})``：
     ``ids_a`` 是源 caption，extra 里是完整图像 target 与同一图像的另一条
@@ -577,7 +589,7 @@ def _make_stream(ds, image_key, text_key, tokenizer, pad_id, text_len, image_siz
         # use_random_caption=False 保证 A 固定首 caption。
         text_selection = "good_view"
     if text_selection not in (
-            "first", "random", "good_view", "trim_first",
+            "first", "random", "concat", "good_view", "trim_first",
             "trim_first_keep_eos"):
         raise ValueError(f"unsupported text_selection={text_selection!r}")
     text_rng = random.Random(int(seed) + 104)
@@ -651,7 +663,8 @@ def _make_stream(ds, image_key, text_key, tokenizer, pad_id, text_len, image_siz
                         ex.get(text_key), text_selection, text_rng,
                         text_mode=text_mode, ocr_separator=ocr_separator,
                         ocr_max_tokens=ocr_max_tokens, ocr_dedup=ocr_dedup,
-                        ocr_lowercase=ocr_lowercase)
+                        ocr_lowercase=ocr_lowercase,
+                        caption_separator=caption_separator)
                     if not text:
                         continue
                     encoded = encode_text(tokenizer, text, text_len, pad_id)
@@ -884,6 +897,7 @@ def mixture_iterator(specs, tokenizer, pad_id, text_len, image_size, seed=42,
                 ocr_max_tokens=int(spec.get("ocr_max_tokens", 0) or 0),
                 ocr_dedup=bool(spec.get("ocr_dedup", False)),
                 ocr_lowercase=bool(spec.get("ocr_lowercase", False)),
+                caption_separator=spec.get("caption_separator", " "),
                 repeat=repeat,
             )
         streams.append(stream)

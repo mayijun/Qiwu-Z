@@ -225,11 +225,13 @@ def _ckpt(fn, *args, enabled, training):
 
 
 class ScalarRMSNorm(nn.Module):
-    """标量增益 RMSNorm（DEV §2.2.119 (10r)，Lean `ScalarFrameTrunk.rms_norm_covariant`）。
+    """标量增益 RMSNorm（DEV §2.2.119 (10r)，Lean `ScalarFrameTrunk`）。
 
-    与 ``nn.LayerNorm`` 的差别是**没有逐维 gain/bias**：归一化后的向量与正交帧
-    交换，``(‖ρx‖)⁻¹ • ρx = ρ ((‖x‖)⁻¹ • x)``。这是把帧移到主干输入端时唯一
-    exact 等变的归一化形式；逐维 affine 会按特征维统计，破坏交换性。
+    与 ``nn.LayerNorm`` 的差别是**没有逐维 gain/bias**：RMS 只依赖范数，归一化
+    后的向量与正交帧交换；带 ``eps>0`` 与标量 gain 的版本分别由 Lean
+    ``ScalarFrameTrunk.rms_norm_eps_covariant`` / ``scalar_gain_covariant`` 覆盖。
+    LayerNorm 的去均值/方差归一化本身已不与一般正交帧交换（Lean
+    ``layer_norm_not_covariant`` 2 维见证），逐维 affine 亦不交换。
     """
 
     def __init__(self, dim, eps=1e-6, learnable_gain=True):
@@ -247,6 +249,32 @@ class ScalarRMSNorm(nn.Module):
         y = xf * rms
         if self.weight is not None:
             y = y * self.weight.float()
+        return y.to(x.dtype)
+
+
+class PerDimRMSNorm(nn.Module):
+    """逐维 gain RMSNorm（主流 LLM 的 RMSNorm；DEV §2.2.302，无中心化、无 bias）。
+
+    ``y = x / sqrt(mean(x²)+eps) * γ``，``γ∈R^d`` 初值 1。相比
+    ``ScalarRMSNorm`` 增加逐通道尺度校准能力，但不再与一般正交帧交换
+    （Lean ``ScalarFrameTrunk.per_dim_rms_not_covariant`` 2 维见证）；与
+    ``nn.LayerNorm`` 的区别是保留均值方向、无 bias。计算在 fp32 做 RMS 缩放
+    与 gain 乘法，再转回输入 dtype；仅逐 token 统计，B=1 无 batch 依赖。
+    """
+
+    def __init__(self, dim, eps=1e-6):
+        super().__init__()
+        self.dim = int(dim)
+        self.eps = float(eps)
+        self.weight = nn.Parameter(torch.ones(dim))
+
+    def extra_repr(self):
+        return f"dim={self.dim}, eps={self.eps}, per_dim_gain=True"
+
+    def forward(self, x):
+        xf = x.float()
+        rms = xf.pow(2).mean(dim=-1, keepdim=True).add(self.eps).rsqrt()
+        y = xf * rms * self.weight.float()
         return y.to(x.dtype)
 
 
@@ -408,7 +436,9 @@ def _make_norm(dim, kind="layernorm", eps=1e-6):
         return nn.LayerNorm(dim)
     if kind == "scalar_rms":
         return ScalarRMSNorm(dim, eps=eps)
-    raise ValueError(f"norm_kind 只支持 layernorm|scalar_rms，实际 {kind}")
+    if kind == "rms":
+        return PerDimRMSNorm(dim, eps=eps)
+    raise ValueError(f"norm_kind 只支持 layernorm|scalar_rms|rms，实际 {kind}")
 
 
 class ScalarEMABlock(nn.Module):

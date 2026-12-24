@@ -143,6 +143,8 @@
 
 | 文件 | 内容 |
 |------|------|
+| `LeanMath/Encoder/ScalarFrameTrunk.lean` | [归档 §2.2.119.10](../math/archive.md#sec-2.2.119.10)/[DEV §2.2.302](../math/dev.md#sec-2.2.302) 帧协变边界：标量增益 RMSNorm（含 `eps>0` 与标量 gain）与正交帧交换 `rms_norm_covariant`/`rms_norm_eps_covariant`/`scalar_gain_covariant`；只依赖范数的标量门控与正交帧不变/EMA 状态协变；单射共享读出钉住帧；ReLU 不等变见证；2 维见证 `center_not_equivariant`/`layer_norm_not_covariant` 表明 LayerNorm 的去均值/方差归一化（即使无 eps、无逐维 affine）不与一般正交帧交换；`per_dim_rms_not_covariant` 给逐维 gain RMSNorm（`x=(1,1), γ=(2,1), Q=rot90`）不等变见证。只证有限维代数与显式见证，不证训练优劣、优化动力学、有限样本谱条件数或收益 |
+| `LeanMath/Encoder/ResidualHyperConnection2.lean` | [DEV §2.2.303](../math/dev.md#sec-2.2.303) mHC n=2 双随机残差混合最小代数：`mix2_mean` 均值守恒、`mix2_one`/`mix2_zero` 恒等与交换、`mix2_comp` 双随机乘积封闭、`mix2_half_kills_difference` 半均值差模消除（共识坍缩风险）、`mix2_norm_le` max-范数非扩张。只证有限维代数/范数，不含 `H_pre/H_post`、Sinkhorn 收敛、分支 Lipschitz、优化或训练收益 |
 | `LeanMath/Encoder/ConditionalCrossAttentionPool.lean` | [ACTIVE §2.2.40](../math/active.md#sec-2.2.40)：任意样本条件 query 下 masked softmax 权重非负/和为 1，多 query 等权平均系数非负且总和为 1，空掩码底层 pooled 为零；复用 `MaskedAttentionPool`。只覆盖有限加权代数，凸组合针对 V 投影值；不证条件分支梯度、学习、检索/对齐、收敛或 GPU 收益。C205 经验阴性，默认化是用户明确工程 override |
 | `LeanMath/Encoder/AssociativeMemory.lean` | §2.9 CARO 替代结构（门控结合扫描态）的代数核心：更新是仿射（复用 `PSCO.Aff` 幺半群 ⇒ 并行扫描）、内容可寻址读出恒等式、残差⇔被历史重建、不动点/误差/收敛、反塌缩 |
 | `LeanMath/Encoder/LoopedEncoder.lean` | §2.10 Looped Encoder 替代结构：把 $E$ 主干→$Z$ 的前馈链折叠为权重共享循环；形式化表达力包含（回环=同深度前馈的权重绑定对角）、参数计数、仿射误差恒等式、反输入塌缩、梯度衰减界 |

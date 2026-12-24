@@ -3,10 +3,11 @@
 > **关注问题**：归一化与尺度：LayerNorm / scalar RMS / RMSNorm、QK norm、token/序列中心化与 position centered、标准化/温度/logit scaling、q-adapter 归一与 scale/normalize 结构。
 > **相关方向**：[Encoder、主干与池化/序列结构](encoder-trunk-pooling.md)、[反塌缩、表示几何与谱健康](anticollapse-geometry.md)、[Decoder 源消费、reader 与源条件通路](decoder-source.md)、[读出、线性探针与检索/语义测量](readout-probe.md)
 > 返回 [方向索引](README.md) · [实验文档索引](../../../Experiments.md)
-> 共 **11** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
+> 共 **12** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
 
 | 日期 | 实验 | 标题/简报 | 状态/裁决 | 其他方向 |
 |---|---|---|---|---|
+| 2026-12-24 | [C959](../../../experiments/2026-12-24_c959-rms-vs-layernorm-s300/README.md) | C959 `layernorm` vs `scalar_rms` 300 步双臂（当前 `0.3b_stream`，双臂重建 shared core） | `no_significant_difference`：主指标 RMS−LN Δ +.01584 [−.00445,+.03539]；RMS donor support/own CE/agreement 更好、LN exact top1/图像 MSE 更好；默认 `layernorm` 不变 | [Decoder 源消费][]、[数据/评测][] |
 | 2026-12-21 | [C821](../../../experiments/2026-12-21_c821-cgmce-m-token-scale-calibration/README.md) | C821 CG-MCE-M 教师温度/权重尺度独立校准（真实词表 V=256000 冻结 ckpt） | `calibration_ready`：τ_T=0.5、α=0、w=0.02（`w_hat=.0192`；C753 `w=.03` 比值 1.5）；主选 `H_frac=.134`、`D_sh=.984`、`r=.544`；不改默认 | [损失目标][]、[数据/评测][] |
 | 2026-12-17 | [C653](../../../experiments/2026-12-17_c653-linear-source-gain/README.md) | C653 固定线性 cross-attn 残差增益 g=ρ（无饱和）300 步 seed42 | 状态：COMPLETED（2026-12-17 21:03） | [Decoder 源消费][] |
 | 2026-12-17 | [C652](../../../experiments/2026-12-17_c652-cosine-source-attention/README.md) | C652 cross-attn 余弦归一化 Q/K（logits∈[-1,1]）300 步 seed42 | 状态：COMPLETED（2026-12-17 20:04） | [Decoder 源消费][] |

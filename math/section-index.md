@@ -791,6 +791,7 @@
 | <a id="sec-4.1.11"></a>[§4.1.11](dev.md#sec-4.1.11) | 对齐给出的是商结构，不是度量 | DEV |
 | <a id="sec-4.1.12"></a>[§4.1.12](dev.md#sec-4.1.12) | Looped Z-Flow：Flow 速度场的深度回环、逐步读出与双时间轴 | DEV |
 | <a id="sec-4.1.13"></a>[§4.1.13](dev.md#sec-4.1.13) | system 0/1/2 作为 z 轨迹预算：深度、目标偏差、度量与选择的不可替代分解 | DEV |
+| <a id="sec-4.1.14"></a>[§4.1.14](dev.md#sec-4.1.14) | 无噪 Z 状态路径输运（SPT）与 PSCO 校准：目标、部分对齐、区域终点、system 层级与反馈/RL 边界 | DEV |
 | <a id="math-L5265"></a><a id="sec-4.2"></a>[§4.2](active.md#sec-4.2) | 与本模型实现的对齐 | 现行 |
 | <a id="math-L5350"></a><a id="sec-4.3"></a>[§4.3](dev.md#sec-4.3) | GPU 并行实现：离散瓶颈与条件后验 | DEV |
 | <a id="math-L5432"></a><a id="sec-4.4"></a>[§4.4](dev.md#sec-4.4) | 噪声作为熵源：为什么后验采样必须从噪声出发 | DEV |
@@ -850,3 +851,5 @@
 | <a id="sec-2.2.299"></a>[§2.2.299](dev.md#sec-2.2.299) | 几何无关 good-view 通用对齐（GGA，DEV）：单射渲染 + 共享 π 旋转唯一极小元 ⇒ 两通道只差正交旋转；白化 frame + 配对强制定帧；Lean 已验证；未实现 | DEV |
 | <a id="sec-2.2.300"></a>[§2.2.300](dev.md#sec-2.2.300) | GGA Phase 0：相对位姿/时间规范不变；变长视角置换等变聚合；共享 Z 同状态线性预测器退化为恒等/规范旋转；Lean 12 条；未实现 | DEV |
 | <a id="sec-2.2.301"></a>[§2.2.301](dev.md#sec-2.2.301) | 源忠实性 demand–supply 诊断（SF-DS，DEV 定义草案）：以 source-faithfulness 配对对比定义 demand q、tap 探针 supply k_t 与 k_dec，代数分账 G；只读、未实现/未预注册/不改默认 | DEV |
+| <a id="sec-2.2.302"></a>[§2.2.302](dev.md#sec-2.2.302) | 主流逐维 gain RMSNorm（`core_norm_kind="rms"`）：无中心化/无 bias/逐维 γ；正齐次与非中心化、正交帧不等变 Lean witness、B=1 梯度/秩边界、三档代价；已实现 opt-in、默认仍 layernorm | DEV |
+| <a id="sec-2.2.303"></a>[§2.2.303](dev.md#sec-2.2.303) | mHC n=2 双随机残差混合特例：均值守恒、特征值 1/2a−1、乘积封闭、a=1/2 差模消除坍缩、max-范数非扩张与帧兼容；Lean 6 条；未实现/未预注册 | DEV |
