@@ -3,10 +3,11 @@
 > **关注问题**：编码器与主干结构：frontend/SigLIP 塔、core/trunk（hybrid/transformer/mamba/SSM）、attention、pooling/mean-last-max、token/patch、层/宽度/位置、adapter/bypass、层供给与架构组件消融。
 > **相关方向**：[反塌缩、表示几何与谱健康](anticollapse-geometry.md)、[读出、线性探针与检索/语义测量](readout-probe.md)、[损失目标、蒸馏与训练目标设计](loss-objective.md)、[训练、优化器、调度与恢复](training-optimizer.md)
 > 返回 [方向索引](README.md) · [实验文档索引](../../../Experiments.md)
-> 共 **27** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
+> 共 **28** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
 
 | 日期 | 实验 | 标题/简报 | 状态/裁决 | 其他方向 |
 |---|---|---|---|---|
+| 2026-12-25 | [E008](../../../experiments/2026-12-25_e008-new-branch-spt-from0-s100/README.md) | [E] E008 新分支 from-0 基线 s100：共享主干 hybrid→transformer（shared core 重建）+ MLSR + SPT loop auto-z0 | s100 PASS：cfg 冻结全一致，train 8.43 s/step，token_spectral 7.45、cos_img .692/cos_txt .520、recon_txt 8.82→5.20；续训 s200 | [源消费](decoder-source.md)、[数据协议](data-eval-protocol.md) |
 | 2026-12-19 | [C701](../../../experiments/2026-12-19_c701-c687-residual-msa-decompose/README.md) | [A] C701 C687 残差内在几何差距分解只读诊断（per-token / 状态因子 / 谱） | 完成（只读）；flattened 复现 `.5693`；per-token `.254` 非局部化；JEPA 对角敏感度 `1.04–1.32×` DINO；极端方向 block_angle+agent_y / agent_x+block_x；2D 最差 agent_x\|block_x `.729`；差距为分布式各向异性；详见 README | [读出/探针](./readout-probe.md)、[反塌缩/几何](./anticollapse-geometry.md) |
 | 2026-12-19 | [C688](../../../experiments/2026-12-18_c688-dense-patch-pooled-skip/README.md) | [E] C688 S1 pooled dense-token skip-readout（raw dense，seeds 42/43，2-epoch） | 完成；主机制门 FAIL（total 859/794、854/822；obs zero −1.39%/+3.59%；pred 1/1；VQ health PASS）；零初始化 + 1 policy epoch 不足；不进入 400-epoch；详见 README | [读出/探针](./readout-probe.md)、[训练/优化](./training-optimizer.md) |
 | 2026-12-18 | [C687](../../../experiments/2026-12-18_c687-c685-residual-msa/README.md) | [A] C687 C685 冻结 dense-patch 残差空间 MSA spectral-ratio 只读诊断 | 完成（只读）；`intrinsic_above_null`：residual vs DINOv2 residual `.5694` vs null `.2291`（diff `+.3403`）；共模近状态不变、残差空间才是几何载体；详见 README | [读出/探针](./readout-probe.md)、[反塌缩/几何](./anticollapse-geometry.md) |

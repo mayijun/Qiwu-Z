@@ -3,10 +3,12 @@
 > **关注问题**：数据与评测纪律：数据集/配对（Flickr/COCO/OCR）、eval 窗口/去重/泄漏审计、多 caption 假负例、teacher mask 协议、显著性/bootstrap/置换检验、仪器 tap 错配、manifest/读取容量与测量口径。
 > **相关方向**：[读出、线性探针与检索/语义测量](readout-probe.md)、[训练、优化器、调度与恢复](training-optimizer.md)、[Decoder 源消费、reader 与源条件通路](decoder-source.md)、[反塌缩、表示几何与谱健康](anticollapse-geometry.md)
 > 返回 [方向索引](README.md) · [实验文档索引](../../../Experiments.md)
-> 共 **33** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
+> 共 **35** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
 
 | 日期 | 实验 | 标题/简报 | 状态/裁决 | 其他方向 |
 |---|---|---|---|---|
+| 2026-12-25 | [E008](../../../experiments/2026-12-25_e008-new-branch-spt-from0-s100/README.md) | [E] E008 新分支 from-0 基线 s100：新默认架构 + chat/content-mask 协议 + canonical chat 资产 | s100 PASS：协议冻结/审计全过，semantic/control 掩码沿用；chat 诊断 sd CE 6.360、qc CE 1.405/top1 .848、A text CE 6.068；续训 s200 | [源消费](decoder-source.md)、[主干](encoder-trunk-pooling.md) |
+| 2026-12-25 | [C986](../../../experiments/2026-12-25_c986-content-masked-from0-s2000/README.md) | [E] C986 content-masked + chat_template/caption concat 从 0 训练 2000 步（canonical chat 评测资产） | done/健康 PASS：semantic 51/control 13、nonfinite 0、audit pass；chat 主口径 sd CE 5.419、A text CE 3.341/top1 .431；旧协议回归属失配不作判据；source usage 仍弱 | [源消费](decoder-source.md)[] |
 | 2026-12-24 | [C963](../../../experiments/2026-12-24_c963-sbpt-stage0-pair-audit/README.md) | [A] SBPT Stage 0 配对训练数据供给审计（只读；detail-mask 与 all-mask 协议） | detail-mask 自然流 usable groups=0；all-mask 下 groups 1,639 / 唯一行 28,983 / 最大行不重叠 135,513 对；唯一图像 1,876 不足以单独覆盖 0.3B，需混合自然流与行级隔离 | [损失目标][] |
 | 2026-12-24 | [C973](../../../experiments/2026-12-24_c973-cloze-protocol-s100/README.md) | [E] C973 Cloze-TC 训练-评测查询协议一致性 100 步双臂（all-mask 训练 vs cloze query） | `stop_record`：sd CE −.2978 [−.3460,−.2555]、top1 +.0181、A 守卫过；own−query_only −.1090、primary −.0300（协同特异性门 FAIL）；不扩步/不改默认 | [Decoder 源消费][] |
 | 2026-12-24 | [C957](../../../experiments/2026-12-24_c957-source-faithfulness-v2-evaluator/README.md) | [D] C957 source-faithfulness/v2 evaluator 实现 + self-test | `v2_implemented`：v1 字段保留；cluster bootstrap（variant/token-pair）、design effect/MDE80、subtype 分层与平衡加权入 summary；SHA `b817b373…e3a7`、self-test 20/20；C952 回填与 C956 审计一致；不改模型/默认 | [Decoder 源消费][] |

@@ -66,9 +66,6 @@ class _TrunkConfig:
     # DEV §2.2.198 / M4：text_decoder 目标 query → 源 Z token 的 cross-attention 残差。
     # 2026-12-17 起作为默认配置（C614/C616–C621：自然 caption 源消费正结果）。
     decoder_source_cross_attn: bool = True
-    # DEV §4.1.15：decoder 每层 pre-LN 的源条件 AdaLN 有界仿射调制（末层零初始化 ⇒
-    # 初始逐位恢复 baseline；默认 False 不建参数/旧路径逐位不变；需要 source_cross_attn=True）。
-    decoder_source_adaln: bool = False
     # DEV §4.1.16：MLSR 多层逐块 token-level 源条件重读（decoder 每 block 独立
     # SourceCrossAttention 残差 + 零初始化有界 outer gate 0.5*tanh(v_l)，原 final SCA
     # 保留；2026-12-25 用户指示改为默认开启以保证未来远程实验统一使用；显式设为
@@ -134,9 +131,6 @@ class _TrunkConfig:
     # DEV §8.12：零初始化 post-core 旁路的输入源；frontend=connector 输出（旧行为），
     # tower=冻结塔原始 hidden（需 siglip2_text）。tower 源在文本侧有更高共享内容。
     frontend_z_bypass_source: str = "frontend"
-    # DEV §8.14：可选 .pt（含 W0:[dim,768]，nn.Linear 权重方向）用于 init-from 之后
-    # 热启动文本塔旁路；空=保持零初始化/ckpt 值。仅 source=tower 时允许。
-    frontend_z_bypass_init: str = ""
     # DEV §2.2.163 / README §3.36：池化侧**坐标分配**（保护 k 维 head 输出、其余维仍走 core）。
     # 行向量前向 `z = z_head R + z_core (I-R)`，R 是秩 k 斜投影（`R^2=R`），由 npz 构造。
     # mode=head 时保护标准化 head 读出泛函 Ux；mode=core 时保护 Uy（历史臂）。
@@ -303,7 +297,7 @@ class _TrunkConfig:
     z_output_center_window: int = 200
     # DEV §2.2.268 NFM-Z（默认关闭）：逐样本特征维归一化 token 均值通道 + 零和残差。
     # 使用原生 encoder tokens，不引入外部帧/保护行/stop-grad/running buffer；
-    # 与 z_output_center/semantic_pool/protected/adaptive_frame 等互斥，需独立预注册。
+    # 与 z_output_center/semantic_pool/protected 等互斥，需独立预注册。
     z_mean_feature_norm: bool = False
     z_mean_feature_norm_eps: float = 1e-6
     # DEV §2.2.218 B2（默认关闭）：全局均值能量占比平方铰链势垒。
@@ -339,16 +333,6 @@ class _TrunkConfig:
     # C560 配对实验：>0 时在独立 fork RNG 中初始化 NP 适配器，避免另一臂新增
     # sample_pool 模块改变其初值；0=保留历史初始化顺序（默认，旧路径不变）。
     native_pool_init_seed: int = 0
-    # DEV §2.2.119 (9k)：C42 适配器类型。learned=旧的可训练 nn.Linear（逐位等价）；
-    # closed_form=按 FIFO (学生 pooled, 教师 pooled) 行闭式岭回归的 non-trainable buffer。
-    # 只用 pooled 行拟合，故与 native_token_distill_weight>0 互斥（见 validate）。
-    native_pool_adapter_kind: str = "learned"  # learned | closed_form
-    # DEV §2.2.119 (9l)：closed_form 下同时中心化拟合与余弦（P1b）；0=旧路径。
-    native_pool_adapter_center: int = 0
-    native_pool_adapter_ridge: float = 1e-3   # 相对岭：λ = ridge · mean(diag(XᵀX))
-    native_pool_adapter_warmup: int = 512     # 首次拟合所需行数；须 > dim（(9k)(d)）
-    native_pool_adapter_refit: int = 0        # 0=只拟合一次；>0=每新增 K 行重估
-    native_pool_adapter_capacity: int = 1024  # FIFO 容量（行）
     # —— 样本级对比头 + B=1 FIFO 队列（math/active.md §2.2.18）——
     # 新建配置默认启用学生内容 pooled Z 的 InfoNCE；旧 ckpt 缺少权重字段时由
     # config_from_checkpoint 迁移为 0，避免恢复实验时意外改变损失。
@@ -383,13 +367,6 @@ class _TrunkConfig:
     sample_contrast_min_queue: int = 32
     sample_contrast_temperature: float = 0.07
     sample_contrast_bias: float = -10.0
-    # source margin：同一 query 下正确源应比反事实错误源高 margin。
-    # 只训练 query/positive 侧与投影头；错误源 detach。默认 0。
-    source_margin_weight: float = 0.0
-    source_margin_margin: float = 0.1
-    source_margin_mode: str = "both"  # txt_from_img | img_from_txt | both
-    # True 时若 cf bank 带教师 key，屏蔽教师相似度 >= teacher_audit_fn_tau 的负源。
-    source_margin_teacher_gate: bool = True
     # —— 二阶反塌缩统一为谱势（math.md §2.2.10.7，2026-12-03 架构精简）——
     # 原 token 空间 var/cov、align 空间 gauss/cov、align_ema_var、token_rank 均为谱势族可等价替代项
     # （零集 {C=I} 被谱势覆盖，Lean spectralPenalty_zero_iff_gauss_cov_zero /
@@ -415,11 +392,10 @@ class _TrunkConfig:
     # （M2 梯度局部性）。n 是有效 token 行数，不是独立图像样本数。
     # escape_loss 保留作 onset 放大器（用户决策）；spectral_reg="none" 关闭谱势（退回仅 escape+higher+score）。
     spectral_reg: str = "gauss"      # none | gauss | bures | lower | logdet | logsq；lower=单边低谱候选（DEV §2.2.11.8，非默认）
-    joint_window_spectral_correction: bool = False  # C192 DEV：步末把各块前缀 gauss 行梯度差补到最终 window；仅单卡/token总矩/full gauss，不改旧loss日志
     spectral_eps: float = 1e-6       # bures/logdet/logsq 的特征值 clamp_min；不影响 gauss/lower/rank_adaptive
     token_spectral_weight: float = 0.3  # 有效 token Z 的谱势权重；不再观察 align/pooled 空间。
-    # C139: only this term replaces PAC p/(1-p) modality gates with 1/2 each;
-    # PAC LR/curriculum and all other loss terms are unchanged.
+    # C139（历史字段名）: 仅 token_spectral 改用等权 1/2 模态系数；不影响其他损失项
+    # 与优化器分组（旧 PAC p/(1-p) 门控已于 2026-12-25 移除，当前门控恒 1.0）。
     token_spectral_pac_ungated: bool = False
     token_trace_weight: float = 0.0     # 平均谱能量 >1 时的 hinge²；候选防膨胀项，默认关闭。
     # C609/C611：encoder 共训反塌缩守卫（带条件默认）。
@@ -534,15 +510,11 @@ class _TrunkConfig:
     cross_mask_ratio_start: float = 0.2  # ρ_mask(t) 起始掩码比
     cross_mask_ratio_end: float = 0.8    # ρ_mask(t) 终点掩码比
 
-    # —— 渐进锚定课程 PAC（§3.4 式 21）：锚模态先定 Z，其余向锚对齐 ——
-    pac_enabled: bool = True         # 启用 PAC（默认开启；`--pac 0` 可关闭，退回普通参数分组）
+    # —— 分层 lr ——
+    # 旧 PAC 锚定课程（§3.4 式 21）已于 2026-12-25 移除；仅保留静态参数分层：
+    # anchor_modality 指定锚模态（基准 lr），另一模态前端/解码器用 new_modality_lr_scale。
     anchor_modality: str = "image"   # 锚模态：image / text
-    pac_anchor_p0: float = 1.0       # 锚概率初值
-    pac_anchor_pinf: float = 0.5     # 锚概率终值（1/K，K=2）
-    pac_tau: float = 0.1             # sigmoid 温度（归一化步数后）
-    pac_t0: float = 0.2              # 锚概率开始下降的归一化时刻
-    pac_new_lr_scale: float = 3.0    # 新模态 lr 倍数（锚低 lr、新高 lr）
-    pac_z_lr_scale: float = 0.1      # S2 起 Z/共享层 lr 缩放
+    new_modality_lr_scale: float = 3.0  # 新模态前端/解码器参数组 lr 倍数（静态，无课程调度）
 
     # —— PSCO 状态依赖收缩算子（§3.7.3）：Z 空间自映射 Ψ_h，谱夹层防塌缩 ——
     psi_enabled: bool = True         # 启用 PsiLayer（§3.7.3 算子层，防塌缩第三层，已接入默认训练）
@@ -614,33 +586,16 @@ class _TrunkConfig:
     score_sigma_min: float = 0.01      # DSM 噪声尺度下界
     score_sigma_max: float = 1.0       # DSM 噪声尺度上界
     score_anchor_sigma: float = 0.1    # score 锚的平滑评估尺度
-    score_anchor_start: float = 0.0    # score_anchor 激活起点（归一化步数），与课程阶段解耦；
-                                       # 默认 0.0=全程开启（实测无 ρ 下最优；原与 curriculum_s1_end 耦合）
 
-    # —— 平稳性门控的多阶段课程（§3.4.2：上游 ε-平稳是下游适定的必要条件）——
-    # 阶段偏序 S1 写/建 Z → S2 过渡 → S3 推理/Ψ 改端 → S4 生成/Flow，
-    # 由 Curriculum.lean 定理 5（stage_chain_well_posedness）给出必要性排序。
-    # 注：S2 原为「压/ρ」阶段，压缩子系统已移除（math.md §2.6），score_anchor 激活
-    # 已解耦到 score_anchor_start（默认 0.0），故 S2 当前无独立训练内容，仅为向后兼容标签。
-    # 全部带默认值，tiny/CPU 冒烟可直接跑；curriculum_enabled=False 时旁路，等价旧行为。
-    curriculum_enabled: bool = True        # 总开关；False ⇒ 所有门控旁路（向后兼容）
-    curriculum_s1_end: float = 0.45        # S1→S2 边界（归一化步数）：S1 只写/建 Z
-    curriculum_s3_start: float = 0.55      # S3 起始（归一化步数）：Ψ 改端 L_consist/L_gen 从 0 拉起
+    # —— 课程模式（trunk 入口 training/curriculum.py）——
+    # 旧多阶段课程（§3.4.2 平稳性门控）与 PAC 调度已于 2026-12-25 移除并归档。
+    # "stream"（默认）固化最新主线 fresh-stream 实验配方：单阶段全损失静态开启、
+    # 静态 lr，唯一随步数变化的是 cross-mask ratio 在 curriculum_schedule_steps
+    # 内 0.2→0.8 线性爬升后恒定。"none" 不提供课程 horizon，归一化分母沿用 steps。
+    # 实验性课程扩展放 model/optin/config.py + training/optin/curriculum.py（默认关闭）。
+    curriculum_mode: str = "stream"
+    curriculum_schedule_steps: int = 300   # stream 配方默认 schedule_steps（最新实验 300）
     flow_in_pretrain: bool = False         # 主预训是否计算 flow 损失；False ⇒ Flow 仅在冻结 E 的 train_flow_stage
-    curriculum_psi_read_scale: float = 0.3 # S1/S2 期间 Ψ 读端「薄接口」（readout/stop）权重缩放（学拟合 Z 的头，先薄接入）
-    curriculum_psi_reg_scale: float = 1.0  # S1/S2 期间 Ψ 纯正则（var/h_var/h_cov）权重缩放：固定阈值、目标不漂移、无需薄接入，给全权重
-    curriculum_psi_change_scale: float = 1.0  # S3 起 Ψ 改端（consist/gen）权重缩放（Z_tgt 已 ε-平稳后拉起）
-    curriculum_eps: float = 0.02           # 动态门控 drift_t 平稳阈值 ε（设计断言，见 §3.4.2 的调度边界）：
-                                           # drift_t=‖EMA(Z_tgt,t)-EMA(Z_tgt,t-w)‖<ε 判定 Z_tgt 已平稳；由 tiny/CPU 冒烟标定
-    curriculum_stationary_window: int = 200  # 动态门控滑窗步数 w（设计断言）：drift_t 比较当前与 w 步前的 EMA 质心
-    curriculum_dynamic_gating: bool = True   # S1→S3 指标动态门控总开关；True=用 drift_t/回退上界推进（见 math.md §3.4.2 / Lean CurriculumDynamicGating），
-                                           # False=退回固定步数比例 curriculum_s3_start（向后兼容，逐字等价旧行为）
-    curriculum_max_s1_frac: float = 0.6      # 动态门控有界回退上界 t_max：S3 最迟在归一化步数 t≥此时强制开启（前进性，设计断言）
-    curriculum_use_mbar_delta: bool = False   # 合成门控：是否把 M̄ 方差尺度漂移 Δ=σ_fast−σ_slow 合取进 S3 推进判据（math.md §3.4.2）；
-                                           # 默认 False=仅用质心 drift（逐字等价旧路径）；True 时需 drift<ε 且 |Δ|<δ 才推进
-                                           # （Lean combined_stricter_than_base 已证合成更严=只延迟、不误推进；Δ≡0 回退等价旧路径）。
-    curriculum_mbar_delta_eps: float = 0.1   # 合成门控 Δ 平稳阈值 δ（设计断言，tiny 冒烟标定）：|mean(σ_fast)−mean(σ_slow)|<δ 判定尺度平稳；
-                                            # token 空间 Δ 从 M̄ EMA 读出（cumulative_memory.health_diagnostics），与 §2.2.14.11 Adapt-M5 同口径。
 
     @property
     def vision_patch(self) -> int:
@@ -818,7 +773,6 @@ PRESETS["0.3b_stream"] = {
     "pooled_mean_pr_target_r": 2,
     "pooled_mean_pr_side": "text",
     "pooled_mean_pr_memory_capacity": 32,
-    "relational_metric_nce_tau": 0.05,
     "token_frontend_center_anchor_weight": 0.1,
     "token_center_anchor_weight": 0.1,
     "cross_txt_q_adapter": "lif",
@@ -878,42 +832,6 @@ def validate_sequence_mean_memory_config(cfg, *, distributed=False):
                          "DDP 的跨 rank 行合并尚未定义")
 
 
-def snc_answer_ids_from_spec(spec):
-    """解析 ``snc_answer_ids``（逗号分隔 token id）为升序元组。
-
-    与 ``content_word_ids_from_spec`` 同一规范化口径（升序、唯一、正整数），
-    只把错误信息里的键名换成 SNC，便于定位预注册配置。
-    """
-    try:
-        return content_word_ids_from_spec(spec)
-    except ValueError as exc:
-        raise ValueError(str(exc).replace("content_word_head_ids", "snc_answer_ids")) from exc
-
-
-def content_word_ids_from_spec(spec):
-    """解析 ``content_word_head_ids``（逗号分隔 token id）为**升序元组**。
-
-    DEV §2.2.130 / C525：类别集与顺序是训练的固定契约（U 的行序、日志与远程
-    ``CW_IDS`` 文件必须一致），因此升序是唯一规范化口径；重复 id 会静默合并两类，
-    直接报错而不是去重。非整数或非正数同样报错。
-    """
-    ids = []
-    for item in str(spec or "").replace("\n", ",").split(","):
-        item = item.strip()
-        if not item:
-            continue
-        try:
-            value = int(item)
-        except ValueError as exc:
-            raise ValueError(f"content_word_head_ids 含非整数项: {item!r}") from exc
-        if value <= 0:
-            raise ValueError(f"content_word_head_ids 只能含正整数 id: {value}")
-        ids.append(value)
-    if len(set(ids)) != len(ids):
-        raise ValueError("content_word_head_ids 不能有重复 id")
-    return tuple(sorted(ids))
-
-
 def validate_cross_modal_config(cfg, require_content_ids=True):
     """阻止已知会造成标签泄漏、前端 id 协议错位或无效结构参数的组合。
 
@@ -929,13 +847,6 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
         raise ValueError("z_mean_energy_barrier_weight 必须非负")
     if _zme_w > 0.0 and not (0.0 < _zme_r < 1.0):
         raise ValueError("z_mean_energy_barrier_max_ratio 必须在 (0,1)")
-    _icb_obj = str(getattr(cfg, "icb_objective", "ce") or "ce")
-    if _icb_obj not in ("ce", "hinge2"):
-        raise ValueError("icb_objective 仅支持 ce / hinge2")
-    if _icb_obj == "hinge2":
-        _hm = float(getattr(cfg, "icb_hinge_margin", 0.5))
-        if not math.isfinite(_hm) or _hm <= 0.0:
-            raise ValueError("icb_hinge_margin 必须为有限正数")
     _tca_rank = int(getattr(cfg, "text_connector_adapter_rank", 0) or 0)
     if _tca_rank < 0:
         raise ValueError("text_connector_adapter_rank 必须非负")
@@ -944,18 +855,6 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
             "text_connector_adapter_rank>0 需要 text_frontend=siglip2_text")
     if float(getattr(cfg, "text_connector_adapter_scale", 1.0)) < 0.0:
         raise ValueError("text_connector_adapter_scale 必须非负")
-    _icr = int(getattr(cfg, "image_connector_token_adapter_rank", 0) or 0)
-    if _icr < 0:
-        raise ValueError("image_connector_token_adapter_rank 必须非负")
-    if _icr > 0:
-        if str(getattr(cfg, "image_frontend", "")) != "siglip2":
-            raise ValueError(
-                "image_connector_token_adapter_rank>0 需要 image_frontend=siglip2")
-        _ich = int(getattr(cfg, "hidden_dim", 0) or getattr(cfg, "dim", 0) or 0)
-        if _icr >= _ich:
-            raise ValueError(
-                "image_connector_token_adapter_rank 必须 < hidden_dim"
-                f"（rank={_icr}, hidden_dim={_ich}）")
     _zbs = str(getattr(cfg, "frontend_z_bypass_source", "frontend"))
     if _zbs not in ("frontend", "tower"):
         raise ValueError("frontend_z_bypass_source 只支持 frontend|tower")
@@ -964,10 +863,6 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
         raise ValueError(
             "frontend_z_bypass_source=tower 需要 frontend_z_bypass=1 且 "
             "text_frontend=siglip2_text")
-    if str(getattr(cfg, "frontend_z_bypass_init", "") or "") and (
-            not bool(getattr(cfg, "frontend_z_bypass", False)) or _zbs != "tower"):
-        raise ValueError(
-            "frontend_z_bypass_init 只在 frontend_z_bypass=1 且 source=tower 时允许")
     # DEV §2.2.163：池化侧坐标分配（0=关闭）。
     _dss = float(getattr(cfg, "decoder_source_skip", 0.0) or 0.0)
     if not math.isfinite(_dss) or _dss < 0.0:
@@ -991,9 +886,6 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
     if _ca_cap > 0.0 and not bool(getattr(cfg, "decoder_source_cross_attn", False)):
         raise ValueError(
             "decoder_cross_attn_msg_ratio_cap>0 需要 decoder_source_cross_attn=True")
-    if bool(getattr(cfg, "decoder_source_adaln", False)) and not bool(
-            getattr(cfg, "decoder_source_cross_attn", False)):
-        raise ValueError("decoder_source_adaln 需要 decoder_source_cross_attn=True")
     if bool(getattr(cfg, "decoder_block_source_attn", False)) and not bool(
             getattr(cfg, "decoder_source_cross_attn", False)):
         raise ValueError(
@@ -1057,140 +949,9 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
         if str(getattr(cfg, "decoder_cross_attn_qk_norm", "none")) != "cosine":
             raise ValueError(
                 "decoder_source_content_line 需要 decoder_cross_attn_qk_norm=cosine")
-    _dsvr = bool(getattr(cfg, "decoder_source_value_residual", False))
-    if _dsvr:
-        if not bool(getattr(cfg, "decoder_source_cross_attn", False)):
-            raise ValueError(
-                "decoder_source_value_residual 需要 decoder_source_cross_attn=True")
-        if bool(getattr(cfg, "decoder_source_content_line", False)):
-            raise ValueError(
-                "decoder_source_value_residual 与 decoder_source_content_line 互斥")
-        if _ca_cap > 0.0:
-            raise ValueError(
-                "decoder_source_value_residual 与 msg_ratio_cap>0 互斥（保持 V 残差线性边界）")
-        if bool(getattr(cfg, "decoder_cross_attn_bounded_linear", False)):
-            raise ValueError(
-                "decoder_source_value_residual 与 bounded_linear 互斥（逐 token V RMSNorm 破坏线性边界）")
-        if bool(getattr(cfg, "reader_source_residual", False)):
-            raise ValueError(
-                "decoder_source_value_residual 与 reader_source_residual 互斥")
-    _dskr = bool(getattr(cfg, "decoder_source_key_residual", False))
-    if _dskr:
-        if not bool(getattr(cfg, "decoder_source_cross_attn", False)):
-            raise ValueError(
-                "decoder_source_key_residual 需要 decoder_source_cross_attn=True")
-        if str(getattr(cfg, "decoder_cross_attn_qk_norm", "none")) != "cosine":
-            raise ValueError(
-                "decoder_source_key_residual 需要 decoder_cross_attn_qk_norm=cosine"
-                "（none 下与完整 K 等价 no-op）")
-        if _dsvr:
-            raise ValueError(
-                "decoder_source_key_residual 与 decoder_source_value_residual 互斥")
-        if bool(getattr(cfg, "decoder_source_content_line", False)):
-            raise ValueError(
-                "decoder_source_key_residual 与 decoder_source_content_line 互斥")
-        if _ca_cap > 0.0:
-            raise ValueError(
-                "decoder_source_key_residual 与 msg_ratio_cap>0 互斥（保持 K 残差线性边界）")
-        if bool(getattr(cfg, "decoder_cross_attn_bounded_linear", False)):
-            raise ValueError(
-                "decoder_source_key_residual 与 bounded_linear 互斥（逐 token V RMSNorm 破坏线性边界）")
-    _dskm = bool(getattr(cfg, "decoder_source_key_mix", False))
-    if _dskm:
-        if not bool(getattr(cfg, "decoder_source_cross_attn", False)):
-            raise ValueError(
-                "decoder_source_key_mix 需要 decoder_source_cross_attn=True")
-        if str(getattr(cfg, "decoder_cross_attn_qk_norm", "none")) != "cosine":
-            raise ValueError(
-                "decoder_source_key_mix 需要 decoder_cross_attn_qk_norm=cosine"
-                "（none 下两端权重相同，门梯度为 0 的 no-op）")
-        if _dskr:
-            raise ValueError(
-                "decoder_source_key_mix 与 decoder_source_key_residual 互斥")
-        if _dsvr:
-            raise ValueError(
-                "decoder_source_key_mix 与 decoder_source_value_residual 互斥")
-        if bool(getattr(cfg, "decoder_source_content_line", False)):
-            raise ValueError(
-                "decoder_source_key_mix 与 decoder_source_content_line 互斥")
-        if _ca_cap > 0.0:
-            raise ValueError(
-                "decoder_source_key_mix 与 msg_ratio_cap>0 互斥（保持凸混合均值边界）")
-        if bool(getattr(cfg, "decoder_cross_attn_bounded_linear", False)):
-            raise ValueError(
-                "decoder_source_key_mix 与 bounded_linear 互斥（逐 token V RMSNorm 破坏线性边界）")
-    _dscg = bool(getattr(cfg, "decoder_source_cos_gate", False))
-    if _dscg:
-        if not bool(getattr(cfg, "decoder_source_cross_attn", False)):
-            raise ValueError(
-                "decoder_source_cos_gate 需要 decoder_source_cross_attn=True")
-        if str(getattr(cfg, "decoder_cross_attn_qk_norm", "none")) != "cosine":
-            raise ValueError(
-                "decoder_source_cos_gate 需要 decoder_cross_attn_qk_norm=cosine")
-        if not bool(getattr(cfg, "decoder_cross_attn_bound_out_unit", False)):
-            raise ValueError(
-                "decoder_source_cos_gate 需要 decoder_cross_attn_bound_out_unit=True"
-                "（消息幅度上界依赖 unit-Frobenius out_proj）")
-        if bool(getattr(cfg, "decoder_cross_attn_gate_learnable", False)):
-            raise ValueError(
-                "decoder_source_cos_gate 需要固定 gate（gate_learnable=False）")
-        if _dsvr or _dskr or _dskm:
-            raise ValueError(
-                "decoder_source_cos_gate 与 DSVR/DSKR/LARM 互斥")
-        if bool(getattr(cfg, "decoder_source_content_line", False)):
-            raise ValueError(
-                "decoder_source_cos_gate 与 decoder_source_content_line 互斥")
-        if _ca_cap > 0.0:
-            raise ValueError(
-                "decoder_source_cos_gate 与 msg_ratio_cap>0 互斥")
-        if bool(getattr(cfg, "decoder_cross_attn_bounded_linear", False)):
-            raise ValueError(
-                "decoder_source_cos_gate 与 bounded_linear 互斥")
-        if bool(getattr(cfg, "decoder_cross_attn_bound_out_norm", False)):
-            raise ValueError(
-                "decoder_source_cos_gate 与 bound_out_norm 互斥")
     _ca_alpha = float(getattr(cfg, "decoder_source_content_alpha", 0.5))
     if not (0.0 <= _ca_alpha <= 1.0):
         raise ValueError("decoder_source_content_alpha 必须在 [0,1] 内")
-    _dsof = bool(getattr(cfg, "decoder_source_orthogonal_frame", False))
-    if _dsof:
-        if not bool(getattr(cfg, "decoder_source_cross_attn", False)):
-            raise ValueError(
-                "decoder_source_orthogonal_frame 需要 decoder_source_cross_attn=True")
-        if str(getattr(cfg, "decoder_cross_attn_qk_norm", "none")) != "cosine":
-            raise ValueError(
-                "decoder_source_orthogonal_frame 需要 decoder_cross_attn_qk_norm=cosine")
-        if not bool(getattr(cfg, "decoder_cross_attn_bound_out_unit", False)):
-            raise ValueError(
-                "decoder_source_orthogonal_frame 需要 decoder_cross_attn_bound_out_unit=True")
-        if bool(getattr(cfg, "decoder_cross_attn_gate_learnable", False)):
-            raise ValueError(
-                "decoder_source_orthogonal_frame 需要固定 gate（gate_learnable=False）")
-        if (_dscg or _dsvr or _dskr or _dskm
-                or bool(getattr(cfg, "decoder_source_content_line", False))
-                or bool(getattr(cfg, "decoder_cross_attn_bounded_linear", False))
-                or bool(getattr(cfg, "decoder_cross_attn_bound_out_norm", False))
-                or _ca_cap > 0.0):
-            raise ValueError(
-                "decoder_source_orthogonal_frame 与 CAG/DSVR/DSKR/LARM/"
-                "content_line/bounded_linear/bound_out_norm/msg_ratio_cap 互斥")
-        # CCOSF guard 的固定 B_cal 参考 NLL 走 C887/C892 全 mask 查询+reader 路径；
-        # 其他路径会使 guard 切片语义漂移，直接硬失败。
-        if not bool(getattr(cfg, "cross_text_all_mask_query", False)):
-            raise ValueError(
-                "decoder_source_orthogonal_frame 需要 cross_text_all_mask_query=True")
-        if int(getattr(cfg, "cross_txt_extra_slots", 0) or 0) != 0:
-            raise ValueError("decoder_source_orthogonal_frame 需要 cross_txt_extra_slots=0")
-        if str(getattr(cfg, "cross_text_gen_point", "reader")) != "reader":
-            raise ValueError("decoder_source_orthogonal_frame 需要 cross_text_gen_point='reader'")
-        if float(getattr(cfg, "source_word_readout_weight", 0.0) or 0.0) != 0.0:
-            raise ValueError("decoder_source_orthogonal_frame 需要 source_word_readout_weight=0")
-        if float(getattr(cfg, "cross_text_decoder_grad_block", 0.0) or 0.0) != 0.0:
-            raise ValueError(
-                "decoder_source_orthogonal_frame 需要 cross_text_decoder_grad_block=0")
-        if bool(getattr(cfg, "cross_text_content_only_ce", False)):
-            raise ValueError(
-                "decoder_source_orthogonal_frame 需要 cross_text_content_only_ce=False")
     _ppr = int(getattr(cfg, "pooled_protect_rank", 0) or 0)
     if _ppr < 0 or _ppr > int(cfg.dim):
         raise ValueError("pooled_protect_rank 必须在 [0, dim] 内")
@@ -1234,56 +995,6 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
         if bool(getattr(cfg, "freeze_protected_head", False)):
             raise ValueError(
                 "freeze_protected_head 与 subspace_protected_head 互斥")
-    _af = str(getattr(cfg, "adaptive_frame", "off") or "off").lower()
-    if _af not in ("off", "center", "ridge", "cca", "learnable", "dual"):
-        raise ValueError("adaptive_frame 只支持 off|center|ridge|cca|learnable|dual")
-    _af_k = int(getattr(cfg, "adaptive_frame_k", 0) or 0)
-    if _af == "off" and bool(getattr(cfg, "adaptive_frame_sync_readout", False)):
-        raise ValueError("adaptive_frame_sync_readout=1 需要 adaptive_frame!=off")
-    if _af != "off":
-        if _af_k == 0:
-            _af_k = _ppr if _ppr > 0 else min(96, int(cfg.dim))
-        if not 0 < _af_k <= int(cfg.dim):
-            raise ValueError("adaptive_frame_k 必须在 (0,dim] 内")
-        if bool(getattr(cfg, "freeze_protected_head", False)):
-            raise ValueError("adaptive_frame 与 freeze_protected_head 互斥")
-        if bool(getattr(cfg, "subspace_protected_head", False)):
-            raise ValueError("adaptive_frame 与 subspace_protected_head 互斥")
-        if bool(getattr(cfg, "adaptive_frame_sync_readout", False)):
-            # 真正的 head 类型检查在模型构造时执行；这里只拒绝明确不兼容的极坐标回拉。
-            if bool(getattr(cfg, "text_head_polar_retract", False)):
-                raise ValueError(
-                    "adaptive_frame_sync_readout 与 text_head_polar_retract 不能同时使用")
-        # adaptive_frame_k>0 本身就指定了 U 的秩；pooled_protect_rank 只用于
-        # 旧 npz 路径或省略 k 时的默认值，不再强制要求离线 basis。
-        if _af_k <= 0:
-            raise ValueError("adaptive_frame 需要有效的 adaptive_frame_k")
-        if bool(getattr(cfg, "image_gauge_fix", False)):
-            raise ValueError("adaptive_frame 与 image_gauge_fix 不能同时开启")
-        if bool(getattr(cfg, "frontend_z_bypass", False)):
-            raise ValueError("adaptive_frame 与 frontend_z_bypass 不能同时开启")
-    for _af_name in ("adaptive_frame_momentum", "adaptive_frame_lam",
-                     "adaptive_frame_decay", "adaptive_frame_tau",
-                     "adaptive_frame_var_weight", "adaptive_frame_dual_eps",
-                     "adaptive_frame_dual_eta", "adaptive_frame_dual_lambda0",
-                     "adaptive_frame_dual_lambda_max"):
-        _v = float(getattr(cfg, _af_name, 0.0) or 0.0)
-        if not math.isfinite(_v) or _v < 0.0:
-            raise ValueError(f"{_af_name} 必须为有限非负数")
-    if float(getattr(cfg, "adaptive_frame_decay", 1.0)) > 1.0:
-        raise ValueError("adaptive_frame_decay 必须 <=1")
-    if float(getattr(cfg, "adaptive_frame_momentum", 0.0)) > 1.0:
-        raise ValueError("adaptive_frame_momentum 必须 <=1")
-    if int(getattr(cfg, "adaptive_frame_min_rows", 64)) < 2:
-        raise ValueError("adaptive_frame_min_rows 必须 >=2")
-    if int(getattr(cfg, "adaptive_frame_refresh", 25)) < 1:
-        raise ValueError("adaptive_frame_refresh 必须 >=1")
-    if float(getattr(cfg, "adaptive_frame_dual_lambda0", 0.0)) > float(
-            getattr(cfg, "adaptive_frame_dual_lambda_max", 0.0)):
-        raise ValueError("adaptive_frame_dual_lambda0 不能大于 lambda_max")
-    if _ppr > 0 and bool(getattr(cfg, "image_gauge_fix", False)):
-        raise ValueError(
-            "pooled_protect_rank 与 image_gauge_fix 不能同时开启（保护维会被换基混掉）")
     if _ppr > 0 and bool(getattr(cfg, "frontend_z_bypass", False)):
         raise ValueError(
             "pooled_protect_rank 与 frontend_z_bypass 不能同时开启：旁路会往保护维里加内容")
@@ -1294,65 +1005,6 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
     center = float(getattr(cfg, "ssm_token_center", 0.0))
     if not math.isfinite(center) or not 0.0 <= center <= 1.0:
         raise ValueError("ssm_token_center 必须是 [0,1] 内的有限数")
-    # DEV §2.2.119.4 语义锥：中心化复用 native_pool_residual 的 M̄ 均值。
-    _cone_w = float(getattr(cfg, "semantic_cone_weight", 0.0) or 0.0)
-    if not math.isfinite(_cone_w) or _cone_w < 0.0:
-        raise ValueError("semantic_cone_weight 必须是非负有限数")
-    if _cone_w > 0.0:
-        _tau = float(getattr(cfg, "semantic_cone_tau", 0.5))
-        if not math.isfinite(_tau) or not 0.0 < _tau <= 1.0:
-            raise ValueError("semantic_cone_tau 必须在 (0,1] 内")
-        _cone_tw = float(getattr(cfg, "semantic_cone_text_weight", 0.0) or 0.0)
-        if not math.isfinite(_cone_tw) or _cone_tw < 0.0:
-            raise ValueError("semantic_cone_text_weight 必须是非负有限数")
-        _cone_eps = float(getattr(cfg, "semantic_cone_eps", 1e-6))
-        if not math.isfinite(_cone_eps) or _cone_eps <= 0.0:
-            raise ValueError("semantic_cone_eps 必须为正有限数")
-        _alpha = float(getattr(cfg, "semantic_cone_mean_alpha", 0.1))
-        if not 0.0 < _alpha <= 1.0:
-            raise ValueError("semantic_cone_mean_alpha 必须在 (0,1]")
-        if bool(getattr(cfg, "semantic_cone_anchor_project", False)):
-            if not str(getattr(cfg, "shared_concept_anchor_ckpt", "") or ""):
-                raise ValueError(
-                    "semantic_cone_anchor_project 需要 shared_concept_anchor_ckpt"
-                    "（冻结锚行空间）")
-            if float(getattr(cfg, "shared_concept_weight", 0.0) or 0.0) <= 0.0:
-                raise ValueError(
-                    "semantic_cone_anchor_project 需要 shared_concept_weight>0"
-                    "（创建冻结锚读出头）")
-        # DEV (10p) 图像侧 gauge fix：必须给配对帧来源，ramp 非负。
-        if bool(getattr(cfg, "image_gauge_fix", False)):
-            if not str(getattr(cfg, "image_gauge_fix_init_frame", "") or ""):
-                raise ValueError(
-                    "image_gauge_fix 需要 image_gauge_fix_init_frame（配对 npz）")
-            if int(getattr(cfg, "image_gauge_fix_ramp_steps", 20) or 0) < 0:
-                raise ValueError("image_gauge_fix_ramp_steps 必须非负")
-            if int(getattr(cfg, "image_gauge_fix_track_every", 0) or 0) < 0:
-                raise ValueError("image_gauge_fix_track_every 必须非负")
-            if int(getattr(cfg, "image_gauge_fix_track_rows", 256) or 0) < 2:
-                raise ValueError("image_gauge_fix_track_rows 必须 >=2")
-    # DEV §2.2.119.4(9c) WPA：只要求非负有限；τ 是余弦温度的倒数口径，必须 >0。
-    _wp_i = float(getattr(cfg, "word_proto_weight_img", 0.0) or 0.0)
-    _wp_t = float(getattr(cfg, "word_proto_weight_text", 0.0) or 0.0)
-    for _name, _v in (("word_proto_weight_img", _wp_i),
-                      ("word_proto_weight_text", _wp_t)):
-        if not math.isfinite(_v) or _v < 0.0:
-            raise ValueError(f"{_name} 必须是非负有限数")
-    if _wp_i > 0.0 or _wp_t > 0.0:
-        _wp_tau = float(getattr(cfg, "word_proto_tau", 0.1))
-        if not math.isfinite(_wp_tau) or _wp_tau <= 0.0:
-            raise ValueError("word_proto_tau 必须为正有限数")
-        _wp_m = float(getattr(cfg, "word_proto_momentum", 0.99))
-        if not math.isfinite(_wp_m) or not 0.0 <= _wp_m < 1.0:
-            raise ValueError("word_proto_momentum 必须在 [0,1) 内")
-        _wp_mc = float(getattr(cfg, "word_proto_min_count", 1.0))
-        if not math.isfinite(_wp_mc) or _wp_mc < 0.0:
-            raise ValueError("word_proto_min_count 必须是非负有限数")
-        _wp_ho = tuple(int(v) for v in (getattr(cfg, "word_proto_holdout", ()) or ()))
-        if any(v < 0 for v in _wp_ho):
-            raise ValueError("word_proto_holdout 只能是非负词表下标")
-        if len(set(_wp_ho)) != len(_wp_ho):
-            raise ValueError("word_proto_holdout 不能重复")
     _loss_scope = str(getattr(cfg, "loss_scope", "full")).strip()
     if _loss_scope != "full":
         _scope_tokens = [t.strip() for t in _loss_scope.split(",") if t.strip()]
@@ -1377,23 +1029,6 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
     _src_view = str(getattr(cfg, "cross_text_source_view", "off"))
     if _src_view not in ("off", "centered", "mean"):
         raise ValueError("cross_text_source_view 只支持 off|centered|mean")
-    # DEV §2.2.95 / C344：加性源词读出项
-    _swr_w = float(getattr(cfg, "source_word_readout_weight", 0.0) or 0.0)
-    if not math.isfinite(_swr_w) or _swr_w < 0.0:
-        raise ValueError("source_word_readout_weight 必须是非负有限数")
-    if _swr_w > 0.0:
-        if float(getattr(cfg, "source_word_readout_tau", 1.0)) <= 0.0:
-            raise ValueError("source_word_readout_tau 必须为正")
-        if int(getattr(cfg, "source_word_readout_chunk", 64)) <= 0:
-            raise ValueError("source_word_readout_chunk 必须为正")
-    # DEV §2.2.101 / C351：配对记忆读出头
-    if bool(getattr(cfg, "word_readout_bank", False)):
-        if int(getattr(cfg, "word_readout_bank_capacity", 1024)) < 1:
-            raise ValueError("word_readout_bank_capacity 必须 >=1")
-        if int(getattr(cfg, "word_readout_bank_refit_every", 25)) < 1:
-            raise ValueError("word_readout_bank_refit_every 必须 >=1")
-        if not tuple(getattr(cfg, "shared_concept_lexicon_ids", ()) or ()):
-            raise ValueError("word_readout_bank 需要 shared_concept_lexicon_ids")
     if _gen_point == "predictor":
         # C302：这些限制保证 CE 与 latent 目标共享 query/source/pred 节点，
         # 且不会在额外的 other/zero/ms 分支中绕过该节点。
@@ -1410,17 +1045,6 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
                    if getattr(cfg, "cross_txt_weight", None) is not None
                    else getattr(cfg, "cross_weight", 0.0)) > 0.0,
              "cross_text_gen_point=predictor 要求正的文本 cross CE 权重"),
-            (not any(bool(getattr(cfg, _name, False)) for _name in
-                     ("good_view_enabled", "good_view_data", "good_view_target")),
-             "cross_text_gen_point=predictor 暂不支持 good_view"),
-            (float(getattr(cfg, "cross_cf_weight", 0.0) or 0.0) == 0.0,
-             "cross_text_gen_point=predictor 不与 cross_cf_weight>0 混用"),
-            (float(getattr(cfg, "cross_target_logit_weight", 0.0) or 0.0) == 0.0,
-             "cross_text_gen_point=predictor 不与 cross_target_logit_weight>0 混用"),
-            (float(getattr(cfg, "cross_ms_weight", 0.0) or 0.0) == 0.0,
-             "cross_text_gen_point=predictor 不与 cross_ms_weight>0 混用"),
-            (float(getattr(cfg, "cross_zero_util_weight", 0.0) or 0.0) == 0.0,
-             "cross_text_gen_point=predictor 不与 cross_zero_util_weight>0 混用"),
         )
         for _ok, _message in _same_point_requirements:
             if not _ok:
@@ -1483,74 +1107,21 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
     _cp_scale = float(getattr(cfg, "cross_pred_pair_scale", 2.0))
     if not math.isfinite(_cp_scale) or _cp_scale <= 0.0:
         raise ValueError("cross_pred_pair_scale 必须为有限正数")
-    _cp_target_weights = str(getattr(cfg, "cross_pred_target_weights", "") or "").strip()
-    if _cp_target_weights:
-        import json
-        try:
-            _cpw = json.loads(_cp_target_weights)
-        except json.JSONDecodeError as exc:
-            raise ValueError("cross_pred_target_weights 必须是 JSON 对象") from exc
-        if not isinstance(_cpw, dict) or not _cpw:
-            raise ValueError("cross_pred_target_weights 必须是非空 JSON 对象")
-        for _mod, _w in _cpw.items():
-            if not isinstance(_mod, str) or not _mod:
-                raise ValueError("cross_pred_target_weights 的键必须是非空字符串")
-            if isinstance(_w, bool) or not isinstance(_w, (int, float)):
-                raise ValueError("cross_pred_target_weights 的值必须是数字")
-            if not math.isfinite(float(_w)) or float(_w) < 0.0:
-                raise ValueError("cross_pred_target_weights 必须为有限非负数")
     if (getattr(cfg, "cross_pred_normalization", "legacy") == "legacy"
             and getattr(cfg, "cross_pred_missing", "legacy_target_only") != "legacy_target_only"):
         raise ValueError("legacy 归一化不读取 cross_pred_missing；请勿显式混用")
-    _cpr_w = float(getattr(cfg, "cross_pred_pool_residual_weight", 0.0) or 0.0)
-    if not math.isfinite(_cpr_w) or _cpr_w < 0.0:
-        raise ValueError("cross_pred_pool_residual_weight 必须为有限非负数")
-    if _cpr_w > 0.0:
-        if not bool(getattr(cfg, "cross_mask", True)):
-            raise ValueError("cross_pred_pool_residual_weight>0 需要 cross_mask=True")
-        _cpr_q = int(getattr(cfg, "cross_pred_pool_queue", 256))
-        if _cpr_q < 2:
-            raise ValueError("cross_pred_pool_queue 必须 >=2")
-        _cpr_min = int(getattr(cfg, "cross_pred_pool_min_rows", 2))
-        if _cpr_min < 2 or _cpr_min > _cpr_q:
-            raise ValueError("cross_pred_pool_min_rows 必须位于 [2,queue]")
-        _cpr_eps = float(getattr(cfg, "cross_pred_pool_eps", 1e-6))
-        if not math.isfinite(_cpr_eps) or _cpr_eps <= 0.0:
-            raise ValueError("cross_pred_pool_eps 必须为正有限数")
     if getattr(cfg, "spectral_reg", "gauss") not in (
             "none", "gauss", "bures", "lower", "logdet", "logsq"):
         raise ValueError("spectral_reg 只支持 none|gauss|bures|lower|logdet|logsq")
     spectral_eps = float(getattr(cfg, "spectral_eps", 1e-6))
     if not math.isfinite(spectral_eps) or spectral_eps <= 0.0:
         raise ValueError("spectral_eps 必须为有限正数")
-    _sp_enabled = any(float(getattr(cfg, name, 0.0) or 0.0) > 0.0
-                      for name in ("stat_pred_weight", "stat_pred_img_weight"))
-    for name in ("stat_pred_weight", "stat_pred_img_weight"):
-        if float(getattr(cfg, name, 0.0) or 0.0) < 0.0:
-            raise ValueError(f"{name} 必须非负")
-    if _sp_enabled:
-        stat_rank = int(getattr(cfg, "stat_pred_rank", 8))
-        if not 1 <= stat_rank <= int(cfg.dim):
-            raise ValueError("启用 C79 时 stat_pred_rank 必须位于 [1,dim]")
-    if not 0.0 <= float(getattr(cfg, "stat_pred_hidden_ratio", 0.5)) < 1.0:
-        raise ValueError("stat_pred_hidden_ratio 必须位于 [0,1)")
-    if int(getattr(cfg, "stat_pred_hidden_dim", 0)) < 0:
-        raise ValueError("stat_pred_hidden_dim 必须非负（0=自动）")
     for mod, freeze_name in (("txt", "freeze_frontend_txt"), ("img", "freeze_frontend_img")):
         if getattr(cfg, f"train_native_connector_{mod}", False) and not getattr(cfg, freeze_name, False):
             raise ValueError(f"train_native_connector_{mod}=1 要求 {freeze_name}=1")
     if (getattr(cfg, "native_pool_text_last_nomask", False)
             and float(getattr(cfg, "native_pool_distill_weight", 0.0) or 0.0) <= 0.0):
         raise ValueError("native_pool_text_last_nomask=1 要求 native_pool_distill_weight>0")
-    _np_kind = str(getattr(cfg, "native_pool_adapter_kind", "learned"))
-    if _np_kind not in ("learned", "closed_form"):
-        raise ValueError("native_pool_adapter_kind 只支持 learned|closed_form")
-    _np_center = int(getattr(cfg, "native_pool_adapter_center", 0) or 0)
-    if _np_center not in (0, 1):
-        raise ValueError("native_pool_adapter_center 只支持 0|1")
-    if _np_center and _np_kind != "closed_form":
-        raise ValueError(
-            "native_pool_adapter_center=1 需要 native_pool_adapter_kind=closed_form")
     for _field in ("encoder", "decoder"):
         if str(getattr(cfg, _field, "transformer")) not in (
                 "transformer", "mamba", "hybrid"):
@@ -1568,86 +1139,9 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
     _lr_min = float(getattr(cfg, "lr_min_ratio", 0.1))
     if not 0.0 <= _lr_min <= 1.0:
         raise ValueError("lr_min_ratio 必须在 [0,1] 内")
-    _gp = str(getattr(cfg, "image_gauge_fix_position", "post_core") or "post_core")
-    if _gp not in ("pre_core", "post_core"):
-        raise ValueError("image_gauge_fix_position 只支持 pre_core|post_core")
-    if _np_kind == "closed_form":
-        _np_active = max(float(getattr(cfg, "native_pool_distill_weight", 0.0) or 0.0),
-                         float(getattr(cfg, "native_pool_residual_weight", 0.0) or 0.0))
-        if _np_active <= 0.0:
-            raise ValueError(
-                "native_pool_adapter_kind=closed_form 要求 native_pool_distill_weight"
-                " 或 native_pool_residual_weight >0（否则适配器不会创建）")
-        if float(getattr(cfg, "native_token_distill_weight", 0.0) or 0.0) > 0.0:
-            raise ValueError(
-                "closed_form 适配器只在 pooled 行上拟合，"
-                "native_token_distill_weight>0 会把它套到 token 行（禁止）")
-        if not 0.0 <= float(getattr(cfg, "native_pool_adapter_ridge", 1e-3)):
-            raise ValueError("native_pool_adapter_ridge 必须非负")
-        _np_warm = int(getattr(cfg, "native_pool_adapter_warmup", 512))
-        _np_cap = int(getattr(cfg, "native_pool_adapter_capacity", 1024))
-        if _np_warm < 1 or _np_cap < _np_warm:
-            raise ValueError("native_pool_adapter_warmup 必须 >=1 且不超过 capacity")
-        if int(getattr(cfg, "native_pool_adapter_refit", 0)) < 0:
-            raise ValueError("native_pool_adapter_refit 必须非负")
-    _ssd_w = float(getattr(cfg, "shared_subspace_distill_weight", 0.0) or 0.0)
-    if _ssd_w > 0.0:
-        if int(getattr(cfg, "shared_subspace_distill_k", 16)) < 1:
-            raise ValueError("shared_subspace_distill_k 必须 >=1")
-        _ssd_warm = int(getattr(cfg, "shared_subspace_distill_warmup_rows", 320))
-        _ssd_cap = int(getattr(cfg, "shared_subspace_distill_fifo", 512))
-        if _ssd_warm < 1 or _ssd_cap < _ssd_warm:
-            raise ValueError(
-                "shared_subspace_distill_warmup_rows 必须 >=1 且不超过 fifo")
-        if int(getattr(cfg, "shared_subspace_distill_refit_rows", 128)) < 0:
-            raise ValueError("shared_subspace_distill_refit_rows 必须非负")
-        if float(getattr(cfg, "shared_subspace_distill_cca_ridge", 10.0)) < 0.0:
-            raise ValueError("shared_subspace_distill_cca_ridge 必须非负")
-        if float(getattr(cfg, "shared_subspace_distill_adapter_ridge", 1e-2)) < 0.0:
-            raise ValueError("shared_subspace_distill_adapter_ridge 必须非负")
-        if str(getattr(cfg, "shared_subspace_distill_side", "text")) not in (
-                "text", "image"):
-            raise ValueError("shared_subspace_distill_side 只支持 text|image")
-        if str(getattr(cfg, "shared_subspace_distill_target", "average")) not in (
-                "paired", "average"):
-            raise ValueError("shared_subspace_distill_target 只支持 paired|average")
-    elif str(getattr(cfg, "shared_subspace_distill_init", "") or ""):
-        raise ValueError("shared_subspace_distill_init 要求 shared_subspace_distill_weight>0")
     reader = str(getattr(cfg, "cross_txt_reader", "attention"))
     if reader not in ("attention", "relation_field", "linear"):
         raise ValueError("cross_txt_reader 只支持 attention|relation_field|linear")
-    _attn_topk = int(getattr(cfg, "cross_txt_attn_topk", 0) or 0)
-    _attn_temp = float(getattr(cfg, "cross_txt_attn_temp", 1.0))
-    if _attn_topk < 0:
-        raise ValueError("cross_txt_attn_topk 必须 >=0")
-    if not math.isfinite(_attn_temp) or _attn_temp <= 0.0:
-        raise ValueError("cross_txt_attn_temp 必须为正有限数")
-    _extra_slots = int(getattr(cfg, "cross_txt_extra_slots", 0) or 0)
-    if _extra_slots < 0:
-        raise ValueError("cross_txt_extra_slots 必须 >=0")
-    if int(getattr(cfg, "cross_txt_slot_rank", 8)) <= 0:
-        raise ValueError("cross_txt_slot_rank 必须 >0")
-    if not math.isfinite(float(getattr(cfg, "cross_txt_slot_gamma", 0.1))):
-        raise ValueError("cross_txt_slot_gamma 必须有限")
-    if bool(getattr(cfg, "cross_txt_slot_specific", False)) and _extra_slots <= 0:
-        raise ValueError("cross_txt_slot_specific 需要 cross_txt_extra_slots>0")
-    if _extra_slots > 0:
-        # 第一版 slots 只接主 cross CE；任何仍然直接调用 txt_from_img 的可选
-        # 分支都会与 slots 的 forward 接口冲突，先显式拒绝而不是运行时静默。
-        if str(getattr(cfg, "cross_text_source_access", "off")) != "off":
-            raise ValueError("cross_txt_extra_slots 目前要求 cross_text_source_access=off")
-        if str(getattr(cfg, "cross_text_gen_point", "reader")) != "reader":
-            raise ValueError("cross_txt_extra_slots 目前要求 cross_text_gen_point=reader")
-        for _name in ("source_swap_margin_weight", "cross_ms_weight", "cross_cf_weight",
-                      "cross_target_logit_weight", "cross_zero_util_weight",
-                      "hard_pair_token_weight", "minimal_pair_weight"):
-            if float(getattr(cfg, _name, 0.0) or 0.0) > 0.0:
-                raise ValueError(
-                    f"cross_txt_extra_slots 目前不支持 {_name}>0（仍调用 txt_from_img）")
-    if (_attn_topk > 0 or _attn_temp != 1.0
-            or bool(getattr(cfg, "cross_txt_attn_temp_learnable", False))
-            or _extra_slots > 0) and reader != "attention":
-        raise ValueError("cross_txt_attn_topk/temp/extra_slots 只支持 cross_txt_reader=attention")
     q_adapter = str(getattr(cfg, "cross_txt_q_adapter", "none"))
     if q_adapter not in ("none", "lif", "gelu"):
         raise ValueError("cross_txt_q_adapter 只支持 none|lif|gelu")
@@ -1668,57 +1162,6 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
             raise ValueError("cross_txt_q_adapter_steps 必须 >= 1")
         if not math.isfinite(gamma) or gamma <= 0.0:
             raise ValueError("cross_txt_q_adapter_gamma 必须为正有限数")
-    _qres = float(getattr(cfg, "cross_txt_query_residual_scale", 1.0))
-    if not math.isfinite(_qres) or not 0.0 <= _qres <= 1.0:
-        raise ValueError("cross_txt_query_residual_scale 必须在 [0,1] 内的有限数")
-    _bypass = str(getattr(cfg, "cross_txt_bypass", "none"))
-    if _bypass not in ("none", "scalar", "diag", "lowrank"):
-        raise ValueError("cross_txt_bypass 只支持 none|scalar|diag|lowrank")
-    if _bypass != "none":
-        if reader != "attention":
-            raise ValueError("cross_txt_bypass 目前只支持 cross_txt_reader=attention")
-        _bscale = float(getattr(cfg, "cross_txt_bypass_scale", 0.0))
-        if not math.isfinite(_bscale):
-            raise ValueError("cross_txt_bypass_scale 必须是有限数")
-        if _bypass == "lowrank" and int(getattr(cfg, "cross_txt_bypass_rank", 8)) < 1:
-            raise ValueError("cross_txt_bypass_rank 必须 >=1")
-    _ssm_w = float(getattr(cfg, "source_swap_margin_weight", 0.0) or 0.0)
-    if not math.isfinite(_ssm_w) or _ssm_w < 0.0:
-        raise ValueError("source_swap_margin_weight 必须为有限非负数")
-    _ssm_m = float(getattr(cfg, "source_swap_margin_m", 0.2))
-    if not math.isfinite(_ssm_m) or _ssm_m < 0.0:
-        raise ValueError("source_swap_margin_m 必须为有限非负数")
-    if int(getattr(cfg, "source_swap_margin_capacity", 64)) < 1:
-        raise ValueError("source_swap_margin_capacity 必须 >=1")
-    if _ssm_w > 0.0 and getattr(cfg, "cross_pred_query_mode", "legacy") != "legacy":
-        raise ValueError(
-            "source_swap_margin 首版只支持 cross_pred_query_mode=legacy")
-    _icb_w = float(getattr(cfg, "icb_weight", 0.0) or 0.0)
-    if not math.isfinite(_icb_w) or _icb_w < 0.0:
-        raise ValueError("icb_weight 必须为有限非负数")
-    _icb_tau = float(getattr(cfg, "icb_tau", 0.07))
-    if not math.isfinite(_icb_tau) or _icb_tau <= 0.0:
-        raise ValueError("icb_tau 必须为有限正数")
-    _icb_eps = float(getattr(cfg, "icb_eps", 1e-6))
-    if not math.isfinite(_icb_eps) or _icb_eps <= 0.0:
-        raise ValueError("icb_eps 必须为有限正数")
-    if int(getattr(cfg, "icb_bank_capacity", 64) or 0) < 3:
-        raise ValueError("icb_bank_capacity 必须 >=3")
-    if _icb_w > 0.0 and (
-            str(getattr(cfg, "head_frame_init", "") or "")
-            or int(getattr(cfg, "pooled_protect_rank", 0) or 0) > 0
-            or bool(getattr(cfg, "freeze_protected_head", False))
-            or bool(getattr(cfg, "subspace_protected_head", False))
-            or str(getattr(cfg, "adaptive_frame", "off") or "off").lower() != "off"
-            or bool(getattr(cfg, "require_head_frame_init", False))):
-        raise ValueError(
-            "icb_weight>0 要求关闭坐标保护（head_frame_init='', pooled_protect_rank=0, "
-            "freeze/subspace_protected_head=False, adaptive_frame=off, "
-            "require_head_frame_init=False）")
-    if not math.isfinite(float(getattr(cfg, "image_flow_weight", 0.0))):
-        raise ValueError("image_flow_weight 必须为有限数")
-    if int(getattr(cfg, "image_flow_sample_steps", 8)) <= 0:
-        raise ValueError("image_flow_sample_steps 必须为正数")
     if int(getattr(cfg, "flow_loop_depth", 1)) < 1:
         raise ValueError("flow_loop_depth 必须 >= 1")
     from model.image_recon import validate_image_recon_config
@@ -1734,46 +1177,9 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
         if not (0.0 < _mu0 <= _mu1 <= 1.0):
             raise ValueError("cosine EMA 需要 0 < μ0 <= μ1 <= 1")
     sc_w = float(getattr(cfg, "sample_contrast_weight", 0.0) or 0.0)
-    sa_w = float(getattr(cfg, "sample_anticollapse_weight", 0.0) or 0.0)
-    sw_w = float(getattr(cfg, "sample_window_weight", 0.0) or 0.0)
-    sca_w = float(getattr(cfg, "sample_contrast_anti_weight", 0.0) or 0.0)
-    sc_center = bool(getattr(cfg, "sample_contrast_center", False))
-    _pc_source = str(getattr(cfg, "paired_contrast_source", "final"))
-    if _pc_source not in ("final", "head"):
-        raise ValueError("paired_contrast_source 只支持 final|head")
-    if (float(getattr(cfg, "paired_contrast_weight", 0.0) or 0.0) <= 0.0
-            and _pc_source != "final"):
-        raise ValueError("paired_contrast_source=head 需要 paired_contrast_weight>0")
     if not math.isfinite(sc_w) or sc_w < 0.0:
         raise ValueError("sample_contrast_weight 必须为有限非负数")
-    if not math.isfinite(sa_w) or sa_w < 0.0:
-        raise ValueError("sample_anticollapse_weight 必须为有限非负数")
-    if not math.isfinite(sw_w) or sw_w < 0.0:
-        raise ValueError("sample_window_weight 必须为有限非负数")
-    if not math.isfinite(sca_w) or sca_w < 0.0:
-        raise ValueError("sample_contrast_anti_weight 必须为有限非负数")
-    _key_source = str(getattr(cfg, "sample_contrast_key_source", "online"))
-    if (sc_center or sca_w > 0.0):
-        if sc_w <= 0.0:
-            raise ValueError("sample_contrast_center/anti 需要 sample_contrast_weight>0")
-        if _key_source != "target" and sca_w > 0.0:
-            raise ValueError(
-                "sample_contrast_anti_weight 当前只支持 sample_contrast_key_source=target；"
-                "online 内容队列的反塌缩请用 sample_anticollapse_weight")
-        if sca_w > 0.0:
-            _ag = float(getattr(cfg, "sample_contrast_anti_gamma", 1.0))
-            _ac = float(getattr(cfg, "sample_contrast_anti_cov_weight", 0.0))
-            _am = int(getattr(cfg, "sample_contrast_anti_min_count", 32))
-            _ae = float(getattr(cfg, "sample_contrast_anti_eps", 1e-6))
-            if not math.isfinite(_ag) or _ag <= 0.0:
-                raise ValueError("sample_contrast_anti_gamma 必须为正有限数")
-            if not math.isfinite(_ac) or _ac < 0.0:
-                raise ValueError("sample_contrast_anti_cov_weight 必须为有限非负数")
-            if _am < 2:
-                raise ValueError("sample_contrast_anti_min_count 必须 >=2")
-            if not math.isfinite(_ae) or _ae < 0.0:
-                raise ValueError("sample_contrast_anti_eps 必须为有限非负数")
-    if sc_w > 0.0 or sa_w > 0.0:
+    if sc_w > 0.0:
         qsize = int(getattr(cfg, "sample_contrast_queue_size", 1024))
         if qsize < 2:
             raise ValueError("sample_contrast_queue_size 必须 >=2")
@@ -1790,27 +1196,6 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
             # proj_dim 必须等于 dim，否则不是恒等映射，零空间会重新出现。
             raise ValueError(
                 "sample_contrast_head_kind=identity 需要 sample_contrast_proj_dim == dim")
-        if bool(getattr(cfg, "sample_contrast_freeze_head", False)):
-            # §2.2.119.7：冻结（否则 W'=W·R⁻¹ 吸收）与满秩（否则 ker 方向无约束）
-            # 是必要条件；κ=1 允许，等价于 identity 头/普通配对余弦（M2 对照）。
-            if sc_w <= 0.0:
-                raise ValueError(
-                    "sample_contrast_freeze_head 需要 sample_contrast_weight>0")
-            if not bool(getattr(cfg, "sample_contrast_shared", False)):
-                raise ValueError(
-                    "sample_contrast_freeze_head 需要 sample_contrast_shared=True")
-            if _head_kind != "linear":
-                raise ValueError(
-                    "sample_contrast_freeze_head 需要 sample_contrast_head_kind=linear")
-            if int(getattr(cfg, "sample_contrast_proj_dim", 128)) > int(cfg.dim):
-                raise ValueError(
-                    "sample_contrast_freeze_head 需要 proj_dim<=dim"
-                    "（r<d 为子空间限制读出，r=d 为全空间度量读出）")
-            _cond = float(getattr(cfg, "sample_contrast_head_condition", 10.0))
-            if not math.isfinite(_cond) or _cond < 1.0:
-                raise ValueError(
-                    "sample_contrast_head_condition 必须 >=1（λmax/λmin；"
-                    "κ=1 即正交端/M2 对照）")
         _pool_kind = str(getattr(cfg, "sample_pool_kind", "crossattn"))
         if _pool_kind not in ("mean", "attn", "crossattn"):
             raise ValueError("sample_pool_kind 只支持 mean|attn|crossattn")
@@ -1829,241 +1214,9 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
             raise ValueError("sample_contrast_temperature 必须为正有限数")
         if not math.isfinite(float(getattr(cfg, "sample_contrast_bias", -10.0))):
             raise ValueError("sample_contrast_bias 必须为有限数")
-        if sc_w > 0.0:
-            min_q = int(getattr(cfg, "sample_contrast_min_queue", 32))
-            if min_q < 2 or min_q > qsize:
-                raise ValueError("sample_contrast_min_queue 必须位于 [2,queue_size]")
-    ss_w = float(getattr(cfg, "sample_pool_slot_weight", 0.0) or 0.0)
-    if not math.isfinite(ss_w) or ss_w < 0.0:
-        raise ValueError("sample_pool_slot_weight 必须为有限非负数")
-    if ss_w > 0.0:
-        _pool_kind = str(getattr(cfg, "sample_pool_kind", "crossattn"))
-        if _pool_kind != "crossattn":
-            raise ValueError("sample_pool_slot_weight>0 需要 sample_pool_kind=crossattn")
-        _sq = int(getattr(cfg, "sample_pool_slot_queue", 256))
-        _smq = int(getattr(cfg, "sample_pool_slot_min_queue", 32))
-        if _sq < 2 or _smq < 2 or _smq > _sq:
-            raise ValueError("sample_pool_slot_queue/min_queue 必须满足 2<=min<=queue")
-        _st = float(getattr(cfg, "sample_pool_slot_temperature", 0.07))
-        if not math.isfinite(_st) or _st <= 0.0:
-            raise ValueError("sample_pool_slot_temperature 必须为正有限数")
-        _sv = float(getattr(cfg, "sample_pool_slot_var_weight", 0.0))
-        if not math.isfinite(_sv) or _sv < 0.0:
-            raise ValueError("sample_pool_slot_var_weight 必须为有限非负数")
-    if sa_w > 0.0 or sw_w > 0.0:
-        gamma = float(getattr(cfg, "sample_anticollapse_var_gamma", 1.0))
-        if not math.isfinite(gamma) or gamma <= 0.0:
-            raise ValueError("sample_anticollapse_var_gamma 必须为正有限数")
-        cov_w = float(getattr(cfg, "sample_anticollapse_cov_weight", 1.0))
-        if not math.isfinite(cov_w) or cov_w < 0.0:
-            raise ValueError("sample_anticollapse_cov_weight 必须为有限非负数")
-        eps = float(getattr(cfg, "sample_anticollapse_eps", 1e-6))
-        if not math.isfinite(eps) or eps < 0.0:
-            raise ValueError("sample_anticollapse_eps 必须为有限非负数")
-        if sa_w > 0.0:
-            min_n = int(getattr(cfg, "sample_anticollapse_min_count", 16))
-            if min_n < 2:
-                raise ValueError("sample_anticollapse_min_count 必须 >=2")
-            if min_n > int(getattr(cfg, "sample_contrast_queue_size", 1024)) + 1:
-                raise ValueError("sample_anticollapse_min_count 不能超过 queue_size+1")
-        if sw_w > 0.0:
-            min_win = int(getattr(cfg, "sample_window_min_count", 2))
-            if min_win < 2:
-                raise ValueError("sample_window_min_count 必须 >=2")
-    if bool(getattr(cfg, "conditional_memory_enable", False)):
-        if sc_w <= 0.0:
-            raise ValueError("conditional_memory_enable 需要 sample_contrast_weight>0")
-        if _key_source != "online":
-            raise ValueError("conditional_memory_enable 当前只支持 online key source")
-        if bool(getattr(cfg, "sample_contrast_center", False)):
-            raise ValueError("conditional_memory_enable 暂不与 sample_contrast_center 混用")
-        _fresh = int(getattr(cfg, "conditional_memory_fresh_size", 256))
-        _hard = int(getattr(cfg, "conditional_memory_hard_size", 128))
-        _stats = int(getattr(cfg, "conditional_memory_stats_size", 256))
-        if _fresh < 2 or _hard < 1 or _stats < 2:
-            raise ValueError("条件记忆 fresh/stats 容量必须 >=2，hard 容量必须 >=1")
-        _tau = float(getattr(cfg, "conditional_memory_hard_tau", 0.9))
-        if not math.isfinite(_tau) or not (0.0 <= _tau <= 1.0):
-            raise ValueError("conditional_memory_hard_tau 必须位于 [0,1]")
-        _age = int(getattr(cfg, "conditional_memory_hard_max_age", 512))
-        if _age < 1:
-            raise ValueError("conditional_memory_hard_max_age 必须 >=1")
-        _cluster = int(getattr(cfg, "conditional_memory_hard_max_per_cluster", 32))
-        if _cluster < 1:
-            raise ValueError("conditional_memory_hard_max_per_cluster 必须 >=1")
-        _min = int(getattr(cfg, "conditional_memory_min_count", 2))
-        if _min < 2:
-            raise ValueError("conditional_memory_min_count 必须 >=2")
-        if _min > _fresh + _hard:
-            raise ValueError("conditional_memory_min_count 不能超过 fresh+hard 容量")
-        _cf_size = int(getattr(cfg, "conditional_memory_cf_size", 128))
-        if _cf_size < 1:
-            raise ValueError("conditional_memory_cf_size 必须 >=1")
-        _cf_tau = float(getattr(cfg, "conditional_memory_cf_tau", 0.8))
-        if not math.isfinite(_cf_tau) or not (-1.0 <= _cf_tau <= 1.0):
-            raise ValueError("conditional_memory_cf_tau 必须位于 [-1,1]")
-        _cf_age = int(getattr(cfg, "conditional_memory_cf_max_age", 512))
-        if _cf_age < 1:
-            raise ValueError("conditional_memory_cf_max_age 必须 >=1")
-        _cf_cluster = int(getattr(cfg, "conditional_memory_cf_max_per_cluster", 32))
-        if _cf_cluster < 1:
-            raise ValueError("conditional_memory_cf_max_per_cluster 必须 >=1")
-        _cf_min = int(getattr(cfg, "conditional_memory_cf_min_count", 2))
-        if _cf_min < 1:
-            raise ValueError("conditional_memory_cf_min_count 必须 >=1")
-        if _cf_min > _cf_size:
-            raise ValueError("conditional_memory_cf_min_count 不能超过 cf_size")
-    _sm_w = float(getattr(cfg, "source_margin_weight", 0.0) or 0.0)
-    if not math.isfinite(_sm_w) or _sm_w < 0.0:
-        raise ValueError("source_margin_weight 必须为有限非负数")
-    if _sm_w > 0.0:
-        if not bool(getattr(cfg, "conditional_memory_enable", False)):
-            raise ValueError("source_margin_weight>0 需要 conditional_memory_enable=True")
-        if str(getattr(cfg, "source_margin_mode", "both")) not in (
-                "txt_from_img", "img_from_txt", "both"):
-            raise ValueError("source_margin_mode 只支持 txt_from_img|img_from_txt|both")
-        _sm_margin = float(getattr(cfg, "source_margin_margin", 0.1))
-        if not math.isfinite(_sm_margin) or _sm_margin < 0.0:
-            raise ValueError("source_margin_margin 必须为有限非负数")
-    if bool(getattr(cfg, "teacher_audit_enable", False)):
-        if not bool(getattr(cfg, "conditional_memory_enable", False)):
-            raise ValueError("teacher_audit_enable 需要 conditional_memory_enable=True")
-        if not bool(getattr(cfg, "teacher_global_token", False)):
-            raise ValueError("teacher_audit_enable 需要 teacher_global_token=True")
-        _ta_anchor = int(getattr(cfg, "teacher_audit_anchor_size", 128))
-        _ta_audit = int(getattr(cfg, "teacher_audit_audit_size", 128))
-        if _ta_anchor < 1 or _ta_audit < 1:
-            raise ValueError("teacher_audit anchor/audit 容量必须 >=1")
-        _ta_agree = float(getattr(cfg, "teacher_audit_tau_agree", 0.9))
-        _ta_disagree = float(getattr(cfg, "teacher_audit_tau_disagree", 0.5))
-        if not math.isfinite(_ta_agree) or not (0.0 <= _ta_agree <= 1.0):
-            raise ValueError("teacher_audit_tau_agree 必须位于 [0,1]")
-        if not math.isfinite(_ta_disagree) or not (0.0 <= _ta_disagree <= 1.0):
-            raise ValueError("teacher_audit_tau_disagree 必须位于 [0,1]")
-        if _ta_disagree >= _ta_agree:
-            raise ValueError("teacher_audit_tau_disagree 必须小于 tau_agree")
-        _ta_fn = float(getattr(cfg, "teacher_audit_fn_tau", 0.9))
-        if not math.isfinite(_ta_fn) or not (0.0 <= _ta_fn <= 1.0):
-            raise ValueError("teacher_audit_fn_tau 必须位于 [0,1]")
-        _ta_age = int(getattr(cfg, "teacher_audit_max_age", 512))
-        if _ta_age < 1:
-            raise ValueError("teacher_audit_max_age 必须 >=1")
-        _ta_cluster = int(getattr(cfg, "teacher_audit_max_per_cluster", 32))
-        if _ta_cluster < 1:
-            raise ValueError("teacher_audit_max_per_cluster 必须 >=1")
-    _hp_w = float(getattr(cfg, "hard_pair_token_weight", 0.0) or 0.0)
-    if not math.isfinite(_hp_w) or _hp_w < 0.0:
-        raise ValueError("hard_pair_token_weight 必须为有限非负数")
-    if _hp_w > 0.0 and not bool(getattr(cfg, "hard_pair_token_enable", False)):
-        raise ValueError("hard_pair_token_weight>0 需要 hard_pair_token_enable=True")
-    if bool(getattr(cfg, "hard_pair_token_enable", False)):
-        if not bool(getattr(cfg, "conditional_memory_enable", False)):
-            raise ValueError("hard_pair_token_enable 需要 conditional_memory_enable=True")
-        _hp_cap = int(getattr(cfg, "hard_pair_token_capacity", 16))
-        if _hp_cap < 1:
-            raise ValueError("hard_pair_token_capacity 必须 >=1")
-        _hp_min = int(getattr(cfg, "hard_pair_token_min_count", 1))
-        if _hp_min < 1 or _hp_min > _hp_cap:
-            raise ValueError("hard_pair_token_min_count 必须位于 [1,capacity]")
-        _hp_margin = float(getattr(cfg, "hard_pair_token_margin", 0.1))
-        if not math.isfinite(_hp_margin) or _hp_margin < 0.0:
-            raise ValueError("hard_pair_token_margin 必须为有限非负数")
-    _hpt_w = float(getattr(cfg, "hard_pair_text_token_weight", 0.0) or 0.0)
-    if not math.isfinite(_hpt_w) or _hpt_w < 0.0:
-        raise ValueError("hard_pair_text_token_weight 必须为有限非负数")
-    if _hpt_w > 0.0 and not bool(getattr(
-            cfg, "hard_pair_text_token_enable", False)):
-        raise ValueError(
-            "hard_pair_text_token_weight>0 需要 hard_pair_text_token_enable=True")
-    if bool(getattr(cfg, "hard_pair_text_token_enable", False)):
-        if not bool(getattr(cfg, "conditional_memory_enable", False)):
-            raise ValueError(
-                "hard_pair_text_token_enable 需要 conditional_memory_enable=True")
-        _hpt_cap = int(getattr(cfg, "hard_pair_text_token_capacity", 16))
-        if _hpt_cap < 1:
-            raise ValueError("hard_pair_text_token_capacity 必须 >=1")
-        _hpt_min = int(getattr(cfg, "hard_pair_text_token_min_count", 1))
-        if _hpt_min < 1 or _hpt_min > _hpt_cap:
-            raise ValueError("hard_pair_text_token_min_count 必须位于 [1,capacity]")
-        _hpt_margin = float(getattr(cfg, "hard_pair_text_token_margin", 0.0))
-        if not math.isfinite(_hpt_margin) or _hpt_margin < 0.0:
-            raise ValueError("hard_pair_text_token_margin 必须为有限非负数")
-    # C407 / DEV §2.2.128：target-side minimal pair（默认关闭，纯损失标量）。
-    _mp_w = float(getattr(cfg, "minimal_pair_weight", 0.0) or 0.0)
-    if not math.isfinite(_mp_w) or _mp_w < 0.0:
-        raise ValueError("minimal_pair_weight 必须为有限非负数")
-    _mp_margin = float(getattr(cfg, "minimal_pair_margin", 0.1))
-    if not math.isfinite(_mp_margin) or _mp_margin < 0.0:
-        raise ValueError("minimal_pair_margin 必须为有限非负数")
-    if _mp_w > 0.0 and not bool(getattr(cfg, "minimal_pair_enable", False)):
-        raise ValueError("minimal_pair_weight>0 需要 minimal_pair_enable=True")
-    # DEV §2.2.130 / C525：reader 侧内容词辅助头（默认关闭，U 由 trainer 持有）。
-    _cwh_w = float(getattr(cfg, "content_word_head_weight", 0.0) or 0.0)
-    if not math.isfinite(_cwh_w) or _cwh_w < 0.0:
-        raise ValueError("content_word_head_weight 必须为有限非负数")
-    if _cwh_w > 0.0:
-        if not bool(getattr(cfg, "content_word_head_enable", False)):
-            raise ValueError(
-                "content_word_head_weight>0 需要 content_word_head_enable=True")
-        if not content_word_ids_from_spec(getattr(cfg, "content_word_head_ids", "")):
-            raise ValueError(
-                "content_word_head_weight>0 需要非空 content_word_head_ids")
-        # 该头只读 reader 输出；predictor 生成点的 z 不是 reader 输出，属另一机制。
-        if str(getattr(cfg, "cross_text_gen_point", "reader")) != "reader":
-            raise ValueError(
-                "content_word_head 只支持 cross_text_gen_point=reader")
-    # DEV §2.2.149：源必要内容对比（默认关闭，纯损失标量 + donor 队列）。
-    _snc_w = float(getattr(cfg, "snc_weight", 0.0) or 0.0)
-    _snc_donor_ce_w = float(getattr(cfg, "snc_donor_ce_weight", 0.0) or 0.0)
-    if not math.isfinite(_snc_w) or _snc_w < 0.0:
-        raise ValueError("snc_weight 必须为有限非负数")
-    if not math.isfinite(_snc_donor_ce_w) or _snc_donor_ce_w < 0.0:
-        raise ValueError("snc_donor_ce_weight 必须为有限非负数")
-    if _snc_donor_ce_w > 0.0 and _snc_w <= 0.0:
-        raise ValueError("snc_donor_ce_weight>0 需要 snc_weight>0（复用 donor 分支）")
-    if _snc_w > 0.0:
-        if not bool(getattr(cfg, "snc_enable", False)):
-            raise ValueError("snc_weight>0 需要 snc_enable=True")
-        if not snc_answer_ids_from_spec(getattr(cfg, "snc_answer_ids", "")):
-            raise ValueError("snc_weight>0 需要非空 snc_answer_ids")
-        if str(getattr(cfg, "cross_text_gen_point", "reader")) != "reader":
-            raise ValueError("SNC 只支持 cross_text_gen_point=reader")
-        _snc_tau = float(getattr(cfg, "snc_tau", 0.5))
-        _snc_eps = float(getattr(cfg, "snc_eps", 0.05))
-        if not math.isfinite(_snc_tau) or _snc_tau <= 0.0:
-            raise ValueError("snc_tau 必须为有限正数（S9：τ 绑定温度）")
-        if not math.isfinite(_snc_eps) or _snc_eps < 0.0 or _snc_eps > _snc_tau:
-            raise ValueError("snc_eps 必须满足 0 <= snc_eps <= snc_tau")
-        if int(getattr(cfg, "snc_donor_capacity", 64)) < 2:
-            raise ValueError("snc_donor_capacity 必须 >=2（需要另一行做 donor）")
-    fb_w = float(getattr(cfg, "frozen_bank_weight", 0.0) or 0.0)
-    if not math.isfinite(fb_w) or fb_w < 0.0:
-        raise ValueError("frozen_bank_weight 必须为有限非负数")
-    if fb_w > 0.0:
-        if getattr(cfg, "image_frontend", None) != "siglip2" or getattr(cfg, "text_frontend", None) != "siglip2_text":
-            raise ValueError("frozen_bank_weight>0 需要 siglip2 图像/文本前端")
-        if str(getattr(cfg, "frozen_bank_loss", "siglip")) not in ("siglip", "infonce"):
-            raise ValueError("frozen_bank_loss 只支持 siglip|infonce")
-        if str(getattr(cfg, "frozen_bank_head_kind", "linear")) not in ("linear", "mlp"):
-            raise ValueError("frozen_bank_head_kind 只支持 linear|mlp")
-        _fb_q = int(getattr(cfg, "frozen_bank_queue", 256))
-        if _fb_q < 2:
-            raise ValueError("frozen_bank_queue 必须 >=2")
-        _fb_m = int(getattr(cfg, "frozen_bank_min_queue", 32))
-        if _fb_m < 2 or _fb_m > _fb_q:
-            raise ValueError("frozen_bank_min_queue 必须位于 [2,queue]")
-        _fb_t = float(getattr(cfg, "frozen_bank_temperature", 0.07))
-        if not math.isfinite(_fb_t) or _fb_t <= 0.0:
-            raise ValueError("frozen_bank_temperature 必须为正有限数")
-        if not math.isfinite(float(getattr(cfg, "frozen_bank_bias", 0.0))):
-            raise ValueError("frozen_bank_bias 必须为有限数")
-    tk_w = float(getattr(cfg, "teacher_key_contrast_weight", 0.0) or 0.0)
-    _tk_src = str(getattr(cfg, "teacher_key_query_source", "content"))
-    if _tk_src not in ("content", "tokens"):
-        raise ValueError("teacher_key_query_source 只支持 content|tokens")
-    _tk_dir = str(getattr(cfg, "teacher_key_contrast_direction", "both"))
-    if _tk_dir not in ("both", "i2t", "t2i"):
-        raise ValueError("teacher_key_contrast_direction 只支持 both|i2t|t2i")
+        min_q = int(getattr(cfg, "sample_contrast_min_queue", 32))
+        if min_q < 2 or min_q > qsize:
+            raise ValueError("sample_contrast_min_queue 必须位于 [2,queue_size]")
     _rtm_w = float(getattr(cfg, "raw_teacher_mean_weight", 0.0) or 0.0)
     if not math.isfinite(_rtm_w) or _rtm_w < 0.0:
         raise ValueError("raw_teacher_mean_weight 必须为有限非负数")
@@ -2073,331 +1226,11 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
     _rtm_tc_win = int(getattr(cfg, "raw_teacher_mean_target_center_window", 200))
     if _rtm_tc_win < 1:
         raise ValueError("raw_teacher_mean_target_center_window 必须 >=1")
-    _pgct_w = float(getattr(cfg, "raw_teacher_pgct_weight", 0.0) or 0.0)
-    if not math.isfinite(_pgct_w) or _pgct_w < 0.0:
-        raise ValueError("raw_teacher_pgct_weight 必须为有限非负数")
-    _bltca_w = float(getattr(cfg, "raw_teacher_bltca_weight", 0.0) or 0.0)
-    if not math.isfinite(_bltca_w) or _bltca_w < 0.0:
-        raise ValueError("raw_teacher_bltca_weight 必须为有限非负数")
-    _obdc_w = float(getattr(cfg, "raw_teacher_obdc_weight", 0.0) or 0.0)
-    if not math.isfinite(_obdc_w) or _obdc_w < 0.0:
-        raise ValueError("raw_teacher_obdc_weight 必须为有限非负数")
-    _cdnrd_w = float(getattr(cfg, "raw_teacher_cdnrd_weight", 0.0) or 0.0)
-    if not math.isfinite(_cdnrd_w) or _cdnrd_w < 0.0:
-        raise ValueError("raw_teacher_cdnrd_weight 必须为有限非负数")
-    _cdnrd_soft = int(getattr(cfg, "raw_teacher_cdnrd_soft_weight", 0) or 0)
-    if _cdnrd_soft not in (0, 1):
-        raise ValueError("raw_teacher_cdnrd_soft_weight 只支持 0/1")
-    _cdnrd_wmin = float(getattr(cfg, "raw_teacher_cdnrd_w_min", 0.5))
-    _cdnrd_wmax = float(getattr(cfg, "raw_teacher_cdnrd_w_max", 1.5))
-    _cdnrd_eps = float(getattr(cfg, "raw_teacher_cdnrd_soft_eps", 0.25))
-    _cdnrd_fast = float(getattr(cfg, "raw_teacher_cdnrd_fast_ema_beta", 0.20))
-    if (not math.isfinite(_cdnrd_wmin) or _cdnrd_wmin <= 0.0
-            or not math.isfinite(_cdnrd_wmax) or _cdnrd_wmax < _cdnrd_wmin):
-        raise ValueError(
-            "raw_teacher_cdnrd_w_min/w_max 必须有限且 0<w_min<=w_max")
-    if not math.isfinite(_cdnrd_eps) or _cdnrd_eps <= 0.0:
-        raise ValueError("raw_teacher_cdnrd_soft_eps 必须为有限正数")
-    if not math.isfinite(_cdnrd_fast) or not (0.0 < _cdnrd_fast <= 1.0):
-        raise ValueError("raw_teacher_cdnrd_fast_ema_beta 必须在 (0,1]")
-    if _cdnrd_soft and _cdnrd_w <= 0.0:
-        raise ValueError(
-            "raw_teacher_cdnrd_soft_weight=1 需要 raw_teacher_cdnrd_weight>0")
-    _cdnrd_sp = int(getattr(cfg, "raw_teacher_cdnrd_rta_sp", 0) or 0)
-    if _cdnrd_sp not in (0, 1):
-        raise ValueError("raw_teacher_cdnrd_rta_sp 只支持 0/1")
-    _cdnrd_sp_lam = float(
-        getattr(cfg, "raw_teacher_cdnrd_rta_sp_lambda", 0.0) or 0.0)
-    if not math.isfinite(_cdnrd_sp_lam) or _cdnrd_sp_lam < 0.0:
-        raise ValueError(
-            "raw_teacher_cdnrd_rta_sp_lambda 必须为有限非负数")
-    if _cdnrd_sp:
-        if _cdnrd_w > 0.0:
-            raise ValueError(
-                "raw_teacher_cdnrd_rta_sp=1 与 raw_teacher_cdnrd_weight>0 互斥"
-                "（RTA-SP 主锚点为 TGC-RTA，不叠加旧 CD-NRD 总损失）")
-        if _cdnrd_soft:
-            raise ValueError(
-                "raw_teacher_cdnrd_rta_sp=1 当前阶段要求 "
-                "raw_teacher_cdnrd_soft_weight=0（w_S≡1）")
-        if not bool(getattr(cfg, "teacher_global_token", False)):
-            raise ValueError(
-                "raw_teacher_cdnrd_rta_sp=1 需要 teacher_global_token=True")
-        if not _rtm_tc:
-            raise ValueError(
-                "raw_teacher_cdnrd_rta_sp=1 需要 "
-                "raw_teacher_mean_target_center=True")
-        if abs(_rtm_w - 1.0) > 1e-9:
-            raise ValueError(
-                "raw_teacher_cdnrd_rta_sp=1 需要 raw_teacher_mean_weight=1.0"
-                "（主锚点系数恒为 1，不乘概率或权重）")
-        _wc_w_pre = float(
-            getattr(cfg, "raw_teacher_wc_weight", 0.0) or 0.0)
-        if (_wc_w_pre > 0.0 or _pgct_w > 0.0 or _bltca_w > 0.0
-                or _obdc_w > 0.0):
-            raise ValueError(
-                "raw_teacher_cdnrd_rta_sp=1 只允许 RTA 主锚点 + RTA-SP 辅助项；"
-                "raw_teacher_wc/pgct/bltca/obdc_weight 必须为 0")
-    _obdc_zoc_early = int(getattr(
-        cfg, "raw_teacher_obdc_output_center", 0) or 0)
-    _obdc_zoc_allow = (
-        _obdc_zoc_early == 1
-        and _obdc_w > 0.0
-        and int(getattr(cfg, "raw_teacher_obdc_block_split_pool", 0) or 0) == 1
-        and _rtm_w <= 0.0)
-    if (_rtm_tc and (_rtm_w > 0.0 or _pgct_w > 0.0 or _bltca_w > 0.0
-                     or _obdc_w > 0.0 or _cdnrd_w > 0.0)
-            and bool(getattr(cfg, "z_output_center", False))
-            and not _obdc_zoc_allow):
+    if _rtm_w > 0.0 and _rtm_tc and bool(getattr(cfg, "z_output_center", False)):
         raise ValueError(
             "raw_teacher_mean_target_center 与 z_output_center 互斥："
             "目标规范中心化用于替代输出端 running-mean buffer；"
-            "显式 --raw-teacher-mean-target-center 0 可回退 full-g RTA；"
-            "DC-BSP 输出规范固定须显式 raw_teacher_obdc_output_center=1")
-    _rtm_shared_proj = str(getattr(cfg, "raw_teacher_shared_proj", "") or "")
-    _rtm_shared_mode = str(getattr(cfg, "raw_teacher_shared_mode", "proj") or "proj").lower()
-    if _rtm_shared_mode not in ("proj", "remove"):
-        raise ValueError("raw_teacher_shared_mode 只支持 proj|remove")
-    if _rtm_shared_proj and _rtm_w <= 0.0:
-        raise ValueError("raw_teacher_shared_proj 非空需要 raw_teacher_mean_weight>0")
-    _wc_w = float(getattr(cfg, "raw_teacher_wc_weight", 0.0) or 0.0)
-    if not math.isfinite(_wc_w) or _wc_w < 0.0:
-        raise ValueError("raw_teacher_wc_weight 必须为有限非负数")
-    _wc_basis = str(getattr(cfg, "raw_teacher_wc_basis", "") or "")
-    if _wc_w > 0.0:
-        if not bool(getattr(cfg, "teacher_global_token", False)):
-            raise ValueError("raw_teacher_wc_weight>0 需要 teacher_global_token=True")
-        if not _wc_basis:
-            raise ValueError("raw_teacher_wc_weight>0 需要 raw_teacher_wc_basis 非空")
-    if _wc_basis and _wc_w <= 0.0:
-        raise ValueError("raw_teacher_wc_basis 非空需要 raw_teacher_wc_weight>0")
-    _pgct_mode = str(getattr(cfg, "raw_teacher_pgct_mode", "fixed") or "fixed").lower()
-    if _pgct_mode not in ("fixed", "online"):
-        raise ValueError("raw_teacher_pgct_mode 只支持 fixed|online")
-    _pgct_basis = str(getattr(cfg, "raw_teacher_pgct_basis", "") or "")
-    _pgct_priv = float(getattr(cfg, "raw_teacher_pgct_private_weight", 1.0) or 0.0)
-    if not math.isfinite(_pgct_priv) or _pgct_priv <= 0.0:
-        raise ValueError("raw_teacher_pgct_private_weight 必须为有限正数")
-    _pgct_norm = str(getattr(cfg, "raw_teacher_pgct_metric_norm", "none") or "none").lower()
-    if _pgct_norm not in ("none", "trace"):
-        raise ValueError("raw_teacher_pgct_metric_norm 只支持 none|trace")
-    if _pgct_norm == "trace" and _pgct_w <= 0.0:
-        raise ValueError(
-            "raw_teacher_pgct_metric_norm=trace 需要 raw_teacher_pgct_weight>0")
-    _pgct_ratio = float(getattr(cfg, "raw_teacher_pgct_mask_ratio", 0.5) or 0.0)
-    if not math.isfinite(_pgct_ratio) or not (0.0 < _pgct_ratio < 1.0):
-        raise ValueError("raw_teacher_pgct_mask_ratio 必须在 (0,1)")
-    _pgct_cap = int(getattr(cfg, "raw_teacher_pgct_online_capacity", 128) or 0)
-    _pgct_min = int(getattr(cfg, "raw_teacher_pgct_online_min_fit", 32) or 0)
-    _pgct_refit = int(getattr(cfg, "raw_teacher_pgct_online_refit_every", 20) or 0)
-    if _pgct_cap < 8 or _pgct_min < 8 or _pgct_min > _pgct_cap:
-        raise ValueError(
-            "raw_teacher_pgct_online_capacity/min_fit 需满足 capacity>=min_fit>=8")
-    if _pgct_refit < 1:
-        raise ValueError("raw_teacher_pgct_online_refit_every 必须 >=1")
-    if not math.isfinite(float(getattr(cfg, "raw_teacher_pgct_ridge", 1e-2))) \
-            or float(getattr(cfg, "raw_teacher_pgct_ridge", 1e-2)) <= 0.0:
-        raise ValueError("raw_teacher_pgct_ridge 必须为有限正数")
-    if not math.isfinite(float(getattr(cfg, "raw_teacher_pgct_cov_ridge", 1e-4))) \
-            or float(getattr(cfg, "raw_teacher_pgct_cov_ridge", 1e-4)) < 0.0:
-        raise ValueError("raw_teacher_pgct_cov_ridge 必须为有限非负数")
-    if _pgct_w > 0.0:
-        if not bool(getattr(cfg, "teacher_global_token", False)):
-            raise ValueError("raw_teacher_pgct_weight>0 需要 teacher_global_token=True")
-        if _pgct_mode == "fixed" and not _pgct_basis:
-            raise ValueError(
-                "raw_teacher_pgct_weight>0 且 mode=fixed 需要 raw_teacher_pgct_basis 非空")
-    if _pgct_basis and _pgct_w <= 0.0:
-        raise ValueError("raw_teacher_pgct_basis 非空需要 raw_teacher_pgct_weight>0")
-    _bltca_basis = str(getattr(cfg, "raw_teacher_bltca_basis", "") or "")
-    _bltca_op = str(getattr(cfg, "raw_teacher_bltca_operator", "") or "")
-    _bltca_priv = float(getattr(cfg, "raw_teacher_bltca_private_weight", 1.0) or 0.0)
-    if not math.isfinite(_bltca_priv) or _bltca_priv <= 0.0:
-        raise ValueError("raw_teacher_bltca_private_weight 必须为有限正数")
-    for _bltca_alpha in (
-            "raw_teacher_bltca_alpha_sh_image", "raw_teacher_bltca_alpha_sh_text",
-            "raw_teacher_bltca_alpha_pr_image", "raw_teacher_bltca_alpha_pr_text"):
-        _av = float(getattr(cfg, _bltca_alpha, 1.0))
-        if not math.isfinite(_av) or _av <= 0.0:
-            raise ValueError(f"{_bltca_alpha} 必须为有限正数")
-    if _bltca_w > 0.0:
-        if not bool(getattr(cfg, "teacher_global_token", False)):
-            raise ValueError("raw_teacher_bltca_weight>0 需要 teacher_global_token=True")
-        if not _rtm_tc:
-            raise ValueError(
-                "raw_teacher_bltca_weight>0 需要 raw_teacher_mean_target_center=True"
-                "（共享锚使用 TGC 因果均值中心化）")
-        if not _bltca_basis:
-            raise ValueError("raw_teacher_bltca_weight>0 需要 raw_teacher_bltca_basis 非空")
-        if not _bltca_op:
-            raise ValueError("raw_teacher_bltca_weight>0 需要 raw_teacher_bltca_operator 非空")
-    if _bltca_basis and _bltca_w <= 0.0:
-        raise ValueError("raw_teacher_bltca_basis 非空需要 raw_teacher_bltca_weight>0")
-    if _bltca_op and _bltca_w <= 0.0:
-        raise ValueError(
-            "raw_teacher_bltca_operator 非空需要 raw_teacher_bltca_weight>0")
-    _obdc_basis = str(getattr(cfg, "raw_teacher_obdc_basis", "") or "")
-    _obdc_op = str(getattr(cfg, "raw_teacher_obdc_operator", "") or "")
-    _obdc_mode = str(getattr(cfg, "raw_teacher_obdc_loss_mode", "trace") or "trace").lower()
-    if _obdc_mode not in ("trace", "euclidean"):
-        raise ValueError(
-            f"raw_teacher_obdc_loss_mode={_obdc_mode!r} 不支持（trace|euclidean）")
-    _obdc_priv = float(getattr(cfg, "raw_teacher_obdc_private_weight", 1.0) or 0.0)
-    if not math.isfinite(_obdc_priv) or _obdc_priv <= 0.0:
-        raise ValueError("raw_teacher_obdc_private_weight 必须为有限正数")
-    if (_obdc_w > 0.0 and _obdc_mode == "euclidean"
-            and abs(_obdc_priv - 1.0) > 1e-9):
-        raise ValueError(
-            "raw_teacher_obdc_loss_mode='euclidean' 不使用 private_weight，"
-            "必须保持 raw_teacher_obdc_private_weight=1.0")
-    for _obdc_alpha in (
-            "raw_teacher_obdc_alpha_sh_image", "raw_teacher_obdc_alpha_sh_text",
-            "raw_teacher_obdc_alpha_pr_image", "raw_teacher_obdc_alpha_pr_text"):
-        _av = float(getattr(cfg, _obdc_alpha, 1.0))
-        if not math.isfinite(_av) or _av <= 0.0:
-            raise ValueError(f"{_obdc_alpha} 必须为有限正数")
-    if _obdc_w > 0.0:
-        if not bool(getattr(cfg, "teacher_global_token", False)):
-            raise ValueError("raw_teacher_obdc_weight>0 需要 teacher_global_token=True")
-        if not _rtm_tc:
-            raise ValueError(
-                "raw_teacher_obdc_weight>0 需要 raw_teacher_mean_target_center=True"
-                "（共享锚使用 TGC 因果均值中心化）")
-        if not _obdc_basis:
-            raise ValueError("raw_teacher_obdc_weight>0 需要 raw_teacher_obdc_basis 非空")
-        if not _obdc_op:
-            raise ValueError("raw_teacher_obdc_weight>0 需要 raw_teacher_obdc_operator 非空")
-        if _bltca_w > 0.0:
-            raise ValueError(
-                "raw_teacher_obdc_weight>0 与 raw_teacher_bltca_weight>0 互斥"
-                "（避免两组双通道目标同时进入 total）")
-    if _obdc_basis and _obdc_w <= 0.0:
-        raise ValueError("raw_teacher_obdc_basis 非空需要 raw_teacher_obdc_weight>0")
-    if _obdc_op and _obdc_w <= 0.0:
-        raise ValueError(
-            "raw_teacher_obdc_operator 非空需要 raw_teacher_obdc_weight>0")
-    _bsp = int(getattr(cfg, "raw_teacher_obdc_block_split_pool", 0) or 0)
-    _obdc_zoc = int(getattr(cfg, "raw_teacher_obdc_output_center", 0) or 0)
-    if _bsp not in (0, 1):
-        raise ValueError(
-            f"raw_teacher_obdc_block_split_pool={_bsp!r} 不支持（0|1）")
-    if _bsp == 1:
-        if _obdc_w <= 0.0:
-            raise ValueError(
-                "raw_teacher_obdc_block_split_pool=1 需要 raw_teacher_obdc_weight>0")
-        if _obdc_mode != "euclidean":
-            raise ValueError(
-                "raw_teacher_obdc_block_split_pool=1 需要 "
-                "raw_teacher_obdc_loss_mode='euclidean'（BSP-SAP 仅配合等权欧氏 E-OBDC）")
-        if not bool(getattr(cfg, "semantic_pool_token", False)):
-            raise ValueError(
-                "raw_teacher_obdc_block_split_pool=1 需要 semantic_pool_token=True")
-        if not bool(getattr(cfg, "semantic_pool_stopgrad_non_rta", False)):
-            raise ValueError(
-                "raw_teacher_obdc_block_split_pool=1 需要 "
-                "semantic_pool_stopgrad_non_rta=True（OBDC 使用 attached 分块语义通道）")
-        if bool(getattr(cfg, "z_output_center", False)) and _obdc_zoc != 1:
-            raise ValueError(
-                "raw_teacher_obdc_block_split_pool=1 与 z_output_center 互斥"
-                "（保持块保持参数化与精确块读出；§2.2.285 OGC 需显式 "
-                "raw_teacher_obdc_output_center=1）")
-        for _mix_key in ("z_mean_feature_norm", "frontend_z_bypass"):
-            if bool(getattr(cfg, _mix_key, False)):
-                raise ValueError(
-                    f"raw_teacher_obdc_block_split_pool=1 与 {_mix_key} 互斥")
-        if int(getattr(cfg, "pooled_protect_rank", 0) or 0) > 0:
-            raise ValueError(
-                "raw_teacher_obdc_block_split_pool=1 与 pooled_protect_rank 互斥")
-        if str(getattr(cfg, "adaptive_frame", "off") or "off") != "off":
-            raise ValueError(
-                "raw_teacher_obdc_block_split_pool=1 仅支持 adaptive_frame=off")
-    _shrink = int(getattr(cfg, "raw_teacher_obdc_private_shrink", 0) or 0)
-    if _shrink not in (0, 1):
-        raise ValueError(
-            f"raw_teacher_obdc_private_shrink={_shrink!r} 不支持（0|1）")
-    _shrink_warm = int(getattr(cfg, "raw_teacher_obdc_private_shrink_warmup", 40))
-    if _shrink_warm < 0:
-        raise ValueError(
-            "raw_teacher_obdc_private_shrink_warmup 必须 >=0")
-    if _shrink == 1:
-        if _bsp != 1:
-            raise ValueError(
-                "raw_teacher_obdc_private_shrink=1 需要 "
-                "raw_teacher_obdc_block_split_pool=1")
-        if _obdc_w <= 0.0 or _obdc_mode != "euclidean":
-            raise ValueError(
-                "raw_teacher_obdc_private_shrink=1 需要 "
-                "raw_teacher_obdc_weight>0 且 loss_mode='euclidean'")
-    _shrink_raw = int(getattr(
-        cfg, "raw_teacher_obdc_private_shrink_raw_loss", 0) or 0)
-    if _shrink_raw not in (0, 1):
-        raise ValueError(
-            "raw_teacher_obdc_private_shrink_raw_loss 不支持（0|1）")
-    if _shrink_raw == 1 and _shrink != 1:
-        raise ValueError(
-            "raw_teacher_obdc_private_shrink_raw_loss=1 需要 "
-            "raw_teacher_obdc_private_shrink=1")
-    if _obdc_zoc not in (0, 1):
-        raise ValueError(
-            f"raw_teacher_obdc_output_center={_obdc_zoc!r} 不支持（0|1）")
-    if _obdc_zoc == 1:
-        if _obdc_w <= 0.0:
-            raise ValueError(
-                "raw_teacher_obdc_output_center=1 需要 "
-                "raw_teacher_obdc_weight>0")
-        if _bsp != 1:
-            raise ValueError(
-                "raw_teacher_obdc_output_center=1 需要 "
-                "raw_teacher_obdc_block_split_pool=1（§2.2.285 DC-BSP 臂）")
-        if _rtm_w > 0.0:
-            raise ValueError(
-                "raw_teacher_obdc_output_center=1 仅用于 OBDC/BSP 臂，"
-                "不能与 raw_teacher_mean_weight>0 同用")
-        if not _rtm_tc:
-            raise ValueError(
-                "raw_teacher_obdc_output_center=1 需要 "
-                "raw_teacher_mean_target_center=True（目标规范不变）")
-        if not bool(getattr(cfg, "z_output_center", False)):
-            raise ValueError(
-                "raw_teacher_obdc_output_center=1 需要 z_output_center=True"
-                "（实际输出端因果去均值开关）")
-        if (not bool(getattr(cfg, "semantic_pool_token", False))
-                or not bool(getattr(cfg, "semantic_pool_stopgrad_non_rta", False))):
-            raise ValueError(
-                "raw_teacher_obdc_output_center=1 需要 semantic_pool_token=True "
-                "且 semantic_pool_stopgrad_non_rta=True")
-    # §2.2.281 CD-NRD：条件 dropout 单条件预测器。概率、EMA、swap 均须显式合法；
-    # 默认关闭时不校验（旧配置/旧 ckpt 逐位不变）。
-    _cdnrd_probs = [
-        float(getattr(cfg, f"raw_teacher_cdnrd_p_{_n}", 0.25))
-        for _n in ("empty", "m", "o", "j")]
-    if any((not math.isfinite(_p) or _p < 0.0) for _p in _cdnrd_probs):
-        raise ValueError("raw_teacher_cdnrd_p_* 必须为有限非负数")
-    if abs(sum(_cdnrd_probs) - 1.0) > 1e-6:
-        raise ValueError(
-            "raw_teacher_cdnrd_p_empty/p_m/p_o/p_j 之和必须为 1，"
-            f"实际 {sum(_cdnrd_probs):.8g}")
-    _cdnrd_beta = float(getattr(cfg, "raw_teacher_cdnrd_ema_beta", 0.05))
-    if not math.isfinite(_cdnrd_beta) or not (0.0 < _cdnrd_beta <= 1.0):
-        raise ValueError("raw_teacher_cdnrd_ema_beta 必须在 (0,1]")
-    _cdnrd_swap = float(getattr(cfg, "raw_teacher_cdnrd_swap_prob", 0.25))
-    if not math.isfinite(_cdnrd_swap) or not (0.0 <= _cdnrd_swap <= 1.0):
-        raise ValueError("raw_teacher_cdnrd_swap_prob 必须在 [0,1]")
-    _cdnrd_cap = int(getattr(cfg, "raw_teacher_cdnrd_donor_capacity", 64))
-    if _cdnrd_cap < 1:
-        raise ValueError("raw_teacher_cdnrd_donor_capacity 必须 >=1")
-    if _cdnrd_w > 0.0:
-        if not bool(getattr(cfg, "teacher_global_token", False)):
-            raise ValueError(
-                "raw_teacher_cdnrd_weight>0 需要 teacher_global_token=True")
-        if not _rtm_tc:
-            raise ValueError(
-                "raw_teacher_cdnrd_weight>0 需要 raw_teacher_mean_target_center=True"
-                "（条件预测器使用 TGC 因果中心化教师目标/跨模态条件）")
-        if _bltca_w > 0.0 or _obdc_w > 0.0:
-            raise ValueError(
-                "raw_teacher_cdnrd_weight>0 与 raw_teacher_bltca_weight/"
-                "raw_teacher_obdc_weight>0 互斥（避免固定分块目标与动态条件目标同时进入 total）")
+            "显式 --raw-teacher-mean-target-center 0 可回退 full-g RTA")
     _q_center = bool(getattr(cfg, "decoder_query_center_tokens", False))
     if _q_center:
         if bool(getattr(cfg, "semantic_pool_token", False)) and bool(
@@ -2420,38 +1253,16 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
             raise ValueError("z_mean_feature_norm 与 semantic_pool_token 不可同时开启")
         if int(getattr(cfg, "pooled_protect_rank", 0) or 0) > 0:
             raise ValueError("z_mean_feature_norm 与 pooled_protect_rank 不可同时开启")
-        if str(getattr(cfg, "adaptive_frame", "off") or "off") != "off":
-            raise ValueError("z_mean_feature_norm 仅支持 adaptive_frame=off")
         if bool(getattr(cfg, "frontend_z_bypass", False)):
             raise ValueError("z_mean_feature_norm 与 frontend_z_bypass 不可同时开启")
-        if bool(getattr(cfg, "image_gauge_fix", False)):
-            raise ValueError("z_mean_feature_norm 与 image_gauge_fix 不可同时开启")
         if float(getattr(cfg, "token_spectral_floor_rel", 0.0) or 0.0) > 0.0:
             raise ValueError("z_mean_feature_norm 与 token_spectral_floor_rel 不可同时开启")
     _sem_pool = bool(getattr(cfg, "semantic_pool_token", False))
     _sem_pool_lr = float(getattr(cfg, "semantic_pool_lr_scale", 1.0) or 1.0)
     if not math.isfinite(_sem_pool_lr) or _sem_pool_lr <= 0.0:
         raise ValueError("semantic_pool_lr_scale 必须为有限正数")
-    _rsr = bool(getattr(cfg, "reader_source_residual", False))
-    if _rsr:
-        if str(getattr(cfg, "cross_txt_reader", "attention") or "attention") != "attention":
-            raise ValueError("reader_source_residual 仅支持 cross_txt_reader=attention")
-        if str(getattr(cfg, "cross_text_source_view", "off") or "off") != "off":
-            raise ValueError("reader_source_residual 与 cross_text_source_view 非 off 互斥")
-    _sem_pool_q_lr = float(getattr(cfg, "semantic_pool_query_lr_scale", 0.0) or 0.0)
-    if not math.isfinite(_sem_pool_q_lr) or _sem_pool_q_lr < 0.0:
-        raise ValueError("semantic_pool_query_lr_scale 必须为有限非负数（0 关闭）")
-    if _sem_pool_q_lr > 0.0 and not _sem_pool:
-        raise ValueError("semantic_pool_query_lr_scale>0 需要 semantic_pool_token=True")
     if bool(getattr(cfg, "semantic_pool_stopgrad_non_rta", False)) and not _sem_pool:
         raise ValueError("semantic_pool_stopgrad_non_rta 需要 semantic_pool_token=True")
-    if bool(getattr(cfg, "semantic_core_residual", False)):
-        if not _sem_pool:
-            raise ValueError("semantic_core_residual 需要 semantic_pool_token=True")
-        if not bool(getattr(cfg, "semantic_pool_stopgrad_non_rta", False)):
-            raise ValueError("semantic_core_residual 需要 semantic_pool_stopgrad_non_rta=True")
-        if int(getattr(cfg, "raw_teacher_obdc_block_split_pool", 0) or 0) > 0:
-            raise ValueError("semantic_core_residual 与 BSP 分块双头互斥")
     if _sem_pool:
         if (str(getattr(cfg, "image_frontend", "")) != "siglip2"
                 or str(getattr(cfg, "text_frontend", "")) != "siglip2_text"):
@@ -2461,306 +1272,25 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
         if (not bool(getattr(cfg, "freeze_vision", True))
                 or not bool(getattr(cfg, "freeze_text_tower", True))):
             raise ValueError("semantic_pool_token 需要冻结 siglip2 双塔（保证 raw hidden 协议稳定）")
-        if (_rtm_w <= 0.0 and _wc_w <= 0.0 and _pgct_w <= 0.0
-                and _bltca_w <= 0.0 and _obdc_w <= 0.0
-                and _cdnrd_w <= 0.0) or not bool(
-                    getattr(cfg, "teacher_global_token", False)):
-            raise ValueError("semantic_pool_token 需要 raw_teacher_mean_weight>0、raw_teacher_wc_weight>0、raw_teacher_pgct_weight>0、raw_teacher_bltca_weight>0、raw_teacher_obdc_weight>0 或 raw_teacher_cdnrd_weight>0 且 teacher_global_token=True")
+        if _rtm_w <= 0.0 or not bool(
+                getattr(cfg, "teacher_global_token", False)):
+            raise ValueError("semantic_pool_token 需要 raw_teacher_mean_weight>0 且 teacher_global_token=True")
         # C746：允许 semantic_pool_token + z_output_center；此时仅 online 语义均值
         # 通道做因果 running-mean 平移，target/anchor 保持 C696 旧残差行为
         # （math/dev.md §2.2.243）。
         if int(getattr(cfg, "pooled_protect_rank", 0) or 0) > 0:
             raise ValueError("semantic_pool_token 与 pooled_protect_rank 不可同时开启")
-        if str(getattr(cfg, "adaptive_frame", "off") or "off") != "off":
-            raise ValueError("semantic_pool_token 仅支持 adaptive_frame=off")
         if bool(getattr(cfg, "frontend_z_bypass", False)):
             raise ValueError("semantic_pool_token 与 frontend_z_bypass 不可同时开启")
-        if bool(getattr(cfg, "image_gauge_fix", False)):
-            raise ValueError("semantic_pool_token 与 image_gauge_fix 不可同时开启")
         if float(getattr(cfg, "token_spectral_floor_rel", 0.0) or 0.0) > 0.0:
             raise ValueError("semantic_pool_token 与 token_spectral_floor_rel 不可同时开启")
-    _tk_hk = int(getattr(cfg, "teacher_key_contrast_hard_neg_k", 0))
-    if _tk_hk < 0:
-        raise ValueError("teacher_key_contrast_hard_neg_k 必须 >=0")
-    _tk_ht = float(getattr(cfg, "teacher_key_contrast_hard_neg_tau", 0.9))
-    if not math.isfinite(_tk_ht) or not (-1.0 <= _tk_ht <= 1.0):
-        raise ValueError("teacher_key_contrast_hard_neg_tau 必须在 [-1,1]")
-    if not math.isfinite(tk_w) or tk_w < 0.0:
-        raise ValueError("teacher_key_contrast_weight 必须为有限非负数")
-    if _tk_src == "tokens" and tk_w <= 0.0:
-        raise ValueError("teacher_key_query_source=tokens 需要 teacher_key_contrast_weight>0")
-    if tk_w > 0.0:
-        if not bool(getattr(cfg, "teacher_global_token", False)):
-            raise ValueError("teacher_key_contrast_weight>0 需要 teacher_global_token=True")
-        _tk_loss = str(getattr(cfg, "teacher_key_contrast_loss", "siglip"))
-        if _tk_loss not in ("siglip", "infonce", "pair"):
-            raise ValueError("teacher_key_contrast_loss 只支持 siglip|infonce|pair")
-        if _tk_hk > 0 and _tk_loss != "infonce":
-            raise ValueError("teacher_key_contrast_hard_neg_k>0 仅支持 infonce；"
-                             "siglip/pair 不会使用 hard-neg softmax 路径")
-        _tk_dual = float(getattr(cfg, "teacher_key_contrast_pair_dual_weight", 0.0))
-        if not math.isfinite(_tk_dual) or _tk_dual < 0.0:
-            raise ValueError("teacher_key_contrast_pair_dual_weight 必须为有限非负数")
-        if _tk_dual > 0.0 and _tk_loss != "pair":
-            raise ValueError("teacher_key_contrast_pair_dual_weight>0 仅支持 loss=pair")
-        if _tk_dual > 0.0 and _tk_dir != "both":
-            raise ValueError("teacher_key_contrast_pair_dual_weight>0 要求 direction=both")
-        _tk_nomask = bool(getattr(cfg, "teacher_key_text_nomask", False))
-        if _tk_nomask and str(getattr(cfg, "text_frontend", "")) != "siglip2_text":
-            raise ValueError("teacher_key_text_nomask=1 需要 text_frontend=siglip2_text")
-        if bool(getattr(cfg, "teacher_key_query_frozen", False)):
-            if tk_w <= 0.0:
-                raise ValueError("teacher_key_query_frozen=1 需要 teacher_key_contrast_weight>0")
-            if str(getattr(cfg, "teacher_key_contrast_kind", "linear")) != "linear":
-                raise ValueError("teacher_key_query_frozen=1 只支持 teacher_key_contrast_kind=linear")
-            if not bool(getattr(cfg, "teacher_key_contrast_shared", True)):
-                raise ValueError("teacher_key_query_frozen=1 需要 teacher_key_contrast_shared=True")
-        if str(getattr(cfg, "teacher_key_contrast_kind", "linear")) not in ("linear", "mlp", "identity"):
-            raise ValueError("teacher_key_contrast_kind 只支持 linear|mlp|identity")
-        _tk_qsize = int(getattr(cfg, "teacher_key_contrast_queue", 256))
-        if _tk_qsize < 2:
-            raise ValueError("teacher_key_contrast_queue 必须 >=2")
-        _tk_min = int(getattr(cfg, "teacher_key_contrast_min_queue", 32))
-        if _tk_min < 2 or _tk_min > _tk_qsize:
-            raise ValueError("teacher_key_contrast_min_queue 必须位于 [2,queue]")
-        _tk_temp = float(getattr(cfg, "teacher_key_contrast_temperature", 0.07))
-        if not math.isfinite(_tk_temp) or _tk_temp <= 0.0:
-            raise ValueError("teacher_key_contrast_temperature 必须为正有限数")
-        if not math.isfinite(float(getattr(cfg, "teacher_key_contrast_bias", -10.0))):
-            raise ValueError("teacher_key_contrast_bias 必须为有限数")
-        _tk_eg = float(getattr(cfg, "teacher_key_contrast_energy_gamma", 0.2))
-        if not math.isfinite(_tk_eg) or _tk_eg <= 0.0:
-            raise ValueError("teacher_key_contrast_energy_gamma 必须为正有限数")
     grad_block = float(getattr(cfg, "cross_text_decoder_grad_block", 0.0) or 0.0)
     if not math.isfinite(grad_block) or grad_block not in (0.0, 1.0):
         raise ValueError("cross_text_decoder_grad_block 仅支持 0（旧行为）或 1（完全阻断）")
-    if grad_block == 1.0:
-        auxiliary = ("cross_cf_weight", "cross_target_logit_weight",
-                     "cross_ms_weight", "cross_zero_util_weight")
-        if any(float(getattr(cfg, name, 0.0) or 0.0) > 0.0 for name in auxiliary):
-            raise ValueError(
-                "C117 仅投影主 cross_txt CE；暂不与 C1/C25/C100/C111 辅助 CE 同开")
-    ms_w = float(getattr(cfg, "cross_ms_weight", 0.0) or 0.0)
-    if not math.isfinite(ms_w) or ms_w < 0.0:
-        raise ValueError("cross_ms_weight 必须为有限非负数")
-    if int(getattr(cfg, "cross_ms_max_sources", 3)) < 1:
-        raise ValueError("cross_ms_max_sources 必须 >=1")
-    bow_w = float(getattr(cfg, "caption_bow_weight", 0.0) or 0.0)
-    if not math.isfinite(bow_w) or bow_w < 0.0:
-        raise ValueError("caption_bow_weight 必须为有限非负数")
-    _bow_vocab = int(getattr(cfg, "caption_bow_vocab_size", 0))
-    if _bow_vocab < 0 or (_bow_vocab > 0 and _bow_vocab < 2):
-        raise ValueError("caption_bow_vocab_size 必须为 0（加载 tokenizer 前占位）或 >=2")
-    if bow_w > 0.0 and require_content_ids and _bow_vocab < 2:
-        raise ValueError("caption_bow_weight>0 在模型/训练校验时需要 caption_bow_vocab_size>=2")
-    # DEV §2.2.80：文本锚定概念头。ids 只在训练入口加载 lexicon 后写入；
-    # 构建前的占位期允许为空，但 weight>0 的模型/训练校验必须非空。
-    sc_w = float(getattr(cfg, "shared_concept_weight", 0.0) or 0.0)
-    if not math.isfinite(sc_w) or sc_w < 0.0:
-        raise ValueError("shared_concept_weight 必须为有限非负数")
-    _sct_w = float(getattr(cfg, "shared_concept_token_weight", 0.0) or 0.0)
-    if not math.isfinite(_sct_w) or _sct_w < 0.0:
-        raise ValueError("shared_concept_token_weight 必须为有限非负数")
-    _sct_cov = float(getattr(
-        cfg, "shared_concept_token_coverage_weight", 0.0) or 0.0)
-    if not math.isfinite(_sct_cov) or _sct_cov < 0.0:
-        raise ValueError(
-            "shared_concept_token_coverage_weight 必须为有限非负数")
-    _sct_gamma = float(getattr(
-        cfg, "shared_concept_token_coverage_gamma", 0.5) or 0.0)
-    if not 0.0 < _sct_gamma <= 1.0:
-        raise ValueError(
-            "shared_concept_token_coverage_gamma 必须在 (0,1]")
-    if _sct_cov > 0.0 and _sct_w <= 0.0:
-        raise ValueError(
-            "shared_concept_token_coverage_weight>0 需要 "
-            "shared_concept_token_weight>0")
-    _sc_ids = tuple(int(x) for x in
-                    (getattr(cfg, "shared_concept_lexicon_ids", ()) or ()))
-    if (sc_w > 0.0 or _sct_w > 0.0) and require_content_ids:
-        if len(_sc_ids) < 2:
-            raise ValueError(
-                "shared_concept_weight>0 需要至少两个共享概念 lexicon ids")
-        if len(set(_sc_ids)) != len(_sc_ids):
-            raise ValueError("shared_concept_lexicon_ids 不能有重复")
-    for _name in ("shared_concept_image_weight", "shared_concept_text_weight"):
-        _v = float(getattr(cfg, _name, 1.0) or 0.0)
-        if not math.isfinite(_v) or _v < 0.0:
-            raise ValueError(f"{_name} 必须为有限非负数")
-    if bool(getattr(cfg, "shared_concept_text_grad", False)) and \
-            float(getattr(cfg, "shared_concept_text_weight", 1.0) or 0.0) <= 0.0:
-        raise ValueError(
-            "shared_concept_text_grad=True 需要 shared_concept_text_weight>0"
-            "（否则文本 CE 不参与总损失，开关无效）")
-    if float(getattr(cfg, "shared_concept_tau", 0.07) or 0.0) <= 0.0:
-        raise ValueError("shared_concept_tau 必须 >0")
-    if int(getattr(cfg, "shared_concept_min_rows", 1)) < 1:
-        raise ValueError("shared_concept_min_rows 必须 >=1")
-    _sc_beta = float(getattr(cfg, "shared_concept_class_balance", 0.0) or 0.0)
-    if not math.isfinite(_sc_beta) or _sc_beta < 0.0:
-        raise ValueError("shared_concept_class_balance 必须为有限非负数")
-    _sc_prior = tuple(float(x) for x in
-                      (getattr(cfg, "shared_concept_class_prior", ()) or ()))
-    if _sc_prior:
-        if not all(math.isfinite(x) and x >= 0.0 for x in _sc_prior):
-            raise ValueError("shared_concept_class_prior 必须为有限非负数")
-        if abs(sum(_sc_prior) - 1.0) > 1e-3:
-            raise ValueError("shared_concept_class_prior 必须归一化到和=1")
-        if not any(x > 0.0 for x in _sc_prior):
-            raise ValueError("shared_concept_class_prior 至少需要一个正类")
-        if sc_w > 0.0 and require_content_ids and len(_sc_prior) != len(_sc_ids):
-            raise ValueError(
-                "shared_concept_class_prior 长度必须等于 lexicon ids 长度")
-    if _sc_beta > 0.0 and not _sc_prior:
-        raise ValueError(
-            "shared_concept_class_balance>0 需要 shared_concept_class_prior")
-    _sc_cap = float(getattr(cfg, "shared_concept_class_balance_cap", 0.0) or 0.0)
-    if not math.isfinite(_sc_cap) or _sc_cap < 0.0:
-        raise ValueError("shared_concept_class_balance_cap 必须为有限非负数")
-    if _sc_cap > 0.0 and _sc_beta <= 0.0:
-        raise ValueError(
-            "shared_concept_class_balance_cap>0 需要 class_balance>0")
-    if bool(getattr(cfg, "shared_concept_multi_positive", False)) and _sc_beta > 0.0:
-        raise ValueError(
-            "shared_concept_multi_positive 与 class_balance 互斥")
-    _sc_bias = tuple(float(x) for x in
-                     (getattr(cfg, "shared_concept_logit_bias", ()) or ()))
-    if _sc_bias:
-        if not all(math.isfinite(x) for x in _sc_bias):
-            raise ValueError("shared_concept_logit_bias 必须为有限值")
-        if sc_w > 0.0 and require_content_ids and len(_sc_bias) != len(_sc_ids):
-            raise ValueError(
-                "shared_concept_logit_bias 长度必须等于 lexicon ids 长度")
-    _sc_bias_ema = float(getattr(cfg, "shared_concept_logit_bias_ema", 0.0) or 0.0)
-    if not math.isfinite(_sc_bias_ema) or not 0.0 <= _sc_bias_ema <= 1.0:
-        raise ValueError("shared_concept_logit_bias_ema 必须在 [0,1]")
-    if _sc_bias_ema > 0.0 and sc_w <= 0.0:
-        raise ValueError(
-            "shared_concept_logit_bias_ema>0 需要 shared_concept_weight>0")
-    # DEV §2.2.84 / C323：residual queue InfoNCE。gold 词类取自同一 lexicon，
-    # beta/tau 是 EMA 速率与余弦温度，uniformity 是塌缩障碍权重。
-    _rq_w = float(getattr(cfg, "residual_queue_weight", 0.0) or 0.0)
-    if not math.isfinite(_rq_w) or _rq_w < 0.0:
-        raise ValueError("residual_queue_weight 必须为有限非负数")
-    if int(getattr(cfg, "residual_queue_capacity", 256)) < 1:
-        raise ValueError("residual_queue_capacity 必须 >=1")
-    _rq_beta = float(getattr(cfg, "residual_queue_beta", 0.05))
-    if not math.isfinite(_rq_beta) or not 0.0 < _rq_beta <= 1.0:
-        raise ValueError("residual_queue_beta 必须在 (0,1]")
-    _rq_tau = float(getattr(cfg, "residual_queue_tau", 0.07))
-    if not math.isfinite(_rq_tau) or _rq_tau <= 0.0:
-        raise ValueError("residual_queue_tau 必须为有限正数")
-    _rq_uw = float(getattr(cfg, "residual_queue_uniformity_weight", 0.1))
-    if not math.isfinite(_rq_uw) or _rq_uw < 0.0:
-        raise ValueError("residual_queue_uniformity_weight 必须为有限非负数")
-    if _rq_w > 0.0 and require_content_ids and len(_sc_ids) < 2:
-        raise ValueError(
-            "residual_queue_weight>0 需要 shared_concept_lexicon_ids"
-            " 提供 >=2 个 gold 词类")
-    # DEV §2.2.85 / C324：残差 VICReg。
-    _rv_w = float(getattr(cfg, "residual_vicreg_weight", 0.0) or 0.0)
-    if not math.isfinite(_rv_w) or _rv_w < 0.0:
-        raise ValueError("residual_vicreg_weight 必须为有限非负数")
-    if int(getattr(cfg, "residual_vicreg_capacity", 256)) < 2:
-        raise ValueError("residual_vicreg_capacity 必须 >=2")
-    _rv_beta = float(getattr(cfg, "residual_vicreg_beta", 0.05))
-    if not math.isfinite(_rv_beta) or not 0.0 < _rv_beta <= 1.0:
-        raise ValueError("residual_vicreg_beta 必须在 (0,1]")
-    for _name in ("residual_vicreg_align_weight", "residual_vicreg_var_weight",
-                  "residual_vicreg_cov_weight"):
-        _v = float(getattr(cfg, _name, 0.0) or 0.0)
-        if not math.isfinite(_v) or _v < 0.0:
-            raise ValueError(f"{_name} 必须为有限非负数")
-    _rv_target = float(getattr(cfg, "residual_vicreg_var_target", 0.21))
-    if not math.isfinite(_rv_target) or _rv_target <= 0.0:
-        raise ValueError("residual_vicreg_var_target 必须为有限正数")
-    _rv_eps = float(getattr(cfg, "residual_vicreg_eps", 1e-6))
-    if not math.isfinite(_rv_eps) or _rv_eps <= 0.0:
-        raise ValueError("residual_vicreg_eps 必须为有限正数")
-    # DEV §2.2.93 / C341：白化跨模态谱目标 + 跨 step 协方差记忆。
-    _cs_w = float(getattr(cfg, "cross_spectrum_weight", 0.0) or 0.0)
-    if not math.isfinite(_cs_w) or _cs_w < 0.0:
-        raise ValueError("cross_spectrum_weight 必须为有限非负数")
-    _cs_beta = float(getattr(cfg, "cross_spectrum_beta", 0.05))
-    if not math.isfinite(_cs_beta) or not 0.0 < _cs_beta <= 1.0:
-        raise ValueError("cross_spectrum_beta 必须在 (0,1]")
-    _cs_eps = float(getattr(cfg, "cross_spectrum_eps_rel", 1e-2))
-    if not math.isfinite(_cs_eps) or not 0.0 < _cs_eps < 1.0:
-        raise ValueError("cross_spectrum_eps_rel 必须在 (0,1)")
-    if int(getattr(cfg, "cross_spectrum_min_rows", 4)) < 1:
-        raise ValueError("cross_spectrum_min_rows 必须 >=1")
-    _cmb_beta = float(getattr(cfg, "cross_modal_bridge_beta", 0.0))
-    if not math.isfinite(_cmb_beta) or not 0.0 <= _cmb_beta <= 1.0:
-        raise ValueError("cross_modal_bridge_beta 必须在 [0,1]")
-    if int(getattr(cfg, "cross_modal_bridge_min_rows", 256)) < 2:
-        raise ValueError("cross_modal_bridge_min_rows 必须 >=2")
-    if int(getattr(cfg, "cross_modal_bridge_solve_every", 25)) < 1:
-        raise ValueError("cross_modal_bridge_solve_every 必须 >=1")
-    _cmb_fifo = int(getattr(cfg, "cross_modal_bridge_fifo_capacity", 0))
-    if _cmb_fifo < 0:
-        raise ValueError("cross_modal_bridge_fifo_capacity 必须 >=0")
-    if 0 < _cmb_fifo < int(getattr(cfg, "cross_modal_bridge_min_rows", 256)):
-        raise ValueError(
-            "cross_modal_bridge_fifo_capacity 必须为 0 或 >= min_rows"
-            "（否则 FIFO 永远凑不满，会静默退化成 EMA 路径）")
-    _cmb_cca_k = int(getattr(cfg, "cross_modal_bridge_cca_k", 0))
-    if _cmb_cca_k < 0:
-        raise ValueError("cross_modal_bridge_cca_k 必须 >=0")
-    if _cmb_cca_k > int(getattr(cfg, "dim", _cmb_cca_k)):
-        raise ValueError("cross_modal_bridge_cca_k 不能超过 dim")
-    _cmb_cca_r = float(getattr(cfg, "cross_modal_bridge_cca_ridge", 0.1))
-    if not math.isfinite(_cmb_cca_r) or _cmb_cca_r < 0.0:
-        raise ValueError("cross_modal_bridge_cca_ridge 必须为有限非负数")
-    _itm_w = float(getattr(cfg, "itm_weight", 0.0) or 0.0)
-    if not math.isfinite(_itm_w) or _itm_w < 0.0:
-        raise ValueError("itm_weight 必须为有限非负数")
-    if int(getattr(cfg, "itm_pool_rows", 16)) < 0:
-        raise ValueError("itm_pool_rows 必须 >=0")
-    if int(getattr(cfg, "itm_max_age_microbatches", 16)) < 0:
-        raise ValueError("itm_max_age_microbatches 必须 >=0")
-    _itm_t = float(getattr(cfg, "itm_temperature", 1.0))
-    if not math.isfinite(_itm_t) or _itm_t <= 0.0:
-        raise ValueError("itm_temperature 必须为正有限数")
-    if _itm_w > 0.0:
-        # 池为 0 时只剩 batch 内负例；B=1/g=1 下 K=1 恒旁路，等于白开一个开关。
-        if (int(getattr(cfg, "itm_pool_rows", 16)) <= 0
-                and int(getattr(cfg, "itm_max_age_microbatches", 16)) <= 0):
-            raise ValueError(
-                "itm_weight>0 时 itm_pool_rows 与 itm_max_age_microbatches 不能同时为 0"
-                "（否则 B=1/g=1 永远没有负例）")
-    if (getattr(cfg, "cross_modal_bridge_readout", False)
-            and not getattr(cfg, "cross_modal_bridge_enabled", False)):
-        raise ValueError(
-            "cross_modal_bridge_readout=1 需要 cross_modal_bridge_enabled=1")
-    if (getattr(cfg, "cross_modal_bridge_readout", False)
-            and float(getattr(cfg, "shared_concept_weight", 0.0) or 0.0) <= 0.0):
-        raise ValueError(
-            "cross_modal_bridge_readout=1 需要 shared_concept_weight>0（桥只接读出）")
-    if (getattr(cfg, "shared_concept_center", False)
-            and not getattr(cfg, "cross_modal_bridge_enabled", False)):
-        raise ValueError(
-            "shared_concept_center=1 需要 cross_modal_bridge_enabled=1"
-            "（运行均值由桥记忆维护）")
-    _band_p = float(getattr(cfg, "pooled_spectral_band_target", 0.0) or 0.0)
-    if not (0.0 <= _band_p <= 1.0):
-        raise ValueError("pooled_spectral_band_target 必须在 [0,1] 内")
-    if _band_p > 0.0:
-        if float(getattr(cfg, "pooled_spectral_band_ridge_rel", 0.05)) < 0.0:
-            raise ValueError("pooled_spectral_band_ridge_rel 必须非负")
-        if int(getattr(cfg, "pooled_spectral_band_min_rows", 512)) < 2:
-            raise ValueError("pooled_spectral_band_min_rows 必须 >=2")
-        if int(getattr(cfg, "pooled_spectral_band_solve_every", 25)) < 1:
-            raise ValueError("pooled_spectral_band_solve_every 必须 >=1")
     _floor_rel = float(getattr(cfg, "token_spectral_floor_rel", 0.0) or 0.0)
     if not (0.0 <= _floor_rel < 1.0):
         raise ValueError(
             "token_spectral_floor_rel 必须在 [0,1) 内（1 会把谱压成单位阵）")
-    if _rv_w > 0.0 and require_content_ids and len(_sc_ids) < 2:
-        raise ValueError(
-            "residual_vicreg_weight>0 需要 shared_concept_lexicon_ids"
-            " 提供 >=2 个 gold 词类")
-    # vocab=0 只允许出现在 tokenizer 加载前的 build_config 占位期；训练入口在
-    # 模型创建前写入实际词表并再次 validate，MultimodalJEPA 也会拒绝 0。
     if getattr(cfg, "cross_text_content_only_ce", False):
         if not getattr(cfg, "cross_text_dense_ce", False):
             raise ValueError("cross_text_content_only_ce=True 要求 cross_text_dense_ce=True")
@@ -2771,23 +1301,6 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
             if (not isinstance(_tid, int) or isinstance(_tid, bool) or _tid < 0):
                 raise ValueError(
                     f"{_id_field} 只接受非负整型 token id，收到 {_tid!r}")
-    _cg_mce_w = float(getattr(cfg, "cg_mce_weight", 0.0) or 0.0)
-    if not math.isfinite(_cg_mce_w) or _cg_mce_w < 0.0:
-        raise ValueError("cg_mce_weight 必须为有限非负数")
-    if _cg_mce_w > 0.0 and not bool(getattr(cfg, "cg_mce_enabled", False)):
-        raise ValueError("cg_mce_weight>0 需要 cg_mce_enabled=True")
-    _cg_mce_ratio = float(getattr(cfg, "cg_mce_target_ratio", 0.5))
-    if not math.isfinite(_cg_mce_ratio) or not (0.0 < _cg_mce_ratio <= 1.0):
-        raise ValueError("cg_mce_target_ratio 必须在 (0,1] 内")
-    for _cg_tau_name in ("cg_mce_tau_teacher", "cg_mce_tau_student"):
-        _cg_tau = float(getattr(cfg, _cg_tau_name, 1.0))
-        if not math.isfinite(_cg_tau) or _cg_tau <= 0.0:
-            raise ValueError(f"{_cg_tau_name} 必须为正有限数")
-    _cg_anchor = float(getattr(cfg, "cg_mce_hard_anchor", 0.0))
-    if not math.isfinite(_cg_anchor) or not (0.0 <= _cg_anchor <= 1.0):
-        raise ValueError("cg_mce_hard_anchor 必须在 [0,1] 内")
-    if int(getattr(cfg, "cg_mce_chunk_rows", 256)) < 1:
-        raise ValueError("cg_mce_chunk_rows 必须 >=1")
     return cfg
 
 
@@ -2845,15 +1358,15 @@ def config_from_checkpoint(raw_cfg):
     """
     known = set(MJEPAConfig.__dataclass_fields__)
     values = dict(raw_cfg or {})
-    if "image_connector_token_adapter_rank" not in values:
-        # §2.2.297 旧 ckpt 没有 MT-LRA；缺省关闭以逐位恢复旧路径。
-        values["image_connector_token_adapter_rank"] = 0
-    if "adaptive_frame" not in values:
-        # C632 前的 checkpoint 不含在线帧；缺省必须逐位恢复旧路径。
-        values["adaptive_frame"] = "off"
-    if "adaptive_frame_sync_readout" not in values:
-        # §2.2.210 前的 checkpoint 不含联合坐标同步；缺省保持 C632 行为。
-        values["adaptive_frame_sync_readout"] = False
+    if "new_modality_lr_scale" not in values:
+        # 旧 ckpt 的 pac_new_lr_scale 更名为 new_modality_lr_scale（静态分层 lr）。
+        _old_new_lr = values.get("pac_new_lr_scale")
+        values["new_modality_lr_scale"] = (
+            3.0 if _old_new_lr is None else _old_new_lr)
+    if "curriculum_mode" not in values:
+        # 旧 ckpt 保存于课程移除/stream 默认之前；缺省保持旧行为（全门控 1、
+        # schedule 分母沿用训练 steps）。新训练默认 curriculum_mode="stream"。
+        values["curriculum_mode"] = "none"
     if "subspace_protected_head" not in values:
         # §2.2.207 前的 checkpoint 不含该开关；缺省保持旧行为。
         values["subspace_protected_head"] = False
@@ -2911,9 +1424,6 @@ def config_from_checkpoint(raw_cfg):
         values["decoder_source_content_line"] = False
     if "decoder_source_content_alpha" not in values:
         values["decoder_source_content_alpha"] = 0.5
-    if "decoder_source_orthogonal_frame" not in values:
-        # §2.2.296 CCOSF 是 opt-in 新结构；旧 ckpt 缺字段时必须保持关闭旧路径。
-        values["decoder_source_orthogonal_frame"] = False
     if "raw_teacher_mean_target_center" not in values:
         # 2026-12-22 起新配置默认启用 TGC-RTA；旧 ckpt 缺字段时其历史
         # 实际路径是 full-g RTA，必须恢复 False 以免加载时静默改变目标规范。

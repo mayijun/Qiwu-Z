@@ -284,16 +284,13 @@ class CheckpointTests(unittest.TestCase):
         raw = dataclasses.asdict(build_config('tiny', native_text_no_mask=True)); self.assertTrue(config_from_checkpoint(raw).native_text_no_mask)
         old = dataclasses.asdict(build_config('tiny')); old.pop('native_text_no_mask', None); self.assertFalse(config_from_checkpoint(old).native_text_no_mask)
     def test_c8_config_roundtrip_and_old_defaults_off(self):
-        raw = dataclasses.asdict(build_config('tiny', token_center_anchor_weight=0.1, token_center_anchor_min_energy=0.02, token_center_pr_weight=0.2, token_center_pr_r_cap=8, token_center_pr_energy_low=0.015, token_center_pr_energy_high=0.04))
+        raw = dataclasses.asdict(build_config('tiny', token_center_anchor_weight=0.1, token_center_anchor_min_energy=0.02))
         cfg = config_from_checkpoint(raw); self.assertEqual(cfg.token_center_anchor_weight, 0.1); self.assertEqual(cfg.token_center_anchor_min_energy, 0.02)
-        self.assertEqual(cfg.token_center_pr_weight, 0.2); self.assertEqual(cfg.token_center_pr_r_cap, 8)
-        self.assertEqual(cfg.token_center_pr_energy_low, 0.015); self.assertEqual(cfg.token_center_pr_energy_high, 0.04)
         old = dataclasses.asdict(build_config('tiny'))
         for key in list(old):
             if key.startswith('token_center_'):
                 del old[key]
         restored = config_from_checkpoint(old); self.assertEqual(restored.token_center_anchor_weight, 0.0)
-        self.assertEqual(restored.token_center_pr_weight, 0.0); self.assertEqual(restored.token_center_pr_r_cap, 4)
     def test_c18_freeze_frontend_config_roundtrip_and_old_defaults_off(self):
         raw = dataclasses.asdict(build_config('tiny', freeze_frontend_txt=True, freeze_frontend_img=False)); cfg = config_from_checkpoint(raw)
         self.assertTrue(cfg.freeze_frontend_txt); self.assertFalse(cfg.freeze_frontend_img); old = dataclasses.asdict(build_config('tiny'))
@@ -427,79 +424,3 @@ class VisualGridTests(unittest.TestCase):
         load.assert_called_once_with('fixed-siglip2', use_kernels=False); self.assertIs(front.vision, vision); self.assertTrue(vision.last_interpolate)
 
 
-class PGCTConfigCheckpointTests(unittest.TestCase):
-    def test_pgct_config_defaults_validation_and_old_ckpt_migration(self):
-        cfg = tiny_cfg()
-        self.assertEqual(cfg.raw_teacher_pgct_weight, 0.0)
-        self.assertEqual(cfg.raw_teacher_pgct_mode, 'fixed')
-        self.assertTrue(cfg.raw_teacher_pgct_stopgrad)
-        self.assertEqual(cfg.raw_teacher_pgct_private_weight, 1.0)
-        self.assertEqual(cfg.raw_teacher_pgct_metric_norm, 'none')
-        old = dataclasses.asdict(cfg)
-        for key in list(old):
-            if key.startswith('raw_teacher_pgct_'):
-                del old[key]
-        migrated = config_from_checkpoint(old)
-        self.assertEqual(migrated.raw_teacher_pgct_weight, 0.0)
-        self.assertTrue(migrated.raw_teacher_pgct_stopgrad)
-        self.assertEqual(migrated.raw_teacher_pgct_metric_norm, 'none')
-        with self.assertRaises(ValueError):
-            tiny_cfg(teacher_global_token=True, raw_teacher_pgct_weight=1.0,
-                     raw_teacher_pgct_mode='fixed')
-        with self.assertRaises(ValueError):
-            tiny_cfg(raw_teacher_pgct_metric_norm='bogus')
-        with self.assertRaises(ValueError):
-            tiny_cfg(raw_teacher_pgct_metric_norm='trace', raw_teacher_pgct_weight=0.0)
-        with self.assertRaises(ValueError):
-            tiny_cfg(raw_teacher_pgct_basis='some.pt', raw_teacher_pgct_weight=0.0)
-        with self.assertRaises(ValueError):
-            tiny_cfg(teacher_global_token=True, raw_teacher_pgct_weight=1.0,
-                     raw_teacher_pgct_mode='online', raw_teacher_mean_target_center=True,
-                     z_output_center=True)
-        ok = tiny_cfg(teacher_global_token=True, raw_teacher_pgct_weight=1.0,
-                      raw_teacher_pgct_mode='online', raw_teacher_pgct_online_capacity=16,
-                      raw_teacher_pgct_online_min_fit=8, raw_teacher_pgct_metric_norm='trace',
-                      semantic_pool_token=True, native_text_no_mask=True,
-                      image_frontend='siglip2', text_frontend='siglip2_text')
-        self.assertEqual(ok.raw_teacher_pgct_mode, 'online')
-        self.assertEqual(ok.raw_teacher_pgct_metric_norm, 'trace')
-
-    def test_pgct_online_buffers_save_resume_and_old_ckpt_missing_allowed(self):
-        from types import SimpleNamespace
-        from model.optin.pgct import PGCTOperator
-        cfg = tiny_cfg()
-        op_cfg = SimpleNamespace(
-            dim=cfg.dim, raw_teacher_pgct_mode='online', raw_teacher_pgct_basis='',
-            raw_teacher_pgct_private_weight=1.0, raw_teacher_pgct_ridge=1e-2,
-            raw_teacher_pgct_cov_ridge=1e-4, raw_teacher_pgct_online_capacity=16,
-            raw_teacher_pgct_online_min_fit=8, raw_teacher_pgct_online_refit_every=8)
-        model = MultimodalJEPA(cfg, 11)
-        model.pgct = PGCTOperator(op_cfg)
-        model.cfg.raw_teacher_pgct_weight = 1.0
-        d = int(cfg.dim)
-        g = torch.Generator().manual_seed(5)
-        gi = torch.randn(8, d, generator=g); gt = torch.randn(8, d, generator=g)
-        ci = torch.randn(8, d, generator=g); ct = torch.randn(8, d, generator=g)
-        model.pgct.train()
-        with torch.no_grad():
-            model.pgct.observe(gi, gt, ci, ct)
-        self.assertTrue(model.pgct.ready)
-        saved = model.state_dict_for_save()
-        restored = MultimodalJEPA(cfg, 11)
-        restored.pgct = PGCTOperator(op_cfg)
-        restored.cfg.raw_teacher_pgct_weight = 1.0
-        result = restored.load_state_dict_for_restore(saved)
-        self.assertEqual(result.unexpected_keys, [])
-        self.assertTrue(restored.pgct.ready)
-        self.assertEqual(int(restored.pgct.q_count), int(model.pgct.q_count))
-        old_saved = {k: v for k, v in saved.items() if not k.startswith('pgct.')}
-        fresh = MultimodalJEPA(cfg, 11)
-        fresh.pgct = PGCTOperator(op_cfg)
-        fresh.cfg.raw_teacher_pgct_weight = 1.0
-        result_old = fresh.load_state_dict_for_restore(old_saved)
-        self.assertEqual(result_old.unexpected_keys, [])
-        self.assertFalse(fresh.pgct.ready)
-
-
-if __name__ == '__main__':
-    unittest.main()

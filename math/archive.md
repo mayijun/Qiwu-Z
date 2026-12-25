@@ -9614,3 +9614,168 @@ token 项只作用于内容行（不含槽位行）。性质：
 **量级诊断（不是在线反事实）。** 对 `nce_sm400` 的 step400 eval 码，以该 eval 批均值近似正确中心，同键教师库检索 MRR 为图像/文本 **.470/.325**；以 \(\mathbb E[c_0]\mathbf1\) 近似标量中心则只有 **.120/.210**。这里的两个中心都是事后代理，不是训练中实际的 EMA 轨迹，故只能说明错误口径足以显著改变 query 几何，**不能证明修复后训练必然达到 .470/.325，也不能把差异全部归因于该 bug**。
 
 **验收含义。** 第一、二轮的 `cos_*_tmz`、训练库 top-1 与 pos-cos 是在错误训练中心下产生的；eval 的 `tmc2`/自身去中心检索另用 eval 批均值，不受这个更新 bug 影响，但 encoder 是在错误目标下训练的。因此不得用这些结果判定“对称去中心无效”“InfoNCE 目标无效”或“在线线性读出不可学”。第三轮必须保留同配方、修正中心后的 mean 对照，linear/ridge/slot 与它的比较才有单变量归因；跨轮数值只作历史参考。任何 EMA 中心都必须记录形状、初始化来源、更新频率（microbatch 还是 optimizer step）和 resume 语义；\(B=1\) 下它是跨样本估计，不是当前 batch 均值。
+
+---
+
+## 2026-12-25 归档：旧训练课程（PAC 与平稳性门控多阶段课程）
+
+> **2026-12-25 已从代码彻底移除。** 本节由 `math/active.md` §3.4 / §3.4.2 迁入；旧多阶段课程、PAC 采样/损失/参数组调度与 `StationarityTracker` 已删除，训练课程入口保留在 `training/curriculum.py`（当前默认 `curriculum_mode="stream"` 固化主线 fresh-stream 配方，旧课程字段不再存在；详见 current-contract）。以下内容仅作历史追溯与未来课程模式的设计参考，**不是当前代码契约，不得直接恢复旧配置字段或旧调度**。新课程模式必须先完成 math 推导 + Lean 形式化 + 小 batch 验证后再接入 placeholder。
+
+<a id="math-L3780"></a>
+<a id="sec-3.4"></a>
+### 3.4 多模态硬对齐的训练策略（PAC）
+
+> **2026-12-05 迁移边界：** 本节关于 PAC 加权和共享核心的一般讨论仍可作为调度前提，但其中 DINO/CLS 全局对齐、pooled Gram 和“冻结 \(Z\)”的具体实现已不再是当前全部事实。模型与训练主路径已移除 `model.align` / `model.embed` / `cls_readout` 及其 pooled 损失；当前由 token 级 JEPA、条件 reader、有效 token 反塌缩和同模态 dense Gram 共同塑造 Z。新的跨模态 token/集合级软对齐与检索目标仍未形成完整契约，因此下面涉及 DINO/CLS 全局对齐的“默认已实现”措辞只表示迁移前历史。旧实现偏离审计已迁至 [archive §3.4.1](archive.md#sec-3.4.1)。
+
+本节把 §3.2 的硬对齐落地为可执行的训练方法，覆盖四个问题：增量通道、软对齐对照、课程投喂、蒸馏预热。
+
+**增量通道对齐与 stop-gradient。** 新增一个通道（如触觉 $E^A,R_A$）时，第一阶段应**冻结已有 $Z$**、只训新通道。这与 JEPA 的 stop-gradient（§2.2.3）同根：都是"静止锚点 + 自适应追逐方"的非对称结构，但两处不同：
+
+- **目的不同**：JEPA 的 stop-gradient 防**表征塌缩**（同期训练退化成常数）；增量通道冻结 $Z$ 防**灾难性遗忘**（跨期破坏旧对齐）；
+- **锚点硬度不同**：冻结 $Z$ 是 EMA 在 $\mu=1$ 的硬极限；JEPA 用 $\mu=0.99$ 因其目标编码器训练早期未收敛，而已收敛的 $Z$ 可放心硬冻结。
+
+最优是两阶段：先硬冻结对齐（保旧），若新模态信息"挤不进" $Z$，再放开用 EMA 式软化微调（纳新）。
+
+**对齐头的 DINOv3 Gram-anchoring 与冻结锚点。** 软对齐头默认 `dinov3`（DINO centering + 锐化，`DINOHead`，centering 居中平移等变、把常数塌缩方向映到 0，Lean: `centered_constant_is_zero`），并加 Gram-anchoring 正则：锚定 dense 特征 $Z\in\mathbb R^{L\times d}$ 的 pairwise Gram 矩阵到**冻结锚点 f₀** 的 Gram（$\mathcal{L}_{\text{Gram}}=\|X_S X_S^\top-X_G X_G^\top\|_F^2$，$X$ 为 L2 归一化 dense 特征，$X_G$ 来自 f₀）。f₀ 与 §2.2.4(d) 的 cls_readout 锚点共用同一份冻结副本——既是本段「冻结 Z = EMA 在 μ=1 的硬极限」的落地，也是 DINOv3 的「Gram teacher」。塌缩时学生 Gram 退化为全 1（秩 1），与非塌缩 f₀ 的 Gram 差异 >0，故推开塌缩（Lean: `collapsed_gram_is_ones` / `gram_anchor_excludes_collapse`）。工程实现上，$Z$ 的 token 数 $N$ 在大规模档（3B/7B，$N=4096$）使 Gram 为 $O(N^2)$（$[B,N,N]$ bf16 单矩阵 $\approx B\times32$MB，A800 80GB 下易 OOM），故 `gram_anchor_loss` 加 `gram_max_tokens` 对 $N$ 维无放回随机采样 $K$ 个 token，student/teacher 共用同一组索引算 $[B,K,K]$ Gram——这是完整 Gram 的随机子采样近似，**不改变上式 $\mathcal L_{\text{Gram}}$ 的数学形式**，仅降低计算/显存复杂度到 $O(K^2)$；$N\le K$（tiny/small 档 $N=16$）时走完整 Gram。按 A800 80GB 等比例（Gram 项占 1% ≈ 819MB，峰值 4 个 bf16 矩阵 = $4B N^2\cdot 2$ 字节）：`gram_max_tokens` 默认 4096 覆盖最大 $N$，batch≤8 时完整 Gram ≤1GB 无需采样，仅 batch≥16 才按 $K=\lfloor\sqrt{819\text{MB}/(8B)}\rfloor$ 下调（B=16→2590、B=32→1831）。
+
+**软对齐对照：模态间投影的五个高效机制。** 若改为模态间投影（软对齐，各模态自留潜空间），高效学习投影的五个机制：
+
+1. **枢纽投影**：$K$ 个到共享低维枢纽的投影，替代 $O(K^2)$ 两两投影；
+2. **低秩投影**：$W=AB^\top$（$r\ll\min(d_I,d_T)$），参数 $O(r(d_I+d_T))$；
+3. **对比学习（InfoNCE）**：学度量而非显式映射，batch 内负样本零生成成本；
+4. **交叉注意力**：对齐发生在注意力里，处理变长/局部/维度不匹配（Flamingo/LLaVA 主流）；
+5. **分方向**：高→低是有损压缩（DIB，§2.5），低→高是生成（条件 Flow，§4.3(c)），不能一个对称映射两头用。
+
+软对齐更灵活省参，但**多跳跨模态误差累积**（$I\to T\to V$ 链式有损投影）；硬对齐穿过同一 $Z$、组合精确。故本框架选硬对齐，软对齐作对照。
+
+**课程投喂与锚定对齐（PAC）。** §3.2 已给概念基础（锚定 ≠ 冻结、三机制），这里给出完整可执行方案——**渐进锚定课程（Progressive Anchor Curriculum, PAC）**。锚模态选图文（数据最丰富、结构最清晰），$K$ 个模态、总步 $T$：
+
+| 阶段 | 步数 | 锚概率 | $Z$ 策略 | 目标 |
+|---|---|---|---|---|
+| S0 锚预训练 | 0–20% | 100% | 正常 lr | 建 $Z$ 雏形 |
+| S1 锚定对齐 | 20–50% | 70%→40% | 正常 lr | 新模态挤进 |
+| S2 均衡软化 | 50–90% | 40%→$1/K$ | $Z$ lr ×0.1 | 均衡防漂移 |
+| S3 收尾 | 90–100% | $1/K$ | 微调 | 收敛 |
+
+**私有 M 的「先写后压」warmup。** ρ 判据 $\rho=\|v-Mk\|^2$ 依赖特征空间（$v,k$ 是前端输出），前端/主干未学好时 ρ 判据无意义、$M$ 会乱丢 token 阻碍训练。故各模态接入时先关 `rho_compress`（只训前端 + 主干，让特征空间成型），再开（让 $M$ 在有意义特征上学会判冗余）——「先让主干学会写（编码）、再让 $M$ 学会压（判冗余）」。当前 `rho_compress` 默认 `False` 即为此 warmup 开关。
+
+**采样调度**（锚模态对概率 sigmoid 缓降、新模态均分剩余）：
+
+$$p_{\text{anchor}}(t)=p_\infty+(p_0-p_\infty)\,\sigma\!\Big(\!-\tfrac{t-t_0}{\tau}\Big),\qquad
+p_m(t)=\tfrac{1-p_{\text{anchor}}(t)}{K-1}. \tag{21}$$
+
+**交叉掩码递进**：$\rho_{\text{mask}}(t)=\min(0.8,\ 0.2+0.6\cdot t/T)$。
+
+**难负例挖掘**：batch 内按 $\text{sim}(z_I,z_T)$ 取语义近但非配对的硬负例进 InfoNCE 分母。
+
+**分层 lr（软锚定）**：锚编码器低 lr、新编码器高 lr（默认 $3\times$，可由 `pac_new_lr_scale` 覆盖）、$Z$ 层 S2 起 ×0.1（`pac_z_lr_scale`；当前训练循环没有另实现 cosine decay，实际 lr 以参数组配置与调度代码为准）。这一比例是设计断言，不是收敛或对齐定理。**2026-12-12 C218 在从零 d256、B=1/g=4、恢复默认谱势/escape/高阶项的 100 步配方中，仅将 `pac_z_lr_scale` 从 0.1 改为 1.0；实测 step50–89 shared lr 保持 2e-4，但 step100 image top1/PR/std≈0.696/0.00686/0.160，与 C214 的 0.715/0.00681/0.166 基本汇合，文本 PR 略降、CE32 无正确源优势。故“未平稳时 shared-lr 提前下降是 C214 step75 反复主因”的具体解释未获支持；不扫 lr、不扩步。该单 seed 短训不证明 lr 无关或其他调度无效。** 2026-12-06 的 0.3B/B=1/g=4/seed42/30 步诊断中，默认 3× 与 `psi_h_var` 消融均在 step14 更新后出现文本 JEPA 固定探针从约 0.05 突增至 1.2–1.5、余弦由正转负；仅把新模态参数组倍率改为 1×（C6=0.05，其余不变）后，同一 step14/15 不再反转，step30 训练文本 JEPA≈0.0149、cos≈0.985、grad norm≈1.70。该结果只支持“3× 新模态更新在该短程配置下可触发文本表示突变”的单 seed 因果证据；无 C6 的 1× seed42 100 步后续在 step95 又出现文本 JEPA≈1.21 的尖峰，图像 JEPA 在 step100 升至≈0.099，held-out 谱与配对均未改善，因此默认仍为 3×，不能把 1× 称为稳定修复。它不证明其他 seed、1B 或更大模型上的行为，也不证明跨模态配对改善；详见 [更新响应报告](../experiments/2026-12-06_update-response/README.md)。
+
+**锚预训练的蒸馏预热。** S0 可用成熟多模态模型（CLIP/SigLIP）加速，但**蒸馏只解决语义先验、替代不了可还原 $Z$**（CLIP 是软对齐、不可互相还原）：
+
+1. **权重初始化**（最省）：CLIP 视觉/文本 encoder 初始化 $E^I,E^T$（加投影适配层）；
+2. **关系蒸馏**（推荐）：匹配相似度矩阵而非锁死表示值，$$\mathcal L_{\text{distill}}=\mathrm{KL}\Big(\text{softmax}(\text{sim}_s/\tau)\,\big\|\,\text{softmax}(\text{sim}_t/\tau)\Big), \tag{22}$$ 维度/结构不必一致，只继承"谁跟谁配"；
+3. **软标签混合**：$\mathcal L=\mathcal L_{\text{recon}}+\beta\,\mathcal L_{\text{distill}}$，$\beta$ 随训练衰减。
+
+主损失始终是双向重建（§3.2 式 17）——蒸馏只做预热，双向重建压实成可还原 $Z$。
+
+<a id="math-L3844"></a>
+<a id="sec-3.4.2"></a>
+#### 3.4.2 平稳性门控的多阶段课程（Stationarity-Gated Curriculum）
+
+> **【实现状态 · 部分已移除；数学结论已收紧】** 现有 Lean 只证明固定系数、目标逐步漂移至少 $\delta>0$ 且最优解精确追踪时的非 Cauchy，不证明“上游 $\varepsilon$-平稳是一般下游适定的必要条件”。$\Psi$ 有单阶段非 Cauchy 推论；Flow 只有目标漂移传递，没有独立的最优解非 Cauchy 定理。实例 3（$\rho$ / S2）已随压缩子系统移除，当前课程为 S1→S3→S4；下文 S2 与 ρ 描述均为历史归档。
+
+上述偏离的共性是：把**依赖「上游表征已平稳」的回归目标**与上游表征的训练同时进行。这在优化适定性上有问题——可由一条初等引理统一刻画，已 Lean 形式化（见 [`lean-math/LeanMath/Reasoning/Curriculum.lean`](file:///home/simon-ma/JEPA/lean-math/LeanMath/Reasoning/Curriculum.lean)，命名空间 `Curriculum`，`lake build` 通过、无 sorry/axiom）：
+
+> **引理 1（最优解追踪目标，`Curriculum.minimizer_tracks_target`）。** 仿射回归 $f_\theta(x)=\theta\cdot x$ 的最小二乘最优解 $\theta^*(y)=y/x$，其变化量满足
+> $$\|\theta^*(y_2)-\theta^*(y_1)\|=\frac{\|y_2-y_1\|}{\|x\|}.$$
+> 即「目标怎么动，最优解就怎么动」，输入系数 $x$ 起杠杆作用。
+
+> **定理 1（目标漂移 ⟹ 最优解不收敛，`Curriculum.minimizer_not_cauchy_of_target_drifts`）。** 若回归目标序列 $y_t$ 步间漂移恒 $\ge\delta>0$，则最优解序列 $\theta^*(y_t)$ 步间差恒 $\ge\delta/\|x\|>0$，故非 Cauchy、不收敛（`Curriculum.not_cauchy_of_step_ge_eps`）。
+
+核心结论：**对着持续漂移的回归目标训练，参数没有稳定不动点**。据此检查当前架构中各损失的回归目标：
+
+- **$\Psi$ 改端（$L_{\text{consist}}$ / $L_{\text{gen}}$）。** $\Psi_h$ 的仿射骨架 $z\mapsto a\odot z+b$（[`model/operator.py`](file:///home/simon-ma/JEPA/model/operator.py)，对应 §3.7.3），固定 $a$ 与输入 $z$ 时最优偏移 $b^*=z_{\text{tgt}}-a\odot z$。`Curriculum.psi_change_side_tracks_target` 证 $\|b^*_2-b^*_1\|=\|z_{\text{tgt},2}-z_{\text{tgt},1}\|$：改端最优解随目标编码器输出 $z_{\text{tgt}}$ 同步漂移。故在 $z_{\text{tgt}}$ 满足定理的逐步漂移下界时，**确定性最优偏移序列非 Cauchy**（`Curriculum.psi_change_not_cauchy_of_target_drifts`）；一般“非平稳”、随机梯度和实际训练损失不在该定理覆盖范围内。注意 $\Psi$ **读端**（$L_{\text{stop}}$/$L_{\text{readout}}$/$L_{\text{var}}$）锚定 $\Psi(Z_{\text{clean}})\approx Z_{\text{clean}}$，目标是 $Z$ 自身（只需 $Z$ 非退化，由方差正则保证），不受此影响——可从早期低权重启用。
+- **Flow 速度场 $v_\psi$。** 回归目标是 $z_1-z_0$（$z_1=E_\xi(x)$ 为目标编码器输出，$z_0$ 为噪声）。`Curriculum.flow_target_tracks_encoder` 只证固定 $z_0$ 时目标差的绝对值等于 $z_1$ 差的绝对值，`flow_target_drifts_of_encoder_drifts` 只传递“逐步漂移下界”；它没有定义或证明 $v_\psi$ 的最优参数序列，故不能直接推出“$E$ 未冻结则 $v_\psi$ 无稳定最优解”。“Flow 在 $E$ 冻结后单独训练、主预训不累加 flow”是课程设计/工程判断，不是上述 Lean 定理的结论。
+- ~~**$\rho$ 记忆 $M$。**~~ **【已移除】** 本项仅保留 `Curriculum.rho_memory_tracks_feature` 的历史代数追踪结论；原先名为 `rho_memory_convergence_requires_stationary_input` 的 theorem 已核实为 `True` 占位并删除，不能作为收敛证据。对应压缩子系统已删除，「先写后压」不再适用于当前代码。
+
+> **定理 5（相邻阶段的条件性不适定，`Curriculum.stage_chain_well_posedness`）。** 对一对阶段 $S_j\to S_k$，若上游输出逐步漂移至少 $\delta>0$，且下游标量最优解每步等距追踪该输出，则下游最优解非 Cauchy。`psi_change_noncauchy_under_target_drift`（旧名 `four_stage_chain_nonstationary_breaks_downstream`）只是 $\Psi$ 改端的单阶段实例。**完整 S1→S2→S3→S4 链、Flow/ρ 的全部下游推论，以及“任一上游非平稳⟹所有下游均不适定”均未形式化**；$\varepsilon$-平稳的充分性、随机梯度收敛和一般向量情形也未证明。
+
+据此给出修正后的四阶段课程（阶段比例为超参，可在 `model/config.py` 调）：
+
+| 阶段 | 步数比例 | 启用损失（相对主损失） | 模态采样 | $\rho$ 状态 | Flow 状态 | EMA / 冻结策略 | 依据 |
+|---|---|---|---|---|---|---|---|
+| **S1 写 / 建 $Z$** | 0–45% | JEPA + 自重建×2 + 交叉重建×2（硬对齐）+ 软对齐 + 方差 + $\Psi$ 读端（$L_{\text{stop}}$/$L_{\text{readout}}$/$L_{\text{var}}$，×0.3 低权重） | 锚薄接口先接入，$p_{\text{anchor}}$ 1→0.5 缓降（**实际门控**） | 关 | 主预训关 | EMA $\mu=0.99$ 正常更新，目标编码器随在线收敛 | 定理 1：此时仅需 $Z$ 非退化（方差正则），不需 $Z_{\text{tgt}}$ 平稳 |
+| ~~**S2 压 / $\rho$**~~ | 45–75% | ~~S1 全部 + 码率（开启 $\rho$）~~ | $p_{\text{anchor}}\to 1/K$ 均衡 | ~~**开**~~（**已移除**：压缩子系统删除，见 §2.6） | 主预训关 | EMA 继续 | ~~`Curriculum.rho_memory_tracks_feature`：$v$ 平稳后 $M$ 才有意义~~（实例 3 已移除） |
+| **S3 推理 / $\Psi$ 改端** | 55–100% | S1 及仍启用项 + $\Psi$ 改端（$L_{\text{consist}}$/$L_{\text{gen}}$，×1.0）；历史 S2 的 ρ 项已移除 | 均衡 | 已移除 | 主预训关 | EMA 趋近冻结（$\mu\to 0.999$），$Z_{\text{tgt}}$ 近 $\varepsilon$-平稳 | `Curriculum.psi_change_not_cauchy_of_target_drifts` 只证持续漂移时非 Cauchy，不证明平稳的充分性 |
+| **S4 生成 / Flow** | 主训练结束后（独立 `train_flow_stage`） | 仅 flow + flow_cond | 均衡 | 已移除 | **开** | **冻结 $E_\xi$ 与 $E_\theta$**，只训 $v_\psi$ | `Curriculum.flow_target_drifts_of_encoder_drifts` 只证目标漂移传递，不单独证明 $v_\psi$ 最优解非 Cauchy 或冻结充分 |
+
+**门控判据（可计算代理）。** 「$Z_{\text{tgt}}$ $\varepsilon$-平稳」用目标编码器输出的 EMA 漂移量代理：$\text{drift}_t=\|\text{EMA}(Z_{\text{tgt}},t)-\text{EMA}(Z_{\text{tgt}},t-w)\|$（滑窗 $w$，如 100 步），或在线/目标 $Z$ 的余弦 $\cos(Z_{\text{online}},Z_{\text{target}})$ 接近 1；当 $\text{drift}_t<\varepsilon$（如 $10^{-3}$）判定进入下一阶段。**〔设计断言〕** 精确阈值、滑窗长度、是否用余弦替代漂移量，均为工程超参，未形式化；定理 1 与相邻阶段定理只在“逐步漂移至少 $\delta$ + 精确追踪”等强条件下保证非 Cauchy；它们不给出一般非平稳的必要性，也不给出平稳的充分性或阈值。
+
+**指标动态门控（落地实现）。** 上述 $\text{drift}_t$ 判据此前仅作为设计断言未实现；本节把它落成可运行的调度规则，并形式化其安全性质（见 [`lean-math/LeanMath/Reasoning/CurriculumDynamicGating.lean`](file:///home/simon-ma/JEPA/lean-math/LeanMath/Reasoning/CurriculumDynamicGating.lean)，命名空间 `CurriculumDynamicGating`，`lake build` 通过、无 sorry/axiom）。令 $t=\text{step}/\text{total\_steps}$，门控规则为
+
+$$\text{advance\_S3}(t)\iff \bigl(\text{drift}_t<\varepsilon\bigr)\;\vee\;\bigl(t\ge t_{\max}\bigr),\qquad \text{before\_S3}(t)=\neg\,\text{advance\_S3}(t),$$
+
+其中 $\text{drift}_t=\|\text{EMA}(Z_{\text{tgt}},t)-\text{EMA}(Z_{\text{tgt}},t-w)\|$ 是目标编码器输出质心在滑窗 $w$ 内的漂移（定理 1「目标漂移」的可计算有限差分近似），$\varepsilon$ 为平稳阈值，$t_{\max}$（`curriculum_max_s1_frac`，默认 0.6）为有界回退上界。含义：$Z_{\text{tgt}}$ 达到 $\varepsilon$-平稳则**提前**进入 S3；若因数值 / 噪声始终未达标，则到 $t_{\max}$ 强制推进，保证训练不卡死。S3 之前 $\Psi$ 改端（$L_{\text{consist}}$/$L_{\text{gen}}$）的门控系数 $\psi_{\text{change}}=0$，即「未平稳 ⟹ 改端不训练」。
+
+两条安全性质已 Lean 形式化：
+
+- **不误推进（`CurriculumDynamicGating.no_advance_when_nonstationary`）。** $\text{drift}_t\ge\varepsilon\,\wedge\,t<t_{\max}\implies\neg\,\text{advance\_S3}$。即在判据不满足（$Z_{\text{tgt}}$ 非平稳）且未到回退上界时，门控绝不开启 S3。这把 Ψ 单阶段漂移定理（`Curriculum.psi_change_noncauchy_under_target_drift`）作为调度动机，但不是完整四阶段链的形式化结论——非平稳时下游目标（$\Psi$ 改端，其最优解随 $Z_{\text{tgt}}$ 漂移，见 `Curriculum.psi_change_not_cauchy_of_target_drifts`）不被训练，故**不会比固定比例课程更早地对着漂移目标回归**。
+- **前进性（`CurriculumDynamicGating.eventually_advances`）。** $t\ge t_{\max}\implies\text{advance\_S3}$。有界回退保证 S1 不会无限停留，与固定比例课程一样必然前进到 S3，避免门控判据因数值噪声永不满足而卡死整个训练。
+
+> **〔设计断言〕** 以下均为工程超参，未形式化，由 tiny/CPU 冒烟标定（默认值见 `model/config.py`）：
+> - 平稳阈值 $\varepsilon$（`curriculum_eps`，默认 $0.02$）与滑窗 $w$（`curriculum_stationary_window`，默认 $200$）：定理 1 只给出「漂移 $\ge\delta\implies$ 不收敛」的**必要性**，不给出足以判定平稳的 $\delta$ 上界；$\varepsilon$/$w$ 的选取依赖表征尺度与 batch 噪声，由 tiny/CPU 冒烟标定（必要时回调默认值，仍为设计断言）。
+> - 回退上界 $t_{\max}$（`curriculum_max_s1_frac`，默认 0.6）：在「给 S1 足够时间建 $Z$」与「不过度拖延 S3」间权衡。
+> - 辅助观测 $\cos(Z_{\text{online}},Z_{\text{tgt}})\to 1$：与 $\text{drift}_t$ 不完全等价（余弦只看方向、漂移看幅度），同时记录供诊断，**不单独作硬判据**。
+> - 抗塌缩就绪条件是否叠加：`align_gauss` 不宜作硬门槛——[`LowVarianceEquilibrium.lean`](file:///home/simon-ma/JEPA/lean-math/LeanMath/AntiCollapse/SecondOrder/LowVarianceEquilibrium.lean) 证明 `gauss_deriv_zero_at_collapse` 使逃逸梯度在塌缩点消失、`local_min_right_of_collapse` 使 $\sigma=0$ 成为右侧严格局部极小，硬门槛可能永不推进、只能靠回退；默认 `curriculum_require_anticollapse=False` 不叠加，仅记录 `pooled_std`/`align_gauss` 供观测。
+
+**与固定比例课程的关系。** `curriculum_dynamic_gating=False` 时回退到 $\text{before\_S3}=(t<\text{curriculum\_s3\_start})$ 的固定比例行为（当前实现），逐字等价，保证向后兼容（`curriculum_enabled=False` 旁路优先级更高）。阶段表中 S1「0–45%」/ S3「55–100%」在动态门控下应理解为：S3 **最早**可在 $\text{drift}_t<\varepsilon$ 时开启、**最迟**在 $t_{\max}$ 开启；`curriculum_s3_start`(0.55) 不再是硬边界，仅作固定比例回退路径的默认值。
+
+**M̄ Δ 作为附加保守条件（合成门控；非平稳性证书）。** 上述 $\text{drift}_t$ 只衡量目标编码器输出**质心（一阶矩位置）**的跨步漂移。M̄（增量记忆）还维护双时间尺度 EMA 矩（`mbar_ema_fast_alpha` / `mbar_ema_slow_alpha`，见 §2.2.14 BatchRobustRefactor 与 DS-1/DS-2），其差
+$$\Delta_m(t)=\bar\sigma_{\text{fast}}(t)-\bar\sigma_{\text{slow}}(t),\qquad \bar\sigma=\tfrac1d\sum_{j=1}^d\sigma_j$$
+取自 [`CumulativeMemoryBank.health_diagnostics`](file:///home/simon-ma/JEPA/model/cumulative_memory.py)，尝试衡量**总标准差尺度**的变化。**这里的 DS 解释必须收窄**：DS-2 只证明同一标量观测最终恒定时两个普通 EMA 的差趋于 0；DS-1 只证明同初值、分段恒定标量阶跃下快慢差的方向。当前 $\Delta_m$ 还经过矩阵 Chan-EMA 的均值差交叉项、$C/n$ 与平方根，因此不能直接声称“无真实分布漂移时 $\Delta_m\to0$”（有限样本噪声也会使它不趋于精确 0），更不能声称“有漂移时方向必然一致”或“$|\Delta_m|<\delta$ 是方差尺度平稳的充分证书”。它只是一个可计算的启发式观测；$\text{drift}_t<\varepsilon\wedge|\Delta_m|<\delta$ 也不等于“$Z_{\text{tgt}}$ 分布全面平稳”。把它合取进 S3 推进判据：
+$$\text{advance\_S3}(t)\iff \bigl(\text{drift}_t<\varepsilon\;\wedge\;|\Delta_m(t)|<\delta\bigr)\;\vee\;\bigl(t\ge t_{\max}\bigr),$$
+仅在 `curriculum_dynamic_gating=True` 且 `curriculum_use_mbar_delta=True` 时启用（`curriculum_use_mbar_delta=False` 时 $|\Delta|$ 项不出现，逐字等价上一节的质心漂移门控）。
+
+两条安全性质（与质心漂移门控同构，逻辑上是合取的单调性，已在 Task 2 形式化）：
+- **不误推进（仅指调度逻辑）**：条件 $\text{drift}<\varepsilon\wedge|\Delta|<\delta$ 比单独 $\text{drift}<\varepsilon$ **更严**，故在同一时刻、同一基础门控下，合取只可能**延迟** S3；$|\Delta|\ge\delta$ 时即使质心判据满足也不提前推进。这里的“不误推进”是 `combined_stricter_than_base` 的逻辑结论，**不是对 $\Delta_m$ 诊断正确性的证明**：$|\Delta|<\delta$ 时仍可能存在未检出的均值漂移、样本内塌缩或高阶退化，$|\Delta|\ge\delta$ 也可能只是噪声或组间均值效应。“方差尺度漂移会直接导致 Ψ 改端最优解漂移”同样**未由 Lean 证明**：现有 Ψ 定理只接收标量目标序列 $z_{\text{tgt}}$ 的逐步漂移，并未把 $\Delta_m$ 或二阶矩连接到该序列。因此这里只能把门控视为保守调度启发式，不能声称其数学必要性、平稳充分性或抗塌缩有效性已证。
+- **必前进**：$t\ge t_{\max}$ 回退强制推进不变，保证不因 $|\Delta|$ 数值噪声永不达标而卡死整个训练。
+
+**回退安全。** 若用户置 `mbar_ema_fast_alpha=0` 或 `mbar_ema_slow_alpha=0` 关闭双时间尺度（回退单一 EMA），则 $\sigma_{\text{fast}}=\sigma_{\text{slow}}\Rightarrow\Delta_m\equiv 0<\delta$，门控退化为仅质心漂移——不误推进、不卡死。故 $\Delta$ 接入在任何配置下都是安全的保守加强，不会破坏旧 run 的 resume。
+
+> **〔设计断言〕** $\delta$（`curriculum_mbar_delta_eps`）为方差尺度平稳阈值，未形式化；$\Delta_m$ 量级随 $d$ 与表征尺度变化，是否需按 $d$ 归一化由 tiny/1b 冒烟标定。$\varepsilon$（质心）与 $\delta$（尺度）的相对取值也是工程权衡。
+
+**共享主干下的适配。** `share_trunk=True` 时锚/新模态共享产生 $Z$ 的主干，只有薄前端接口私有。因此 PAC「冻结已有 $Z$」退化为：新模态接入时只新增薄前端接口（高 lr），共享主干与已有薄接口保持低 lr（软锚定），$Z$ 不硬冻结——与「锚定 ≠ 冻结」（§3.2）一致。**〔设计断言〕** 此适配的最优 lr 比例需实验确定。
+
+**模态门控的近似实现。** 真正的单模态前向（按 $p_{\text{anchor}}$ 跳模态）会破坏 `forward_losses` 的张量形状约定；实现上**以 $p_{\text{anchor}}$ 缩放锚/新模态的损失权重**（$w_{\text{anchor}}=p_{\text{anchor}}$、$w_{\text{new}}=(1-p_{\text{anchor}})/(K-1)$）达到「锚梯度主导」的同等效果，不跳前向。**〔设计断言〕** 损失权重缩放与真正跳前向在梯度上的等价性未形式化。当前两模态实现不取 $1/(K-1)$：$K=2$ 时直接使用 $g_A=p_{\text{anchor}}$、$g_N=1-p_{\text{anchor}}$，这是现有代码事实，不表示已证明该权重是最优采样概率。
+
+<a id="sec-3.4.2-c50"></a>
+**C50 损失归因与文本目标门控（2026-12-08 审计）。** 令 $a=\texttt{anchor\_modality}$，并定义实际模态门控
+\[
+(g_I,g_T)=
+\begin{cases}
+(p,1-p),&a=\texttt{image},\\
+(1-p,p),&a=\texttt{text}.
+\end{cases}
+\]
+对 JEPA、recon、cross、cross-pred 等使用 `mscale` 的项，若原始标量为 $c_I,c_T$、配置权重为 $w$，进入 total 的值是 $w(g_Ic_I+g_Tc_T)$，不是 $w(c_I+c_T)$。`parts` 主要保存损失核、原始模态和或已经过部分组合的观测值，**不承诺统一为“未加权且未门控”**；例如 `token_spectral` 已经过 `escale`，部分 PSI/flow/score 观测也已含阶段门。实际总损失贡献的唯一对账口径是 `loss_contrib_*`：它包含配置权重、PAC/Adapt 模态组合、课程门与 DDP `world_size`。
+
+C1 other-source CF 与 C25 zero-utility 都是**文本 target**项，因此其 PAC 系数必须是 $g_T$，而不是固定的 $g_N$。CF 的 `base` 已保存 $w_{\rm CF}g_Tc_{\rm CF}$，total 直接加一次，故其归因因子必须为 1；若归因再乘 $g_T$，只会把 detached 报表写成 $w_{\rm CF}g_T^2c_{\rm CF}$，不改变 total 或梯度。zero-utility 的 `base` 保存 $w_{\rm ZU}c_{\rm ZU}$，total 与归因各通过同一个 $g_T$ 组装一次。对 $a=\texttt{image}$，$g_T=g_N=1-p$，所以默认图像锚定的历史训练 total 不因 C50 的模态映射修正而改变；对 $a=\texttt{text}$ 且开启 CF/ZU 的运行，旧实现错误使用 $1-p$ 而不是 $p$，会改变实际目标，需按新口径重读。该结论只覆盖组装与报表代数，不证明 PAC 本身改善收敛、配对或反塌缩，也不证明未逐一列入的实验项都应使用同一 PAC 门控；C15/C16/C17 等显式规定不经过完整 `mscale` 的项仍按各自契约记录。
+
+`LossAttribution.lean` 只证明上述有限标量恒等式：两种 `anchor_modality` 下 $g_I,g_T$ 的映射、CF 只门控一次的贡献等式、重复门控产生 $g^2$ 的差值恒等式、固定使用 $1-p$ 在文本锚定且 $p\ne1-p$ 时与正确 $p$ 不同的具体 witness，以及原始 $c_I+c_T$ 一般不等于 PAC 加权和的 witness。它不证明完整损失表所有键、DDP 通信、PyTorch autograd、梯度累积、优化器更新或训练收益。Python 回归必须在 B=1 的第二微批、dense/all-mask 有效目标下激活 CF/ZU；首微批 CF 按契约旁路，不能用恒零损失证明门控正确。历史 C21/C27 报表重算见 [C50 报告](../experiments/2026-12-08_c50-loss-attribution/README.md)。
+
+**与既有契约的兼容性。** 本课程只调整训练目标的**启用顺序与权重门控**，不改变模型结构：$Z$ 全程连续（$\rho$ 压缩作用于 token 层，不触及潜空间，§2.6）、不引入语义量化瓶颈、反塌缩约束（方差正则从 S1 即启用）保持不变。$\Psi$ 的收缩性（`Contractive.contraction_comp`）与读端锚定（$L_{\text{stop}}$）保证 S3 开启改端时不动点不漂移出界。**历史实现注记（ρ 子系统已删除）**：以下三道 ρ 门控及 `curriculum_rho_start`/`RhoCompressor` 调度只描述重构前的实现，当前不可作为配置或代码事实引用。当时「先写后压」在课程调度层落地为三道门控——(1) **forward 层** `rho_active`（S1 $t<\rho_{\text{start}}$ 时 ρ 压缩休眠：不丢 token、不产生码率信号，S2 起激活丢 token，[`model/encoder.py`](file:///home/simon-ma/JEPA/model/encoder.py) `RhoCompressor.forward(active=...)`）；(2) **参数层** `rho_memory` 独立分组（S1 冻结 `lr=0`、S2 解冻，[`training/train.py`](file:///home/simon-ma/JEPA/training/train.py) `build_param_groups`/`apply_rho_schedule`）；(3) **损失层** `rate` warmup（`curriculum_gates` 的 `rate` 门控，[`training/losses.py`](file:///home/simon-ma/JEPA/training/losses.py)）。`curriculum_enabled=False` 时三道门控全部旁路，等价旧行为（ρ 全程激活）。
+
+> **形式化边界（诚实，2026-12-04 收紧）。** 已 Lean 形式化：固定系数的引理 1/定理 1、$\Psi$ 与 Flow 的目标漂移传递、$\rho$ 的代数追踪，以及一对相邻阶段在等距追踪下的非 Cauchy。**未形式化**：完整四阶段链、Flow 最优解非 Cauchy 的独立定理、$\rho$ 的移动目标收敛、$\varepsilon$-平稳的充分性、梯度方差收敛速率、平稳性代理统计误差、阶段比例最优值、门控/跳前向的梯度等价性和共享主干 lr 比例。详见 §1.0 与 §3.4.2 的调度边界。
+
+> **loss U 型回升 = 课程门控（代数分解 + Lean 验证，非塌缩信号）。** 经验观测（jepa_scratch_fix2b，3B，step 62→252）：`loss_ema` 从极小点 4.080 回升到 6.464（Δ=+2.385），但**同一窗口所有分项 EMA 都下降**——按固定基权 $w_i$ 的加权和 $\sum_i w_i\,(c_i^{\text{hi}}-c_i^{\text{lo}})=-3.978$（每一项 Δ 均为负，见归因表（一次性分析脚本已删除，原始数据留存于该 run 的 TensorBoard））。总损
+> $$L(t)=\sum_i w_i\,g_i(t)\,c_i(t),\qquad g_i(t)\in[0,1]\text{ 为课程门控},$$
+> 故 $\Delta L=\sum_i w_i\,(g_i^{\text{hi}}c_i^{\text{hi}}-g_i^{\text{lo}}c_i^{\text{lo}})$。分量全降（$\Delta c_i<0$）而 $\Delta L>0$，差额只能来自门控 $g_i(t)$ 的变化。实测门控变化：PAC `new_gate`$=1-p_{\text{anchor}}$ 从 0.061→0.477（≈8×，[`losses.py`](file:///home/simon-ma/JEPA/training/losses.py) `curriculum_gates` L266-272 的 `anchor_gate/new_gate`），乘到数值较大的文本损失上（`recon_txt`≈4.6、`cross_txt`≈5.6）；叠加 `psi_read`/`psi_reg` 阶段门控 ramp 与 `align_w` warmup（0→0.1，`align_warmup_steps`=500）。以 `recon_txt` 为例：原值 6.39→4.57（降），但有效权重 0.06→0.48（×8），贡献 0.38→2.19（升 +1.81）——单这一项的门控升幅就足以解释总损回升的大部分。
+>
+> 代数根因已 Lean 形式化（[`lean-math/LeanMath/Reasoning/CurriculumGating.lean`](file:///home/simon-ma/JEPA/lean-math/LeanMath/Reasoning/CurriculumGating.lean)，命名空间 `CurriculumGating`，无 sorry/axiom）：
+> - **`single_term_gate_rise_beats_term_fall`**：分量降、门控升，门控加权贡献仍可升（见证 c:2→1，g:1→3，贡献 2→3）。
+> - **`gate_must_rise_when_contribution_rises_under_falling_term`**（必要性）：若 $c_{\text{lo}}>0$、$c_{\text{hi}}\ge0$、$g_{\text{lo}}\ge0$、$c_{\text{hi}}\le c_{\text{lo}}$，且 $g_{\text{lo}}c_{\text{lo}}<g_{\text{hi}}c_{\text{hi}}$，则 $g_{\text{lo}}<g_{\text{hi}}$。即「分量全降 + 总损升」⟹「必有门控升」——排除了某分量发散的可能（那会使该分量上升，与分量全降矛盾）。
+> - **`two_term_falling_terms_rising_gates_yield_rising_sum`**：两项见证（取实测 recon_txt/cross_txt 量级与 PAC new_gate 0.06→0.48），两项分量都降、两项门控都升，加权和严格升（0.780→4.896）。
+>
+> 结论：**loss U 型回升是课程门控的预期行为**（PAC 把权重从锚定模态均衡到新模态，叠加 psi/align 的阶段 ramp），不是塌缩或发散的征兆；所有分量本身在持续下降。判定「是否塌缩」应看 `readout_cos_img`/`align_std`/`token_ipr` 等结构量，而非总损绝对值。
+
+> **实现注记（L1，不改变本节任何命题）：** 门控 $g_i(t)=0$ 的分支在总损失中贡献恒为 $0\cdot c_i=0$，故实现层可在 $g_i(t)=0$ 时**跳过该分支前向**（不构建计算图 ⇒ 反向也不遍历），损失值与梯度与「算出 $c_i$ 再乘 0」**逐元素等价**。[`training/losses.py`](file:///home/simon-ma/JEPA/training/losses.py) 已对两支做此守护：(1) $\Psi$ 生成的 decoder 前向 $D(\Psi(Z^*))$（§3.9 $L_{\text{gen}}$，`gates["psi_change"]=0` 覆盖 S1/S2，$t<$`curriculum_s3_start`$=0.55$）；(2) score 锚前向（§2.2.9 $L_{\text{anchor}}$，`gates["score_anchor"]=0` 当 $t<$`score_anchor_start`；该参数默认 0.0=全程开启、与课程阶段解耦，故默认配置下此守护不触发跳过，仅当用户显式设 `score_anchor_start`$>0$ 时才跳过）。两者的损失张量已初始化为 $0$，跳过后保持 $0$，与乘 $g_i=0$ 同值。`flow` 分支此前已被 `gates["flow"]>0` 守护（同一等价原理）。Profile 实测（3B，B=2，N=1024，synthetic，bf16，测于 score_anchor 亦覆盖 S1 的旧配置）：S1 全步时从 5121ms 降至 4652ms，**节省 ≈9.2%/step**（A/B 区间不重叠，统计显著）；当前默认配置下 score_anchor 不再跳过、仅 psi_change 跳过，单步节省会相应减小，但数值等价性不受影响。tiny/CPU 跨 S1→S3 冒烟确认 gate 切换两端数值与改动前逐位一致。长训练（万步级）中 S1+S2 占前 55% 步数，累计可观。

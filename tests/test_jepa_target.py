@@ -92,7 +92,6 @@ class JepaTargetTests(unittest.TestCase):
             'tiny', dim=16, hidden_dim=16, depth=1, heads=4, image_size=16,
             patch_size=8, text_max_len=6, flow_heads=2, flow_depth=1,
             psi_enabled=False, flow_enabled=False, score_enabled=False,
-            pac_enabled=False, curriculum_enabled=False,
             jepa_loss_kind='uncertainty')
         model = MultimodalJEPA(cfg, 11); model.train()
         img = torch.randn(1, 3, 16, 16); txt = torch.tensor([[1, 4, 5, 2, 0, 0]])
@@ -142,7 +141,6 @@ class JepaTargetTests(unittest.TestCase):
             'tiny', dim=16, hidden_dim=16, depth=1, heads=4, image_size=16,
             patch_size=8, text_max_len=6, flow_heads=2, flow_depth=1,
             psi_enabled=False, flow_enabled=False, score_enabled=False,
-            pac_enabled=False, curriculum_enabled=False,
             jepa_loss_kind='uncertainty_feedback')
         model = MultimodalJEPA(cfg, 11); model.train()
         self.assertIsNone(model.predictor.uncertainty_head)

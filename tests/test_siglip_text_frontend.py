@@ -15,7 +15,7 @@ class DummyTextTower(torch.nn.Module):
 def _load_tower():
     return DummyTextTower()
 def _cfg(**overrides):
-    return build_config('tiny', image_size=8, patch_size=8, dim=16, hidden_dim=16, depth=1, heads=4, flow_heads=2, flow_depth=1, text_max_len=4, psi_enabled=False, anchor_frozen=True, cross_mask=False, flow_enabled=False, score_enabled=False, gram_anchor_weight=0.0, token_spectral_weight=0.0, escape_loss_weight=0.0, higher_order_weight=0.0, curriculum_enabled=False, pac_enabled=False, text_frontend='siglip2_text', **overrides)
+    return build_config('tiny', image_size=8, patch_size=8, dim=16, hidden_dim=16, depth=1, heads=4, flow_heads=2, flow_depth=1, text_max_len=4, psi_enabled=False, anchor_frozen=True, cross_mask=False, flow_enabled=False, score_enabled=False, gram_anchor_weight=0.0, token_spectral_weight=0.0, escape_loss_weight=0.0, higher_order_weight=0.0, text_frontend='siglip2_text', **overrides)
 class SigLIPTokenizerTests(unittest.TestCase):
     def test_adapter_ids_and_roundtrip(self):
         class FakeHF:

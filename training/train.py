@@ -9,22 +9,18 @@
 """
 
 import argparse
-import copy
 import dataclasses
-import hashlib
 import json
 import math
 import os
 import random
 import sys
 import time
-from collections import deque
 from pathlib import Path
 
 import numpy as np
 import torch
 import torch.distributed as dist
-import torch.nn.functional as F
 from torch.nn.parallel import DistributedDataParallel as DDP
 
 from data_prepare.hf_datasets import (
@@ -45,68 +41,26 @@ from evaluation.metrics import evaluate, evaluate_real
 from model import PRESETS, MultimodalJEPA, build_config
 from model.encoder import SSMBranchReadout
 from model.config import (
-    config_from_checkpoint, content_word_ids_from_spec, snc_answer_ids_from_spec,
-    text_mask_ratio_of, validate_cross_modal_config, validate_tokenizer_frontend)
+    config_from_checkpoint, text_mask_ratio_of, validate_cross_modal_config,
+    validate_tokenizer_frontend)
 from model.representation import update_target
 from training.update_scope import (
     activate_update_scope, resolve_update_scope, scope_stats,
     validate_distributed_scope, validate_param_partition)
+from training.curriculum import curriculum_lr_scale, curriculum_schedule_steps
 from training.losses import (
     block_mask_patches,
     co_train_guard_enabled,
     cosine_loss,
     covariance_rank_evidence,
-    curriculum_stage,
     mask_patches,
     mask_text,
     maybe_autocast,
-    pac_anchor_prob,
     text_reconstruction_loss,
     valid_token_rows,
 )
 from training.tracking import build_tracking_policy
 from training.train_config import DEFAULTS
-
-
-class StationarityTracker:
-    """§3.4.2 指标动态门控的跨步平稳性追踪器（math.md / Lean CurriculumDynamicGating）。
-
-    维护目标编码器输出质心 Z_tgt 的滑窗，每步计算 drift_t = ‖EMA_now − EMA_{t−w}‖
-    的有限窗近似（窗口后段均值 vs 前段均值的 ℓ2 距离）。性质：
-      - O(d) 内存（只存质心向量，不存 batch/token 全量），每步标量更新；
-      - 全部 detach、不建反传图、不做集合通信 → batch=1/2/4 小 batch 可用；
-      - dynamic_gating=False 时不实例化（零开销，逐字等价旧行为）；
-      - 前 2 步 drift 为 None（无历史可比），门控按「未平稳」处理（不误推进）。
-    drift 以 one-step-lag 喂给 curriculum_gates：第 t 步的门控用 <t 的历史 drift，
-    避免自指（不能用本步刚算出的质心给本步门控）。
-    """
-
-    def __init__(self, window: int):
-        self.window = max(2, int(window))
-        self._buf: "deque[np.ndarray]" = deque(maxlen=self.window)
-
-    def update(self, centroid) -> None:
-        if isinstance(centroid, torch.Tensor):
-            # 保留在原 device 上，避免每个 microbatch 在 backward 前强制 GPU→CPU
-            # 同步；drift() 每个 optimizer step 只取回一个标量。
-            centroid = centroid.detach().float()
-        else:
-            centroid = np.asarray(centroid, dtype=np.float32)
-        self._buf.append(centroid)
-
-    def drift(self):
-        if len(self._buf) < 2:
-            return None
-        half = max(1, len(self._buf) // 2)
-        if isinstance(self._buf[0], torch.Tensor):
-            arr = torch.stack(list(self._buf))  # [n, d]，与目标编码器同 device
-            recent = arr[-half:].mean(0)
-            past = arr[:half].mean(0)
-            return float(torch.linalg.vector_norm(recent - past).item())
-        arr = np.stack(self._buf)
-        recent = arr[-half:].mean(0)
-        past = arr[:half].mean(0)
-        return float(np.linalg.norm(recent - past))
 
 
 def setup_distributed():
@@ -136,11 +90,10 @@ def _unwrap(model):
 
 
 def build_param_groups(model, lr):
-    """PAC 分层 lr（§3.4「分层 lr（软锚定）」）。
+    """静态分层 lr（§3.4 旧 PAC 调度已移除，仅保留参数分层）。
 
-    锚编码器低 lr、新编码器/新解码器高 lr（~3×）、Z/共享层基准 lr；
-    解码器是模态专属解释器（§4.2(a)），
-    新模态接入时其解码器应与新编码器同档高 lr；锚解码器仍归 shared（S2 起 ×0.1 防漂移）。
+    锚编码器基准 lr、新编码器/新解码器按 new_modality_lr_scale 放大、Z/共享层基准 lr；
+    解码器是模态专属解释器（§4.2(a)），新模态接入时其解码器与新编码器同档。
     """
     cfg = model.cfg
     anchor_enc = model.image_online if cfg.anchor_modality == "image" else model.text_online
@@ -160,16 +113,6 @@ def build_param_groups(model, lr):
     anchor_ids = {id(p) for p in anchor_params}
     new_ids = {id(p) for p in new_params}
     new_dec_ids = {id(p) for p in new_dec_params}
-    if str(getattr(cfg, "adaptive_frame", "off") or "off") == "learnable":
-        # 共享 Uθ 同时被两个编码器引用；固定归入 anchor 组并从 new 组剔除，
-        # 避免同一参数出现在多个 optimizer param group。
-        _af_u = model.image_online.adaptive_frame.U
-        _af_uid = id(_af_u)
-        if not any(id(p) == _af_uid for p in anchor_params):
-            anchor_params.append(_af_u)
-        new_params = [p for p in new_params if id(p) != _af_uid]
-        anchor_ids.add(_af_uid)
-        new_ids.discard(_af_uid)
     rest = [
         p for p in model.parameters()
         if id(p) not in c18_frozen_ids
@@ -214,42 +157,23 @@ def build_param_groups(model, lr):
             readout_by_source[source].append(p)
     groups = [
         {"name": "anchor", "params": anchor_params, "lr": lr, "base_lr": lr},
-        {"name": "new", "params": new_params, "lr": lr * cfg.pac_new_lr_scale,
-         "base_lr": lr * cfg.pac_new_lr_scale},
-        {"name": "new_decoder", "params": new_dec_params, "lr": lr * cfg.pac_new_lr_scale,
-         "base_lr": lr * cfg.pac_new_lr_scale},
+        {"name": "new", "params": new_params, "lr": lr * cfg.new_modality_lr_scale,
+         "base_lr": lr * cfg.new_modality_lr_scale},
+        {"name": "new_decoder", "params": new_dec_params,
+         "lr": lr * cfg.new_modality_lr_scale,
+         "base_lr": lr * cfg.new_modality_lr_scale},
         {"name": "shared", "params": rest, "lr": lr, "base_lr": lr},
     ]
     if pool_params:
         _pool_scale = float(getattr(cfg, "sample_pool_lr_scale", 10.0))
         groups.append({"name": "sample_pool", "params": pool_params,
                        "lr": lr * _pool_scale, "base_lr": lr * _pool_scale})
-    # DEV §2.2.119.2：CPD 线性适配器是冻结教师目标的线性探针；它的收敛时标必须
-    # 显著短于帧移动时标，否则「适配器还没拟合」会伪装成「机制无定帧力」。
-    _cpd_mult = float(getattr(cfg, "cross_pool_distill_lr_mult", 1.0) or 1.0)
-    if _cpd_mult != 1.0 and getattr(model, "cross_pool_distill", None) is not None:
-        cpd_ids = {id(p) for p in model.cross_pool_distill.parameters()}
-        cpd_params = [p for p in model.parameters() if id(p) in cpd_ids and p.requires_grad]
-        if cpd_params:
-            groups = [dict(g, params=[p for p in g["params"] if id(p) not in cpd_ids])
-                      for g in groups]
-            groups.append({"name": "cross_pool_distill", "params": cpd_params,
-                           "lr": lr * _cpd_mult, "base_lr": lr * _cpd_mult})
-    if str(getattr(cfg, "adaptive_frame", "off") or "off") == "learnable":
-        # Uθ 是独立的坐标帧参数，不随 PAC new/anchor 组的学习率缩放。
-        _af_u = model.image_online.adaptive_frame.U
-        _af_params = [_af_u] if _af_u.requires_grad else []
-        if _af_params:
-            for g in groups:
-                g["params"] = [p for p in g["params"] if id(p) != id(_af_u)]
-            groups.append({"name": "adaptive_frame_U", "params": _af_params,
-                           "lr": lr, "base_lr": lr})
     for source, params in readout_by_source.items():
         if not params:
             continue
         base_lr = lr * readout_scale
         if source in ("new", "new_decoder"):
-            base_lr *= float(cfg.pac_new_lr_scale)
+            base_lr *= float(cfg.new_modality_lr_scale)
         groups.append({"name": f"readout_{source}", "params": params,
                        "lr": base_lr, "base_lr": base_lr})
     return groups
@@ -277,21 +201,18 @@ def lr_schedule_factor(step, total_steps, cfg):
     return lo + (1.0 - lo) * 0.5 * (1.0 + math.cos(math.pi * prog))
 
 
-def apply_pac_schedule(optimizer, step, total_steps, cfg):
-    """PAC 阶段 lr 缩放（§3.4 表）：S2（50–90%）起 Z/共享层 lr ×pac_z_lr_scale。
+def apply_lr_schedule(optimizer, step, total_steps, cfg):
+    """按 base_lr 重算各参数组 lr：全局 warmup/cosine × 课程占位缩放。
 
-    C645 起叠加可选的 warmup/cosine 全局系数（默认关 = 逐字旧行为）。
+    C645 起支持可选 warmup/cosine 全局系数（默认关 = 恒 1.0）；课程缩放统一走
+    ``training.curriculum.curriculum_lr_scale``（placeholder 当前恒 1.0）。
     """
     factor = lr_schedule_factor(step, total_steps, cfg)
-    if not cfg.pac_enabled and factor == 1.0:
-        return
-    t = step / max(1, total_steps)
-    z_scale = cfg.pac_z_lr_scale if (cfg.pac_enabled and 0.5 <= t < 0.9) else 1.0
     for g in optimizer.param_groups:
         name = g.get("name", "")
         g.setdefault("base_lr", g["lr"])
-        g["lr"] = g["base_lr"] * (
-            z_scale if name in ("shared", "readout_shared") else 1.0) * factor
+        g["lr"] = g["base_lr"] * factor * curriculum_lr_scale(
+            step, total_steps, cfg, name)
 
 
 
@@ -332,42 +253,31 @@ def build_optimizer(params, lr, optim, weight_decay=0.01):
 
 
 def make_optimizer(model, lr, optim, weight_decay=0.01):
-    """重建优化器（含 PAC 参数分组与 cross-attn 专属 lr），供 resume/train 复用。"""
+    """重建优化器（含分层参数分组与 cross-attn 专属 lr），供 resume/train 复用。"""
     raw = _unwrap(model)
-    params = build_param_groups(raw, lr) if raw.cfg.pac_enabled else raw.parameters()
+    params = build_param_groups(raw, lr)
     ca_mod = getattr(getattr(raw, "text_decoder", None), "source_cross_attn", None)
     ca_scale = float(getattr(raw.cfg, "decoder_cross_attn_lr_scale", 1.0) or 1.0)
-    frame_w = getattr(ca_mod, "orthogonal_frame_weight", None) if ca_mod is not None else None
-    frame_ids = {id(frame_w)} if frame_w is not None else set()
     if ca_mod is not None and ca_scale != 1.0:
-        ca_params = [p for p in ca_mod.parameters()
-                     if p.requires_grad and id(p) not in frame_ids]
+        ca_params = [p for p in ca_mod.parameters() if p.requires_grad]
         ca_ids = {id(p) for p in ca_params}
-        if raw.cfg.pac_enabled:
-            new_groups = []
-            for g in params:
-                kept = [p for p in g["params"] if id(p) not in ca_ids]
-                if kept:
-                    ng = dict(g)
-                    ng["params"] = kept
-                    new_groups.append(ng)
-            new_groups.append({
-                "name": "decoder_cross_attn", "params": ca_params,
-                "lr": lr * ca_scale, "base_lr": lr * ca_scale})
-            params = new_groups
-        else:
-            kept = [p for p in params if id(p) not in ca_ids]
-            params = [
-                {"name": "base", "params": kept, "lr": lr, "base_lr": lr},
-                {"name": "decoder_cross_attn", "params": ca_params,
-                 "lr": lr * ca_scale, "base_lr": lr * ca_scale},
-            ]
+        new_groups = []
+        for g in params:
+            kept = [p for p in g["params"] if id(p) not in ca_ids]
+            if kept:
+                ng = dict(g)
+                ng["params"] = kept
+                new_groups.append(ng)
+        new_groups.append({
+            "name": "decoder_cross_attn", "params": ca_params,
+            "lr": lr * ca_scale, "base_lr": lr * ca_scale})
+        params = new_groups
     sp_mods = []
     for _enc_name in ("image_online", "text_online"):
         _enc = getattr(raw, _enc_name, None)
         if _enc is None:
             continue
-        for _sp_attr in ("semantic_pool", "semantic_core_residual"):
+        for _sp_attr in ("semantic_pool",):
             _sp = getattr(_enc, _sp_attr, None)
             if _sp is not None:
                 sp_mods.append(_sp)
@@ -394,57 +304,6 @@ def make_optimizer(model, lr, optim, weight_decay=0.01):
                 {"name": "base", "params": base, "lr": lr, "base_lr": lr},
                 {"name": "semantic_pool", "params": sp_params,
                  "lr": lr * sp_scale, "base_lr": lr * sp_scale},
-            ]
-    q_scale = float(getattr(raw.cfg, "semantic_pool_query_lr_scale", 0.0) or 0.0)
-    q_params = []
-    if q_scale > 0.0:
-        for _m in sp_mods:
-            for _n, _p in _m.named_parameters():
-                if _n.startswith("query") and _p.requires_grad:
-                    q_params.append(_p)
-    if q_params and q_scale > 0.0:
-        q_ids = {id(p) for p in q_params}
-        if isinstance(params, list) and all(isinstance(g, dict) for g in params):
-            kept_groups = []
-            for g in params:
-                kept = [p for p in g["params"] if id(p) not in q_ids]
-                if kept:
-                    ng = dict(g)
-                    ng["params"] = kept
-                    kept_groups.append(ng)
-            kept_groups.append({
-                "name": "semantic_pool_query", "params": q_params,
-                "lr": lr * q_scale, "base_lr": lr * q_scale})
-            params = kept_groups
-        else:
-            ordered = list(params) if not isinstance(params, list) else list(params)
-            base = [p for p in ordered if p.requires_grad and id(p) not in q_ids]
-            params = [
-                {"name": "base", "params": base, "lr": lr, "base_lr": lr},
-                {"name": "semantic_pool_query", "params": q_params,
-                 "lr": lr * q_scale, "base_lr": lr * q_scale},
-            ]
-    if frame_w is not None and frame_w.requires_grad:
-        # DEV §2.2.296：CCOSF W 走 base lr 组，不进入 decoder_cross_attn 快组。
-        if isinstance(params, list) and all(isinstance(g, dict) for g in params):
-            kept_groups = []
-            for g in params:
-                kept = [p for p in g["params"] if id(p) not in frame_ids]
-                if kept:
-                    ng = dict(g)
-                    ng["params"] = kept
-                    kept_groups.append(ng)
-            kept_groups.append({
-                "name": "decoder_source_orthogonal_frame", "params": [frame_w],
-                "lr": lr, "base_lr": lr})
-            params = kept_groups
-        else:
-            ordered = list(params)
-            base = [p for p in ordered if p.requires_grad and id(p) not in frame_ids]
-            params = [
-                {"name": "base", "params": base, "lr": lr, "base_lr": lr},
-                {"name": "decoder_source_orthogonal_frame", "params": [frame_w],
-                 "lr": lr, "base_lr": lr},
             ]
     return build_optimizer(params, lr, optim, weight_decay=weight_decay)
 
@@ -544,80 +403,6 @@ def _restore_tokenizer(blob):
     if meta.get("type") == "char":
         return CharTokenizer.from_itos(meta["itos"])
     return None
-
-
-def _encode_word_ids(tokenizer, word):
-    """把一个词编码为 id 列表（不含 special/pad）；单 token 判定只用该结果。
-
-    训练包装器的 ``encode(text, length)`` 会 padding，因此优先读其 ``.tok``。
-    HF PreTrainedTokenizer 与底层 tokenizers.Tokenizer 都接受
-    ``add_special_tokens=False``；裸 tokenizer 的兼容回退仅用于旧测试替身。
-    """
-    text = str(word)
-    tok = getattr(tokenizer, "tok", None)
-    if tok is not None:
-        encoded = tok.encode(text, add_special_tokens=False)
-        ids = getattr(encoded, "ids", encoded)
-        return [int(i) for i in ids]
-    stoi = getattr(tokenizer, "stoi", None)
-    if isinstance(stoi, dict):
-        return [int(stoi[c]) for c in text if c in stoi]
-    try:
-        encoded = tokenizer.encode(text, add_special_tokens=False)
-    except TypeError:
-        encoded = tokenizer.encode(text, max(len(text) + 2, 2))
-    ids = getattr(encoded, "ids", encoded)
-    pad = int(getattr(tokenizer, "pad_id", -1))
-    out = []
-    for i in ids:
-        if int(i) == pad:
-            break
-        out.append(int(i))
-    return out
-
-
-def _parse_minimal_pair_lexicon(tokenizer, spec, pad_id, mask_id):
-    """解析 C407 词对串（``"cat:dog,red:blue"``）为 ``LongTensor[K,2]`` 与保留说明。
-
-    只保留两侧编码长度恰为 1、id 互不相同（含 pad/mask 排除、全部 id 全局唯一）
-    的词对；返回 ``(pairs, kept_desc, dropped_desc)``，pairs 为空时损失必须关闭。
-    """
-    kept, kept_desc, dropped_desc, seen, seen_pairs = [], [], [], set(), set()
-    for item in str(spec or "").split(","):
-        item = item.strip()
-        if not item:
-            continue
-        left, sep, right = item.partition(":")
-        left, right = left.strip(), right.strip()
-        if not sep or not left or not right:
-            dropped_desc.append(f"{item}(格式非 a:b)")
-            continue
-        # SentencePiece 对句首 "red" 与句中 " red" 使用不同 id（SigLIP 实测
-        # 854 vs 3118）。两种边界形式都要登记，否则会替换到错误 token。
-        for prefix in ("", " "):
-            a_ids = _encode_word_ids(tokenizer, prefix + left)
-            b_ids = _encode_word_ids(tokenizer, prefix + right)
-            variant = "句首" if not prefix else "句中"
-            if len(a_ids) != 1 or len(b_ids) != 1:
-                dropped_desc.append(
-                    f"{item}/{variant}(非单 token {len(a_ids)}/{len(b_ids)})")
-                continue
-            a, b = int(a_ids[0]), int(b_ids[0])
-            if (a, b) in seen_pairs:
-                continue
-            if a == b or a in (pad_id, mask_id) or b in (pad_id, mask_id):
-                dropped_desc.append(f"{item}/{variant}(同 id 或特殊 token)")
-                continue
-            if a in seen or b in seen:
-                dropped_desc.append(f"{item}/{variant}(id 重复)")
-                continue
-            seen_pairs.add((a, b))
-            seen.update((a, b))
-            kept.append((a, b))
-            kept_desc.append(f"{prefix}{left}={a}:{prefix}{right}={b}")
-    pairs = (torch.tensor(kept, dtype=torch.long) if kept
-             else torch.zeros((0, 2), dtype=torch.long))
-    return pairs, kept_desc, dropped_desc
 
 
 def _spec_source(spec):
@@ -783,151 +568,12 @@ def _update_response_probe(raw, batch, pad_id, mask_id, device):
     return before, after
 
 
-def _ccosf_frame_weight(raw):
-    """DEV §2.2.296：返回当前 CCOSF 新参数 W（未启用/旧 ckpt 返回 None）。"""
-    ca = getattr(getattr(raw, "text_decoder", None), "source_cross_attn", None)
-    return getattr(ca, "orthogonal_frame_weight", None) if ca is not None else None
-
-
-def _ccosf_snapshot(raw, optimizer):
-    """optimizer.step 前快照 W 与其 Adam 状态，供 guard 拒绝时精确回退。"""
-    p = _ccosf_frame_weight(raw)
-    if p is None:
-        return None
-    state = optimizer.state.get(p, {})
-    state_snap = {}
-    for k, v in state.items():
-        if torch.is_tensor(v):
-            state_snap[k] = v.detach().clone()
-        else:
-            state_snap[k] = copy.deepcopy(v)
-    return {"w": p.detach().clone(), "state": state_snap}
-
-
-@torch.no_grad()
-def _ccosf_calibration_loss(raw, cal_batch, pad_id, mask_id, device):
-    """固定 B_cal 切片上的 recon_txt_cross 参考条件 NLL（无梯度/无数据流消费）。
-
-    只走 C887/C892 配方允许的确定路径：全 mask 文本查询、image online 源 token、
-    reader + text_decoder + 固定 loss mask；临时 eval 并逐 module 恢复 training 位，
-    不消费训练 RNG/数据流，不写回任何 buffer。
-    """
-    cfg = raw.cfg
-    img, txt, loss_mask = cal_batch
-    img = img.to(device=device, non_blocking=True)
-    txt = txt.to(device=device, non_blocking=True)
-    loss_mask = loss_mask.to(device=device, dtype=torch.bool)
-    flags = [(m, m.training) for m in raw.modules()]
-    ca = getattr(getattr(raw, "text_decoder", None), "source_cross_attn", None)
-    captured = {}
-    handle = None
-    for m, _ in flags:
-        m.training = False
-    try:
-        try:
-            with maybe_autocast(device):
-                img_tokens, valid_i = raw.image_online(img)
-                _, valid_t = raw.text_online(txt, pad_id=pad_id)
-                all_txt_mask = txt.masked_fill(valid_t, mask_id)
-                txt_ctx, _ = raw.text_online(all_txt_mask, pad_id=pad_id)
-                txt_z = raw.txt_from_img(
-                    txt_ctx, img_tokens, q_valid=valid_t, source_valid=valid_i)
-                if ca is not None:
-                    def _pre_hook(_m, inputs):
-                        if inputs and torch.is_tensor(inputs[0]):
-                            captured["h"] = inputs[0].detach()
-                    handle = ca.register_forward_pre_hook(_pre_hook)
-                src_tokens = img_tokens if bool(
-                    getattr(cfg, "decoder_source_cross_attn", False)) else None
-                loss, _, _ = text_reconstruction_loss(
-                    raw.text_decoder, txt_z, txt, pad_id,
-                    source_is_text=False,
-                    valid=valid_t if bool(
-                        getattr(cfg, "cross_text_decoder_valid", False)) else None,
-                    loss_valid=loss_mask,
-                    source_tokens=src_tokens,
-                    source_mask=valid_i if src_tokens is not None else None,
-                )
-                theta_abs_mean = torch.zeros((), device=device)
-                W = getattr(ca, "orthogonal_frame_weight", None)
-                h = captured.get("h")
-                if W is not None and h is not None:
-                    theta_abs_mean = F.linear(h.float(), W.float()).abs().mean()
-                return float(loss.detach()), float(theta_abs_mean.detach())
-        finally:
-            if handle is not None:
-                handle.remove()
-    finally:
-        for m, flag in flags:
-            m.training = flag
-
-
-@torch.no_grad()
-def _ccosf_guard_after_step(raw, optimizer, cal_batch, pad_id, mask_id,
-                            device, snap):
-    """CCOSF 固定校准切片接受/回退（§2.2.296 S10/S11，T7）。
-
-    optimizer.step 已更新 φ_k 与候选 W_cand；同一 φ_k 下比较
-    L_cal(W_cand;φ_k) ≤ L_cal(W_acc;φ_k)。拒绝时精确恢复 W_prev 与 W 的
-    Adam 步前状态；其他参数正常更新。
-    """
-    p = _ccosf_frame_weight(raw)
-    if p is None or snap is None:
-        raise RuntimeError("CCOSF guard 接线错误：W 或 snapshot 缺失")
-    if cal_batch is None:
-        raise RuntimeError("decoder_source_orthogonal_frame 需要固定 B_cal 切片")
-    w_prev = snap["w"]
-    w_cand = p.detach().clone()
-    l_cand, theta_cand = _ccosf_calibration_loss(
-        raw, cal_batch, pad_id, mask_id, device)
-    # 保持当前 φ_k，仅临时把 W 换回 W_acc 计算 L_cal(W_acc; φ_k)
-    p.copy_(w_prev)
-    l_acc, _ = _ccosf_calibration_loss(raw, cal_batch, pad_id, mask_id, device)
-    p.copy_(w_cand)
-    finite = (math.isfinite(l_cand) and math.isfinite(l_acc))
-    accept = bool(finite and l_cand <= l_acc)
-    if not accept:
-        p.copy_(w_prev)
-        if snap["state"]:
-            restored = {}
-            for k, v in snap["state"].items():
-                restored[k] = v.clone() if torch.is_tensor(v) else copy.deepcopy(v)
-            optimizer.state[p] = restored
-        else:
-            optimizer.state.pop(p, None)
-    return {
-        "ccosf_guard_accept": 1.0 if accept else 0.0,
-        "ccosf_guard_reject": 0.0 if accept else 1.0,
-        "ccosf_guard_l_cal_acc": float(l_acc),
-        "ccosf_guard_l_cal_cand": float(l_cand),
-        "ccosf_guard_delta_cal": float(l_cand - l_acc) if finite else 0.0,
-        "ccosf_w_norm": float(w_cand.norm()),
-        "ccosf_theta_abs_mean": float(theta_cand),
-    }
-
-
 def _source_tag(source):
     """把数据集名称转为稳定 TensorBoard tag；长路径截断，冲突由调用方消歧。"""
     text = str(source)
     clean = "".join(c if c.isalnum() or c in "._-" else "_" for c in text)
     clean = clean.strip("._") or "unknown"
     return clean[:80]
-
-
-def rta_sp_clip_params(cfg, raw, active_params):
-    """§2.2.286 P8：RTA-SP-CDNRD 变体 A 的 global clip 参数集排除预测器参数。
-
-    返回 ``(clip_params, excluded_count)``；未启用 RTA-SP 时逐项原样返回。
-    预测器参数仍留在 optimizer 中训练辅助项，但不参与 encoder 的 clip 范数。
-    """
-    if not bool(int(getattr(cfg, "raw_teacher_cdnrd_rta_sp", 0) or 0)):
-        return active_params, 0
-    cdnrd = getattr(raw, "cdnrd", None)
-    if cdnrd is None:
-        return active_params, 0
-    cdnrd_ids = {id(p) for p in cdnrd.parameters()}
-    clip_params = [p for p in active_params if id(p) not in cdnrd_ids]
-    return clip_params, len(active_params) - len(clip_params)
 
 
 def _grad_norm_without_redundant_scaling(params, max_grad_norm):
@@ -947,21 +593,19 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
           writer=None, optimizer=None, start_step=0,
           save_path=None, save_every=0, save_dtype="fp32", vocab_size=0, tokenizer_meta=None,
           max_grad_norm=1.0, grad_accum=4, diag_every=25, schedule_steps=None,
-          start_micro_step=None, ccosf_cal_batch=None, tracking_optin="",
-          sbpt_runtime=None):
+          start_micro_step=None, tracking_optin=""):
     """通用训练循环：从 batch_fn 拉 (img, txt)，跑「编码→对齐/推理→解码」。
 
     resume 时传入已恢复状态的 optimizer 与 start_step，从 start_step+1 继续；
     steps 为「绝对目标总步数」，resume 后应 > start_step，否则本函数跳过主训练。
-    ``schedule_steps`` 只提供课程/PAC/交叉掩码的归一化分母，默认等于 steps；
-    用于“按长训练课程进度跑短程诊断”，不会延长实际循环或改变任何调度公式。
+    ``schedule_steps`` 为课程门控/交叉掩码/EMA 调度的归一化分母；None 时按
+    ``training.curriculum.curriculum_schedule_steps(cfg)`` 取课程默认
+    （stream=300，none=沿用 steps），用于“按长训练课程进度跑短程诊断”，
+    不会延长实际循环或改变任何调度公式。
 
     save_every>0 时每 save_every 步原子落盘（写 .tmp 再 os.replace），防止长跑中断
     （OOM/重启/手动停止）丢失全部进度；同一路径覆盖，磁盘只占一份 checkpoint。
     """
-    schedule_total = int(steps if schedule_steps is None else schedule_steps)
-    if schedule_total <= 0:
-        raise ValueError("schedule_steps 必须为正整数")
     update_response_steps = {
         int(s) for s in os.environ.get("JEPA_UPDATE_RESPONSE_STEPS", "").split(",")
         if s.strip()
@@ -970,6 +614,11 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
     model.train()
     raw = _unwrap(model)
     cfg = raw.cfg
+    if schedule_steps is None:
+        schedule_steps = curriculum_schedule_steps(cfg)
+    schedule_total = int(steps if schedule_steps is None else schedule_steps)
+    if schedule_total <= 0:
+        raise ValueError("schedule_steps 必须为正整数")
     track_policy = build_tracking_policy(cfg, tracking_optin or "")
     track_summary_logged = False
     if getattr(raw, "sequence_mean_memory", None) is not None \
@@ -977,34 +626,16 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
             and dist.is_available() and dist.is_initialized():
         raise ValueError("C127 sequence-mean FIFO 首版仅支持 world_size=1；"
                          "DDP 的跨 rank 行合并尚未定义")
-    # §3.4.2 指标动态门控：仅 dynamic_gating=True 时构建（False 时零开销旁路，逐字等价旧行为）。
-    tracker = (
-        StationarityTracker(cfg.curriculum_stationary_window)
-        if getattr(cfg, "curriculum_dynamic_gating", False) else None
-    )
     if bool(getattr(cfg, "freeze_text_decoder", False)):
         for p in model.text_decoder.parameters():
             p.requires_grad_(False)
     if optimizer is None:
         optimizer = make_optimizer(model, lr, optim)
-    if _ccosf_frame_weight(raw) is not None and ccosf_cal_batch is None:
-        raise ValueError(
-            "decoder_source_orthogonal_frame 需要固定 B_cal 切片 "
-            "（--decoder-source-orthogonal-frame-cal-slice）")
     next_micro_step = int(start_step * grad_accum if start_micro_step is None
                           else start_micro_step)
     if next_micro_step < 0:
         raise ValueError("start_micro_step 必须为非负整数")
     raw.global_micro_step = next_micro_step
-    # DEV §2.2.101 / C351：训练侧配对记忆读出头（默认关闭；不进入损失）
-    word_bank = None
-    if bool(getattr(cfg, "word_readout_bank", False)):
-        from model.optin.word_readout_bank import WordReadoutBank
-        _wb_ids = tuple(getattr(cfg, "shared_concept_lexicon_ids", ()) or ())
-        word_bank = WordReadoutBank(
-            int(cfg.dim), len(_wb_ids),
-            capacity=int(getattr(cfg, "word_readout_bank_capacity", 1024)),
-        ).to(device)
 
     def _as_float_values(mapping):
         """把 CUDA 标量合并取回；Evidence 仅输出有效数值，不把 None 送进 stack。"""
@@ -1078,115 +709,40 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
         text_len_max = None
         text_positions = 0
         text_samples = 0
-        good_target_nonpad = None
-        good_target_samples = 0
-        good_target_distinct = 0
         # Cross-CE target counts cover all microbatches; the stats dict alone
         # retains only the last value. Empty replaced sets have a connected
         # zero loss but still receive zero gradient in fixed-g accumulation.
         cross_ce_tokens_step = 0
         cross_ce_active_microbatches = 0
         cross_ce_counted_microbatches = 0
-        # SNC direction exposure over all microbatches: id pair -> [count, CE sum].
-        snc_pair_step = {}
-        ir_hit_step = 0
-        ir_rows_step = 0
-        ir_ce_hit_sum = 0.0
-        ir_own_sim_hit_sum = 0.0
         parts_sum = {}
         c8_energy_obs = {}
-        c9_obs = {}
-        c17_obs = {}
         micro_max = {}
         micro_max_arg = {}
         batch_fn_time = 0.0
         # 每个 optimizer step 重建 M̄ window，并清空仅用于只读诊断的 token 缓冲。
         raw._reset_ac_buffer()
-        # §3.4.2 指标门控用 one-step-lag drift（本步门控看 <t 的历史，避免自指）。
-        drift_val = tracker.drift() if tracker is not None else None
-        # 合成门控（math.md §3.4.2）：M̄ 尺度差 Δ 的启发式阈值，同理 one-step-lag（读 <t 的 EMA 历史）。
-        # use_mbar_delta=False 时始终 None。取两模态 token 空间 |Δ| 的最大值；
-        # Lean 只证明“更严⇒只会延迟”，不证明 Δ 能可靠
-        # 检测真实漂移或平稳。矩阵 Chan-EMA 的均值差项、C/n 与 sqrt 不在标量 DS 定理范围内。
-        mbar_delta_val = None
-        if getattr(cfg, "curriculum_use_mbar_delta", False) and hasattr(raw, "memory_bank"):
-            _deltas = []
-            for _m in ("image", "text"):
-                _diag = raw.memory_bank.health_diagnostics(_m, "token")
-                if _diag is not None:
-                    _deltas.append(abs(_diag[1]))
-            if _deltas:
-                mbar_delta_val = max(_deltas)
         # 重诊断与进度日志同频；首尾步始终完整，健康检查/评估另行强制 full。
         full_diagnostics = (step == start_step + 1 or step % max(1, diag_every) == 0
                             or step == steps)
         # 梯度累积：grad_accum 个 micro-batch 累加梯度后再 step，等效增大有效 batch。
-        joint_recorder = None
-        if bool(getattr(raw.cfg, "joint_window_spectral_correction", False)):
-            from training.optin.joint_window import JointWindowCorrection
-            _joint_world = (dist.get_world_size()
-                            if dist.is_available() and dist.is_initialized() else 1)
-            joint_recorder = JointWindowCorrection(
-                raw, pad_id, grad_accum, world_size=_joint_world)
-            joint_recorder.stats_sink = stats_window
-        _sbpt_active_step = False
-        _sbpt_base_pairs = 0
-        _sbpt_ce_sum = 0.0
-        _sbpt_ce_count = 0
-        if sbpt_runtime is not None:
-            from training.sbpt import sbpt_step_is_paired
-            _sbpt_active_step = sbpt_step_is_paired(
-                step, cfg.sbpt_step_period, cfg.sbpt_step_paired)
-            _sbpt_base_pairs = int(sbpt_runtime.pairs_consumed)
         for micro_index in range(grad_accum):
             # 只测主机侧取数/入队耗时；不做 CUDA 同步，避免扰动异步训练流水。
             t_batch = time.perf_counter()
-            sbpt_loss_mask = None
-            if _sbpt_active_step:
-                img, txt, sbpt_loss_mask = sbpt_runtime.next_microbatch(
-                    base_pairs=_sbpt_base_pairs, micro_index=micro_index,
-                    grad_accum=grad_accum, device=device)
-            else:
-                img, txt = batch_fn()
+            img, txt = batch_fn()
             batch_fn_time += time.perf_counter() - t_batch
             if (micro_index == 0 and rank == 0 and update_response_path
-                    and step in update_response_steps and not _sbpt_active_step):
+                    and step in update_response_steps):
                 # 复用本 step 第一个真实 batch，不额外消费数据；固定 mask/target
                 # 的前向不参与 M̄，并在 fork RNG 中隔离随机性。
                 response_before, response_after = _update_response_probe(
                     raw, (img, txt), pad_id, mask_id, device)
             # real_batch_fn 将可选来源放在副作用属性中，batch 本身始终保持二元，
             # 因此训练后的健康检查/评估可安全复用同一个 batch_fn。
-            if _sbpt_active_step:
-                sources = ("sbpt",)
-                region_meta = None
-                image_paths = None
-                good_view = None
-                text_alignment_mask = None
-            else:
-                sources = getattr(batch_fn, "last_sources", None)
-                region_meta = getattr(batch_fn, "last_regions", None)
-                image_paths = getattr(batch_fn, "last_image_paths", None)
-                good_view = getattr(batch_fn, "last_good_view", None)
-                text_alignment_mask = getattr(batch_fn, "last_alignment_mask", None)
-            use_good_target = bool(getattr(raw.cfg, "good_view_target", False))
-            if use_good_target and good_view is None:
-                raise RuntimeError(
-                    "good_view_target=True 但 batch 没有 good-view target；"
-                    "请检查 manifest/数据流是否支持多 caption")
-            use_good_img = use_good_target and bool(
-                good_view is not None and good_view["use_image"].all().item())
-            use_good_txt = use_good_target and bool(
-                good_view is not None and good_view["use_text"].all().item())
-            good_view_img = good_view["image"] if use_good_img else None
-            good_view_txt = good_view["text"] if use_good_txt else None
-            if good_view is not None and writer is not None and step == 1:
-                with torch.no_grad():
-                    target_nonpad = (good_view["text"] != pad_id).sum()
-                    good_target_nonpad = (target_nonpad if good_target_nonpad is None
-                                          else good_target_nonpad + target_nonpad)
-                    good_target_samples += int(good_view["text"].size(0))
-                    good_target_distinct = int(good_view["distinct"].sum())
+            sources = getattr(batch_fn, "last_sources", None)
+            region_meta = getattr(batch_fn, "last_regions", None)
+            image_paths = getattr(batch_fn, "last_image_paths", None)
+            text_alignment_mask = getattr(batch_fn, "last_alignment_mask", None)
             micro_sources.append(tuple(str(x) for x in sources) if sources else ())
             if sources:
                 for source in sources:
@@ -1213,17 +769,12 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
                 # 走 model(...)（而非直接调 forward_losses），使 DDP 能同步梯度。
                 micro_outputs = model(
                     img, txt, pad_id, mask_id, step=step, total_steps=schedule_total,
-                    drift=drift_val, mbar_delta=mbar_delta_val,
                     diagnostics=full_diagnostics, return_contrib=writer is not None,
                     global_micro_step=next_micro_step + micro_index,
                     region_meta=region_meta,
-                    joint_window_recorder=joint_recorder,
-                    good_view_img=good_view_img,
-                    good_view_txt=good_view_txt,
                     image_keys=image_paths,
                     micro_index=micro_index,
                     grad_accum=grad_accum,
-                    sbpt_loss_mask=sbpt_loss_mask,
                     text_alignment_mask=text_alignment_mask,
                 )
             if writer is not None:
@@ -1234,20 +785,7 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
                 micro_loss, parts, stats = micro_outputs
             if "grad_trace" in stats:
                 grad_trace_records.append({"micro": micro_count, "losses": stats["grad_trace"]})
-            if "instance_retention_hit" in stats:
-                _ir_hits = int(stats["instance_retention_hit"])
-                _ir_rows = int(stats["instance_retention_rows"])
-                ir_hit_step += _ir_hits
-                ir_rows_step += _ir_rows
-                if _ir_hits > 0:
-                    ir_ce_hit_sum += float(stats["instance_retention_ce"]) * _ir_hits
-                    ir_own_sim_hit_sum += float(stats["instance_retention_own_sim"]) * _ir_hits
             micro_count += 1
-            # 用本步目标质心更新平稳性追踪器（detach，不影响反传），供下一步门控。
-            if tracker is not None:
-                _c = getattr(raw, "_last_z_tgt_centroid", None)
-                if _c is not None:
-                    tracker.update(_c)
             (micro_loss / grad_accum).backward()
             agg_loss = agg_loss + micro_loss.detach()
             # parts 是诊断观测：既有未加权核/模态和，也有已部分组合或门控的项，
@@ -1262,20 +800,6 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
                                  "token_frontend_center_anchor_anchor_energy_",
                                  "token_frontend_center_anchor_online_energy_")):
                     c8_energy_obs[k] = c8_energy_obs.get(k, 0) + 1
-                if k.startswith("token_c9_") and k.endswith((
-                        "_img", "_txt")) and any(
-                        token in k for token in (
-                            "_r_mean_", "_r99_mean_", "_anchor_energy_mean_",
-                            "_online_energy_mean_", "_alpha_top_mean_",
-                            "_online_trace_min_", "_online_topr_trace_min_",
-                            "_raw_loss_d_", "_gate_", "_energy_",
-                            "_r99_lt_2_top1_fraction_")):
-                    c9_obs[k] = c9_obs.get(k, 0) + 1
-                if k.startswith("token_c17_") and any(token in k for token in (
-                        "_r_mean_", "_r_min_", "_r_max_", "_lambda_top_mean_",
-                        "_lambda_last_mean_", "_online_projection_energy_mean_",
-                        "_anchor_projection_energy_mean_", "_raw_loss_")):
-                    c17_obs[k] = c17_obs.get(k, 0) + 1
                 if (k.startswith("token_local_center_energy_")
                         or k.startswith("token_local_absmax_")
                         or k.startswith("token_spectral_window_")):
@@ -1283,20 +807,6 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
                         # 设备端比较；step 末写 TensorBoard 时才统一取回标量。
                         micro_max.setdefault(k, []).append(v.reshape(()))
             stats_window.update(stats)
-            if sbpt_loss_mask is not None and "sbpt_pair_ce" in stats:
-                _sbpt_ce_sum += float(stats["sbpt_pair_ce"])
-                _sbpt_ce_count += 1
-            for _key, _value in stats.items():
-                if not _key.startswith("snc_pair_") or not _key.endswith("_n"):
-                    continue
-                _prefix = _key[:-2]
-                _n = float(_value)
-                if _n <= 0:
-                    continue
-                _ce = float(stats.get(_prefix + "_donor_ce", 0.0))
-                _acc = snc_pair_step.setdefault(_prefix, [0.0, 0.0])
-                _acc[0] += _n
-                _acc[1] += _n * _ce
             if full_diagnostics and "cross_txt_ce_tokens_last_microbatch" in stats:
                 # The count is emitted on diagnostic steps only, avoiding an
                 # extra per-microbatch device sync on ordinary steps.
@@ -1305,39 +815,6 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
                 cross_ce_active_microbatches += int(ce_tokens > 0)
                 cross_ce_counted_microbatches += 1
         stats = stats_window
-        if sbpt_runtime is not None:
-            if _sbpt_active_step:
-                sbpt_runtime.note_paired_step(grad_accum)
-                if _sbpt_ce_count > 0:
-                    _sbpt_ce_mean = _sbpt_ce_sum / _sbpt_ce_count
-                    sbpt_runtime.last_pair_ce = _sbpt_ce_mean
-                    stats["sbpt_active_step"] = 1.0
-                    stats["sbpt_pair_ce_step"] = _sbpt_ce_mean
-                    stats["sbpt_pair_ce_minus_log2"] = _sbpt_ce_mean - math.log(2.0)
-                    stats["sbpt_pair_ce_lt_log2"] = float(
-                        _sbpt_ce_mean < math.log(2.0))
-            else:
-                sbpt_runtime.note_natural_step(grad_accum)
-                stats["sbpt_active_step"] = 0.0
-        for _prefix, (_n, _ce_sum) in snc_pair_step.items():
-            stats[_prefix + "_n"] = _n
-            stats[_prefix + "_donor_ce"] = _ce_sum / max(_n, 1.0)
-        if ir_rows_step:
-            # stats_window otherwise keeps only the last microbatch; B=1/g=4
-            # coverage must be counted over all four rows, not inferred from 1.
-            if "instance_retention_hit" in stats:
-                stats["instance_retention_hit_last_microbatch"] = stats[
-                    "instance_retention_hit"]
-                stats["instance_retention_rows_last_microbatch"] = stats[
-                    "instance_retention_rows"]
-            stats["instance_retention_hit"] = ir_hit_step
-            stats["instance_retention_rows"] = ir_rows_step
-            stats["instance_retention_coverage"] = ir_hit_step / ir_rows_step
-            if ir_hit_step:
-                stats["instance_retention_ce_hit_weighted"] = (
-                    ir_ce_hit_sum / ir_hit_step)
-                stats["instance_retention_own_sim_hit_weighted"] = (
-                    ir_own_sim_hit_sum / ir_hit_step)
         if cross_ce_counted_microbatches:
             cross_ce_empty = (cross_ce_counted_microbatches
                               - cross_ce_active_microbatches)
@@ -1414,69 +891,27 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
                         parts[name] = parts_sum[name] / observations
                     else:
                         parts.pop(name, None)
-        # C9 的均值/能量/谱尺度只在有选中序列或有效在线迹的 microbatch 出现；
-        # 未定义不能按 0 参与平均。计数/原因码沿用 parts 的 microbatch 平均口径。
-        for name, observations in c9_obs.items():
-            if observations:
-                parts[name] = parts_sum[name] / observations
-        # 合格率按本 step 全部 microbatch 的选中/观测 token 总数计算，
-        # 而不是对各 microbatch 的比例做不加权平均。
-        for mod in ("img", "txt"):
-            name = f"token_c9_eligible_fraction_{mod}"
-            if name not in parts_sum:
-                continue
-            observed = parts_sum.get(f"token_c9_observed_tokens_{mod}", 0.0)
-            selected = parts_sum.get(f"token_c9_tokens_{mod}", 0.0)
-            eligible = selected / observed if float(observed) > 0.0 else 0.0
-            parts[name] = eligible
-            excluded_name = f"token_c9_excluded_fraction_{mod}"
-            parts[excluded_name] = 1.0 - eligible
-        for name, observations in c17_obs.items():
-            if observations:
-                parts[name] = parts_sum[name] / observations
         contrib = {k: v / micro_count for k, v in contrib_sum.items()}
         # 梯度范数 + 可选裁剪：max_grad_norm<=0 时不裁剪；有 writer 时仍记录范数，
         # 用于诊断 bf16 下梯度爆炸/消失或某分支梯度为 0（多分支加权损失下 loss 曲线看不出）。
         # max_grad_norm>0 时必须裁剪并取得范数；只记录不裁剪且无 writer 时，
         # total_norm 没有消费者，跳过全参数范数归约，避免纯观测开销。
         update_scope = resolve_update_scope(cfg, step)
-        # C192 replay is also backward: apply C193's scope mask only after both
-        # the main loss and correction have populated gradients.  Group norms
-        # must likewise observe the final, post-correction gradients.
-        joint_stats = joint_recorder.backward() if joint_recorder is not None else None
         active_params = activate_update_scope(raw, update_scope, trainable_params)
         if writer is not None:
             stats.update(scope_stats(update_scope, active_params, trainable_params))
-        # §2.2.286 P8：RTA-SP-CDNRD 变体 A 只让预测器学习辅助项；其参数排除在
-        # global grad-norm clip 之外，避免共享 clip 把 predictor 梯度间接耦合进
-        # encoder 更新（train/grad_norm 等日志同步采用 encoder clip 参数集）。
-        _clip_params, _rta_sp_clip_excluded = rta_sp_clip_params(
-            cfg, raw, active_params)
-        if writer is not None and _rta_sp_clip_excluded > 0:
-            stats["cdnrd_rta_sp_clip_excluded_params"] = float(
-                _rta_sp_clip_excluded)
-            _cdnrd_grads = [
-                p.grad for p in raw.cdnrd.parameters() if p.grad is not None]
-            _cdnrd_gn = torch.nn.utils.get_total_norm(
-                _cdnrd_grads, norm_type=2.0)
-            stats["cdnrd_grad_norm"] = float(
-                _cdnrd_gn.detach().float()
-                if torch.is_tensor(_cdnrd_gn) else _cdnrd_gn)
         # DEV §2.2.207：全部 microbatch 的累积梯度完成后、分组/全局范数统计与
         # 裁剪前，删除保护子空间方向；否则不可用梯度仍会推高 norm 并压缩其他更新。
         if hasattr(raw, "project_protected_head_grads"):
             raw.project_protected_head_grads()
-        if hasattr(raw, "project_adaptive_readout_grads"):
-            raw.project_adaptive_readout_grads()
         group_norms = (
             _grad_norms_by_param_group(optimizer)
             if writer is not None and full_diagnostics else {}
         )
         total_norm = (
-            _grad_norm_without_redundant_scaling(_clip_params, max_grad_norm)
+            _grad_norm_without_redundant_scaling(active_params, max_grad_norm)
             if max_grad_norm > 0 or writer is not None else None
         )
-        _ccosf_snap = _ccosf_snapshot(raw, optimizer) if _ccosf_frame_weight(raw) is not None else None
         optimizer.step()
         # DEV §2.2.200 / C623：恢复 online 保护 head 前 k 行/bias（保护坐标不漂移）。
         if hasattr(raw, "enforce_protected_head_freeze"):
@@ -1488,121 +923,10 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
             if bool(getattr(cfg, "subspace_protected_head", False)):
                 stats["protected_head_coord_err"] = float(
                     getattr(raw, "_protected_subspace_last_coord_err", 0.0))
-        if hasattr(raw, "enforce_adaptive_readout_sync"):
-            _af_coord_err = raw.enforce_adaptive_readout_sync()
-            if bool(getattr(cfg, "adaptive_frame_sync_readout", False)):
-                stats["adaptive_readout_coord_err"] = float(_af_coord_err)
-        _af_mode = str(getattr(cfg, "adaptive_frame", "off") or "off")
-        if _af_mode != "off":
-            _af_i = raw.image_online.adaptive_frame
-            _af_t = raw.text_online.adaptive_frame
-            if _af_mode == "learnable":
-                # 共享同一 U：先把 text 参数同步为 image，再做一次 QR 回拉。
-                with torch.no_grad():
-                    _af_t.U.copy_(_af_i.U)
-                    _af_i.retract_QR()
-                    _af_t.U.copy_(_af_i.U)
-                    # 共享 Parameter 只让 image 做一次 QR；text 的 C/c/readout_U
-                    # 仍须按同一 R 推进，否则优化后回缩会使用旧坐标。
-                    _af_t._rebuild_left_inv()
-                    _af_t._advance_readout_reference()
-            elif _af_mode == "dual":
-                from model.optin.adaptive_frame import dual_project
-                for _af in (_af_i, _af_t):
-                    if _af.last_dual_drift is None:
-                        continue
-                    _new_lam = dual_project(
-                        float(_af.dual_lambda), float(_af.last_dual_drift),
-                        eps=float(getattr(cfg, "adaptive_frame_dual_eps", 0.01)),
-                        eta=float(getattr(cfg, "adaptive_frame_dual_eta", 0.01)),
-                        cap=float(getattr(cfg, "adaptive_frame_dual_lambda_max", 100.0)))
-                    _af.dual_lambda.fill_(_new_lam)
-            elif _af_mode in ("ridge", "cca") and step % int(
-                    getattr(cfg, "adaptive_frame_refresh", 25)) == 0:
-                _info = raw.adaptive_frame_estimator.refresh(_af_i, _af_t)
-                if rank == 0 and _info.get("updated"):
-                    print(f"[adaptive-frame] step={step} {_af_mode} "
-                          f"fits={_info['fits']} rows={_info['rows']}", flush=True)
-        if _af_mode != "off" and bool(getattr(cfg, "adaptive_frame_sync_readout", False)):
-            # QR/ridge/CCA 可能在首次 optimizer 回缩之后才改变 U；必须按最终 U
-            # 再建 M/L 并恢复同一 C/c，否则下一步的保护坐标会静默漂移。
-            _af_coord_err = raw.enforce_adaptive_readout_sync()
-            # 副本（EMA target / 冻结 anchor）与 online 共享 U 但各自持有 head，
-            # 必须用显式映射取 online 源：anchor 侧没有 `*_online` 命名。
-            _af_src = {"image_target": "image_online", "text_target": "text_online",
-                       "anchor_image": "image_online", "anchor_text": "text_online"}
-            for _name, _enc in raw._adaptive_sync_encoders(include_targets=True):
-                _src_name = _af_src.get(_name)
-                if _src_name is None:
-                    continue
-                _src = getattr(raw, _src_name, None)
-                if _src is None:
-                    continue
-                _enc.adaptive_frame.copy_runtime_from(_src.adaptive_frame, _enc.head)
-            stats["adaptive_readout_coord_err"] = max(
-                float(stats.get("adaptive_readout_coord_err", 0.0)),
-                float(_af_coord_err))
-            stats["adaptive_subspace_shift_i"] = float(_af_i.last_subspace_shift)
-            stats["adaptive_subspace_shift_t"] = float(_af_t.last_subspace_shift)
-        if _ccosf_snap is not None:
-            _cg = _ccosf_guard_after_step(
-                raw, optimizer, ccosf_cal_batch, pad_id, mask_id, device, _ccosf_snap)
-            for _ck, _cv in _cg.items():
-                stats[_ck] = _cv
-        # DEV (10p) gauge fix：step 末用 FIFO 配对 pooled 行闭式重估图像侧帧。
-        if getattr(raw, "_gauge_rows", None) is not None:
-            if raw.maybe_update_gauge(step):
-                stats["gauge_frame_updated"] = 1.0
-                if rank == 0:
-                    # 帧更新是稀疏事件；必须直接进日志，否则无法从 train log 复核跟踪是否真的发生。
-                    print(f"[gauge] step={step} frame updated", flush=True)
-        # DEV §2.2.101 / C351：optimizer step 之后把本 step 的配对样本写入 FIFO，
-        # 并按 cadence 闭式重拟合。读出头不进入损失 ⇒ 无梯度、Z 不变。
-        if word_bank is not None:
-            _wb_pending = getattr(raw, "_word_bank_pending", None)
-            if _wb_pending:
-                for _wb_z, _wb_y, _wb_a in _wb_pending:
-                    if bool(_wb_a.any()):
-                        word_bank.add(_wb_z[_wb_a], _wb_y[_wb_a])
-                raw._word_bank_pending = None
-                if int(word_bank.size) > 0 and step % int(
-                        getattr(cfg, "word_readout_bank_refit_every", 25)) == 0:
-                    _wb_info = word_bank.fit()
-                    stats["word_bank_rows"] = int(word_bank.size)
-                    stats["word_bank_lambda"] = float(_wb_info["lambda"])
-                    stats["word_bank_val_macro"] = float(_wb_info["val_macro"])
-                    if rank == 0:
-                        print(f"word_bank step={step} rows={_wb_info['rows']} "
-                              f"classes={_wb_info['classes']} "
-                              f"lambda={_wb_info['lambda']:g} "
-                              f"val_macro={_wb_info['val_macro']:.4f}", flush=True)
         polar_stats = raw.retract_text_head_polar()
         if polar_stats and full_diagnostics:
             stats.update({f"text_head_polar_{k}": v for k, v in polar_stats.items()})
         raw.commit_sample_queue()
-        raw.commit_sample_slot_queue()
-        raw.commit_teacher_key_queue()
-        raw.commit_cross_pred_pool_queue()
-        raw.commit_frozen_bank_queue()
-        raw.commit_teacher_memory()
-        raw.commit_residual_queue()
-        raw.commit_cross_spectrum()
-        _band_info = raw.commit_pooled_spectral_band(step)
-        if _band_info and full_diagnostics:
-            for _k, _v in _band_info.items():
-                if isinstance(_v, bool):
-                    stats[f"pooled_spectral_band_{_k}"] = int(_v)
-                elif isinstance(_v, (int, float)):
-                    stats[f"pooled_spectral_band_{_k}"] = float(_v)
-        _cmb_info = raw.commit_cross_modal_bridge(step)
-        if _cmb_info and full_diagnostics:
-            for _k, _v in _cmb_info.items():
-                if isinstance(_v, bool):
-                    stats[f"cross_modal_bridge_{_k}"] = int(_v)
-                elif isinstance(_v, (int, float)):
-                    stats[f"cross_modal_bridge_{_k}"] = float(_v)
-        raw.commit_source_donor()
-        raw.commit_snc_donor()
         raw.commit_sequence_mean_memory(step)
         if writer is not None and getattr(raw, "sequence_mean_memory", None) is not None \
                 and raw.sequence_mean_memory.enabled and full_diagnostics:
@@ -1612,7 +936,6 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
                 stats[f"pooled_mean_pr_invalid_committed_{_mod}"] = int(
                     raw.sequence_mean_memory.last_invalid_rows[_mod])
         raw.commit_native_pool_means()
-        raw.commit_semantic_cone_means()
         if response_after is not None and rank == 0:
             import json
             response_record = {"step": step, "before": response_before,
@@ -1620,9 +943,7 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
             with open(update_response_path, "a", encoding="utf-8") as f:
                 f.write(json.dumps(response_record, ensure_ascii=False) + "\n")
         raw.memory_bank.commit_step_ema()
-        if joint_stats:
-            stats.update(joint_stats)
-        apply_pac_schedule(optimizer, step, schedule_total, cfg)
+        apply_lr_schedule(optimizer, step, schedule_total, cfg)
         update_target(raw, ema_decay_at(step, schedule_total, cfg),
                       scope=update_scope)
         next_micro_step += grad_accum
@@ -1684,11 +1005,6 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
                                    text_nonpad_value / max(1, text_samples), step)
                 writer.add_scalar("train/txt_len_min", float(text_len_min), step)
                 writer.add_scalar("train/txt_len_max", float(text_len_max), step)
-            if good_target_nonpad is not None:
-                writer.add_scalar("train/good_target_txt_len_mean",
-                                   float(good_target_nonpad.detach()) / max(1, good_target_samples), step)
-                writer.add_scalar("train/good_target_distinct_frac",
-                                   good_target_distinct / max(1, good_target_samples), step)
             for source, count in source_counts.items():
                 if source not in source_tags:
                     base = _source_tag(source)
@@ -1737,26 +1053,6 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
                 ema_l2 = _ema_l2(raw)
                 if ema_l2 is not None:
                     writer.add_scalar("train/ema_l2", ema_l2, step)
-            if cfg.pac_enabled:
-                writer.add_scalar("train/p_anchor", pac_anchor_prob(step, schedule_total, cfg), step)
-            if getattr(cfg, "curriculum_dynamic_gating", False):
-                if drift_val is not None:
-                    writer.add_scalar("train/z_drift", drift_val, step)
-                _stat = 1.0 if (drift_val is not None and drift_val < cfg.curriculum_eps) else 0.0
-                writer.add_scalar("train/stationary", _stat, step)
-            if getattr(cfg, "curriculum_use_mbar_delta", False):
-                if mbar_delta_val is not None:
-                    writer.add_scalar("train/mbar_delta", mbar_delta_val, step)
-                _dstat = 1.0 if (mbar_delta_val is not None and abs(mbar_delta_val) < cfg.curriculum_mbar_delta_eps) else 0.0
-                writer.add_scalar("train/mbar_stationary", _dstat, step)
-            if cfg.curriculum_enabled:
-                writer.add_scalar(
-                    "train/stage",
-                    {"S1": 1, "S2": 2, "S3": 3}.get(
-                        curriculum_stage(step, schedule_total, cfg, drift=drift_val, mbar_delta=mbar_delta_val), 0
-                    ),
-                    step,
-                )
             if not track_summary_logged and rank == 0:
                 track_summary_logged = True
                 _dropped = len(track_policy.dropped_keys)
@@ -1782,9 +1078,7 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
             save_checkpoint(tmp, raw, cfg, vocab_size, tokenizer_meta=tokenizer_meta,
                             save_dtype=save_dtype, optimizer=optimizer, step=step,
                             rng_state=_capture_rng(),
-                            global_micro_step=next_micro_step,
-                            sbpt_state=(sbpt_runtime.state_snapshot()
-                                        if sbpt_runtime is not None else None))
+                            global_micro_step=next_micro_step)
             os.replace(tmp, save_path)
             print(f"[ckpt] 周期保存 step {step} → {save_path}", flush=True)
 
@@ -1798,26 +1092,10 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
                 and not k.startswith(("token_window_", "token_local_")))
             if not isinstance(loss_value, float):
                 loss_value = float(loss_value)
-            extra = f" | p_anchor={pac_anchor_prob(step, schedule_total, cfg):.3f}" if cfg.pac_enabled else ""
-            stage_str = f" stage={curriculum_stage(step, schedule_total, cfg, drift=drift_val, mbar_delta=mbar_delta_val)}" if cfg.curriculum_enabled else ""
-            drift_str = (
-                (f" drift={drift_val:.4f}" if drift_val is not None else " drift=none")
-                if getattr(cfg, "curriculum_dynamic_gating", False) else ""
-            )
-            print(f"step {step:4d} | loss {loss_value:.4f} | {detail}{extra}{stage_str}{drift_str}", flush=True)
+            print(f"step {step:4d} | loss {loss_value:.4f} | {detail}", flush=True)
         if writer is not None:
             writer.add_scalar("train/ckpt_time_ms", (time.time() - t_ckpt) * 1000.0, step)
             writer.add_scalar("train/step_wall_ms", (time.time() - t_step_wall) * 1000.0, step)
-    if word_bank is not None and rank == 0:
-        _wb_out = os.environ.get("JEPA_WORD_BANK_OUT", "")
-        if _wb_out:
-            torch.save({"weight": word_bank.weight.detach().cpu(),
-                        "mu": word_bank.mu.detach().cpu(),
-                        "sd": word_bank.sd.detach().cpu(),
-                        "size": int(word_bank.size),
-                        "fit_count": int(word_bank.fit_count)}, _wb_out)
-            print(f"[word_bank] saved {_wb_out} rows={int(word_bank.size)}",
-                  flush=True)
     return model
 
 
@@ -1859,8 +1137,6 @@ def train_flow_stage(model, batch_fn, device, steps, lr, optim="adamw", rank=0, 
         loss.backward()
         if hasattr(raw, "project_protected_head_grads"):
             raw.project_protected_head_grads()
-        if hasattr(raw, "project_adaptive_readout_grads"):
-            raw.project_adaptive_readout_grads()
         total_norm = (
             _grad_norm_without_redundant_scaling(flow_params, max_grad_norm)
             if max_grad_norm > 0 or writer is not None else None
@@ -1870,8 +1146,6 @@ def train_flow_stage(model, batch_fn, device, steps, lr, optim="adamw", rank=0, 
             raw.enforce_protected_head_freeze()
         if hasattr(raw, "enforce_protected_head_subspace"):
             raw.enforce_protected_head_subspace()
-        if hasattr(raw, "enforce_adaptive_readout_sync"):
-            raw.enforce_adaptive_readout_sync()
         step_time = time.time() - t0
         t_log = time.time()
         should_print = rank == 0 and (step == 1 or step % 25 == 0 or step == steps)
@@ -2023,16 +1297,6 @@ def apply_modality_update_resume_guard(cfg, args):
     return cfg
 
 
-def apply_joint_window_resume_guard(cfg, requested):
-    """C192 changes gradient accumulation semantics; resume must not toggle it."""
-    if requested is not None and bool(requested) != bool(
-            getattr(cfg, "joint_window_spectral_correction", False)):
-        raise ValueError(
-            "resume 不允许切换 joint_window_spectral_correction；"
-            "请用 --init-from 开始新实验")
-    return cfg
-
-
 def apply_c70_resume_query_mode(cfg, cli_query_mode):
     """resume 默认沿用 ckpt；显式 CLI 可覆盖这个不改变权重形状的实验开关。"""
     if cli_query_mode is not None:
@@ -2050,19 +1314,6 @@ def apply_c111_resume_overrides(cfg, args):
     cfg even though their CLI defaults are tri-state/None.  ``None`` preserves
     the restored value; an explicit False/0 must still override it.
     """
-    for name in ("good_view_enabled", "good_view_data", "good_view_target",
-                 "good_view_crop", "good_view_random_caption"):
-        value = getattr(args, name, None)
-        if value is not None:
-            # 数据/目标视图切换不改变参数形状；允许在旧 ckpt 上显式开启/关闭，
-            # 但训练语义已变，不是严格 resume 同一数据流。
-            setattr(cfg, name, bool(value))
-    if getattr(args, "cross_ms_weight", None) is not None:
-        cfg.cross_ms_weight = args.cross_ms_weight
-    if getattr(args, "cross_ms_max_sources", None) is not None:
-        cfg.cross_ms_max_sources = args.cross_ms_max_sources
-    if getattr(args, "cross_ms_other_detach", None) is not None:
-        cfg.cross_ms_other_detach = args.cross_ms_other_detach
     if getattr(args, "grad_checkpoint", None) is not None:
         cfg.grad_checkpoint = bool(args.grad_checkpoint)
     if getattr(args, "cross_text_decoder_grad_block", None) is not None:
@@ -2075,22 +1326,9 @@ def apply_c111_resume_overrides(cfg, args):
         cfg.cross_text_gen_point = str(args.cross_text_gen_point)
     elif not hasattr(cfg, "cross_text_gen_point"):
         cfg.cross_text_gen_point = "reader"
-    # DEV §2.2.95 / C344：读出项是纯无损形状开关，旧 ckpt 可显式开启/关闭。
-    for name in ("source_word_readout_weight", "source_word_readout_tau",
-                 "source_word_readout_chunk", "source_word_readout_recompute",
-                 "source_word_readout_detach_source",
-                 "source_word_readout_init",
-                 "source_word_readout_freeze",
-                 "word_readout_bank", "word_readout_bank_capacity",
-                 "word_readout_bank_refit_every"):
-        value = getattr(args, name, None)
-        if value is not None:
-            setattr(cfg, name, value)
-    for name in ("token_frontend_center_anchor_weight",
-                 "token_frontend_center_anchor_img_weight"):
-        value = getattr(args, name, None)
-        if value is not None:
-            setattr(cfg, name, float(value))
+    if getattr(args, "token_frontend_center_anchor_weight", None) is not None:
+        cfg.token_frontend_center_anchor_weight = float(
+            args.token_frontend_center_anchor_weight)
     # C127 是可在旧 ckpt 上显式开启的实验开关；None 保留 resume cfg。
     for name in ("pooled_mean_pr_weight", "pooled_mean_pr_eps",
                  "pooled_mean_pr_memory_capacity",
@@ -2104,15 +1342,7 @@ def apply_c111_resume_overrides(cfg, args):
         value = getattr(args, name, None)
         if value is not None:
             setattr(cfg, name, value)
-    for name in ("adaptive_frame", "adaptive_frame_k", "adaptive_frame_center",
-                 "adaptive_frame_momentum", "adaptive_frame_lam",
-                 "adaptive_frame_decay", "adaptive_frame_refresh",
-                 "adaptive_frame_min_rows", "adaptive_frame_tau",
-                 "adaptive_frame_var_weight", "adaptive_frame_queue_size",
-                 "adaptive_frame_dual_eps", "adaptive_frame_dual_eta",
-                 "adaptive_frame_dual_lambda0", "adaptive_frame_dual_lambda_max",
-                 "adaptive_frame_sync_readout",
-                 "freeze_protected_head", "subspace_protected_head",
+    for name in ("freeze_protected_head", "subspace_protected_head",
                  "pooled_protect_rank", "pooled_protect_basis",
                  "pooled_protect_mode"):
         value = getattr(args, name, None)
@@ -2122,13 +1352,6 @@ def apply_c111_resume_overrides(cfg, args):
         cfg.image_recon_reduction = args.image_recon_reduction
     if getattr(args, "rgb_normalization", None) is not None:
         cfg.rgb_normalization = args.rgb_normalization
-    # DEV §2.2.266：CG-MCE-M opt-in 开关（None 保留 ckpt/默认；显式值覆盖）。
-    for name in ("cg_mce_enabled", "cg_mce_weight", "cg_mce_target_ratio",
-                 "cg_mce_tau_teacher", "cg_mce_tau_student",
-                 "cg_mce_hard_anchor", "cg_mce_chunk_rows"):
-        value = getattr(args, name, None)
-        if value is not None:
-            setattr(cfg, name, value)
     rgb_stats = getattr(args, "_rgb_stats", None)
     if rgb_stats:
         cfg.rgb_normalization = "fixed"
@@ -2195,8 +1418,7 @@ def resolve_resume_micro_step(resume_blob, cfg):
 
 def save_checkpoint(path, model, cfg, vocab_size, tokenizer_meta=None, save_dtype="fp32",
                     optimizer=None, step=0, rng_state=None, flow_optimizer=None,
-                    flow_step=0, flow_target_steps=0, global_micro_step=None,
-                    sbpt_state=None):
+                    flow_step=0, flow_target_steps=0, global_micro_step=None):
     """落盘模型权重 + 续训所需完整状态（供 inference 加载与 training --resume 续训）。
 
     tokenizer_meta：字符级为 {"type": "char", "itos": [...]}，
@@ -2260,17 +1482,6 @@ def save_checkpoint(path, model, cfg, vocab_size, tokenizer_meta=None, save_dtyp
             "rng_state": rng_state,
             "memory_bank": memory_bank_state,
             "sequence_mean_memory": sequence_mean_state,
-            # DEV (10p) gauge fix：帧是非持久属性，必须随 ckpt 保存，否则导出会用回 init 帧。
-            "image_gauge_frame": (
-                None if getattr(getattr(model, "module", model), "_gauge_R", None) is None
-                else getattr(model, "module", model)._gauge_R.detach().clone()),
-            # DEV §2.2.130 / C525：内容词辅助头 U 是 trainer 侧参数（不在 model
-            # state_dict），作为独立键存取，仅用于续训；推理不读该键。
-            "content_word_head": (
-                None if getattr(model, "content_word_head", None) is None
-                else {k: v.detach().cpu()
-                      for k, v in model.content_word_head.state_dict().items()}),
-            **({"sbpt_state": sbpt_state} if sbpt_state is not None else {}),
         },
         path,
     )
@@ -2387,9 +1598,6 @@ def main():
     parser.add_argument("--decoder-source-cross-attn",
                         type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
                         help="C612（DEV §2.2.198）：text_decoder 目标 hidden → 源 Z cross-attention 残差（默认关）")
-    parser.add_argument("--decoder-source-adaln",
-                        type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
-                        help="DEV §4.1.15：decoder 每层 pre-LN 源条件有界 AdaLN 调制（默认关，需 cross-attn 开）")
     parser.add_argument("--decoder-block-source-attn",
                         type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
                         help="DEV §4.1.16：MLSR decoder 每 block 独立 token-level source cross-attn 残差（默认由配置开启；显式传 0 可关闭，需 decoder_source_cross_attn=1）")
@@ -2404,9 +1612,6 @@ def main():
     parser.add_argument("--decoder-cross-attn-gate-value", type=float, default=None,
                         help="C653（DEV §2.2.213）：固定 gate 的残差增益（默认 1.0；"
                              "g=1/sqrt(depth)=0.2041241452319315 为线性残差）")
-    parser.add_argument("--decoder-source-orthogonal-frame-cal-slice", type=str, default=None,
-                        help="§2.2.296 CCOSF guard 固定 B_cal 切片 .pt（含 img/txt/loss_mask；"
-                             "启用 --decoder-source-orthogonal-frame 时必需）")
     parser.add_argument("--decoder-cross-attn-bounded-linear",
                         type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
                         help="C655（DEV §2.2.216）：V 逐头 RMSNorm + out_proj "
@@ -2486,9 +1691,6 @@ def main():
     parser.add_argument("--frontend-z-bypass", type=lambda s: s.lower() in ("1", "true", "yes"),
                         default=None,
                         help="C431/DEV §3.19.10：core(head(h))+零初始化 B h；不绕过 Z，默认关闭")
-    parser.add_argument("--frontend-z-bypass-init", type=str, default=None,
-                        help="DEV §8.14：可选 .pt 含 W0:[dim,768]（nn.Linear 权重方向），"
-                             "init-from 后热启动文本塔旁路；默认空=零初始化")
     parser.add_argument("--pooled-protect-rank", type=int, default=None,
                         help="DEV §2.2.163 / README §3.36：池化侧坐标分配的保护维数 k；"
                              "0=关闭（逐位旧路径）")
@@ -2514,7 +1716,7 @@ def main():
     # parse 后由 DEFAULTS 回填。不要在这里写死数值，避免与入口脚本漂移。
     parser.add_argument("--steps", type=int, default=None)
     parser.add_argument("--schedule-steps", type=int, default=None,
-                        help="课程/PAC/交叉掩码的归一化总步数（默认=--steps）；短程诊断可设为原长训练步数")
+                        help="课程/交叉掩码/EMA 的归一化总步数（默认 None：stream 取 curriculum_schedule_steps=300，none 取 --steps）")
     parser.add_argument("--batch-size", type=int, default=None,
                         help="单次前向 microbatch（默认见 model/config.py=1；资源、更新延迟与样本条件允许时可显式设为 2/4）")
     parser.add_argument("--lr", type=float, default=None)
@@ -2560,14 +1762,6 @@ def main():
                         help="C291：冻结全部 text_decoder 参数更新，保留输入到reader/encoder的梯度")
     parser.add_argument("--cross-text-gen-point", choices=["reader", "predictor"], default=None,
                         help="C302：I→T CE 读取 reader（旧行为）或共享 predictor 的同一 latent 节点")
-    parser.add_argument("--sbpt-step-period", type=int, default=None,
-                        help="DEV §2.2.304 SBPT：optimizer step 周期 q（0=关闭；默认关闭）")
-    parser.add_argument("--sbpt-step-paired", type=int, default=None,
-                        help="DEV §2.2.304 SBPT：每周期 p 个配对优化器步（0<p≤q）")
-    parser.add_argument("--sbpt-manifest", default=None,
-                        help="DEV §2.2.304 SBPT：配对 manifest JSON 路径")
-    parser.add_argument("--sbpt-parquet", default=None,
-                        help="DEV §2.2.304 SBPT：源 image/caption parquet 路径")
     parser.add_argument("--cross-txt-reader", choices=["attention", "relation_field", "linear"], default=None,
                         help="C28：文本 query 的图像源读取基元，默认 attention")
     parser.add_argument("--cross-txt-q-adapter", choices=["none", "lif", "gelu"],
@@ -2603,18 +1797,6 @@ def main():
                         help="§2.2.29(b)：image/text 教师适配器共享同一线性映射")
     parser.add_argument("--native-pool-init-seed", type=int, default=None,
                         help="C560 配对对照：>0 时在独立 fork RNG 中初始化 NP 适配器；默认 0")
-    parser.add_argument("--native-pool-adapter-kind", type=str, default=None,
-                        help="DEV §2.2.119(9k)：learned（默认）|closed_form")
-    parser.add_argument("--native-pool-adapter-ridge", type=float, default=None,
-                        help="闭式适配器的相对岭系数（λ=ridge·mean(diag(XᵀX))）")
-    parser.add_argument("--native-pool-adapter-warmup", type=int, default=None,
-                        help="闭式适配器首次拟合所需 FIFO 行数（须 > dim）")
-    parser.add_argument("--native-pool-adapter-refit", type=int, default=None,
-                        help="闭式适配器重估间隔（新增行数；0=只拟合一次）")
-    parser.add_argument("--native-pool-adapter-capacity", type=int, default=None,
-                        help="闭式适配器 FIFO 容量（行）")
-    parser.add_argument("--native-pool-adapter-center", type=int, default=None,
-                        help="DEV §2.2.119(9l)：closed_form 下中心化拟合与余弦（0|1）")
     parser.add_argument("--trunk-backbone", type=str, default=None,
                         help="DEV §2.2.119(10r)：共享 core/trunk 主干（空=沿用 encoder）")
     parser.add_argument("--core-backbone", type=str, default=None,
@@ -2628,10 +1810,8 @@ def main():
                              "做逐头 RMS 归一化（默认关）")
     parser.add_argument("--core-ema-blocks", type=int, default=None,
                         help="DEV §2.2.119(10r)：追加的标量门控 EMA 块数（0=不追加）")
-    parser.add_argument("--pac-new-lr-scale", type=float, default=None,
-                        help="覆盖新模态前端/解码器参数组 lr 倍率（默认 None→3.0）")
-    parser.add_argument("--pac-z-lr-scale", type=float, default=None,
-                        help="覆盖 S2 起 shared/Z 参数组 lr 倍率（默认 None→0.1；1=不缩小）")
+    parser.add_argument("--new-modality-lr-scale", type=float, default=None,
+                        help="覆盖新模态前端/解码器参数组 lr 静态倍率（默认 None→3.0）")
     parser.add_argument("--recon-weight", type=float, default=None,
                         help="自重建总权重（默认 None→cfg=1.0；仅用于损失平衡实验）")
     parser.add_argument("--cross-mask-weight", type=float, default=None,
@@ -2686,9 +1866,6 @@ def main():
                         help="cosine EMA 的 μ0，默认取 ema_decay")
     parser.add_argument("--ema-decay-end", type=float, default=None,
                         help="cosine EMA 的 μ1，默认 1.0")
-    parser.add_argument("--pac", dest="pac_enabled",
-                        type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
-                        help="覆盖 PAC 开关（默认开启；传 0 关闭）")
     parser.add_argument("--anchor-modality", choices=["image", "text"], default=None)
     # 二阶反塌缩统一为谱势（math.md §2.2.10.7，2026-12-03 精简）：--var-weight/--cov-weight/
     # --align-cov-weight/--align-gauss-weight/--align-ema-weight/--align-ema-alpha/--token-rank-weight
@@ -2700,9 +1877,6 @@ def main():
                         help="图像 block masking（I-JEPA 多块连续掩码；默认开启，传 0 退回逐位置 Bernoulli）")
     parser.add_argument("--block-mask-num", type=int, default=None)          # I-JEPA 式多块掩码的块数
     parser.add_argument("--spectral-reg", type=str, default=None)            # 谱势反塌缩：none|gauss|bures|lower|logdet|logsq；lower=单边低谱（DEV §2.2.11.8，默认 gauss）
-    parser.add_argument("--joint-window-spectral-correction",
-                        type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
-                        help="C192 DEV：步末补最终window与各块前缀gauss的行梯度差；仅单卡/full gauss，默认关闭")
     parser.add_argument("--spectral-eps", type=float, default=None)          # bures/logdet/logsq 特征值 clamp；不传=cfg/旧ckpt 1e-6
     parser.add_argument("--token-spectral-weight", type=float, default=None) # 谱势→有效 token Z；默认 0.3 开启
     parser.add_argument("--token-spectral-pac-ungated",
@@ -2733,8 +1907,6 @@ def main():
                         help="C630 EMA β；0=由 mean K 推导 2/(K+1)（默认 0）")
     parser.add_argument("--token-pos-pr-weight", type=float, default=None,
                         help="DEV §2.2.11.9：rank-local 位置 q 窗口 W/N 的 PR 铰链，默认 0")
-    parser.add_argument("--shared-concept-lexicon", default=None,
-                        help="概念词表 JSON：{\"ids\": [...]} 或 id 列表；权重>0 时必须提供")
     parser.add_argument("--z-output-center", type=int, default=None,
                         help="DEV §2.2.217 B1：Z 输出端因果 running-mean 去共模（0/1，默认 0）")
     parser.add_argument("--z-output-center-window", type=int, default=None,
@@ -2749,9 +1921,6 @@ def main():
                         help="DEV §2.2.218 B2：ρ 阈值 τ（默认 0.5）")
     # DEV §2.2.119.4(10p) 图像侧 gauge fix（默认关）。
     # DEV §2.2.119.4(9c) 跨模态词原型对齐（WPA，默认关闭）
-    parser.add_argument("--word-proto-holdout-groups", type=str, default=None,
-                        help="留出词类别（逗号分隔，取 lexicon JSON 的 groups 键，如 color,nature）；"
-                             "这些词只从 WPA 的 softmax 键与正例中移除，用于留出词验收")
     parser.add_argument("--sample-contrast-weight", type=float, default=None,
                         help="P1 样本级对比头；B=1 用 FIFO 队列提供负样本（默认 0）")
     parser.add_argument("--sample-contrast-loss", choices=["infonce", "siglip"],
@@ -2781,20 +1950,6 @@ def main():
     parser.add_argument("--sample-contrast-min-queue", type=int, default=None)
     parser.add_argument("--sample-contrast-temperature", type=float, default=None)
     parser.add_argument("--sample-contrast-bias", type=float, default=None)
-    parser.add_argument("--teacher-key-query-ckpt", type=str, default=None,
-                        help="§2.2.49 冻结共享线性 query 读出 A（z->key）的制品；"
-                             "需要 teacher-key-contrast-weight>0、kind=linear、shared=1，"
-                             "且不能与 --resume 同用")
-    parser.add_argument("--teacher-global-proj-ckpt", type=str, default=None,
-                        help="§2.2.38：从已有 ckpt 的冻结线性 key 头复制 teacher_global_proj；"
-                             "需要 --teacher-global-token 1，且不能与 --resume 同用")
-    # §2.2.37 条件样本记忆 / source margin / teacher audit / hard-pair token replay。
-    parser.add_argument("--source-margin-weight", type=float, default=None)
-    parser.add_argument("--source-margin-margin", type=float, default=None)
-    parser.add_argument("--source-margin-mode",
-                        choices=["txt_from_img", "img_from_txt", "both"], default=None)
-    parser.add_argument("--source-margin-teacher-gate", type=int, choices=[0, 1],
-                        default=None)
     parser.add_argument("--gram-anchor-weight", type=float, default=None)    # 冻结锚点的逐 token Gram 权重
     parser.add_argument("--token-anchor-weight", type=float, default=None,
                         help="逐 token 有效位 MSE 到冻结初始锚；默认 0（DEV C6）")
@@ -2871,27 +2026,9 @@ def main():
                         help="C307：cd_rms 的 D/gamma 初始化标准差；默认 0=C288 零初始化，C 仍恒等")
     parser.add_argument("--ssm-readout-lr-scale", type=float, default=None,
                         help="C307：全部可训练 SSM readout 参数的独立 LR 倍率；默认 1=留在原参数组")
-    # 平稳性门控多阶段课程（§3.4.2；默认开启，传 0 退回旧行为）
-    parser.add_argument("--curriculum-enabled", type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
-                        help="平稳性门控多阶段课程（默认开启；传 0 关闭，退回旧行为）")
-    parser.add_argument("--curriculum-psi-reg-scale", type=float, default=None,
-                        help="S1/S2 期间 Ψ 纯正则（var/h_var/h_cov）权重缩放（默认 1.0 全权重，区别于读端薄接口 psi_read ×0.3）")
-    parser.add_argument("--curriculum-s1-end", type=float, default=None,
-                        help="S1→S2 边界（归一化步数）：S1 只写/建 Z（默认 0.45；score_anchor 激活已解耦到 --score-anchor-start）")
-    parser.add_argument("--curriculum-s3-start", type=float, default=None,
-                        help="S3 起始（归一化步数），即 Ψ 改端 L_consist/L_gen 激活起点（默认 0.55；动态门控开启时仅作固定比例回退路径的默认值）")
-    parser.add_argument("--curriculum-eps", type=float, default=None,
-                        help="动态门控 drift_t 平稳阈值 ε（默认 0.02，设计断言，tiny 冒烟标定）")
-    parser.add_argument("--curriculum-stationary-window", type=int, default=None,
-                        help="动态门控滑窗步数 w（默认 200，设计断言）")
-    parser.add_argument("--curriculum-dynamic-gating", type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
-                        help="S1→S3 指标动态门控（默认开启；传 0 退回固定步数比例，等价旧行为）")
-    parser.add_argument("--curriculum-max-s1-frac", type=float, default=None,
-                        help="动态门控有界回退上界 t_max（默认 0.6）：S3 最迟在该归一化步数强制开启")
-    parser.add_argument("--curriculum-use-mbar-delta", type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
-                        help="合成门控：把 M̄ 尺度差 Δ=σ_fast−σ_slow 的启发式阈值合取进 S3 推进判据（默认 False；True 时需 drift<ε 且 |Δ|<δ 才提前推进。Lean 只证合取使调度更严、只延迟；未证 Δ 是平稳证书）")
-    parser.add_argument("--curriculum-mbar-delta-eps", type=float, default=None,
-                        help="合成门控 Δ 平稳阈值 δ（默认 0.1，设计断言，tiny 冒烟标定）")
+    # 课程模式（training/curriculum.py；旧多阶段课程/PAC 调度已于 2026-12-25 移除）
+    parser.add_argument("--curriculum-mode", choices=["none", "stream"], default=None,
+                        help="trunk 课程模式：stream（默认，最新主线 fresh-stream 配方）或 none（沿用 steps）")
     parser.add_argument("--escape-loss-weight", type=float, default=None,
                         help="反塌缩逃逸损失 L_esc 权重 w_esc（默认见 model/config.py=0.5，τ=1.0；math.md §2.2.8.3，Lean 已证 G'(0)≠0）")
     parser.add_argument("--escape-loss-tau", type=float, default=None,
@@ -2902,8 +2039,6 @@ def main():
                         default=None, help="四阶目标：3 或高斯 plug-in 期望校正 3((n-1)/n)^2")
     parser.add_argument("--higher-order-joint-gate", type=lambda s: s.lower() in ("1", "true", "yes"),
                         default=None, help="1=在 n<5 时跳过与二阶单位方差不可联合达标的四阶项")
-    parser.add_argument("--score-anchor-start", type=float, default=None,
-                        help="score_anchor 激活起点（归一化步数），与课程阶段解耦（默认 0.0=全程开启）")
     parser.add_argument("--flow-in-pretrain", type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
                         help="主预训是否计 flow 损失（默认 False：Flow 仅在 --flow-stage-steps 冻结 E 阶段）")
     # —— onset 自适应门控 λ(t)（math.md §2.2.14.11，Lean Adapt-M5 已验证契约安全；默认关闭，待 tiny/3B A/B）——
@@ -2955,7 +2090,7 @@ def main():
     parser.add_argument("--diag-every", type=int, default=None,
                         help="重诊断/IPR/M̄ 健康统计的采集间隔（步）；首尾步始终采集，损失与 M̄ 训练状态每步更新")
     parser.add_argument("--track-optin", type=str, default=None,
-                        help="显式启用训练日志 opt-in 分组（逗号分隔: mbar_detail,token_detail,cross_pred_detail,pooled_detail,sample_contrast_detail,legacy_features；或 all）；默认仅 trunk")
+                        help="显式启用训练日志 opt-in 分组（逗号分隔: pooled_detail；或 all）；默认仅 trunk")
     parser.add_argument("--health-samples", type=int, default=None,
                         help="健康断言平均的 batch 数（默认见 model/config.py；降低小 batch 统计噪声）")
     parser.add_argument("--health-expect-collapse", action="store_true",
@@ -3034,67 +2169,6 @@ def main():
         if not isinstance(rgb_stats, dict):
             raise ValueError("--rgb-stats-file 必须包含 JSON object")
     args._rgb_stats = rgb_stats
-    _scon_ids: tuple[int, ...] = ()
-    _scon_prior: tuple[float, ...] = ()
-    _scon_bias: tuple[float, ...] = ()
-    _scon_path = getattr(args, "shared_concept_lexicon", None)
-    _scon_groups: dict[str, list[int]] = {}
-    if _scon_path:
-        _scon_data = json.loads(Path(_scon_path).read_text(encoding="utf-8"))
-        if isinstance(_scon_data, dict):
-            _g = _scon_data.get("groups")
-            if isinstance(_g, dict):
-                _scon_groups = {str(k): [int(v) for v in vs]
-                                for k, vs in _g.items() if isinstance(vs, (list, tuple))}
-            _scon_data = _scon_data.get("ids", [])
-        _scon_ids = tuple(int(x) for x in _scon_data)
-    # WPA 留出词（DEV §2.2.119.4(9b)）：按 lexicon 的语义类别取下标；只影响
-    # softmax 键与正例，不改变原型更新，因此留出词仍可被事后评估。
-    _wp_holdout: tuple[int, ...] = ()
-    _ho_spec = getattr(args, "word_proto_holdout_groups", None)
-    if _ho_spec:
-        if not _scon_groups:
-            raise ValueError(
-                "--word-proto-holdout-groups 需要 lexicon JSON 含 groups 字段")
-        _names = [s.strip() for s in str(_ho_spec).split(",") if s.strip()]
-        _missing = [n for n in _names if n not in _scon_groups]
-        if _missing:
-            raise ValueError(f"--word-proto-holdout-groups 未知类别: {_missing}")
-        _idx = sorted({i for n in _names for i in _scon_groups[n]})
-        if _scon_ids and _idx and max(_idx) >= len(_scon_ids):
-            raise ValueError(
-                "word-proto-holdout-groups 的下标超出 lexicon ids 长度")
-        _wp_holdout = tuple(_idx)
-    _scon_prior_path = getattr(args, "shared_concept_class_prior", None)
-    if _scon_prior_path:
-        _prior_blob = json.loads(Path(_scon_prior_path).read_text(encoding="utf-8"))
-        if isinstance(_prior_blob, dict):
-            _prior_ids = _prior_blob.get("ids")
-            if _prior_ids is not None and tuple(int(x) for x in _prior_ids) != _scon_ids:
-                raise ValueError(
-                    "--shared-concept-class-prior ids 与 --shared-concept-lexicon 不一致")
-            _prior_blob = _prior_blob.get("prior", [])
-        _scon_prior = tuple(float(x) for x in _prior_blob)
-        if abs(sum(_scon_prior) - 1.0) > 1e-3:
-            raise ValueError("--shared-concept-class-prior 必须先归一化到和=1")
-    _scon_bias_path = getattr(args, "shared_concept_logit_bias", None)
-    if _scon_bias_path:
-        _bias_blob = json.loads(Path(_scon_bias_path).read_text(encoding="utf-8"))
-        if isinstance(_bias_blob, dict):
-            _bias_ids = _bias_blob.get("ids")
-            if _bias_ids is not None and tuple(int(x) for x in _bias_ids) != _scon_ids:
-                raise ValueError(
-                    "--shared-concept-logit-bias ids 与 --shared-concept-lexicon 不一致")
-            _bias_blob = _bias_blob.get("bias", [])
-        _scon_bias = tuple(float(x) for x in _bias_blob)
-        if not _scon_bias:
-            raise ValueError("--shared-concept-logit-bias 为空")
-    if ((float(getattr(args, "shared_concept_weight", 0.0) or 0.0) > 0.0
-         or float(getattr(args, "shared_concept_token_weight", 0.0) or 0.0) > 0.0)
-            and len(_scon_ids) < 2):
-        raise ValueError(
-            "--shared-concept-weight/--shared-concept-token-weight>0 "
-            "需要 --shared-concept-lexicon 提供 >=2 个 ids")
     # 新旧 CLI 字段归一：--encoder/--trunk-backbone/--decoder 优先；旧 --backbone
     # 作为三处总开关，旧 --core-backbone 只覆盖 trunk。
     _legacy_bb = args.backbone
@@ -3132,7 +2206,6 @@ def main():
         decoder=_decoder_arg,
         decoder_source_skip=args.decoder_source_skip,
         decoder_source_cross_attn=args.decoder_source_cross_attn,
-        decoder_source_adaln=args.decoder_source_adaln,
         decoder_block_source_attn=args.decoder_block_source_attn,
         decoder_query_center_tokens=args.decoder_query_center_tokens,
         decoder_cross_attn_lr_scale=args.decoder_cross_attn_lr_scale,
@@ -3179,9 +2252,6 @@ def main():
         text_head_dense_residual=args.text_head_dense_residual,
         text_head_jl_seed=args.text_head_jl_seed,
         frontend_z_bypass=args.frontend_z_bypass,
-        frontend_z_bypass_init=(
-            args.frontend_z_bypass_init
-            if args.frontend_z_bypass_init is not None else ""),
         pooled_protect_rank=args.pooled_protect_rank,
         pooled_protect_basis=args.pooled_protect_basis,
         pooled_protect_mode=args.pooled_protect_mode,
@@ -3193,7 +2263,6 @@ def main():
         block_mask=args.block_mask,
         block_mask_num=args.block_mask_num,
         spectral_reg=args.spectral_reg,
-        joint_window_spectral_correction=args.joint_window_spectral_correction,
         spectral_eps=getattr(args, "spectral_eps", None),
         token_spectral_weight=args.token_spectral_weight,
         token_spectral_pac_ungated=args.token_spectral_pac_ungated,
@@ -3235,12 +2304,6 @@ def main():
         sample_contrast_min_queue=args.sample_contrast_min_queue,
         sample_contrast_temperature=args.sample_contrast_temperature,
         sample_contrast_bias=args.sample_contrast_bias,
-        source_margin_weight=args.source_margin_weight,
-        source_margin_margin=args.source_margin_margin,
-        source_margin_mode=args.source_margin_mode,
-        source_margin_teacher_gate=(
-            None if args.source_margin_teacher_gate is None
-            else bool(args.source_margin_teacher_gate)),
         gram_anchor_weight=args.gram_anchor_weight,
         token_anchor_weight=args.token_anchor_weight,
         token_spectral_floor_rel=args.token_spectral_floor_rel,
@@ -3276,10 +2339,6 @@ def main():
         cross_text_decoder_grad_block=args.cross_text_decoder_grad_block,
         freeze_text_decoder=args.freeze_text_decoder,
         cross_text_gen_point=getattr(args, "cross_text_gen_point", None),
-        sbpt_step_period=getattr(args, "sbpt_step_period", None),
-        sbpt_step_paired=getattr(args, "sbpt_step_paired", None),
-        sbpt_manifest=(getattr(args, "sbpt_manifest", None) or ""),
-        sbpt_parquet=(getattr(args, "sbpt_parquet", None) or ""),
         cross_txt_reader=args.cross_txt_reader,
         cross_txt_q_adapter=args.cross_txt_q_adapter,
         cross_txt_q_adapter_steps=args.cross_txt_q_adapter_steps,
@@ -3294,12 +2353,6 @@ def main():
         native_token_distill_weight=args.native_token_distill_weight,
         native_pool_shared_adapter=args.native_pool_shared_adapter,
         native_pool_init_seed=args.native_pool_init_seed,
-        native_pool_adapter_kind=args.native_pool_adapter_kind,
-        native_pool_adapter_ridge=args.native_pool_adapter_ridge,
-        native_pool_adapter_warmup=args.native_pool_adapter_warmup,
-        native_pool_adapter_refit=args.native_pool_adapter_refit,
-        native_pool_adapter_capacity=args.native_pool_adapter_capacity,
-        native_pool_adapter_center=args.native_pool_adapter_center,
         trunk_backbone=_trunk_arg,
         core_norm_kind=args.core_norm_kind,
         core_qk_norm=args.core_qk_norm,
@@ -3307,8 +2360,7 @@ def main():
         lr_warmup_steps=args.lr_warmup_steps,
         lr_cosine=args.lr_cosine,
         lr_min_ratio=args.lr_min_ratio,
-        pac_new_lr_scale=args.pac_new_lr_scale,
-        pac_z_lr_scale=args.pac_z_lr_scale,
+        new_modality_lr_scale=args.new_modality_lr_scale,
         recon_weight=args.recon_weight,
         cross_weight=args.cross_weight,
         cross_txt_weight=args.cross_txt_weight,
@@ -3330,7 +2382,6 @@ def main():
         ema_decay_schedule=args.ema_decay_schedule,
         ema_decay_start=args.ema_decay_start,
         ema_decay_end=args.ema_decay_end,
-        pac_enabled=args.pac_enabled,
         anchor_modality=args.anchor_modality,
         psi_enabled=args.psi_enabled,
         psi_transient_steps=args.psi_transient_steps,
@@ -3368,22 +2419,12 @@ def main():
         share_trunk=args.share_trunk,
         embed_factor=args.embed_factor,
         grad_checkpoint=args.grad_checkpoint,
-        curriculum_enabled=args.curriculum_enabled,
-        curriculum_psi_reg_scale=args.curriculum_psi_reg_scale,
-        curriculum_s1_end=args.curriculum_s1_end,
-        curriculum_s3_start=args.curriculum_s3_start,
-        curriculum_eps=args.curriculum_eps,
-        curriculum_stationary_window=args.curriculum_stationary_window,
-        curriculum_dynamic_gating=args.curriculum_dynamic_gating,
-        curriculum_max_s1_frac=args.curriculum_max_s1_frac,
-        curriculum_use_mbar_delta=args.curriculum_use_mbar_delta,
-        curriculum_mbar_delta_eps=args.curriculum_mbar_delta_eps,
+        curriculum_mode=args.curriculum_mode,
         escape_loss_weight=args.escape_loss_weight,
         escape_loss_tau=args.escape_loss_tau,
         higher_order_weight=args.higher_order_weight,
         higher_order_target_mode=args.higher_order_target_mode,
         higher_order_joint_gate=args.higher_order_joint_gate,
-        score_anchor_start=args.score_anchor_start,
         flow_in_pretrain=args.flow_in_pretrain,
         adapt_gate_enabled=args.adapt_gate,
         adapt_gate_lambda_min=args.adapt_gate_lambda_min,
@@ -3391,25 +2432,18 @@ def main():
         adapt_gate_beta=args.adapt_gate_beta,
         adapt_gate_gamma=args.adapt_gate_gamma,
         adapt_gate_space=args.adapt_gate_space,
-        **optin_config_kwargs(args, _scon_ids, _scon_prior, _scon_bias, _wp_holdout),
+        **optin_config_kwargs(args),
     )
     if args.init_config_from == "init" and resume_blob is None:
         if init_blob is None:
             raise ValueError("--init-config-from=init 需要 --init-from")
         cfg = apply_init_config_overrides(cfg, init_blob, cli_explicit_dests)
-        # 新 run 显式更换银行路径时，不得沿用 init ckpt 的旧 SHA；模型构造
-        # 会把新制品的实际 SHA 写回。未显式给路径时仍继承原路径/SHA。
-        if "instance_retention_ckpt" in cli_explicit_dests:
-            cfg.instance_retention_sha256 = ""
         # config_from_checkpoint 只迁移缺失字段；这里继承的是已迁移 cfg，
         # 不会把当前新建配置的 InfoNCE=1/crossattn 默认带回来。
     if os.environ.get("C478_ASSERT_CONFIG") == "1":
         # 实验启动硬门禁：防止 CLI dest/init 继承导致“以为关了，实际还开着”。
         expected_scope = os.environ.get("C478_EXPECTED_SCOPE", "")
         assert cfg.loss_scope == expected_scope, (cfg.loss_scope, expected_scope)
-        # 用 not 而非 `is False`：init cfg 可能带入 numpy/非原生 bool，身份比较会假失败。
-        assert not cfg.pac_enabled, cfg.pac_enabled
-        assert not cfg.curriculum_enabled, cfg.curriculum_enabled
         # weight_decay 是优化器参数（args.weight_decay → build_optimizer），
         # 不是 MJEPAConfig 字段；旧写法 cfg.weight_decay 会在启动时 AttributeError。
         assert float(args.weight_decay) == 0.0, args.weight_decay
@@ -3421,8 +2455,7 @@ def main():
             assert float(cfg.sample_contrast_weight) == 1.0
         print("C478_CONFIG_ASSERT_PASS",
               json.dumps({"loss_scope": cfg.loss_scope,
-                          "pac_enabled": cfg.pac_enabled,
-                          "curriculum_enabled": cfg.curriculum_enabled,
+                          "curriculum_mode": cfg.curriculum_mode,
                           "weight_decay": args.weight_decay}), flush=True)
     if resume_blob is not None:
         # resume：cfg 以 checkpoint 为准，忽略本次 CLI 覆盖项（保证权重形状一致）。
@@ -3438,10 +2471,6 @@ def main():
         # 未显式传参时保持 None，不改变旧 resume 行为。
         for _c785_field in (
                 "raw_teacher_mean_weight",
-                "raw_teacher_shared_proj",
-                "raw_teacher_shared_mode",
-                "raw_teacher_wc_basis",
-                "raw_teacher_wc_weight",
                 "native_pool_distill_weight",
                 "native_pool_residual_weight",
                 "decoder_cross_attn_msg_ratio_cap",
@@ -3449,12 +2478,6 @@ def main():
             _c785_val = getattr(args, _c785_field, None)
             if _c785_val is not None:
                 setattr(cfg, _c785_field, _c785_val)
-        # DEV §2.2.304 SBPT：纯训练分布 schedule/manifest 字段，resume 显式传入时覆盖
-        for _sbpt_field in ("sbpt_step_period", "sbpt_step_paired",
-                            "sbpt_manifest", "sbpt_parquet"):
-            _sbpt_val = getattr(args, _sbpt_field, None)
-            if _sbpt_val is not None:
-                setattr(cfg, _sbpt_field, _sbpt_val)
         # DEV §2.2.305 Cloze-TC：跨模态文本 query 输入协议（只改输入构造/监督位置，
         # 不改权重形状与损失权重）；仅在本轮 CLI 显式传入时覆盖 resume cfg。
         if "cross_text_all_mask_query" in cli_explicit_dests:
@@ -3478,11 +2501,6 @@ def main():
                 cfg.spt_input_mode = "auto"
             if "spt_depth" not in cli_explicit_dests:
                 cfg.spt_depth = 4  # 新默认 loop 深度（旧 ckpt 休眠值 1 不应覆盖）
-        # DEV §4.1.15 源条件 AdaLN：opt-in 结构开关仅在本轮 CLI 显式传入时覆盖
-        # resume cfg，使旧 ckpt 可 --resume 并新建 source_adaln.* 参数（权重形状
-        # 由该模块固定 cap/hidden 决定，不随旧 ckpt 改变；optimizer 走前缀保留）。
-        if "decoder_source_adaln" in cli_explicit_dests:
-            cfg.decoder_source_adaln = bool(args.decoder_source_adaln)
         # DEV §4.1.18：chat_template 默认协议需要显式启用特殊 token 排除；resume 旧 ckpt
         # 时必须允许本轮 CLI 显式覆盖该字段，否则旧 ckpt 会静默保留 migration 的 False。
         if "semantic_alignment_exclude_special_tokens" in cli_explicit_dests:
@@ -3492,67 +2510,6 @@ def main():
         # 可 --resume 并新建 block_source_attn.* 参数（固定 cap=0.5/内 gate=1/sqrt(24)）。
         if "decoder_block_source_attn" in cli_explicit_dests:
             cfg.decoder_block_source_attn = bool(args.decoder_block_source_attn)
-        # §2.2.275 PGCT 纯损失标量/掩码参数只在本轮 CLI 显式传入时覆盖 resume cfg；
-        # 结构/容量（mode/basis/capacity/min_fit）不在此处覆盖，避免权重/队列形状错配。
-        for _pgct_field in (
-                "raw_teacher_pgct_weight",
-                "raw_teacher_pgct_private_weight",
-                "raw_teacher_pgct_stopgrad",
-                "raw_teacher_pgct_mask_seed",
-                "raw_teacher_pgct_mask_ratio",
-                "raw_teacher_pgct_online_refit_every",
-                "raw_teacher_pgct_ridge",
-                "raw_teacher_pgct_cov_ridge"):
-            if _pgct_field in cli_explicit_dests:
-                setattr(cfg, _pgct_field, getattr(args, _pgct_field))
-        # §2.2.278 BL-TCA 纯损失标量/校准参数允许 resume 显式覆盖；basis/operator
-        # 结构路径不在此处覆盖，避免与读出头维度/私有均值形状错配。
-        for _bltca_field in (
-                "raw_teacher_bltca_weight",
-                "raw_teacher_bltca_private_weight",
-                "raw_teacher_bltca_alpha_sh_image",
-                "raw_teacher_bltca_alpha_sh_text",
-                "raw_teacher_bltca_alpha_pr_image",
-                "raw_teacher_bltca_alpha_pr_text"):
-            if _bltca_field in cli_explicit_dests:
-                setattr(cfg, _bltca_field, getattr(args, _bltca_field))
-        # §2.2.279 OBDC 纯损失标量/校准参数允许 resume 显式覆盖；basis/operator
-        # 结构路径不在此处覆盖，避免与固定维度/私有均值形状错配。
-        for _obdc_field in (
-                "raw_teacher_obdc_weight",
-                "raw_teacher_obdc_loss_mode",
-                "raw_teacher_obdc_private_weight",
-                "raw_teacher_obdc_alpha_sh_image",
-                "raw_teacher_obdc_alpha_sh_text",
-                "raw_teacher_obdc_alpha_pr_image",
-                "raw_teacher_obdc_alpha_pr_text",
-                "raw_teacher_obdc_private_shrink",
-                "raw_teacher_obdc_private_shrink_warmup",
-                "raw_teacher_obdc_private_shrink_raw_loss",
-                "raw_teacher_obdc_output_center"):
-            if _obdc_field in cli_explicit_dests:
-                setattr(cfg, _obdc_field, getattr(args, _obdc_field))
-        # §2.2.281 CD-NRD 纯损失标量/采样参数允许 resume 显式覆盖；
-        # donor_capacity 改变持久 buffer 形状，不在此处覆盖。
-        for _cdnrd_field in (
-                "raw_teacher_cdnrd_weight",
-                "raw_teacher_cdnrd_ema_beta",
-                "raw_teacher_cdnrd_seed",
-                "raw_teacher_cdnrd_p_empty",
-                "raw_teacher_cdnrd_p_m",
-                "raw_teacher_cdnrd_p_o",
-                "raw_teacher_cdnrd_p_j",
-                "raw_teacher_cdnrd_swap_prob",
-                "raw_teacher_cdnrd_soft_weight",
-                "raw_teacher_cdnrd_w_min",
-                "raw_teacher_cdnrd_w_max",
-                "raw_teacher_cdnrd_soft_eps",
-                "raw_teacher_cdnrd_fast_ema_beta"):
-            if _cdnrd_field in cli_explicit_dests:
-                setattr(cfg, _cdnrd_field, getattr(args, _cdnrd_field))
-        if args.instance_retention_ckpt is not None:
-            # 允许制品迁移到新路径；SHA 仍取 ckpt，模型构造会校验内容一致。
-            cfg.instance_retention_ckpt = args.instance_retention_ckpt
         if (args.flow_loop_depth is not None
                 and int(args.flow_loop_depth) != int(cfg.flow_loop_depth)):
             raise ValueError(
@@ -3571,36 +2528,13 @@ def main():
         for _cp_field in (
                 "cross_pred_normalization", "cross_pred_source_norm",
                 "cross_pred_target_norm", "cross_pred_row_weight",
-                "cross_pred_missing", "cross_pred_pair_scale",
-                "cross_pred_target_weights"):
+                "cross_pred_missing", "cross_pred_pair_scale"):
             _cp_value = getattr(args, _cp_field, None)
             if _cp_value is not None:
                 setattr(cfg, _cp_field, _cp_value)
         cfg = apply_c111_resume_overrides(cfg, args)
-        if args.image_flow_sample_steps is not None:
-            cfg.image_flow_sample_steps = args.image_flow_sample_steps
-        if args.image_flow_weight is not None and float(args.image_flow_weight) > 0.0:
-            if float(getattr(cfg, "image_flow_weight", 0.0) or 0.0) <= 0.0:
-                raise ValueError(
-                    "resume 不允许从 image_flow_weight=0 用 CLI 创建新参数分支；"
-                    "请作为新初始化运行，或使用已启用 image_flow 的 checkpoint")
-            cfg.image_flow_weight = float(args.image_flow_weight)
         # 纯损失标量 / 布尔开关不影响权重形状，resume 时允许 CLI 覆盖对照。
         # 反塌缩逃逸损失（math.md §2.2.8.3）：旧 ckpt 里 weight=0，对照需可开
-        if args.minimal_pair_enable is not None:
-            cfg.minimal_pair_enable = bool(args.minimal_pair_enable)
-        if args.minimal_pair_weight is not None:
-            cfg.minimal_pair_weight = float(args.minimal_pair_weight)
-        if args.minimal_pair_margin is not None:
-            cfg.minimal_pair_margin = float(args.minimal_pair_margin)
-        if args.minimal_pair_lexicon:
-            cfg.minimal_pair_lexicon = args.minimal_pair_lexicon
-        if args.minimal_pair_require_scene_filter is not None:
-            cfg.minimal_pair_require_scene_filter = bool(
-                args.minimal_pair_require_scene_filter)
-        if args.minimal_pair_delta_reference is not None:
-            cfg.minimal_pair_delta_reference = bool(
-                args.minimal_pair_delta_reference)
         if args.escape_loss_weight is not None:
             cfg.escape_loss_weight = args.escape_loss_weight
         if args.escape_loss_tau is not None:
@@ -3614,15 +2548,8 @@ def main():
             cfg.score_valid_mask = bool(args.score_valid_mask)
         if args.token_spectral_weight is not None:
             cfg.token_spectral_weight = args.token_spectral_weight
-        if getattr(args, "token_rank_sensitive_weight", None) is not None:
-            cfg.token_rank_sensitive_weight = float(args.token_rank_sensitive_weight)
-        if getattr(args, "token_rank_sensitive_eps", None) is not None:
-            cfg.token_rank_sensitive_eps = float(args.token_rank_sensitive_eps)
         if args.token_spectral_pac_ungated is not None:
             cfg.token_spectral_pac_ungated = bool(args.token_spectral_pac_ungated)
-        if args.spectral_smallbatch_mode is not None:
-            cfg.spectral_smallbatch_mode = args.spectral_smallbatch_mode
-        apply_joint_window_resume_guard(cfg, args.joint_window_spectral_correction)
         # 方向 A 边际高阶矩反塌缩（math.md §2.2.14.8）：纯损失标量，不影响权重形状，resume 对照需可开
         if args.higher_order_weight is not None:
             cfg.higher_order_weight = args.higher_order_weight
@@ -3630,11 +2557,6 @@ def main():
             cfg.higher_order_target_mode = args.higher_order_target_mode
         if args.higher_order_joint_gate is not None:
             cfg.higher_order_joint_gate = args.higher_order_joint_gate
-        # M̄ Δ 合成门控（math.md §3.4.2）：默认关，对照可开
-        if args.curriculum_use_mbar_delta is not None:
-            cfg.curriculum_use_mbar_delta = bool(args.curriculum_use_mbar_delta)
-        if args.curriculum_mbar_delta_eps is not None:
-            cfg.curriculum_mbar_delta_eps = args.curriculum_mbar_delta_eps
         # onset 自适应门控 λ(t)（math.md §2.2.14.11）：纯标量/布尔/字符串，不影响权重形状，resume 对照可开
         if args.adapt_gate is not None:
             cfg.adapt_gate_enabled = bool(args.adapt_gate)
@@ -3648,21 +2570,6 @@ def main():
             cfg.adapt_gate_gamma = float(args.adapt_gate_gamma)
         if args.adapt_gate_space is not None:
             cfg.adapt_gate_space = args.adapt_gate_space
-        # URGC 统一重建–生成课程（DEV §2.2.75）：纯损失权重标量/布尔，不影响权重形状，resume 对照可开
-        if args.unified_gen_curriculum is not None:
-            cfg.unified_gen_curriculum = bool(args.unified_gen_curriculum)
-        if args.gen_ramp_start is not None:
-            cfg.gen_ramp_start = float(args.gen_ramp_start)
-        if args.gen_ramp_end is not None:
-            cfg.gen_ramp_end = float(args.gen_ramp_end)
-        if args.source_gate_max_frac is not None:
-            cfg.source_gate_max_frac = float(args.source_gate_max_frac)
-        if args.source_gate_value is not None:
-            cfg.source_gate_value = bool(args.source_gate_value)
-        # resume 不重新执行一次性嵌入初始化，也不要求原 PCA 文件仍存在。
-        cfg.text_embedding_init = "random"
-        cfg.text_embedding_init_path = ""
-        cfg.text_embedding_projection = "random_orthogonal"
         validate_cross_modal_config(cfg, require_content_ids=False)
     # —— 主干 SSM 选择性扫描后端（math.md §3.7.4）：显式 CLI >（fresh auto）> ckpt/fresh 默认 ——
     # ssm_selective 是结构开关（换 SSM 层类）：resume 时默认沿用 ckpt（旧 ckpt 缺省 False → 逐字旧行为）；
@@ -3695,10 +2602,6 @@ def main():
     if (not math.isfinite(float(cfg.ssm_readout_lr_scale))
             or float(cfg.ssm_readout_lr_scale) <= 0.0):
         raise ValueError("ssm_readout_lr_scale 必须为有限正数")
-    # shared_concept_lexicon_ids 没有同名 CLI dest（路径是 --shared-concept-lexicon），
-    # init-config/resume 合并后必须显式写回，否则 init-from p0h 的旧 cfg 会清空它。
-    if _scon_ids:
-        cfg.shared_concept_lexicon_ids = tuple(int(x) for x in _scon_ids)
     assert cfg.width % cfg.heads == 0, f"前端宽度 ({cfg.width}) 必须能被 heads ({cfg.heads}) 整除"
     assert cfg.dim % cfg.heads == 0, f"Z/核心宽度 ({cfg.dim}) 必须能被 heads ({cfg.heads}) 整除"
     assert cfg.image_size % cfg.vision_patch == 0, "image_size 必须能被前端 patch 边长整除"
@@ -3710,7 +2613,7 @@ def main():
           f"trunk={cfg.trunk_backbone or cfg.encoder} decoder={cfg.decoder} "
           f"frontend={cfg.image_frontend} image={cfg.image_size} patch={cfg.patch_size} "
           f"latent_len={cfg.text_len} "
-          f"cross_mask={cfg.cross_mask} pac={cfg.pac_enabled} "
+          f"cross_mask={cfg.cross_mask} curriculum={cfg.curriculum_mode} "
           f"psi={cfg.psi_enabled}")
         print(f"config defaults: decoder_source_cross_attn="
               f"{cfg.decoder_source_cross_attn} cross_attn_lr_scale="
@@ -3766,44 +2669,13 @@ def main():
 
     # —— 数据装配 ——
     eval_gen = None
-    _ir_identity = ""
-    _icb_require_path = float(getattr(cfg, "icb_weight", 0.0) or 0.0) > 0.0
     if args.data == "real":
         tok_name = (args.llada_model if args.tokenizer == "llada"
                     else args.siglip2_text_model if args.tokenizer == "siglip_text"
                     else args.tokenizer_name)
-        if float(getattr(cfg, "instance_retention_weight", 0.0) or 0.0) > 0.0:
-            from model.optin.instance_retention import read_instance_bank_identity
-            _ir_identity = read_instance_bank_identity(cfg.instance_retention_ckpt)
         if data_cfg and data_cfg.get("train"):
             # 中档 manifest：train 多数据集加权混合 + 独立 eval 集。
             train_specs = data_cfg["train"]
-            _region_groups = 0
-            if cfg.region_jepa_weight > 0:
-                _region_groups = max(_region_groups, int(cfg.region_jepa_max_groups))
-            if cfg.region_phrase_margin_weight > 0:
-                _region_groups = max(
-                    _region_groups, int(cfg.region_phrase_margin_max_groups))
-            if _region_groups > 0:
-                from data_prepare.flickr_entities import bind_region_train_spec
-                train_specs = [
-                    bind_region_train_spec(
-                        spec, vision_patch=cfg.vision_patch,
-                        max_groups=_region_groups)
-                    for spec in train_specs
-                ]
-            if cfg.minimal_pair_weight > 0 and cfg.minimal_pair_require_scene_filter:
-                # 同图全部 caption 只作负例过滤，不参与模型前向；显式绑定到
-                # Entities 流，避免其他数据源静默缺少审核信息。
-                unsupported = [str(spec.get("name") or spec.get("type") or "<unnamed>")
-                               for spec in train_specs
-                               if spec.get("type") != "flickr_entities"]
-                if unsupported:
-                    raise ValueError(
-                        "minimal_pair_require_scene_filter=1 要求每个训练源都提供"
-                        f"同图全部 caption；不支持的源: {unsupported}")
-                train_specs = [dict(spec, include_scene_text=True)
-                               for spec in train_specs]
             eval_specs = data_cfg.get("eval") or train_specs
             # In-training evaluation always uses the legacy 2-item contract.
             # If no separate eval block exists, do not reuse the region side
@@ -3814,15 +2686,6 @@ def main():
                 train_specs, tokenizer, pad_id, cfg.text_len, cfg.image_size,
                 seed=args.seed + rank, shuffle_buffer=args.shuffle_buffer,
                 ledger=ledger, include_source=True,
-                require_image_path=(_ir_identity == "image_path"
-                                    or _icb_require_path),
-                good_view=bool(getattr(cfg, "good_view_data", False)
-                               or getattr(cfg, "good_view_target", False)),
-                good_view_data=bool(getattr(cfg, "good_view_data", False)),
-                good_view_target=bool(getattr(cfg, "good_view_target", False)),
-                good_view_crop=getattr(cfg, "good_view_crop", None),
-                good_view_random_caption=getattr(
-                    cfg, "good_view_random_caption", None),
             )
             eval_gen = mixture_iterator(
                 eval_specs, tokenizer, pad_id, cfg.text_len, cfg.image_size,
@@ -3834,38 +2697,17 @@ def main():
             gen = real_batch_iterator(
                 args, tokenizer, pad_id, cfg.text_len, cfg.image_size,
                 shuffle_buffer=args.shuffle_buffer, seed=args.seed + rank,
-                require_image_path=(_ir_identity == "image_path"
-                                    or _icb_require_path),
             )
             eval_gen = gen
             source = args.data_dir or args.dataset_name
         # manifest 路径的 eval_gen 是独立流，可安全预取；单生成器路径与评估共享，
         # 后台线程会改变评估取到的样本，因此保持同步。
         _resume_data_skip_raw = getattr(args, "resume_data_skip", None)
-        _sbpt_need_state = (
-            int(getattr(cfg, "sbpt_step_period", 0) or 0) > 0
-            or int(getattr(cfg, "sbpt_step_paired", 0) or 0) > 0)
-        _sbpt_resume_state = (
-            resume_blob.get("sbpt_state")
-            if (resume_blob is not None and _sbpt_need_state) else None)
         _resume_data_skip = resolve_resume_data_skip(
             _resume_data_skip_raw,
             resume=bool(args.resume), start_step=start_step,
             batch_size=args.batch_size, grad_accum=args.grad_accum,
             has_manifest_train=bool(data_cfg and data_cfg.get("train")))
-        if _resume_data_skip_raw is None and _sbpt_resume_state is not None:
-            _resume_data_skip = (
-                int(_sbpt_resume_state.get("natural_micro_steps", 0))
-                * int(args.batch_size))
-        if _resume_data_skip_raw is not None and _sbpt_resume_state is not None:
-            _expected_skip = (
-                int(_sbpt_resume_state.get("natural_micro_steps", 0))
-                * int(args.batch_size))
-            if int(_resume_data_skip_raw) != _expected_skip:
-                raise ValueError(
-                    f"sbpt resume --resume-data-skip={_resume_data_skip_raw} 与 "
-                    f"checkpoint sbpt_state natural_micro_steps×batch_size="
-                    f"{_expected_skip} 不一致；SBPT 续训请省略该参数")
         if _resume_data_skip < 0:
             raise ValueError("--resume-data-skip 必须 >= 0")
         if _resume_data_skip > 0:
@@ -3877,9 +2719,7 @@ def main():
                 next(gen)
             _skip_src = (
                 "--resume-data-skip" if _resume_data_skip_raw is not None
-                else ("sbpt_state.natural_micro_steps"
-                      if _sbpt_resume_state is not None
-                      else "自动 start_step×batch_size×grad_accum"))
+                else "自动 start_step×batch_size×grad_accum")
             print(f"续训数据流跳过前 {_resume_data_skip} 个样本（{_skip_src}）")
         if data_cfg and data_cfg.get("train") and args.prefetch > 0:
             gen = prefetch_iterator(gen, args.prefetch)
@@ -3910,9 +2750,7 @@ def main():
         batch_fn = synthetic_batch_fn(images, caption_ids, args.batch_size, device)
 
     if (bool(getattr(cfg, "semantic_alignment_exclude_special_tokens", True))
-            or getattr(cfg, "cross_text_content_only_ce", False)
-            or float(getattr(cfg, "caption_bow_weight", 0.0) or 0.0) > 0.0
-            or float(getattr(cfg, "icb_weight", 0.0) or 0.0) > 0.0):
+            or getattr(cfg, "cross_text_content_only_ce", False)):
         # 语义对齐排除集合由实际 tokenizer + data manifest 显式结构 token 共同提供，
         # 不在通用损失中硬编码 SigLIP 词表；具体汇总规则见
         # data_prepare.hf_datasets.resolve_semantic_token_ids。
@@ -3927,89 +2765,10 @@ def main():
             include_ids=getattr(cfg, "semantic_text_include_token_ids", ()) or ())
         if bool(getattr(cfg, "semantic_alignment_exclude_special_tokens", True)):
             print(f"语义对齐排除结构 token ids: {cfg.text_special_token_ids}")
-    if float(getattr(cfg, "caption_bow_weight", 0.0) or 0.0) > 0.0:
-        cfg.caption_bow_vocab_size = int(vocab_size)
-    if _scon_ids:
-        if max(_scon_ids) >= int(vocab_size) or min(_scon_ids) < 0:
-            raise ValueError(
-                "shared_concept_lexicon_ids 超出 tokenizer vocab_size")
-        if int(pad_id) in _scon_ids or int(mask_id) in _scon_ids:
-            raise ValueError(
-                "shared_concept_lexicon_ids 不能包含 pad/mask token")
-    sbpt_runtime = None
-    if (int(getattr(cfg, "sbpt_step_period", 0) or 0) > 0
-            or int(getattr(cfg, "sbpt_step_paired", 0) or 0) > 0):
-        from training.sbpt import SBPTRuntime, validate_sbpt_config
-        if int(world_size) != 1:
-            raise ValueError("sbpt Stage 1 只支持 world_size=1")
-        validate_sbpt_config(cfg, batch_size=args.batch_size, grad_accum=args.grad_accum)
-        if args.data != "real" or not (data_cfg and data_cfg.get("train")):
-            raise ValueError("sbpt Stage 1 需要 --data real 且 manifest train 数据流")
-        sbpt_runtime = SBPTRuntime(
-            cfg, tokenizer, pad_id, cfg.text_len, cfg.image_size,
-            str(cfg.sbpt_manifest), str(cfg.sbpt_parquet))
-        if _sbpt_resume_state is not None:
-            sbpt_runtime.set_state(_sbpt_resume_state)
-        else:
-            sbpt_runtime.seed_natural_from_skip(
-                _resume_data_skip // max(1, int(args.batch_size)))
-        if rank == 0:
-            print(f"[sbpt] enabled period={cfg.sbpt_step_period} "
-                  f"paired={cfg.sbpt_step_paired} pairs={len(sbpt_runtime.pairs)} "
-                  f"state={sbpt_runtime.state_snapshot()}", flush=True)
     validate_cross_modal_config(cfg)
     validate_tokenizer_frontend(cfg, tokenizer)
-    # —— DEV §2.2.128 / C407：target-side minimal pair 词对（默认关闭）——
-    # 词对只在启动时解析一次并挂到模型；存活词对为 0 时该损失自动关闭并告警一次，
-    # 不静默训练一个恒为零的项（也保证 weight>0 但无词对时不产生额外前向）。
-    minimal_pair_map = None
-    if bool(getattr(cfg, "minimal_pair_enable", False)):
-        minimal_pair_map, _mp_kept, _mp_dropped = _parse_minimal_pair_lexicon(
-            tokenizer, getattr(cfg, "minimal_pair_lexicon", ""), pad_id, mask_id)
-        if int(minimal_pair_map.size(0)) == 0:
-            if rank == 0:
-                print("[minimal_pair] 警告：无存活单 token 词对，C407 损失已自动关闭 "
-                      f"(lexicon={getattr(cfg, 'minimal_pair_lexicon', '')!r}"
-                      + (f", dropped={_mp_dropped}" if _mp_dropped else "") + ")",
-                      flush=True)
-            cfg.minimal_pair_weight = 0.0
-            minimal_pair_map = None
-        elif rank == 0:
-            print(f"[minimal_pair] 存活词对 {int(minimal_pair_map.size(0))} 个："
-                  + ", ".join(_mp_kept)
-                  + (f" | dropped={_mp_dropped}" if _mp_dropped else ""), flush=True)
-    elif rank == 0 and (getattr(cfg, "minimal_pair_lexicon", "") or "").strip():
-        print("[minimal_pair] 已给 lexicon 但 minimal_pair_enable=0，忽略", flush=True)
-
-    use_good_data = bool(getattr(cfg, "good_view_data", None)) if getattr(
-        cfg, "good_view_data", None) is not None else bool(
-            getattr(cfg, "good_view_enabled", False))
-    use_good_target = bool(getattr(cfg, "good_view_target", None)) if getattr(
-        cfg, "good_view_target", None) is not None else bool(
-            getattr(cfg, "good_view_enabled", False))
-    cfg.good_view_data = use_good_data
-    cfg.good_view_target = use_good_target
-    cfg.good_view_crop = use_good_data if getattr(
-        cfg, "good_view_crop", None) is None else bool(cfg.good_view_crop)
-    cfg.good_view_random_caption = use_good_data if getattr(
-        cfg, "good_view_random_caption", None) is None else bool(
-            cfg.good_view_random_caption)
-    if use_good_data or use_good_target:
-        if args.data != "real" or not (data_cfg and data_cfg.get("train")):
-            raise SystemExit(
-                "good-view data/target 需要 --data real + parquet/HF manifest（多 caption）")
-        if not bool(getattr(cfg, "cross_mask", False)):
-            raise ValueError(
-                "good-view target 需要 cross_mask=True：只接在 cross-pred 目标上")
-        if str(getattr(cfg, "cross_pred_query_mode", "legacy")) != "legacy":
-            raise ValueError(
-                "good-view target 目前只支持 cross_pred_query_mode=legacy；"
-                "C70 的 mask 目标位与不同视图不共享位置语义")
-
     if resume_blob is not None:
         vocab_size = resume_blob["vocab_size"]  # 词表大小以 checkpoint 为准
-        if float(getattr(cfg, "caption_bow_weight", 0.0) or 0.0) > 0.0:
-            cfg.caption_bow_vocab_size = int(vocab_size)
     validate_cross_modal_config(cfg)
     if rank == 0 and os.environ.get("JEPA_DUMP_EFFECTIVE_CONFIG"):
         config_dump = Path(os.environ["JEPA_DUMP_EFFECTIVE_CONFIG"])
@@ -4025,30 +2784,12 @@ def main():
     _pool_kind_eff = str(getattr(cfg, "sample_pool_kind", "crossattn") or "crossattn")
     _pooled_side_w = max(
         float(getattr(cfg, "native_pool_distill_weight", 0.0) or 0.0),
-        float(getattr(cfg, "native_pool_residual_weight", 0.0) or 0.0),
-        float(getattr(cfg, "cross_pool_distill_weight", 0.0) or 0.0),
-        float(getattr(cfg, "relational_metric_weight", 0.0) or 0.0),
-        float(getattr(cfg, "relational_metric_nce_weight", 0.0) or 0.0))
+        float(getattr(cfg, "native_pool_residual_weight", 0.0) or 0.0))
     if _pooled_side_w > 0.0 and _pool_kind_eff != "mean":
         print(f"[tap] WARN pooled 侧损失（weight={_pooled_side_w:g}）作用在 "
               f"sample_pool({_pool_kind_eff}) tap，而导出读出是 masked-mean；"
               "两者不是同一个向量（§C560）。需要损失落到可部署 tap 时加 "
               "--sample-pool-kind mean", flush=True)
-    if (_ir_identity and getattr(raw, "instance_bank", None) is not None
-            and raw.instance_bank.identity_kind != _ir_identity):
-        raise RuntimeError(
-            "instance bank identity 在数据装配与模型加载之间发生变化："
-            f"data={_ir_identity}, model={raw.instance_bank.identity_kind}；"
-            "请恢复同一 SHA256 制品后重启")
-    # WPA bank 是 opt-in 的 buffer 状态。必须在 load_state_dict_for_restore
-    # 之前挂载，否则 resume 时 checkpoint 中的 proto/mean/count 会被当作
-    # unexpected keys；旧 ckpt 缺这些键时由恢复过滤器允许从零开始。
-    if (float(getattr(cfg, "word_proto_weight_img", 0.0) or 0.0) > 0.0
-            or float(getattr(cfg, "word_proto_weight_text", 0.0) or 0.0) > 0.0):
-        from model.optin.word_prototype_align import attach_word_prototype_bank
-        attach_word_prototype_bank(raw, cfg).to(device)
-    # C407：词对表是纯数据（无参数、无 buffer），放在模型上供 forward_losses 读取。
-    raw.minimal_pair_map = minimal_pair_map
     if cfg.text_frontend == "siglip2_text":
         tower_limit = raw.text_online.patch_embed.max_length
         if tower_limit and cfg.text_len > tower_limit:
@@ -4073,8 +2814,6 @@ def main():
         else:
             raw.load_state_dict_for_restore(_init_sd)
             raw.restore_missing_targets_from_online(_init_sd)
-        if hasattr(raw, "recalibrate_adaptive_readouts"):
-            raw.recalibrate_adaptive_readouts()
         if rank == 0:
             print(f"init-from: 仅加载模型权重 {args.init_from}；optimizer/step/memory 重新开始")
     if init_blob is not None and str(getattr(cfg, "head_frame_init", "") or ""):
@@ -4084,105 +2823,11 @@ def main():
         raw.apply_head_frame_init()
         if rank == 0:
             print("init-from: 重施 head_frame_init（帧保持 head 初始化，§2.2.182）")
-    _zb_init_path = str(getattr(args, "frontend_z_bypass_init", "") or "")
-    if _zb_init_path:
-        if resume_blob is not None:
-            raise ValueError(
-                "--frontend-z-bypass-init 只用于 init-from 新实验，不能与 --resume 同用；"
-                "续训应保留 ckpt 内已训练的旁路权重")
-        # DEV §8.14：只覆盖在线文本旁路。target 仍从 0 走 EMA、anchor 保持 0，
-        # 与 §8.13 的初始条件一致，确保唯一变量是 online W 的初值。
-        from training.optin.train_helpers import init_text_z_bypass
-        init_text_z_bypass(raw, _zb_init_path)
-        if rank == 0:
-            print(f"frontend-z-bypass-init: 已写入 text_online.z_bypass，"
-                  f"path={_zb_init_path}")
-    _ssd_init_path = str(getattr(args, "shared_subspace_distill_init", "") or "")
-    if _ssd_init_path:
-        if resume_blob is not None:
-            raise ValueError(
-                "--shared-subspace-distill-init 只用于 init-from 新实验，不能与 resume 同用；"
-                "续训必须保留 ckpt 内的 CCA/适配器/FIFO 状态")
-        from training.optin.train_helpers import init_shared_subspace_distill
-        _ssd_init_info = init_shared_subspace_distill(raw, _ssd_init_path)
-        if rank == 0:
-            print(f"shared-subspace-distill-init: 已加载 {_ssd_init_info} "
-                  f"path={_ssd_init_path}；FIFO 仍为空", flush=True)
-    if args.teacher_global_proj_ckpt:
-        if resume_blob is not None:
-            raise ValueError("--teacher-global-proj-ckpt 不能与 --resume 同用；"
-                             "恢复实验必须沿用 checkpoint 内固定 R")
-        if not bool(getattr(cfg, "teacher_global_token", False)):
-            raise ValueError("--teacher-global-proj-ckpt 需要 --teacher-global-token 1")
-        _proj_blob = torch.load(
-            args.teacher_global_proj_ckpt, map_location="cpu", weights_only=False)
-        from model.sample_contrast import extract_linear_proj_weight
-        _w = extract_linear_proj_weight(_proj_blob["model"], shared=True)
-        _R = getattr(raw, "teacher_global_proj", None)
-        if _R is None:
-            raise RuntimeError("模型缺少 teacher_global_proj buffer")
-        if tuple(_w.shape) != tuple(_R.shape):
-            raise ValueError(
-                f"frozen-bank 线性头 {tuple(_w.shape)} 与 teacher_global_proj "
-                f"{tuple(_R.shape)} 形状不一致")
-        with torch.no_grad():
-            _R.copy_(_w.to(device=_R.device, dtype=_R.dtype))
-        if rank == 0:
-            print(f"teacher-global-proj: 从 {args.teacher_global_proj_ckpt} 复制冻结线性 key 映射 "
-                  f"{tuple(_R.shape)}（不训练）")
-    elif resume_blob is None and cfg.text_embedding_init == "llada_pca":
-        if cfg.text_frontend == "siglip2_text":
-            raise ValueError("text_embedding_init=llada_pca 与 siglip2_text 不兼容")
-        # 只在全新训练且没有 init-from 时应用；resume 永远以 ckpt 权重为准。
-        from model.optin.text_init import initialize_text_from_llada, sync_initialized_text_copies
-        init_info = initialize_text_from_llada(raw.text_online, cfg, vocab_size)
-        sync_initialized_text_copies(raw)
-        if rank == 0:
-            print("text-embedding-init: " + json.dumps(init_info, ensure_ascii=False))
-    if args.teacher_key_query_ckpt:
-        if resume_blob is not None:
-            raise ValueError("--teacher-key-query-ckpt 不能与 --resume 同用；"
-                             "恢复实验沿用 checkpoint 内冻结读出")
-        if not bool(getattr(cfg, "teacher_key_contrast_weight", 0.0)):
-            raise ValueError("--teacher-key-query-ckpt 需要 teacher_key_contrast_weight>0")
-        _head = getattr(raw, "teacher_key_head", None)
-        if _head is None or not getattr(_head, "shared", False) or _head.kind != "linear":
-            raise ValueError("--teacher-key-query-ckpt 需要 shared linear teacher_key_head")
-        _q_blob = torch.load(args.teacher_key_query_ckpt, map_location="cpu", weights_only=True)
-        if _q_blob.get("format") != "jepa.teacher_key_readout/v1":
-            raise ValueError("--teacher-key-query-ckpt 不是 jepa.teacher_key_readout/v1")
-        _qw = _q_blob.get("weight")
-        _target = _head.shared_proj.net.weight
-        if not torch.is_tensor(_qw) or _qw.ndim != 2:
-            raise ValueError("query readout 制品缺少二维 weight")
-        if tuple(_qw.shape) != tuple(_target.t().shape):
-            raise ValueError(
-                f"query readout weight {tuple(_qw.shape)} 与 head {tuple(_target.shape)} 不匹配")
-        with torch.no_grad():
-            _target.copy_(_qw.float().t().to(device=_target.device, dtype=_target.dtype))
-        from training.optin.train_helpers import freeze_teacher_key_query_head
-        freeze_teacher_key_query_head(raw)
-        if rank == 0:
-            print(f"teacher-key-query: 从 {args.teacher_key_query_ckpt} 加载冻结线性读出 "
-                  f"{tuple(_target.shape)}（不训练）")
-    elif bool(getattr(cfg, "teacher_key_query_frozen", False)):
-        from training.optin.train_helpers import freeze_teacher_key_query_head
-        freeze_teacher_key_query_head(raw)
-        if rank == 0:
-            print("teacher-key-query: 按 checkpoint cfg 冻结 query 读出")
     if resume_blob is not None:
         raw.load_state_dict_for_restore(resume_blob["model"])
         # 新 checkpoint 保存完整 target/anchor；旧 checkpoint 缺这些键时才从
         # online 重建，避免无条件覆盖已恢复的 EMA 目标与冻结 f0。
         raw.restore_missing_targets_from_online(resume_blob["model"])
-        # DEV (10p) gauge fix：帧不持久，resume 必须从 ckpt 恢复最终帧，否则会退回 init 帧。
-        if getattr(raw, "_gauge_R", None) is not None:
-            _frame = resume_blob.get("image_gauge_frame")
-            if _frame is not None:
-                raw._gauge_R = _frame.to(device=raw._gauge_R.device,
-                                         dtype=raw._gauge_R.dtype)
-                raw._gauge_cache = None
-                raw._apply_gauge_frame(None)
         # resume 必须携带完整 v2 记忆；缺键/空 dict/旧格式一律拒绝静默从零开始。
         if not hasattr(raw, "memory_bank"):
             raise RuntimeError("当前模型缺少 memory_bank，无法按严格策略 resume")
@@ -4201,51 +2846,6 @@ def main():
     if raw.sequence_mean_memory.enabled and dist.is_available() and dist.is_initialized():
         raise ValueError("C127 sequence-mean FIFO 首版仅支持 world_size=1；"
                          "请关闭 distributed 或 pooled_mean_pr_memory_capacity")
-    # —— DEV §2.2.130 / C525：trainer 侧内容词辅助头（默认不创建）——
-    # U∈R^{V_c×d} 只挂在 trainer：用 `__dict__` 直接注入，绕过 nn.Module 注册，
-    # 因此不进 model.state_dict（旧 ckpt 完全兼容），推理侧也永远不会构造/使用它。
-    # init 在 fork_rng 内完成，不消耗全局随机流 ⇒ A/B 两臂的 mask/数据流逐位相同。
-    _cwh_head = None
-    if (bool(getattr(cfg, "content_word_head_enable", False))
-            and float(getattr(cfg, "content_word_head_weight", 0.0) or 0.0) > 0.0):
-        _cwh_ids = content_word_ids_from_spec(cfg.content_word_head_ids)
-        if not _cwh_ids:
-            raise ValueError("content_word_head 启用但 content_word_head_ids 为空")
-        if world_size > 1:
-            # U 不在 DDP 包裹的模块里，梯度不会被 all-reduce；多卡下静默不同步
-            # 会让各 rank 的 U 漂移。C525 只做单卡 A/B，这里 fail closed。
-            raise ValueError("content_word_head 目前只支持 world_size=1")
-        with torch.random.fork_rng(devices=[]):
-            torch.manual_seed(int(args.seed))
-            _cwh_head = torch.nn.Linear(int(cfg.dim), len(_cwh_ids), bias=False)
-        _cwh_head = _cwh_head.to(device)
-        raw.__dict__["content_word_head"] = _cwh_head
-        raw.__dict__["content_word_head_ids"] = torch.tensor(
-            _cwh_ids, dtype=torch.long, device=device)
-        if resume_blob is not None and resume_blob.get("content_word_head") is not None:
-            _cwh_head.load_state_dict(resume_blob["content_word_head"])
-            _cwh_head.to(device)
-        _cwh_sha = hashlib.sha256(
-            ",".join(str(i) for i in _cwh_ids).encode("utf-8")).hexdigest()
-        if rank == 0:
-            print(f"[content_word_head] V_c={len(_cwh_ids)} "
-                  f"params={_cwh_head.weight.numel()} (d={cfg.dim}) "
-                  f"ids_sha256={_cwh_sha} ids={list(_cwh_ids)}", flush=True)
-    # —— DEV §2.2.149：SNC 答案词表（只在开启时注入；不新增参数）——
-    if (bool(getattr(cfg, "snc_enable", False))
-            and float(getattr(cfg, "snc_weight", 0.0) or 0.0) > 0.0):
-        _snc_ids = snc_answer_ids_from_spec(cfg.snc_answer_ids)
-        if not _snc_ids:
-            raise ValueError("SNC 启用但 snc_answer_ids 为空")
-        if world_size > 1:
-            # donor 队列是 rank-local 的，多卡下每张卡的 donor 池不同；先 fail closed。
-            raise ValueError("SNC 目前只支持 world_size=1")
-        raw.__dict__["snc_answer_ids"] = torch.tensor(
-            _snc_ids, dtype=torch.long, device=device)
-        if rank == 0:
-            print(f"[snc] answer_ids={list(_snc_ids)} tau={cfg.snc_tau} "
-                  f"eps={cfg.snc_eps} donor_capacity={cfg.snc_donor_capacity}",
-                  flush=True)
     validate_distributed_scope(cfg, world_size)
     if bool(getattr(cfg, "freeze_text_decoder", False)):
         # Do not remove parameters from optimizer param groups: preserving the
@@ -4287,17 +2887,9 @@ def main():
 
     writer = make_writer(args.logdir, rank)
 
-    # —— 优化器：统一在 main 创建（PAC 参数分组）；resume 时恢复 optimizer 状态（moment 等）——
+    # —— 优化器：统一在 main 创建（分层参数分组）；resume 时恢复 optimizer 状态（moment 等）——
     optimizer = make_optimizer(_unwrap(model), args.lr, args.optim,
                               weight_decay=args.weight_decay)
-    if _cwh_head is not None:
-        # U 不在 model.parameters() 里（trainer 侧、不进 state_dict），必须显式成组；
-        # base_lr 是 apply_pac_schedule 的重算基准，缺它会 KeyError。
-        optimizer.add_param_group({
-            "name": "content_word_head",
-            "params": [p for p in _cwh_head.parameters() if p.requires_grad],
-            "lr": float(args.lr), "base_lr": float(args.lr),
-            "weight_decay": float(args.weight_decay)})
     if resume_blob is not None and resume_blob.get("optimizer") is not None:
         _opt = resume_blob["optimizer"]
         # ckpt 以 save_dtype=bf16 落盘时，optimizer 的浮点 moment（absmax/qmap/exp_avg* 等）
@@ -4308,14 +2900,10 @@ def main():
             print("[warn] 旧 checkpoint 缺少 velocity.sigma_embed：模型权重已迁移，"
                   "主优化器动量重新初始化，避免参数顺序/状态错位。")
         elif (getattr(raw, "spt", None) is not None
-              or getattr(raw, "source_adaln", None) is not None
               or getattr(raw, "block_source_attn", None) is not None):
             _new_pids = set()
             if getattr(raw, "spt", None) is not None:
                 _new_pids |= {id(p) for p in raw.spt.parameters() if p.requires_grad}
-            if getattr(raw, "source_adaln", None) is not None:
-                _new_pids |= {id(p) for p in raw.source_adaln.parameters()
-                              if p.requires_grad}
             if getattr(raw, "block_source_attn", None) is not None:
                 _new_pids |= {id(p) for p in raw.block_source_attn.parameters()
                               if p.requires_grad}
@@ -4346,33 +2934,14 @@ def main():
         if rank == 0:
             print(f"subspace_protected_head: ON k={int(getattr(cfg, 'pooled_protect_rank', 0) or 0)}"
                   "（梯度裁剪前投影 + optimizer 后仿射回缩 QW/Qb；DEV §2.2.207）")
-    ccosf_cal_batch = None
-    if bool(getattr(cfg, "decoder_source_orthogonal_frame", False)):
-        _cal_path = getattr(args, "decoder_source_orthogonal_frame_cal_slice", None)
-        if not _cal_path:
-            raise ValueError(
-                "decoder_source_orthogonal_frame 需要 --decoder-source-orthogonal-frame-cal-slice")
-        _cal_blob = torch.load(_cal_path, map_location="cpu", weights_only=False)
-        for _ck in ("img", "txt", "loss_mask"):
-            if _ck not in _cal_blob:
-                raise ValueError(f"CCOSF B_cal 切片缺少字段 {_ck!r}")
-        ccosf_cal_batch = (
-            _cal_blob["img"].to(device=device),
-            _cal_blob["txt"].to(device=device),
-            _cal_blob["loss_mask"].to(device=device),
-        )
-        if rank == 0:
-            print(f"ccosf_guard: ON cal_slice={_cal_path} "
-                  f"img={tuple(ccosf_cal_batch[0].shape)} txt={tuple(ccosf_cal_batch[1].shape)}",
-                  flush=True)
     train(model, batch_fn, pad_id, mask_id, device, args.steps, args.lr, optim=args.optim,
           rank=rank, writer=writer, optimizer=optimizer, start_step=start_step,
           save_path=args.save or None, save_every=args.save_every, save_dtype=args.save_dtype,
           vocab_size=vocab_size, tokenizer_meta=tokenizer_meta,
           max_grad_norm=args.max_grad_norm, grad_accum=args.grad_accum,
           diag_every=args.diag_every, schedule_steps=args.schedule_steps,
-          start_micro_step=resume_micro_step, ccosf_cal_batch=ccosf_cal_batch,
-          tracking_optin=args.tracking_optin, sbpt_runtime=sbpt_runtime)
+          start_micro_step=resume_micro_step,
+          tracking_optin=args.tracking_optin)
 
     flow_optimizer = None
     flow_step = int(resume_blob.get("flow_step", 0)) if resume_blob else 0
@@ -4432,9 +3001,7 @@ def main():
                         optimizer=optimizer, step=max(start_step, args.steps),
                         rng_state=_capture_rng(), flow_optimizer=flow_optimizer,
                         flow_step=flow_step, flow_target_steps=flow_target_steps,
-                        global_micro_step=getattr(raw, "global_micro_step", None),
-                        sbpt_state=(sbpt_runtime.state_snapshot()
-                                    if sbpt_runtime is not None else None))
+                        global_micro_step=getattr(raw, "global_micro_step", None))
         os.replace(tmp, args.save)
 
     # —— 健康断言门控（冒烟真实度优化）：保存后、评测前检查塌缩指标，失败 exit 1 ——

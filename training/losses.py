@@ -4,12 +4,15 @@ from collections import deque
 from contextlib import nullcontext
 import math
 import os
-from unittest import mock
 
 import torch
 import torch.nn.functional as F
 
 from evaluation.evidence import Evidence
+from training.curriculum import (
+    curriculum_cross_mask_ratio,
+    curriculum_gates,
+)
 from model.flow import (
     conditional_flow_loss,
     denoising_score_loss,
@@ -19,13 +22,8 @@ from model.flow import (
 from model.encoder import content_position_ids, masked_token_mean
 from model.config import text_mask_ratio_of
 from model.sample_contrast import (
-    queue_vicreg,
     sample_level_losses,
-    source_margin_loss,
-    frozen_bank_contrast_loss,
     target_key_contrast_loss,
-    teacher_key_contrast_loss,
-    sample_slot_contrast_loss,
 )
 from model.image_recon import (
     image_reconstruction_mse,
@@ -39,10 +37,7 @@ from model.cumulative_memory import (
     higher_order_from_moments,
     higher_order_target,
     excess_trace_energy_from_moments,
-    rank_adaptive_spectral_from_moments,
-    trace_normalized_spectral_from_moments,
     minimum_pr_spectral_from_moments,
-    correlation_spectral_from_moments,
     std_from_moments,
     moment_autocast_disabled,
     moment_matmul,
@@ -239,8 +234,7 @@ def text_decoder_head_forward(decoder, hidden, grad_block=0.0):
 def text_reconstruction_loss(decoder, tokens, target_ids, pad_id, source_is_text=False,
                              valid=None, loss_valid=None, decoder_grad_block=0.0,
                              decoder_input_float=False, source_tokens=None,
-                             source_mask=None, readout=None, readout_weight=0.0,
-                             decoder_h=None):
+                             source_mask=None, decoder_h=None):
     """文本逐位置 CE 的稀疏实现：默认只为非 pad 位置计算大词表 logits。
 
     返回 ``(loss, valid_logits, valid_mask)``。``valid_mask`` 是实际参与 CE 的
@@ -286,39 +280,11 @@ def text_reconstruction_loss(decoder, tokens, target_ids, pad_id, source_is_text
             return_logits=False, **_extra)
     valid_h = h[ce_valid]
     logits = text_decoder_head_forward(decoder, valid_h, decoder_grad_block)
-    if readout is not None and readout_weight != 0.0:
-        from model.optin.source_word_readout import add_source_word_readout
-        logits = add_source_word_readout(
-            logits, ce_valid, readout, readout_weight)
     if valid_h.numel() == 0:
         zero = logits.sum() * 0.0 + h.sum() * 0.0
         return zero, logits, ce_valid
     loss = F.cross_entropy(logits, target_ids[ce_valid])
     return loss, logits, ce_valid
-
-
-def source_word_readout_term(model, cfg, source_tokens, source_valid):
-    """DEV §2.2.95：返回 (readout[B,V] 或 None, weight)；默认权重 0 时无计算。"""
-    weight = float(getattr(cfg, "source_word_readout_weight", 0.0) or 0.0)
-    if weight <= 0.0:
-        return None, 0.0
-    proj = getattr(model, "source_word_readout_proj", None)
-    if proj is None:
-        raise RuntimeError(
-            "source_word_readout_weight>0 但模型未创建 source_word_readout_proj")
-    from model.optin.source_word_readout import source_word_scores
-    head_weight = model.text_decoder.head.weight.detach()
-    src = source_tokens
-    if bool(getattr(cfg, "source_word_readout_detach_source", False)):
-        src = src.detach()
-    readout = source_word_scores(
-        proj, src, source_valid, head_weight,
-        tau=float(getattr(cfg, "source_word_readout_tau", 1.0)),
-        chunk=int(getattr(cfg, "source_word_readout_chunk", 64)),
-        recompute=bool(getattr(cfg, "source_word_readout_recompute", True)))
-    return readout, weight
-
-
 
 
 
@@ -481,7 +447,7 @@ def layered_cross_pred_normalize(edges, *, source_norm="mean", target_norm="mean
 
     返回 ``(loss, info)``。``info["targets"][q]`` 含未乘 target 系数的 q 损失、
     token 数、活跃行/source 数与有效状态；INACTIVE 的零只是可微计分占位，
-    不表示预测完美。target_coeff 是 PAC/课程系数，不进入 target_mean 的分母。
+    不表示预测完美。target_coeff 是模态/课程系数，不进入 target_mean 的分母。
 
     本函数只做有限张量加权，不创造负例或跨实例统计，也不处理 DDP 全局计数。
     """
@@ -1035,7 +1001,7 @@ def centered_anchor_normalized_loss(z, anchor, valid=None, min_energy=0.01,
 
 
 def encode_with_frontend_capture(encoder, x, block_index=None, pool_store=None,
-                                 update_frame_stats=False, **kwargs):
+                                 **kwargs):
     """Run unchanged encoder and capture optional block output and final norm.
 
     C11 and C16 can share one clean forward. Hooks are removed in ``finally``;
@@ -1070,11 +1036,10 @@ def encode_with_frontend_capture(encoder, x, block_index=None, pool_store=None,
     try:
         if pool_store is not None:
             z, valid, _pool = encoder(
-                x, return_frontend_pool=True,
-                update_frame_stats=update_frame_stats, **kwargs)
+                x, return_frontend_pool=True, **kwargs)
             pool_store["pool"] = _pool
         else:
-            z, valid = encoder(x, update_frame_stats=update_frame_stats, **kwargs)
+            z, valid = encoder(x, **kwargs)
     finally:
         for handle in handles:
             handle.remove()
@@ -1083,131 +1048,6 @@ def encode_with_frontend_capture(encoder, x, block_index=None, pool_store=None,
     if k is not None and "block" not in store:
         raise RuntimeError(f"C11 block {k} did not execute")
     return z, valid, store.get("block"), store["norm"]
-
-
-def cross_mask_ratio(step, total_steps, start, end):
-    """交叉掩码递进（§3.4）：ρ_mask(t)=min(end, start+(end-start)·t/T)。"""
-    if step is None or total_steps is None:
-        return 0.5 * (start + end)
-    t = step / max(1, total_steps)
-    return min(end, start + (end - start) * t)
-
-
-def pac_anchor_prob(step, total_steps, cfg):
-    """PAC 锚模态采样概率（§3.4 式 21）：p_anchor(t)=p_inf+(p_0-p_inf)·σ(-(t-t0)/τ)。
-
-    单一事实源（train.py 日志与 losses.py 课程门控共用）：t<t0 时锚概率≈p0
-    （先由锚模态定 Z），t→1 时降到 pinf=1/K（两模态均衡）。
-    """
-    t = step / max(1, total_steps)
-    p0, pinf, tau, t0 = cfg.pac_anchor_p0, cfg.pac_anchor_pinf, cfg.pac_tau, cfg.pac_t0
-    return pinf + (p0 - pinf) * float(torch.sigmoid(torch.tensor(-(t - t0) / tau)))
-
-
-def curriculum_stage(step, total_steps, cfg, drift=None, mbar_delta=None):
-    """§3.4.2 阶段标签：S1 写/建 Z → S2 过渡 → S3 推理/Ψ 改端。
-
-    S4（生成/Flow）是主训练结束后独立的 train_flow_stage，不在此主预训阶段内。
-    S2 原为「压/ρ」阶段，压缩子系统已移除（见 math.md §2.6 标注），且 score_anchor
-    激活已解耦到独立参数 score_anchor_start（默认 0.0 全程开启），故 S2 当前无独立
-    训练内容，仅保留为课程阶段标签向后兼容；S3 的 Ψ 有条件非 Cauchy 推论，
-    Flow 仅有目标漂移传递，完整课程链的必要性未形式化，ρ 实例已随压缩移除。
-    curriculum_enabled=False 时返回 "off"（旁路，等价旧行为）；缺步数信息时按后期处理。
-
-    S1→S3 边界：curriculum_dynamic_gating=True 时按指标推进（math.md §3.4.2 指标
-    动态门控 / Lean CurriculumDynamicGating）：drift<ε 提前进 S3，否则待到
-    max_s1_frac 强制推进（前进性，不卡死）；drift=None（前 w 步）仅表示不满足提前
-    推进的平稳条件，不影响 t≥max_s1_frac 的强制回退。
-    =False 时逐字等价旧固定比例（t 与 curriculum_s3_start 比较）。
-    合成门控：curriculum_use_mbar_delta=True 时把 M̄ 尺度漂移 Δ（|Δ|<δ）合取进平稳
-    判据（Lean combined_stricter_than_base 已证合成更严=只延迟、不误推进），=False 时不影响。
-    """
-    if not cfg.curriculum_enabled:
-        return "off"
-    if step is None or total_steps is None:
-        return "S3"
-    t = step / max(1, total_steps)
-    if getattr(cfg, "curriculum_dynamic_gating", False):
-        stationary = (drift is not None) and (drift < cfg.curriculum_eps)
-        if getattr(cfg, "curriculum_use_mbar_delta", False):
-            # 合成门控（math.md §3.4.2）：|Δ|<δ 合取；mbar_delta=None（M̄ 慢 EMA 未就绪）
-            # 视为未满足（保守，保持不误推进），max_s1_frac 回退仍强制前进。
-            stationary = stationary and (mbar_delta is not None and abs(mbar_delta) < cfg.curriculum_mbar_delta_eps)
-        advanced_s3 = stationary or (t >= cfg.curriculum_max_s1_frac)
-        if advanced_s3:
-            return "S3"
-        if t < cfg.curriculum_s1_end:
-            return "S1"
-        return "S2"  # S2 空标签：已过 s1_end 但尚未满足 S3 推进条件
-    if t < cfg.curriculum_s1_end:
-        return "S1"
-    if t < cfg.curriculum_s3_start:
-        return "S2"
-    return "S3"
-
-
-def curriculum_gates(step, total_steps, cfg, drift=None, mbar_delta=None):
-    """§3.4.2 平稳性门控：返回各损失项的门控系数（curriculum_enabled=False 时全 1.0）。
-
-    drift 为目标表征质心的跨步漂移 ‖EMA(Z_tgt,t)−EMA(Z_tgt,t−w)‖（math.md §3.4.2
-    指标动态门控）；curriculum_dynamic_gating=True 时用于判 S3 推进（Lean
-    CurriculumDynamicGating 已证「不误推进 / 必前进 / 充要刻画」三条安全性质），
-    =False 时忽略 drift，逐字走旧固定比例。
-  合成门控：curriculum_use_mbar_delta=True 时把 M̄ 尺度漂移 Δ（|Δ|<δ）合取进平稳
-  判据（Lean combined_stricter_than_base 已证只延迟、不误推进），=False 时不影响。
-
-    数学边界：Curriculum.lean 只在固定系数、逐步漂移下界和精确追踪等条件下证明
-    非 Cauchy；完整四阶段链、一般非平稳的必要性及“平稳充分”均未证。门控规则本身的
-    不误提前/回退前进性由 CurriculumDynamicGating.lean 证明，阈值仍是设计断言。
-      - flow：flow_in_pretrain=False 时主预训不计 flow（课程工程选择，不是 Lean 推论）；
-      - psi_change（L_consist/L_gen）：before_s3 时为 0，是保守调度而非收敛定理；
-      - psi_read（readout/stop）：S1/S2 低权重 curriculum_psi_read_scale（学拟合 Z 的头，薄接口先接入）；
-      - psi_reg（var/h_var/h_cov）：S1/S2 权重 curriculum_psi_reg_scale（纯正则、固定阈值、目标不漂移，无需薄接入）；
-      - anchor/new：PAC p_anchor 缩放锚/新模态损失权重（损失权重门控近似单模态投喂，见 §3.4.2 的调度边界）。
-    """
-    if not cfg.curriculum_enabled:
-        return dict(flow=1.0, psi_read=1.0, psi_reg=1.0, psi_change=1.0,
-                    anchor=1.0, new=1.0, score_anchor=1.0)
-    if step is None or total_steps is None:
-        t = 1.0  # 评估/缺步数：按已收敛处理，不门控
-    else:
-        t = step / max(1, total_steps)
-    flow_gate = 1.0 if cfg.flow_in_pretrain else 0.0
-    # —— S3 推进判据（math.md §3.4.2 指标动态门控；Lean CurriculumDynamicGating）——
-    # dynamic_gating=False ⇒ 逐字等价旧固定比例（t 与 curriculum_s3_start 比较）；
-    # True ⇒ before_s3 = (not stationary) ∧ (t < max_s1_frac)：drift<ε 提前进 S3，
-    # 否则最多待到 max_s1_frac 强制推进。drift=None 只关闭提前推进，不阻止回退；
-    # 评估走 t=1.0 分支已 ≥max_s1_frac 故 before_s3=False。
-    if getattr(cfg, "curriculum_dynamic_gating", False):
-        stationary = (drift is not None) and (drift < cfg.curriculum_eps)
-        if getattr(cfg, "curriculum_use_mbar_delta", False):
-            # 合成门控（math.md §3.4.2）：|Δ|<δ 合取（Lean combined_stricter_than_base）；
-            # mbar_delta=None（M̄ 未就绪）视为未满足，max_s1_frac 回退仍强制前进。
-            stationary = stationary and (mbar_delta is not None and abs(mbar_delta) < cfg.curriculum_mbar_delta_eps)
-        before_s3 = (not stationary) and (t < cfg.curriculum_max_s1_frac)
-    else:
-        before_s3 = t < cfg.curriculum_s3_start
-    psi_read = cfg.curriculum_psi_read_scale if before_s3 else 1.0
-    psi_reg = cfg.curriculum_psi_reg_scale if before_s3 else 1.0
-    psi_change = 0.0 if before_s3 else cfg.curriculum_psi_change_scale
-    # score_anchor（EBReg encoder 反塌缩：‖z+(1+σ²)s‖²，理想高斯零点 c=1）的激活时机由独立参数
-    # score_anchor_start 控制（默认 0.0=全程开启），与课程阶段解耦。实测依据（无 ρ 状态下扫描）：
-    # 全程开启未加剧塌缩，反而 z_std 更高、readout_cos 更低——score 头虽零初始化，s 几步内学到
-    # 非零值，"拉向 0"窗口极短，被 var 正则抵消。
-    score_anchor_gate = 0.0 if t < cfg.score_anchor_start else 1.0
-    if cfg.pac_enabled:
-        if step is None or total_steps is None:
-            p = cfg.pac_anchor_pinf
-        else:
-            p = pac_anchor_prob(step, total_steps, cfg)
-        # 期望梯度：锚模态项 ×p、新模态项 ×(1-p)；p→1 时新模态梯度消失（先定 Z），p→0.5 时均衡。
-        anchor_gate, new_gate = p, 1.0 - p
-    else:
-        anchor_gate = new_gate = 1.0
-    return dict(flow=flow_gate, psi_read=psi_read, psi_reg=psi_reg, psi_change=psi_change,
-                anchor=anchor_gate, new=new_gate, score_anchor=score_anchor_gate)
-
-
 
 
 def psi_losses(model, img_z, txt_z, img_ctx, txt_ctx, img_tgt, txt_tgt,
@@ -1495,14 +1335,6 @@ def native_pool_cosine_from_pooled(pool_i, pool_t, teacher_i, teacher_t,
     pred_t = projector_t(pool_t.float())
     teacher_i = teacher_i.detach().float()
     teacher_t = teacher_t.detach().float()
-    # DEV §2.2.119 (9l)：closed_form + center 时 forward 已输出 (x-μx)W，
-    # 损失目标必须同步减 μy；learned / center=0 没有 center_target，逐位旧路径。
-    _ci = getattr(projector_i, "center_target", None)
-    _ct = getattr(projector_t, "center_target", None)
-    if _ci is not None:
-        teacher_i = _ci(teacher_i)
-    if _ct is not None:
-        teacher_t = _ct(teacher_t)
     cos_i = F.cosine_similarity(pred_i, teacher_i, dim=-1, eps=eps)
     cos_t = F.cosine_similarity(pred_t, teacher_t, dim=-1, eps=eps)
     valid = valid.to(device=pool_i.device, dtype=torch.bool)
@@ -1519,43 +1351,6 @@ def native_pool_cosine_from_pooled(pool_i, pool_t, teacher_i, teacher_t,
         loss = (pred_i.sum() + pred_t.sum()) * 0.0
         info = {"valid": False, "image_cos": None, "text_cos": None}
     return loss, info
-
-
-def _native_pool_closed_form_adapters(model):
-    """DEV §2.2.119 (9k)：返回去重后的闭式适配器；learned 路径返回 None。
-
-    共享适配器（`native_pool_shared_adapter`）只出现一次，避免重复 fit。
-    """
-    from model.optin.closed_form_adapter import ClosedFormAdapter
-    first = getattr(model, "native_pool_image", None)
-    if not isinstance(first, ClosedFormAdapter):
-        return None
-    second = getattr(model, "native_pool_text", None)
-    if second is first or not isinstance(second, ClosedFormAdapter):
-        return (first,)
-    return (first, second)
-
-
-def _native_pool_closed_form_step(model, pool_i, pool_t, teachers, active):
-    """DEV §2.2.119 (9k)：观测 detach 行并在就绪时重估；返回去重适配器或 None。
-
-    观测与拟合都在 `no_grad` 下发生，不进入计算图；`active` 是配对有效位。
-    非训练模式只读取已拟合的 W（未拟合时调用方会返回连接零）。
-    """
-    adapters = _native_pool_closed_form_adapters(model)
-    if adapters is None:
-        return None
-    if model.training and bool(active.any()):
-        # closed_form 下同一个 W 只能有一个文本目标；优先 C228 的 no-mask 读出
-        # （valid-mask 原生配对弱得多），与下方 np_pairs 的选择保持一致。
-        text_teacher = teachers.get("text_last_nomask", teachers["text"])
-        model.native_pool_image.observe(
-            pool_i.detach()[active], teachers["image"].detach().float()[active])
-        model.native_pool_text.observe(
-            pool_t.detach()[active], text_teacher.detach().float()[active])
-        for adapter in adapters:
-            adapter.maybe_fit()
-    return adapters
 
 
 def native_pool_cosine_loss(z_i, valid_i, z_t, valid_t, teacher_i, teacher_t,
@@ -1719,249 +1514,6 @@ def covariance_rank_evidence(n, C, rank_cap=None, *, exact_count=True):
     return {"top1": Evidence.valid(top1, n=n_int),
             "pr_over_d": Evidence.valid(pr, n=n_int),
             "rank99": min(rank99, int(C.size(0))), "r": r}
-
-
-def region_target_jepa_loss(model, img, txt, img_tgt, region_meta, pad_id, device):
-    """C92: phrase-only text source -> masked image query -> chain target mean.
-
-    Region metadata is an optional tuple aligned to the image batch.  All valid
-    phrase groups in a microbatch are encoded as one small batch.  Empty sets
-    return a graph-connected zero and explicit invalid/count observations.
-    """
-    weight = float(getattr(model.cfg, "region_jepa_weight", 0.0) or 0.0)
-    zero = img_tgt.sum() * 0.0
-    empty_info = {"groups": 0, "images": 0, "patches": 0, "valid": False,
-                  "loss": zero, "pred_rms": zero, "target_rms": zero}
-    if weight <= 0.0 or region_meta is None:
-        return zero, empty_info
-
-    def connected_zero():
-        return next(model.predictor.parameters()).sum() * 0.0 + zero
-
-    n = min(int(img_tgt.size(0)), len(region_meta))
-    mask = torch.zeros((n, model.cfg.n_patches), dtype=torch.bool, device=device)
-    prepared = []
-    total_patches = 0
-    for b, meta in enumerate(region_meta[:n]):
-        groups = meta.get("groups") if isinstance(meta, dict) else None
-        if not groups:
-            continue
-        for group in groups:
-            indices = sorted(set(int(i) for i in group["patch_indices"]
-                                 if 0 <= int(i) < model.cfg.n_patches))
-            positions = sorted(set(int(j) for j in group["token_positions"]
-                                   if 0 <= int(j) < txt.size(1)))
-            if not indices or not positions:
-                continue
-            mask[b, torch.tensor(indices, device=device)] = True
-            prepared.append((b, indices, positions))
-            total_patches += len(indices)
-    if not prepared:
-        return connected_zero(), empty_info
-
-    # Every participating chain patch is masked in the shared image context.
-    region_img_z, region_img_valid = model.image_online(img[:n], mask=mask)
-    if not prepared:
-        return region_img_z.sum() * 0.0, empty_info
-
-    g_count = len(prepared)
-    phrase_ids = txt.new_full((g_count, txt.size(1)), pad_id)
-    phrase_keep = torch.zeros_like(phrase_ids, dtype=torch.bool)
-    image_rows = []
-    for row, (b, _indices, positions) in enumerate(prepared):
-        pos = torch.tensor(positions, device=device)
-        phrase_ids[row, pos] = txt[b, pos]
-        phrase_keep[row, pos] = True
-        image_rows.append(b)
-    text_z, text_valid = model.text_online(phrase_ids, pad_id=pad_id)
-    text_valid = text_valid & phrase_keep
-    image_index = torch.tensor(image_rows, device=device)
-    q = region_img_z.index_select(0, image_index)
-    q_valid = region_img_valid.index_select(0, image_index)
-    read = model.img_from_txt(q, text_z, q_valid=q_valid, source_valid=text_valid)
-    pred = model.predictor(read)
-
-    losses, pred_means, target_means, valid_rows = [], [], [], []
-    for row, (b, indices, _positions) in enumerate(prepared):
-        if not bool(text_valid[row].any()):
-            continue
-        index = torch.tensor(indices, device=device)
-        pred_mean = pred[row, index].mean(dim=0)
-        target_mean = img_tgt[b, index].mean(dim=0)
-        cos = torch.nn.functional.cosine_similarity(
-            pred_mean.float(), target_mean.float().detach(), dim=0, eps=1e-6)
-        losses.append(1.0 - cos.to(pred_mean.dtype))
-        pred_means.append(pred_mean.detach())
-        target_means.append(target_mean.detach())
-        valid_rows.append(row)
-    if not losses:
-        return region_img_z.sum() * 0.0, empty_info
-    loss = torch.stack(losses).mean()
-    info = {"groups": len(losses), "images": len({image_rows[r] for r in valid_rows}),
-            "patches": total_patches, "valid": True, "loss": loss.detach(),
-            "pred_rms": torch.stack(pred_means).square().mean().sqrt(),
-            "target_rms": torch.stack(target_means).square().mean().sqrt()}
-    return loss, info
-
-
-def region_phrase_margin_loss(image_z, text_z, image_valid, text_valid,
-                              region_meta, cfg):
-    """C253: 同图 phrase–region margin（math/dev.md §2.2.54）。
-
-    复用主前向的 clean token Z：对每张图的有效有序组对 `(k,l)`，正例为
-    `(phrase k, region k)`，负例为同图其他短语的区域；只保留区域 patch 集合、
-    短语 token 集合和短语文本都不重叠的组对。空对集返回图连接零并置
-    `valid=False`，不把它当作对齐证据。默认权重 0，不改变旧 ckpt 行为。
-    """
-    weight = float(getattr(cfg, "region_phrase_margin_weight", 0.0) or 0.0)
-    zero = image_z.sum() * 0.0
-    info = {"valid": False, "images": 0, "groups": 0, "pairs": 0,
-            "loss": zero, "pos_cos": zero, "neg_cos": zero, "gap": zero}
-    if weight <= 0.0 or region_meta is None:
-        return zero, info
-    margin = float(getattr(cfg, "region_phrase_margin", 0.1))
-    if not torch.isfinite(torch.tensor(margin)) or margin < 0.0:
-        raise ValueError("region_phrase_margin 必须是有限非负数")
-
-    n = min(int(image_z.size(0)), len(region_meta))
-    per_image, pos_vals, neg_vals = [], [], []
-    groups_total = pairs_total = 0
-    for b, meta in enumerate(region_meta[:n]):
-        groups = meta.get("groups") if isinstance(meta, dict) else None
-        if not groups:
-            continue
-        prepared = []
-        for group in groups:
-            if not isinstance(group, dict):
-                continue
-            try:
-                indices = sorted({int(i) for i in group.get("patch_indices", [])})
-                positions = sorted({int(j) for j in group.get("token_positions", [])})
-            except (TypeError, ValueError):
-                continue
-            indices = [i for i in indices if 0 <= i < int(image_z.size(1))]
-            positions = [j for j in positions if 0 <= j < int(text_z.size(1))]
-            if not indices or not positions:
-                continue
-            idx = torch.tensor(indices, dtype=torch.long, device=image_z.device)
-            pos = torch.tensor(positions, dtype=torch.long, device=text_z.device)
-            if not bool(image_valid[b, idx].all()):
-                continue
-            if not bool(text_valid[b, pos].all()):
-                continue
-            prepared.append((indices, positions,
-                             str(group.get("phrase", "")).strip()))
-        if len(prepared) < 2:
-            continue
-
-        region_means, phrase_means = [], []
-        for indices, positions, _phrase in prepared:
-            idx = torch.tensor(indices, dtype=torch.long, device=image_z.device)
-            pos = torch.tensor(positions, dtype=torch.long, device=text_z.device)
-            region_means.append(F.normalize(
-                image_z[b].index_select(0, idx).float().mean(0),
-                dim=0, eps=1e-6))
-            phrase_means.append(F.normalize(
-                text_z[b].index_select(0, pos).float().mean(0),
-                dim=0, eps=1e-6))
-        scores = torch.stack(phrase_means) @ torch.stack(region_means).t()
-        terms = []
-        for k in range(len(prepared)):
-            for l in range(len(prepared)):
-                if k == l:
-                    continue
-                if set(prepared[k][0]) & set(prepared[l][0]):
-                    continue
-                if set(prepared[k][1]) & set(prepared[l][1]):
-                    continue
-                if prepared[k][2] == prepared[l][2]:
-                    continue
-                terms.append(F.relu(scores[k, l] - scores[k, k] + margin))
-                pos_vals.append(float(scores[k, k].detach()))
-                neg_vals.append(float(scores[k, l].detach()))
-        if terms:
-            per_image.append(torch.stack(terms).mean())
-            groups_total += len(prepared)
-            pairs_total += len(terms)
-
-    if not per_image:
-        return zero, info
-    loss = torch.stack(per_image).mean()
-    pos_mean = sum(pos_vals) / max(len(pos_vals), 1)
-    neg_mean = sum(neg_vals) / max(len(neg_vals), 1)
-    info.update({
-        "valid": True,
-        "images": len(per_image),
-        "groups": groups_total,
-        "pairs": pairs_total,
-        "loss": loss.detach(),
-        "pos_cos": pos_mean,
-        "neg_cos": neg_mean,
-        "gap": pos_mean - neg_mean,
-    })
-    return loss, info
-
-
-def asv_masked_view_verifier_loss(image_z, text_z, corrupted_text_z,
-                                  image_valid, text_valid, cfg):
-    """ASV-D 最小验证器：图像应更匹配干净文本，而不是 detach 的掩码文本上下文。
-
-    分数是有效 token masked mean 的余弦。真实/腐蚀文本共享同一图像 query，
-    `corrupted_text_z` 必须已 detach；因此梯度只更新真实图像/文本编码路径，
-    不沿第二文本视图反传。B=1 时每行自有真假两分支，不需要跨样本负例。
-
-    边界：masked-view 损坏会改变信息量与异常度，不是“狗→猫”式内容保持负例。
-    本函数只验证有限 hinge、梯度可达和训练链路，不证明语义对应、grounding、
-    泛化或验证器不会识别掩码伪影。空有效行/非有限范数行被排除并标 INVALID。
-    """
-    weight = float(getattr(cfg, "asv_verifier_weight", 0.0) or 0.0)
-    zero = image_z.sum() * 0.0
-    info = {"valid": False, "rows": 0, "loss": zero,
-            "pos_cos": zero, "neg_cos": zero, "gap": zero}
-    if weight <= 0.0:
-        return zero, info
-    margin = float(getattr(cfg, "asv_verifier_margin", 0.1))
-    eps = float(getattr(cfg, "asv_verifier_eps", 1e-6))
-    if not math.isfinite(margin) or margin < 0.0:
-        raise ValueError("asv_verifier_margin 必须是有限非负数")
-    if not math.isfinite(eps) or eps <= 0.0:
-        raise ValueError("asv_verifier_eps 必须是有限正数")
-    if corrupted_text_z is None:
-        raise ValueError("asv_verifier_weight>0 需要 corrupted_text_z")
-
-    image_valid = image_valid.to(dtype=torch.bool)
-    text_valid = text_valid.to(dtype=torch.bool)
-    image_pool = masked_token_mean(image_z.float(), image_valid)
-    text_pool = masked_token_mean(text_z.float(), text_valid)
-    corrupt_pool = masked_token_mean(
-        corrupted_text_z.detach().float(), text_valid)
-    image_norm = image_pool.norm(dim=-1)
-    text_norm = text_pool.norm(dim=-1)
-    corrupt_norm = corrupt_pool.norm(dim=-1)
-    valid = (image_valid.any(dim=1) & text_valid.any(dim=1)
-             & (image_norm > eps) & (text_norm > eps)
-             & (corrupt_norm > eps))
-    if not bool(valid.any()):
-        return zero, info
-
-    image_unit = F.normalize(image_pool, dim=-1, eps=eps)
-    text_unit = F.normalize(text_pool, dim=-1, eps=eps)
-    corrupt_unit = F.normalize(corrupt_pool, dim=-1, eps=eps)
-    pos = (image_unit * text_unit).sum(dim=-1)
-    neg = (image_unit * corrupt_unit).sum(dim=-1)
-    per_row = F.relu(margin - pos + neg)
-    loss = per_row[valid].mean()
-    pos_mean = pos[valid].mean().detach()
-    neg_mean = neg[valid].mean().detach()
-    info.update({
-        "valid": True,
-        "rows": int(valid.sum().detach()),
-        "loss": loss.detach(),
-        "pos_cos": pos_mean,
-        "neg_cos": neg_mean,
-        "gap": pos_mean - neg_mean,
-    })
-    return loss, info
 
 
 def co_train_guard_enabled(cfg):
@@ -2262,24 +1814,25 @@ def co_train_guard_terms(model, img_tokens, valid_i, cfg, device):
 
 
 
-def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None, drift=None,
-                   mbar_delta=None, diagnostics=True, return_contrib=False,
+def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None,
+                   diagnostics=True, return_contrib=False,
                    return_weighted=False, global_micro_step=None, region_meta=None,
                    image_keys=None,
-                   joint_window_recorder=None, good_view_img=None, good_view_txt=None,
+                   good_view_img=None, good_view_txt=None,
                    source_gate=False, _predictor_capture=None,
-                   micro_index=None, grad_accum=None, sbpt_loss_mask=None,
+                   micro_index=None, grad_accum=None,
                    text_alignment_mask=None):
     """跑通「编码 → 对齐/推理 → 解码」；默认返回 (总损失, 原始分项, 诊断统计)。
 
     ``return_contrib=True`` 时第四项返回与总损失逐项对应的**实际加权贡献**，包括
-    PAC/模态缩放、课程 gate、warmup、Adapt-M5、DDP world size 和损失权重。第四项只
-    记录 detach 标量，不参与反向；训练循环据此跨 microbatch 求均值并与总损失对账。
+    模态缩放、课程门控（placeholder 当前恒 1）、warmup、Adapt-M5、DDP world size 和
+    损失权重。第四项只记录 detach 标量，不参与反向；训练循环据此跨 microbatch 求均值
+    并与总损失对账。
 
     诊断统计不参与反传：潜空间 std、跨模态余弦、文本有效 token/pad 比例与塌缩诊断。
     重诊断项只在 ``diagnostics=True`` 时计算；样本数不足的跨样本指标直接缺席而非写 0。
 
-    step/total_steps 供交叉掩码递进 ρ_mask(t) 与 PAC 锚概率调度使用；None 时取中值。
+    step/total_steps 供交叉掩码递进 ρ_mask(t) 与课程门控使用；None 时取中值。
     """
     cfg = model.cfg
     if return_weighted and not return_contrib:
@@ -2292,65 +1845,21 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     # 训练只需在日志/健康检查步计算昂贵的纯观测项；损失、M̄ 状态和课程门控
     # 不受该开关影响。外部评估与健康检查默认 diagnostics=True。
     full_diagnostics = bool(diagnostics)
-    _af_mode = str(getattr(cfg, "adaptive_frame", "off") or "off")
-    af_info = {"mode": _af_mode}
-    _mid_cos_w = float(getattr(cfg, "token_mid_cos_weight", 0.0) or 0.0)
-    _mid_cos_block = int(getattr(cfg, "token_mid_cos_block", 5))
-    _front_center_w = float(getattr(cfg, "token_frontend_center_cos_weight", 0.0) or 0.0)
-    _front_center_img_w = float(getattr(cfg, "token_frontend_center_cos_img_weight", 0.0) or 0.0)
     _front_anchor_w = float(getattr(cfg, "token_frontend_center_anchor_weight", 0.0) or 0.0)
-    _front_anchor_img_w = float(getattr(cfg, "token_frontend_center_anchor_img_weight", 0.0) or 0.0)
-    _need_front_capture = (_front_center_w > 0.0 or _front_center_img_w > 0.0
-                           or _front_anchor_w > 0.0 or _front_anchor_img_w > 0.0)
-    _c17_w = float(getattr(cfg, "token_c17_weight", 0.0) or 0.0)
-    _c17_img_w = float(getattr(cfg, "token_c17_img_weight", 0.0) or 0.0)
-    _pc_w = float(getattr(cfg, "paired_contrast_weight", 0.0) or 0.0)
-    _pc_source = str(getattr(cfg, "paired_contrast_source", "final"))
-    _need_pc_head = bool(_pc_w > 0.0 and model.training and _pc_source == "head")
-    pc_head_store_i = {} if _need_pc_head else None
-    pc_head_store_t = {} if _need_pc_head else None
-    pc_head_handles = []
-    if _need_pc_head:
-        def _capture_pc_head(store):
-            def hook(_module, _inputs, output):
-                store["head_output"] = output
-            return hook
-        pc_head_handles = [
-            model.image_online.head.register_forward_hook(
-                _capture_pc_head(pc_head_store_i)),
-            model.text_online.head.register_forward_hook(
-                _capture_pc_head(pc_head_store_t)),
-        ]
+    _need_front_capture = _front_anchor_w > 0.0
 
     # —— Adapt-M5 自适应模态门控（math.md §2.2.14.11）：从上一步 M̄ 的双时间常数诊断算 λ_m ——
     # 读跨 step 持久的 ema（detach），与当前 batch 的 observe 解耦，避免自指循环；
     # 关闭时 lam_i=lam_t=1（完全旧行为）。仅缩放 A 类矩型逃逸项强度，不改梯度方向（M2）。
     lam_i, lam_t = adapt_lambdas(model, device)
 
-    # —— 课程门控（§3.4.2）：上游 ε-平稳前下游目标权重置 0；curriculum_enabled=False 时全 1 ——
-    # drift 为目标质心跨步漂移（由 train.py StationarityTracker 维护，one-step-lag：
-    # 本步门控用 <t 的历史 drift）；mbar_delta 为 M̄ 尺度漂移 Δ（同理 one-step-lag，
-    # curriculum_use_mbar_delta=False 时 None 被忽略）；dynamic_gating=False 时逐字等价旧行为。
-    gates = curriculum_gates(step, total_steps, cfg, drift=drift, mbar_delta=mbar_delta)
-    anchor_is_img = cfg.anchor_modality == "image"
-    # 按“目标模态”而不是“锚/新角色”取门控。默认图像锚定时 text_gate=new；
-    # 文本锚定时二者相反，不能把 gates["new"] 硬编码到文本 target 损失。
-    image_gate = gates["anchor"] if anchor_is_img else gates["new"]
-    text_gate = gates["new"] if anchor_is_img else gates["anchor"]
+    # —— 课程门控（placeholder：training/curriculum.py 当前仅 none 模式，全为 1.0）——
+    gates = curriculum_gates(step, total_steps, cfg)
+    image_gate = gates["image"]
+    text_gate = gates["text"]
 
     # —— 编码（在线，干净 + 掩码）：编码器统一返回 (逐位置 Z, valid) ——
-    if _af_mode != "off":
-        # target/anchor 在第一步 no_grad 前向之前就共享 online 的帧统计。
-        for _mod in ("image", "text"):
-            _on = getattr(model, f"{_mod}_online", None)
-            for _suffix in ("target", "anchor"):
-                _other = getattr(model, f"{_mod}_{_suffix}", None)
-                if _on is not None and _other is not None:
-                    _oa = getattr(_on, "adaptive_frame", None)
-                    _ta = getattr(_other, "adaptive_frame", None)
-                    if _oa is not None and _ta is not None:
-                        _ta.copy_runtime_from(_oa, getattr(_other, "head", None))
-    mid_online_i = mid_online_t = front_online_i = front_online_t = None
+    front_online_i = front_online_t = None
     _sem_exclude_special = bool(
         getattr(cfg, "semantic_alignment_exclude_special_tokens", True))
     _sem_special_ids = tuple(
@@ -2373,45 +1882,37 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                 f"{tuple(_semantic_pre.shape)}，收到 {tuple(_tam.shape)}")
         _semantic_pre = _semantic_pre & _tam
     _enc_sem_mask = _semantic_pre if _content_mask_active else None
-    if _mid_cos_w > 0.0 or _need_front_capture:
+    if _need_front_capture:
         _canon = bool(getattr(model, "_canon_ready", False))
         _pool_store_i = {} if _canon else None
         _pool_store_t = {} if _canon else None
-        img_tokens, valid_i, mid_online_i, front_online_i = encode_with_frontend_capture(
-            model.image_online, img, _mid_cos_block if _mid_cos_w > 0.0 else None,
-            pool_store=_pool_store_i, update_frame_stats=_af_mode != "off")
-        txt_tokens, valid_t, mid_online_t, front_online_t = encode_with_frontend_capture(
-            model.text_online, txt, _mid_cos_block if _mid_cos_w > 0.0 else None,
+        img_tokens, valid_i, _, front_online_i = encode_with_frontend_capture(
+            model.image_online, img, None,
+            pool_store=_pool_store_i)
+        txt_tokens, valid_t, _, front_online_t = encode_with_frontend_capture(
+            model.text_online, txt, None,
             pool_store=_pool_store_t, pad_id=pad_id,
-            update_frame_stats=_af_mode != "off", semantic_mask=_enc_sem_mask)
+            semantic_mask=_enc_sem_mask)
         if _canon:
             model._frontend_pool_image = _pool_store_i["pool"].detach()
             model._frontend_pool_text = _pool_store_t["pool"].detach()
     else:
         if bool(getattr(model, "_canon_ready", False)):
             img_tokens, valid_i, _fpool_i = model.image_online(
-                img, return_frontend_pool=True,
-                update_frame_stats=_af_mode != "off")
+                img, return_frontend_pool=True)
             txt_tokens, valid_t, _fpool_t = model.text_online(
                 txt, pad_id=pad_id, return_frontend_pool=True,
-                update_frame_stats=_af_mode != "off", semantic_mask=_enc_sem_mask)
+                semantic_mask=_enc_sem_mask)
             model._frontend_pool_image = _fpool_i.detach()
             model._frontend_pool_text = _fpool_t.detach()
         else:
-            img_tokens, valid_i = model.image_online(
-                img, update_frame_stats=_af_mode != "off")
+            img_tokens, valid_i = model.image_online(img)
             txt_tokens, valid_t = model.text_online(
-                txt, pad_id=pad_id, update_frame_stats=_af_mode != "off",
-                semantic_mask=_enc_sem_mask)
+                txt, pad_id=pad_id, semantic_mask=_enc_sem_mask)
     _sem_pool_i = getattr(model.image_online, "_last_semantic_pool", None)
     _sem_pool_t = getattr(model.text_online, "_last_semantic_pool", None)
     _sem_pool_base_i = getattr(model.image_online, "_last_semantic_pool_base", None)
     _sem_pool_base_t = getattr(model.text_online, "_last_semantic_pool_base", None)
-    if _need_pc_head:
-        for handle in pc_head_handles:
-            handle.remove()
-        if "head_output" not in pc_head_store_i or "head_output" not in pc_head_store_t:
-            raise RuntimeError("paired contrast head output did not execute")
     valid_i = valid_i.to(device=device, dtype=torch.bool)
     valid_t = valid_t.to(device=device, dtype=torch.bool)
     # 通用语义内容 mask：保留 valid 序列/结构控制 token 在 Z 中，但把 BOS/EOS/pad/
@@ -2432,60 +1933,22 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
 
     # —— 目标（EMA、无梯度）——
     _np_w = float(getattr(cfg, "native_pool_distill_weight", 0.0) or 0.0)
-    _cd_w = float(getattr(cfg, "canonical_distill_weight", 0.0) or 0.0)
     _np_rw = float(getattr(cfg, "native_pool_residual_weight", 0.0) or 0.0)
-    _rm_w = float(getattr(cfg, "relational_metric_weight", 0.0) or 0.0)
-    # §2.2.170：队列 InfoNCE（逐样本对齐目标）；0 = 关闭。
-    _rm_nce_w = float(getattr(cfg, "relational_metric_nce_weight", 0.0) or 0.0)
-    _rm_nce_tau = float(getattr(cfg, "relational_metric_nce_tau", 0.07) or 0.07)
     _nt_w = float(getattr(cfg, "native_token_distill_weight", 0.0) or 0.0)
-    _tta_w = float(getattr(cfg, "teacher_token_anchor_weight", 0.0) or 0.0)
     _tgt_w = 1.0 if bool(getattr(cfg, "teacher_global_token", False)) else 0.0
-    _tcg_w = float(getattr(cfg, "teacher_cross_gram_weight", 0.0) or 0.0)
-    _cpd_w = float(getattr(cfg, "cross_pool_distill_weight", 0.0) or 0.0)
-    _cone_w = float(getattr(cfg, "semantic_cone_weight", 0.0) or 0.0)
-    _cone_tau = float(getattr(cfg, "semantic_cone_tau", 0.5) or 0.5)
-    _cone_tw = float(getattr(cfg, "semantic_cone_text_weight", 0.0) or 0.0)
-    _tmd_w = float(getattr(cfg, "teacher_memory_distill_weight", 0.0) or 0.0)
-    _tk_w = float(getattr(cfg, "teacher_key_contrast_weight", 0.0) or 0.0)
-    _tk_src = str(getattr(cfg, "teacher_key_query_source", "content"))
-    _tk_tokens = _tk_w > 0.0 and _tk_src == "tokens"
-    _fb_w = float(getattr(cfg, "frozen_bank_weight", 0.0) or 0.0)
-    _ssd_w = float(getattr(cfg, "shared_subspace_distill_weight", 0.0) or 0.0)
-    _ta_on = bool(getattr(cfg, "teacher_anchor_frame", False))
     _rtm_w = float(getattr(cfg, "raw_teacher_mean_weight", 0.0) or 0.0)
     _rtm_tc = bool(getattr(cfg, "raw_teacher_mean_target_center", False))
     _rtm_tc_win = int(getattr(cfg, "raw_teacher_mean_target_center_window", 200))
-    _wc_w = float(getattr(cfg, "raw_teacher_wc_weight", 0.0) or 0.0)
-    _pgct_w = float(getattr(cfg, "raw_teacher_pgct_weight", 0.0) or 0.0)
-    _bltca_w = float(getattr(cfg, "raw_teacher_bltca_weight", 0.0) or 0.0)
-    _bltca_center_win = int(
-        getattr(cfg, "raw_teacher_mean_target_center_window", 200))
-    _obdc_w = float(getattr(cfg, "raw_teacher_obdc_weight", 0.0) or 0.0)
-    _obdc_center_win = int(
-        getattr(cfg, "raw_teacher_mean_target_center_window", 200))
-    _obdc_shrink_raw = bool(int(getattr(
-        cfg, "raw_teacher_obdc_private_shrink_raw_loss", 0) or 0))
-    _cdnrd_w = float(getattr(cfg, "raw_teacher_cdnrd_weight", 0.0) or 0.0)
-    _cdnrd_sp = int(getattr(cfg, "raw_teacher_cdnrd_rta_sp", 0) or 0)
-    _cdnrd_sp_lam = float(
-        getattr(cfg, "raw_teacher_cdnrd_rta_sp_lambda", 0.0) or 0.0)
     raw_anchor_g_i = raw_anchor_g_t = None
     global_i = global_t = None
-    _pgct_gi_raw = _pgct_gt_raw = None
-    _pgct_ci_raw = _pgct_ct_raw = None
-    _pgct_tc_mu_i = _pgct_tc_mu_t = None
-    if (_np_w > 0.0 or _np_rw > 0.0 or _nt_w > 0.0
-            or _tcg_w > 0.0 or _cpd_w > 0.0 or _tmd_w > 0.0 or _tgt_w > 0.0
-            or _tk_w > 0.0 or _fb_w > 0.0 or _ssd_w > 0.0 or _ta_on
-            or _cd_w > 0.0 or _rtm_w > 0.0 or _wc_w > 0.0 or _pgct_w > 0.0
-            or _bltca_w > 0.0 or _obdc_w > 0.0 or _cdnrd_w > 0.0):
+    if (_np_w > 0.0 or _np_rw > 0.0 or _nt_w > 0.0 or _tgt_w > 0.0
+            or _rtm_w > 0.0):
         native_teachers = {}
         global_i = global_t = None
 
         def _capture_native_pool(mod, args, output, key):
             native_teachers[key] = output.pooler_output.detach()
-            if _nt_w > 0.0 or _tta_w > 0.0 or _tk_tokens:
+            if _nt_w > 0.0:
                 native_teachers[key + "_tokens"] = output.last_hidden_state.detach()
 
         h_i = model.image_target.patch_embed.vision.register_forward_hook(
@@ -2502,33 +1965,28 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
             txt_tgt_valid = semantic_t
         else:
             txt_tgt, txt_tgt_valid = model.text_target(txt, pad_id=pad_id)
-        if (_np_w > 0.0 or _np_rw > 0.0 or _nt_w > 0.0
-                or _tta_w > 0.0 or _tgt_w > 0.0
-                or _tcg_w > 0.0 or _cpd_w > 0.0 or _tmd_w > 0.0
-                or _ssd_w > 0.0 or _ta_on or _rm_w > 0.0
-                or _cd_w > 0.0 or _rtm_w > 0.0 or _wc_w > 0.0 or _pgct_w > 0.0
-                or _bltca_w > 0.0 or _obdc_w > 0.0 or _cdnrd_w > 0.0):
+        if (_np_w > 0.0 or _np_rw > 0.0 or _nt_w > 0.0 or _tgt_w > 0.0
+                or _rtm_w > 0.0):
             h_i.remove()
             h_t.remove()
             required_teachers = (
                 {"image", "text"}
-                if _nt_w <= 0.0 and _tta_w <= 0.0 else
+                if _nt_w <= 0.0 else
                 {"image", "text", "image_tokens", "text_tokens"})
             if not required_teachers.issubset(native_teachers):
                 raise RuntimeError("native pooler hook 未捕获 image/text 教师输出")
-            if ((_np_w > 0.0 or _ssd_w > 0.0 or _ta_on)
+            if (_np_w > 0.0
                     and bool(getattr(cfg, "native_pool_text_last_nomask", False))):
                 # C56：HF SigLIP 末位 pooler 的“sticky EOS”前提与当前 right-pad
                 # 适配器不同。这里显式复现固定长度、无 mask 的经验强读出，用于
-                # 直接 pooler 余弦项与 SSD CCA；不覆盖 masked-valid text /
-                # text_tokens，因而 JEPA target、C43 残差和 C46 token 教师不变。
-                # SSD-only（_np_w=0）也必须捕获，否则会静默回退 valid-mask。
+                # 直接 pooler 余弦项；不覆盖 masked-valid text / text_tokens，
+                # 因而 JEPA target、C43 残差和 C46 token 教师不变。
                 text_frontend = model.text_target.patch_embed
                 last_text = text_frontend.text(
                     input_ids=teacher_txt, attention_mask=None)
                 native_teachers["text_last_nomask"] = last_text.pooler_output.detach()
             model._native_pool_teachers = native_teachers
-            if _tgt_w > 0.0 or _wc_w > 0.0:
+            if _tgt_w > 0.0:
                 # §2.2.30：g = LN(R t_pooler)，R 固定；确定性对齐锚点。
                 _R = getattr(model, "teacher_global_proj", None)
                 if _R is None:
@@ -2541,70 +1999,20 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                     global_t = F.layer_norm(
                         native_teachers["text"].detach().float() @ _R.float().t(),
                         (int(cfg.dim),))
-                    if (_rtm_w > 0.0 or _wc_w > 0.0 or _pgct_w > 0.0
-                            or _bltca_w > 0.0 or _obdc_w > 0.0
-                            or _cdnrd_w > 0.0):
+                    if _rtm_w > 0.0:
                         # §2.2.226：RTA 文本教师用 no-mask 协议，与 semantic probe
                         # 的 g_jl_ln 同口径；masked-valid pooler 已证语义退化。
                         _rtm_text_fe = getattr(
                             getattr(model.text_target, "patch_embed", None), "text", None)
                         if _rtm_text_fe is None:
                             raise RuntimeError(
-                                "raw_teacher_mean_weight/raw_teacher_wc_weight/"
-                                "raw_teacher_pgct_weight/raw_teacher_bltca_weight/"
-                                "raw_teacher_obdc_weight/raw_teacher_cdnrd_weight>0 "
-                                "需要 SigLIP2 文本教师塔")
+                                "raw_teacher_mean_weight>0 需要 SigLIP2 文本教师塔")
                         _rtm_text = _rtm_text_fe(
                             input_ids=teacher_txt, attention_mask=None).pooler_output.detach()
                         raw_anchor_g_i = global_i
                         raw_anchor_g_t = F.layer_norm(
                             _rtm_text.float() @ _R.float().t(), (int(cfg.dim),))
-                        if _pgct_w > 0.0 or _bltca_w > 0.0 or _obdc_w > 0.0:
-                            from model.optin.pgct import (
-                                masked_image_for_pgct, masked_text_for_pgct)
-                            # §2.2.275/§2.2.278：full 教师 g 与同模态 masked-view 教师 c。
-                            # image 用 raw-0 patch mask 与 C838 导出一致；text 用
-                            # non-pad 50%->pad 且保留>=1 token，no-mask attention。
-                            _pgct_gi_raw = raw_anchor_g_i.detach().float()
-                            _pgct_gt_raw = raw_anchor_g_t.detach().float()
-                            _pgct_img_front = getattr(
-                                getattr(model.image_target, "patch_embed", None),
-                                "vision", None)
-                            if _pgct_img_front is None:
-                                raise RuntimeError(
-                                    "raw_teacher_pgct_weight/raw_teacher_bltca_weight/"
-                                    "raw_teacher_obdc_weight>0 需要 SigLIP2 视觉教师塔")
-                            _pgct_patch = int(getattr(
-                                getattr(_pgct_img_front, "config", None),
-                                "patch_size", 16))
-                            _pgct_step = int(
-                                global_micro_step if global_micro_step is not None
-                                else (step if step is not None else 0))
-                            _pgct_seed = (
-                                int(getattr(cfg, "raw_teacher_pgct_mask_seed", 20261222))
-                                + 1000003 * _pgct_step)
-                            _pgct_ratio = float(
-                                getattr(cfg, "raw_teacher_pgct_mask_ratio", 0.5))
-                            _pgct_img_masked = masked_image_for_pgct(
-                                img, _pgct_patch, _pgct_ratio, _pgct_seed)
-                            _pgct_img_inputs = model.image_target.patch_embed._prepare_inputs(
-                                _pgct_img_masked.float())
-                            _pgct_ci_pool = _pgct_img_front(
-                                **_pgct_img_inputs).pooler_output.detach()
-                            _pgct_ci_raw = F.layer_norm(
-                                _pgct_ci_pool.float() @ _R.float().t(),
-                                (int(cfg.dim),))
-                            _pgct_txt_masked = masked_text_for_pgct(
-                                teacher_txt, pad_id, _pgct_ratio, _pgct_seed)
-                            _pgct_ct_pool = _rtm_text_fe(
-                                input_ids=_pgct_txt_masked,
-                                attention_mask=None).pooler_output.detach()
-                            _pgct_ct_raw = F.layer_norm(
-                                _pgct_ct_pool.float() @ _R.float().t(),
-                                (int(cfg.dim),))
-                        if _rtm_tc and (_rtm_w > 0.0 or _pgct_w > 0.0
-                                        or _bltca_w > 0.0 or _obdc_w > 0.0
-                                        or _cdnrd_w > 0.0):
+                        if _rtm_tc:
                             # §2.2.271 TGC-RTA：先以 prior 因果均值中心化目标
                             # （当前样本不参与自己的中心化），再用 raw 教师目标
                             # 更新窗口均值；buffer 随 ckpt 持久化以支持 resume。
@@ -2617,8 +2025,6 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                                 _tc_mu_t = model.rta_target_mean_text.detach().to(
                                     device=raw_anchor_g_t.device,
                                     dtype=raw_anchor_g_t.dtype)
-                                _pgct_tc_mu_i = _tc_mu_i.detach().float()
-                                _pgct_tc_mu_t = _tc_mu_t.detach().float()
                                 _tc_raw_i = raw_anchor_g_i.detach().float()
                                 _tc_raw_t = raw_anchor_g_t.detach().float()
                                 raw_anchor_g_i = raw_anchor_g_i - _tc_mu_i
@@ -2644,50 +2050,25 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                                                 1.0 - _tc_beta).add_(
                                                     _tc_bt, alpha=_tc_beta)
                                         model.rta_target_mean_count.fill_(_tc_n)
-                    if (_tk_w > 0.0
-                            and bool(getattr(cfg, "teacher_key_text_nomask", False))):
-                        # §2.2.48：只替换 teacher-key 的文本侧 key 为固定长度
-                        # no-mask 末位 pooler；不覆盖 native_teachers["text"]，
-                        # 因而不改 JEPA/NP 的 valid 教师目标。
-                        _last_text = model.text_target.patch_embed.text(
-                            input_ids=txt, attention_mask=None)
-                        global_t = F.layer_norm(
-                            _last_text.pooler_output.detach().float()
-                            @ _R.float().t(), (int(cfg.dim),))
-        # 课程漂移使用明确的逐样本有效 token 均值，再对 batch 求均值；
-        # 该质心只用于调度，不是训练主路径的 pooled 表征瓶颈。全 pad 行由
-        # masked_token_mean 返回零向量。
-        pool_img_tgt = masked_token_mean(img_tgt, img_tgt_valid)
-        pool_txt_tgt = masked_token_mean(txt_tgt, semantic_t)
-        model._last_z_tgt_centroid = 0.5 * (
-            pool_img_tgt.mean(dim=0) + pool_txt_tgt.mean(dim=0)
-        ).detach()
         # 冻结锚点服务 Gram 和可选逐 token 回归；两者都关闭时不做额外前向。
         img_anchor = txt_anchor = None
-        mid_anchor_i = mid_anchor_t = front_anchor_i = front_anchor_t = None
+        front_anchor_i = front_anchor_t = None
         _token_anchor_w = float(getattr(cfg, "token_anchor_weight", 0.0) or 0.0)
         _center_anchor_w = float(getattr(cfg, "token_center_anchor_weight", 0.0) or 0.0)
-        _c9_w = float(getattr(cfg, "token_c9_weight", 0.0) or 0.0)
-        _center_cos_w = float(getattr(cfg, "token_center_cos_weight", 0.0) or 0.0)
-        _center_cos_img_w = float(getattr(cfg, "token_center_cos_img_weight", 0.0) or 0.0)
         _need_anchor_forward = (
             float(getattr(cfg, "gram_anchor_weight", 0.0) or 0.0) > 0.0
-            or _token_anchor_w > 0.0 or _center_anchor_w > 0.0 or _c9_w > 0.0
-            or _mid_cos_w > 0.0 or _center_cos_w > 0.0 or _center_cos_img_w > 0.0
-            or _c17_w > 0.0 or _c17_img_w > 0.0
+            or _token_anchor_w > 0.0 or _center_anchor_w > 0.0
             or _need_front_capture)
-        if (_token_anchor_w > 0.0 or _center_anchor_w > 0.0 or _c9_w > 0.0
-                or _mid_cos_w > 0.0 or _center_cos_w > 0.0 or _center_cos_img_w > 0.0
-                or _c17_w > 0.0 or _c17_img_w > 0.0
-                or _need_front_capture) and getattr(model, "anchor_image", None) is None:
-            raise ValueError("token_anchor/C7/C9/C11/C15/C16/C17/C78 实验项>0 要求 anchor_frozen=True")
+        if ((_token_anchor_w > 0.0 or _center_anchor_w > 0.0
+             or _need_front_capture)
+                and getattr(model, "anchor_image", None) is None):
+            raise ValueError("token_anchor/C15/C16/C78 实验项>0 要求 anchor_frozen=True")
         if _need_anchor_forward and getattr(model, "anchor_image", None) is not None:
-            if _mid_cos_w > 0.0 or _need_front_capture:
-                img_anchor, _, mid_anchor_i, front_anchor_i = encode_with_frontend_capture(
-                    model.anchor_image, img, _mid_cos_block if _mid_cos_w > 0.0 else None)
-                txt_anchor, _, mid_anchor_t, front_anchor_t = encode_with_frontend_capture(
-                    model.anchor_text, txt, _mid_cos_block if _mid_cos_w > 0.0 else None,
-                    pad_id=pad_id)
+            if _need_front_capture:
+                img_anchor, _, _, front_anchor_i = encode_with_frontend_capture(
+                    model.anchor_image, img, None)
+                txt_anchor, _, _, front_anchor_t = encode_with_frontend_capture(
+                    model.anchor_text, txt, None, pad_id=pad_id)
             else:
                 img_anchor, _ = model.anchor_image(img)
                 txt_anchor, _ = model.anchor_text(txt, pad_id=pad_id)
@@ -2696,29 +2077,13 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     raw_teacher_mean = torch.zeros((), device=device)
     rtm_info = {"valid": False, "image_cos": None, "text_cos": None,
                 "image_mse": None, "text_mse": None}
-    raw_teacher_wc = torch.zeros((), device=device)
-    wc_info = {"valid": False, "image_cos": None, "text_cos": None,
-               "image_mse": None, "text_mse": None}
-    raw_teacher_pgct = torch.zeros((), device=device)
-    pgct_info = {"active": False, "ready": False, "valid_rows": 0}
-    raw_teacher_bltca = torch.zeros((), device=device)
-    bltca_info = {"active": False, "valid_rows": 0}
-    raw_teacher_obdc = torch.zeros((), device=device)
-    obdc_info = {"active": False, "valid_rows": 0}
-    raw_teacher_cdnrd = torch.zeros((), device=device)
-    cdnrd_info = {"active": False, "valid_rows": 0}
-    if (_rtm_w > 0.0 or _wc_w > 0.0 or _pgct_w > 0.0 or _bltca_w > 0.0
-            or _obdc_w > 0.0 or _cdnrd_w > 0.0):
+    if _rtm_w > 0.0:
         if not bool(getattr(cfg, "teacher_global_token", False)):
             raise RuntimeError(
-                "raw_teacher_mean_weight/raw_teacher_pgct_weight/"
-                "raw_teacher_bltca_weight/raw_teacher_obdc_weight/"
-                "raw_teacher_cdnrd_weight>0 需要 teacher_global_token=True")
+                "raw_teacher_mean_weight>0 需要 teacher_global_token=True")
         if raw_anchor_g_i is None or raw_anchor_g_t is None:
             raise RuntimeError(
-                "raw_teacher_mean_weight/raw_teacher_pgct_weight/"
-                "raw_teacher_bltca_weight/raw_teacher_obdc_weight/"
-                "raw_teacher_cdnrd_weight>0 缺少教师 g 目标")
+                "raw_teacher_mean_weight>0 缺少教师 g 目标")
         if bool(getattr(cfg, "semantic_pool_stopgrad_non_rta", False)):
             if _sem_pool_i is None or _sem_pool_t is None:
                 raise RuntimeError(
@@ -2736,50 +2101,20 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                 device=_rtm_zt.device, dtype=torch.float32)
             _rtm_zi_v = _rtm_zi[_rtm_va].float()
             _rtm_zt_v = _rtm_zt[_rtm_va].float()
-            # §2.2.256 PSA：固定教师共享子空间投影。默认空基走原 full-g RTA。
-            _rtm_bi = getattr(model, "teacher_shared_basis_image", None)
-            _rtm_bt = getattr(model, "teacher_shared_basis_text", None)
-            _rtm_shared = (_rtm_bi is not None) or (_rtm_bt is not None)
-            if _rtm_shared:
-                from training.optin.losses import psa_project_residual
-                if _rtm_bi is None or _rtm_bt is None:
-                    raise RuntimeError(
-                        "raw_teacher_shared_proj 需要同时注册 image/text 共享基")
-                _rtm_mode = str(getattr(cfg, "raw_teacher_shared_mode", "proj")
-                                or "proj").lower()
-                if _rtm_mode not in ("proj", "remove"):
-                    raise ValueError(f"raw_teacher_shared_mode={_rtm_mode} 不支持")
-                _rtm_bi = _rtm_bi.to(device=_rtm_zi_v.device, dtype=torch.float32)
-                _rtm_bt = _rtm_bt.to(device=_rtm_zt_v.device, dtype=torch.float32)
-                _rtm_zi_s = (_rtm_zi_v @ _rtm_bi) @ _rtm_bi.t()
-                _rtm_zt_s = (_rtm_zt_v @ _rtm_bt) @ _rtm_bt.t()
-                _rtm_gi_s = (_rtm_gi @ _rtm_bi) @ _rtm_bi.t()
-                _rtm_gt_s = (_rtm_gt @ _rtm_bt) @ _rtm_bt.t()
-                _rtm_ei = psa_project_residual(_rtm_zi_v, _rtm_gi, _rtm_bi, _rtm_mode)
-                _rtm_et = psa_project_residual(_rtm_zt_v, _rtm_gt, _rtm_bt, _rtm_mode)
-                _rtm_cos_i = F.cosine_similarity(
-                    _rtm_zi_s, _rtm_gi_s, dim=-1, eps=1e-12)
-                _rtm_cos_t = F.cosine_similarity(
-                    _rtm_zt_s, _rtm_gt_s, dim=-1, eps=1e-12)
-                _rtm_full_cos_i = F.cosine_similarity(
-                    _rtm_zi_v, _rtm_gi, dim=-1, eps=1e-12)
-                _rtm_full_cos_t = F.cosine_similarity(
-                    _rtm_zt_v, _rtm_gt, dim=-1, eps=1e-12)
-            else:
-                _rtm_ei = _rtm_zi_v - _rtm_gi
-                _rtm_et = _rtm_zt_v - _rtm_gt
-                _rtm_cos_i = F.cosine_similarity(
-                    _rtm_zi_v, _rtm_gi, dim=-1, eps=1e-12)
-                _rtm_cos_t = F.cosine_similarity(
-                    _rtm_zt_v, _rtm_gt, dim=-1, eps=1e-12)
-                _rtm_full_cos_i = _rtm_cos_i
-                _rtm_full_cos_t = _rtm_cos_t
+            _rtm_ei = _rtm_zi_v - _rtm_gi
+            _rtm_et = _rtm_zt_v - _rtm_gt
+            _rtm_cos_i = F.cosine_similarity(
+                _rtm_zi_v, _rtm_gi, dim=-1, eps=1e-12)
+            _rtm_cos_t = F.cosine_similarity(
+                _rtm_zt_v, _rtm_gt, dim=-1, eps=1e-12)
+            _rtm_full_cos_i = _rtm_cos_i
+            _rtm_full_cos_t = _rtm_cos_t
             _rtm_mse_i = _rtm_ei.pow(2).mean(dim=-1)
             _rtm_mse_t = _rtm_et.pow(2).mean(dim=-1)
             raw_teacher_mean = 0.5 * (_rtm_mse_i.mean() + _rtm_mse_t.mean())
             rtm_info = {
                 "valid": True,
-                "shared_active": bool(_rtm_shared),
+                "shared_active": False,
                 "image_cos": float(_rtm_cos_i.mean().detach()),
                 "text_cos": float(_rtm_cos_t.mean().detach()),
                 "image_full_cos": float(_rtm_full_cos_i.mean().detach()),
@@ -2787,190 +2122,8 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                 "image_mse": float(_rtm_mse_i.mean().detach()),
                 "text_mse": float(_rtm_mse_t.mean().detach()),
             }
-            # §2.2.287 CORE-MS：只记录诊断，不参与损失。
-            _cm_i = getattr(
-                getattr(model, "image_online", None), "semantic_core_residual", None)
-            _cm_t = getattr(
-                getattr(model, "text_online", None), "semantic_core_residual", None)
-            if _cm_i is not None and _cm_t is not None:
-                _cm_bi = _sem_pool_base_i
-                _cm_bt = _sem_pool_base_t
-                if _cm_bi is not None and _cm_bt is not None:
-                    _cm_bi = _cm_bi.float()[_rtm_va].detach()
-                    _cm_bt = _cm_bt.float()[_rtm_va].detach()
-                    _cm_di = (_rtm_zi_v - _cm_bi).detach()
-                    _cm_dt = (_rtm_zt_v - _cm_bt).detach()
-                    rtm_info["corems"] = {
-                        "w_norm_image": float(_cm_i.weight.detach().float().norm()),
-                        "w_norm_text": float(_cm_t.weight.detach().float().norm()),
-                        "delta_norm_image": float(_cm_di.norm(dim=-1).mean()),
-                        "delta_norm_text": float(_cm_dt.norm(dim=-1).mean()),
-                        "base_norm_image": float(_cm_bi.norm(dim=-1).mean()),
-                        "base_norm_text": float(_cm_bt.norm(dim=-1).mean()),
-                        "cos_delta_teacher_resid_image": float(F.cosine_similarity(
-                            _cm_di, _rtm_gi - _cm_bi, dim=-1, eps=1e-12).mean()),
-                        "cos_delta_teacher_resid_text": float(F.cosine_similarity(
-                            _cm_dt, _rtm_gt - _cm_bt, dim=-1, eps=1e-12).mean()),
-                    }
-            # §2.2.259 WC-RTA：固定教师 CCA 方向 + 权重（ρ²）加权 canonical 残差。
-            if _wc_w > 0.0:
-                from training.optin.losses import wc_rta_residual
-                _wc_bi = getattr(model, "teacher_wc_basis_image", None)
-                _wc_bt = getattr(model, "teacher_wc_basis_text", None)
-                _wc_wt = getattr(model, "teacher_wc_weights", None)
-                if _wc_bi is None or _wc_bt is None or _wc_wt is None:
-                    raise RuntimeError(
-                        "raw_teacher_wc_weight>0 需要注册 image/text canonical 基与权重")
-                _wc_bi = _wc_bi.to(device=_rtm_zi_v.device, dtype=torch.float32)
-                _wc_bt = _wc_bt.to(device=_rtm_zt_v.device, dtype=torch.float32)
-                _wc_wt = _wc_wt.to(device=_rtm_zi_v.device, dtype=torch.float32)
-                _wc_mse_i = wc_rta_residual(
-                    _rtm_zi_v, _rtm_gi, _wc_bi, _wc_wt).sum(dim=-1)
-                _wc_mse_t = wc_rta_residual(
-                    _rtm_zt_v, _rtm_gt, _wc_bt, _wc_wt).sum(dim=-1)
-                raw_teacher_wc = 0.5 * (_wc_mse_i.mean() + _wc_mse_t.mean())
-                _wc_cos_i = F.cosine_similarity(
-                    _rtm_zi_v @ _wc_bi, _rtm_gi @ _wc_bi, dim=-1, eps=1e-12)
-                _wc_cos_t = F.cosine_similarity(
-                    _rtm_zt_v @ _wc_bt, _rtm_gt @ _wc_bt, dim=-1, eps=1e-12)
-                wc_info = {
-                    "valid": True,
-                    "image_cos": float(_wc_cos_i.mean().detach()),
-                    "text_cos": float(_wc_cos_t.mean().detach()),
-                    "image_mse": float(_wc_mse_i.mean().detach()),
-                    "text_mse": float(_wc_mse_t.mean().detach()),
-                }
-            # §2.2.275 候选 K 单目标 PGCT：冻结教师条件均值算子 + stop-grad。
-            if _pgct_w > 0.0:
-                from model.optin.pgct import pgct_loss_from_operator
-                _pgct_op = getattr(model, "pgct", None)
-                if _pgct_op is None:
-                    raise RuntimeError(
-                        "raw_teacher_pgct_weight>0 但模型未创建 pgct 算子")
-                if (_pgct_gi_raw is None or _pgct_gt_raw is None
-                        or _pgct_ci_raw is None or _pgct_ct_raw is None):
-                    raise RuntimeError("PGCT 缺少 full/masked 教师特征")
-                _pgct_valid = torch.ones(
-                    (int(_rtm_va.sum()),), dtype=torch.bool,
-                    device=_rtm_zi_v.device)
-                raw_teacher_pgct, pgct_info = pgct_loss_from_operator(
-                    _pgct_op,
-                    _pgct_gi_raw[_rtm_va], _pgct_gt_raw[_rtm_va],
-                    _pgct_ci_raw[_rtm_va], _pgct_ct_raw[_rtm_va],
-                    _rtm_zi_v, _rtm_zt_v, valid=_pgct_valid,
-                    center_image=_pgct_tc_mu_i,
-                    center_text=_pgct_tc_mu_t,
-                    training=bool(model.training),
-                    stopgrad=bool(getattr(
-                        cfg, "raw_teacher_pgct_stopgrad", True)))
-            # §2.2.278 BL-TCA：共享锚 Q_k^T(g-μ_g) + 私有 μ_pr 双通道目标。
-            if _bltca_w > 0.0:
-                from model.optin.bltca import bltca_loss_from_head
-                _bltca_head = getattr(model, "bltca", None)
-                if _bltca_head is None:
-                    raise RuntimeError(
-                        "raw_teacher_bltca_weight>0 但模型未创建 bltca 模块")
-                if (_pgct_gi_raw is None or _pgct_gt_raw is None
-                        or _pgct_ci_raw is None or _pgct_ct_raw is None):
-                    raise RuntimeError("BL-TCA 缺少 full/masked 教师特征")
-                _bltca_valid = torch.ones(
-                    (int(_rtm_va.sum()),), dtype=torch.bool,
-                    device=_rtm_zi_v.device)
-                raw_teacher_bltca, bltca_info = bltca_loss_from_head(
-                    _bltca_head,
-                    _rtm_zi_v, _rtm_zt_v,
-                    _pgct_gi_raw[_rtm_va], _pgct_gt_raw[_rtm_va],
-                    _rtm_gi, _rtm_gt,
-                    _pgct_ci_raw[_rtm_va], _pgct_ct_raw[_rtm_va],
-                    valid=_bltca_valid,
-                    training=bool(model.training),
-                    center_window=_bltca_center_win)
-            # §2.2.279 OBDC：固定正交坐标分块 P_s/P_p 共享+私有互补目标。
-            if _obdc_w > 0.0:
-                from model.optin.obdc import obdc_loss_from_head
-                _obdc_head = getattr(model, "obdc", None)
-                if _obdc_head is None:
-                    raise RuntimeError(
-                        "raw_teacher_obdc_weight>0 但模型未创建 obdc 模块")
-                if (_pgct_gi_raw is None or _pgct_gt_raw is None
-                        or _pgct_ci_raw is None or _pgct_ct_raw is None):
-                    raise RuntimeError("OBDC 缺少 full/masked 教师特征")
-                _obdc_valid = torch.ones(
-                    (int(_rtm_va.sum()),), dtype=torch.bool,
-                    device=_rtm_zi_v.device)
-                raw_teacher_obdc, obdc_info = obdc_loss_from_head(
-                    _obdc_head,
-                    _rtm_zi_v, _rtm_zt_v,
-                    _pgct_gi_raw[_rtm_va], _pgct_gt_raw[_rtm_va],
-                    _rtm_gi, _rtm_gt,
-                    _pgct_ci_raw[_rtm_va], _pgct_ct_raw[_rtm_va],
-                    valid=_obdc_valid,
-                    training=bool(model.training),
-                    center_window=_obdc_center_win,
-                    shrink_pools=(
-                        getattr(getattr(model, "image_online", None),
-                                "semantic_pool", None),
-                        getattr(getattr(model, "text_online", None),
-                                "semantic_pool", None)),
-                    shrink_raw_loss=_obdc_shrink_raw)
-            # §2.2.281/§2.2.286 CD-NRD / RTA-SP-CDNRD：条件 dropout 单条件共享
-            # 预测器 + stop-grad 风险测量。
-            if _cdnrd_w > 0.0:
-                from model.optin.cdnrd import cdnrd_loss_from_head
-                _cdnrd_head = getattr(model, "cdnrd", None)
-                if _cdnrd_head is None:
-                    raise RuntimeError(
-                        "raw_teacher_cdnrd_weight>0 但模型未创建 cdnrd 模块")
-                _cdnrd_valid = torch.ones(
-                    (int(_rtm_va.sum()),), dtype=torch.bool,
-                    device=_rtm_zi_v.device)
-                _cdnrd_step = int(
-                    global_micro_step if global_micro_step is not None
-                    else (step if step is not None else 0))
-                _cdnrd_seed = (
-                    int(getattr(cfg, "raw_teacher_cdnrd_seed", 20261222))
-                    + 1000003 * _cdnrd_step)
-                raw_teacher_cdnrd, cdnrd_info = cdnrd_loss_from_head(
-                    _cdnrd_head,
-                    _rtm_zi_v, _rtm_zt_v,
-                    _rtm_gi, _rtm_gt,
-                    valid=_cdnrd_valid,
-                    training=bool(model.training),
-                    seed=_cdnrd_seed,
-                    micro_index=micro_index,
-                    grad_accum=grad_accum)
-            elif _cdnrd_sp:
-                from model.optin.cdnrd import rta_sp_cdnrd_loss_from_head
-                _cdnrd_head = getattr(model, "cdnrd", None)
-                if _cdnrd_head is None:
-                    raise RuntimeError(
-                        "raw_teacher_cdnrd_rta_sp=1 但模型未创建 cdnrd 模块")
-                _cdnrd_valid = torch.ones(
-                    (int(_rtm_va.sum()),), dtype=torch.bool,
-                    device=_rtm_zi_v.device)
-                _cdnrd_step = int(
-                    global_micro_step if global_micro_step is not None
-                    else (step if step is not None else 0))
-                _cdnrd_seed = (
-                    int(getattr(cfg, "raw_teacher_cdnrd_seed", 20261222))
-                    + 1000003 * _cdnrd_step)
-                raw_teacher_cdnrd, cdnrd_info = rta_sp_cdnrd_loss_from_head(
-                    _cdnrd_head,
-                    _rtm_zi_v, _rtm_zt_v,
-                    _rtm_gi, _rtm_gt,
-                    valid=_cdnrd_valid,
-                    training=bool(model.training),
-                    seed=_cdnrd_seed,
-                    step=step,
-                    micro_index=micro_index,
-                    grad_accum=grad_accum)
         else:
             raw_teacher_mean = _rtm_zi.sum() * 0.0 + _rtm_zt.sum() * 0.0
-            raw_teacher_wc = _rtm_zi.sum() * 0.0 + _rtm_zt.sum() * 0.0
-            raw_teacher_pgct = _rtm_zi.sum() * 0.0 + _rtm_zt.sum() * 0.0
-            raw_teacher_bltca = _rtm_zi.sum() * 0.0 + _rtm_zt.sum() * 0.0
-            raw_teacher_obdc = _rtm_zi.sum() * 0.0 + _rtm_zt.sum() * 0.0
-            raw_teacher_cdnrd = _rtm_zi.sum() * 0.0 + _rtm_zt.sum() * 0.0
 
     # —— good-view 目标（§3.18）：源视图为 crop/caption A，目标视图为
     # 完整图像/caption B；只服务 cross-pred，self-JEPA 与反塌缩仍用源视图。
@@ -2986,134 +2139,12 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                 cross_txt_tgt, cross_txt_tgt_valid = model.text_target(
                     good_view_txt.to(device), pad_id=pad_id)
 
-    # —— §2.2.32 跨模态全局预测（无泄漏：内容来自掩码输入，目标为干净教师 g）——
-    teacher_global_pred = torch.zeros((), device=device)
-    tgp_info = {"valid": False, "image_cos": None, "text_cos": None}
-    _tgp_w = float(getattr(cfg, "teacher_global_pred_weight", 0.0) or 0.0)
-    if _tgp_w > 0.0:
-        from training.optin.losses import teacher_global_pred_loss
-        _predictor = getattr(model, "teacher_global_predictor", None)
-        if _predictor is None or global_i is None:
-            raise RuntimeError(
-                "teacher_global_pred_weight>0 需要 teacher_global_token 与 predictor")
-        teacher_global_pred, tgp_info = teacher_global_pred_loss(
-            _predictor,
-            masked_token_mean(img_ctx, valid_i),
-            masked_token_mean(txt_ctx, semantic_t),
-            global_i, global_t,
-            valid_i.any(dim=1) & semantic_t.any(dim=1),
-            eps=float(getattr(cfg, "teacher_global_pred_eps", 1e-6)))
-
-    # —— §2.2.34 predictor 输出队列 VICReg：阻止 q 退化为常数 ——
-    teacher_global_pred_anti = torch.zeros((), device=device)
-    tgp_anti_info = {"valid": False}
-    _tgp_anti_w = float(
-        getattr(cfg, "teacher_global_pred_anti_weight", 0.0) or 0.0)
-    if _tgp_anti_w > 0.0:
-        _q = getattr(model, "teacher_global_pred_queue", None)
-        if _q is None:
-            raise RuntimeError(
-                "teacher_global_pred_anti_weight>0 需要模型内 q 队列")
-        if tgp_info["valid"]:
-            _paired = valid_i.any(dim=1) & semantic_t.any(dim=1)
-            q_current = torch.cat(
-                [tgp_info["q_i"][_paired], tgp_info["q_t"][_paired]], dim=0)
-            hist = _q.snapshot().to(device=q_current.device,
-                                    dtype=q_current.dtype)
-            rows = torch.cat([hist, q_current], dim=0) if hist.numel() else q_current
-            teacher_global_pred_anti, tgp_anti_info = queue_vicreg(
-                rows, n_current=int(q_current.size(0)),
-                gamma=float(getattr(cfg, "teacher_global_pred_anti_gamma", 1.0)),
-                cov_weight=float(getattr(cfg, "teacher_global_pred_anti_cov", 0.04)),
-                min_count=int(getattr(cfg, "teacher_global_pred_anti_min_count", 32)),
-                eps=float(getattr(cfg, "teacher_global_pred_anti_eps", 1e-6)),
-                use_scale=False)
-            _q.enqueue(q_current.detach())
-
-    # —— §2.2.36 教师键控样本级对比：query=掩码内容池化，key=冻结教师 g ——
-    teacher_key_contrast = torch.zeros((), device=device)
-    teacher_key_energy = torch.zeros((), device=device)
-    tk_info = {"valid": False}
-    if _tk_w > 0.0 and model.training:
-        _tk_head = getattr(model, "teacher_key_head", None)
-        if global_i is None or (_tk_head is None and not _tk_tokens):
-            raise RuntimeError(
-                "teacher_key_contrast_weight>0 需要教师 g 与 teacher_key_head/token readout")
-        _tk_paired = valid_i.any(dim=1) & semantic_t.any(dim=1)
-        if _tk_tokens:
-            _tk_read_i = getattr(model, "token_readout_image", None)
-            _tk_read_t = getattr(model, "token_readout_text", None)
-            if _tk_read_i is None or _tk_read_t is None:
-                raise RuntimeError("teacher_key_query_source=tokens 但模型缺少 token readout")
-            if "image_tokens" not in native_teachers or "text_tokens" not in native_teachers:
-                raise RuntimeError("teacher_key_query_source=tokens 但未捕获教师 token")
-            _tk_pool_i = _tk_read_i(native_teachers["image_tokens"], valid_i)
-            _tk_pool_t = _tk_read_t(native_teachers["text_tokens"], semantic_t)
-        elif getattr(model, "sample_pool", None) is not None:
-            # attn/crossattn 都必须经过统一读出，不能按类型名逐个列举。
-            _tk_pool_i = sample_pooled(model, img_tokens, valid_i)
-            _tk_pool_t = sample_pooled(model, txt_tokens, semantic_t)
-        else:
-            _tk_pool_i = masked_token_mean(img_tokens, valid_i)
-            _tk_pool_t = masked_token_mean(txt_tokens, semantic_t)
-        (teacher_key_contrast, teacher_key_energy, tk_info,
-         _tk_g_i, _tk_g_t, _tk_q_i, _tk_q_t) = teacher_key_contrast_loss(
-            _tk_head,
-            _tk_pool_i,
-            _tk_pool_t,
-            global_i, global_t, _tk_paired,
-            model.teacher_key_queue_image, model.teacher_key_queue_text,
-            model.teacher_key_q_queue_image, model.teacher_key_q_queue_text,
-            temperature=float(getattr(cfg, "teacher_key_contrast_temperature", 0.07)),
-            bias=float(getattr(cfg, "teacher_key_contrast_bias", -10.0)),
-            min_queue=int(getattr(cfg, "teacher_key_contrast_min_queue", 32)),
-            loss_mode=str(getattr(cfg, "teacher_key_contrast_loss", "siglip")),
-            center=bool(getattr(cfg, "teacher_key_contrast_center", True)),
-            direction=str(getattr(cfg, "teacher_key_contrast_direction", "both")),
-            hard_neg_k=int(getattr(cfg, "teacher_key_contrast_hard_neg_k", 0) or 0),
-            hard_neg_tau=float(getattr(
-                cfg, "teacher_key_contrast_hard_neg_tau", 0.9)),
-            pair_dual_weight=float(getattr(
-                cfg, "teacher_key_contrast_pair_dual_weight", 0.0) or 0.0),
-            energy_weight=float(getattr(
-                cfg, "teacher_key_contrast_energy_weight", 0.0) or 0.0),
-            energy_gamma=float(getattr(
-                cfg, "teacher_key_contrast_energy_gamma", 0.2)),
-            eps=1e-6)
-        for _tk_name, _tk_rows in (("g_image", _tk_g_i), ("g_text", _tk_g_t),
-                                   ("q_image", _tk_q_i), ("q_text", _tk_q_t)):
-            if _tk_rows.numel():
-                model._teacher_key_pending[_tk_name].append(_tk_rows)
-
-    # —— §2.2.36 4f / §2.2.38 P0 冻结教师 pooled 特征 + 可学习 projection + B=1 bank ——
-    _fb_w = float(getattr(cfg, "frozen_bank_weight", 0.0) or 0.0)
-    frozen_bank = torch.zeros((), device=device)
-    fb_info = {"valid": False}
-    if _fb_w > 0.0 and model.training:
-        _fb_head = getattr(model, "frozen_bank_head", None)
-        if _fb_head is None:
-            raise RuntimeError("frozen_bank_weight>0 需要模型内 frozen_bank_head")
-        _fb_paired = valid_i.any(dim=1) & semantic_t.any(dim=1)
-        frozen_bank, fb_info, _fb_p_i, _fb_p_t = frozen_bank_contrast_loss(
-            _fb_head, native_teachers["image"].detach(),
-            native_teachers["text"].detach(), _fb_paired,
-            model.frozen_bank_queue_image, model.frozen_bank_queue_text,
-            temperature=float(getattr(cfg, "frozen_bank_temperature", 0.07)),
-            bias=float(getattr(cfg, "frozen_bank_bias", 0.0)),
-            min_queue=int(getattr(cfg, "frozen_bank_min_queue", 32)),
-            loss_mode=str(getattr(cfg, "frozen_bank_loss", "siglip")),
-            center=bool(getattr(cfg, "frozen_bank_center", True)),
-            eps=1e-6)
-        for _fb_mod, _fb_rows in (("image", _fb_p_i), ("text", _fb_p_t)):
-            if _fb_rows.numel():
-                model._frozen_bank_pending[_fb_mod].append(_fb_rows)
-
     def mscale(img_term, txt_term):
-        """按目标模态应用 PAC 门控（损失权重近似单模态投喂，§3.4.2 的调度边界）。"""
+        """按目标模态应用损失门控（placeholder 当前恒 1.0）。"""
         return image_gate * img_term + text_gate * txt_term
 
     def escale(img_term, txt_term):
-        """A 类矩型反塌缩逃逸项的模态缩放：PAC 静态权重 × Adapt-M5 动态 λ_m。
+        """A 类矩型反塌缩逃逸项的模态缩放：模态门控 × Adapt-M5 动态 λ_m。
 
         adapt 关闭时 ≡ mscale（旧行为）。λ_m>0 保 M5 逐点成立（不消除任一模态逃逸），
         只把逃逸力向塌缩模态倾斜（math.md §2.2.14.11）。
@@ -3123,19 +2154,12 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         return image_gate * lam_i * img_term + text_gate * lam_t * txt_term
 
     def adapt_avg(a, b):
-        """两模态等权平均的 token 矩型反塌缩项（无 PAC 门控）；开启时乘 λ_m，关闭=0.5(a+b)。"""
+        """两模态等权平均的 token 矩型反塌缩项（无模态门控）；开启时乘 λ_m，关闭=0.5(a+b)。"""
         if not getattr(cfg, "adapt_gate_enabled", False):
             return 0.5 * (a + b)
         return 0.5 * (lam_i * a + lam_t * b)
 
     # —— 推理：图文共享唯一逐位置 JEPA 预测器 ——
-    region_jepa, region_info = region_target_jepa_loss(
-        model, img, txt, img_tgt, region_meta, pad_id, device)
-    region_phrase, region_phrase_info = region_phrase_margin_loss(
-        img_tokens, txt_tokens, valid_i, semantic_t, region_meta, cfg)
-    # ASV-D 最小验证器：复用已计算的 txt_ctx 作为 detach 掩码视图，不新增前向。
-    asv_verifier, asv_verifier_info = asv_masked_view_verifier_loss(
-        img_tokens, txt_tokens, txt_ctx.detach(), valid_i, semantic_t, cfg)
     _jepa_kind = str(getattr(cfg, "jepa_loss_kind", "cosine"))
     _jepa_unc_diag = {}
     if _jepa_kind in ("uncertainty", "uncertainty_feedback"):
@@ -3185,52 +2209,13 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         txt_pred = model.predictor(txt_ctx)
         jepa_i = jepa_target_loss(img_pred, img_tgt, kind=_jepa_kind)
         jepa_t = jepa_target_loss(txt_pred, txt_tgt, valid=semantic_t, kind=_jepa_kind)
-    # C13：直接约束被替换位置的 context 编码器输出到 stopgrad clean target。
-    # 不经过 predictor；空 active 集合由 cosine_loss 的 valid 分母精确旁路。
-    _direct_ctx_w = float(getattr(cfg, "token_direct_ctx_weight", 0.0) or 0.0)
-    direct_ctx_i = torch.zeros((), device=device)
-    direct_ctx_t = torch.zeros((), device=device)
-    if _direct_ctx_w > 0.0:
-        direct_mask_i = img_mask & valid_i
-        direct_mask_t = valid_t & (txt != txt_masked)
-        direct_ctx_i = cosine_loss(img_ctx, img_tgt, valid=direct_mask_i)
-        direct_ctx_t = cosine_loss(txt_ctx, txt_tgt, valid=direct_mask_t)
-
     # —— 解码：自重建（文本保持全部非 pad 目标）——
     img_self = model.image_decoder(img_tokens, valid=valid_i)
     recon_img_self = image_reconstruction_mse(cfg, img_self, img)
-    _image_flow_w = float(getattr(cfg, "image_flow_weight", 0.0) or 0.0)
-    if _image_flow_w > 0.0:
-        from model.optin.image_flow import image_flow_loss
-        image_flow_raw = image_flow_loss(model, img, img_tokens, valid_i)
-    else:
-        image_flow_raw = recon_img_self.sum() * 0.0
     recon_txt_self, txt_self_logits, txt_valid = text_reconstruction_loss(
         model.text_decoder, txt_tokens, txt, pad_id, source_is_text=True,
         valid=valid_t, loss_valid=semantic_t,
     )
-
-    # C14：同一份 masked context 的 replaced-only 重建。原 self recon 使用干净
-    # img_tokens/txt_tokens，不直接约束这里的 context 是否保留被替换内容。
-    _ctx_recon_w = float(getattr(cfg, "token_ctx_recon_weight", 0.0) or 0.0)
-    ctx_recon_i = torch.zeros((), device=device)
-    ctx_recon_t = torch.zeros((), device=device)
-    if _ctx_recon_w > 0.0:
-        img_ctx_self = model.image_decoder(img_ctx, valid=valid_i)
-        patch = int(cfg.vision_patch)
-        pred_patches = F.unfold(
-            img_ctx_self, kernel_size=patch, stride=patch).transpose(1, 2)
-        # C14 是仅被掩 patch 的元素均方；固定 RGB 时只仿射标准化目标，
-        # 不把全图 patch_sum_mean 错套到这个 masked-only 辅助项。
-        ctx_target = normalize_image_target(cfg, img)
-        target_patches = F.unfold(
-            ctx_target, kernel_size=patch, stride=patch).transpose(1, 2)
-        ctx_recon_i = masked_mse(
-            pred_patches, target_patches, valid=img_mask & valid_i)
-        ctx_recon_t, _, _ = text_reconstruction_loss(
-            model.text_decoder, txt_ctx, txt, pad_id,
-            source_is_text=False, valid=valid_t, loss_valid=replaced_txt,
-        )
 
     # —— 跨模态重建：目标 query + 源 token 的 CrossModalReader，再解码 ——
     # 图像目标使用全 mask query，不能靠可见图像上下文绕过文本源；位置嵌入与
@@ -3262,33 +2247,15 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     if _gen_point == "predictor":
         if not getattr(cfg, "cross_text_all_mask_query", False):
             raise ValueError("C302 predictor 生成点要求全 mask 文本 query")
-        _cm_ratio = cross_mask_ratio(
-            step, total_steps, cfg.cross_mask_ratio_start, cfg.cross_mask_ratio_end)
+        _cm_ratio = curriculum_cross_mask_ratio(step, total_steps, cfg)
         c302_cm_img_mask = mask_patches(batch, cfg.n_patches, _cm_ratio, device)
         c302_src_i, c302_valid_i = model.image_online(
             img, mask=c302_cm_img_mask)
         _txt_cross_source_i, _txt_cross_source_valid = c302_src_i, c302_valid_i
-    # DEV §2.2.110 / C364：源视图（默认 off，与旧路径逐位相同）。
-    _src_view = str(getattr(cfg, "cross_text_source_view", "off"))
-    if _src_view in ("centered", "mean"):
-        from model.optin.source_word_readout import source_view_tokens
-        _txt_cross_source_i, _txt_cross_source_valid = source_view_tokens(
-            _txt_cross_source_i, _txt_cross_source_valid, _src_view)
-    elif _src_view != "off":
-        raise ValueError("cross_text_source_view 只支持 off|centered|mean")
     _slot_h = None
-    if int(getattr(cfg, "cross_txt_extra_slots", 0) or 0) > 0:
-        if _gen_point != "reader":
-            raise ValueError("cross_txt_extra_slots 目前只支持 cross_text_gen_point=reader")
-        _slot_out = model.txt_from_img_slots(
-            txt_cross_ctx, _txt_cross_source_i,
-            q_valid=valid_t, source_valid=_txt_cross_source_valid)
-        txt_cross_z = _slot_out["z_main"]
-        _slot_h = _slot_out["h_main"]
-    else:
-        txt_cross_z = model.txt_from_img(
-            txt_cross_ctx, _txt_cross_source_i,
-            q_valid=valid_t, source_valid=_txt_cross_source_valid)
+    txt_cross_z = model.txt_from_img(
+        txt_cross_ctx, _txt_cross_source_i,
+        q_valid=valid_t, source_valid=_txt_cross_source_valid)
     # —— DEV §4.1.14 / SPT：opt-in 无噪状态路径输运（默认关闭，不建模块/不改旧路径）——
     # z_{k+1}=z_k+Δ_k v_θ(z_k,c,k)，c 为源 token；z0 取文本 query Z（query）或既有
     # reader 输出（reader 残差精修）；学习门控 g(z0,c) 自动决定是否输运。
@@ -3330,22 +2297,6 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
             z0_alt=spt_z0_alt)
         txt_cross_z = spt_out["z_final"]
         spt_z0 = spt_out.get("z0_eff", spt_z0)
-    # —— DEV §2.2.140.1：Z-only 图文匹配判别头（默认关闭）——
-    # 只用干净的共同 Z（img_tokens/txt_tokens），不读 Z 前 hidden；默认 detach
-    # ⇒ 阶段 A 只训 reader + 判别头，不把 ITM 梯度回传给 encoder。
-    # 必须先 forward 再 observe：否则当前行既是正例、又会进池当负例。
-    itm_loss = torch.zeros((), device=device)
-    itm_info = {"valid": False, "k": 1, "floor": 0.0, "rows": 0, "pool": 0,
-                "acc": None, "logit_own": None, "logit_other": None}
-    _itm_w = float(getattr(cfg, "itm_weight", 0.0) or 0.0)
-    _itm_head = getattr(model, "itm_head", None)
-    if _itm_w > 0.0 and model.training and _itm_head is not None:
-        _itm_detach = bool(getattr(cfg, "itm_detach_features", True))
-        _itm_img = img_tokens.detach() if _itm_detach else img_tokens
-        _itm_txt = txt_tokens.detach() if _itm_detach else txt_tokens
-        itm_loss, itm_info = _itm_head(
-            model.txt_from_img, _itm_img, valid_i, _itm_txt, valid_t)
-        _itm_head.observe(img_tokens, valid_i, txt_tokens, valid_t)
     if _gen_point == "predictor":
         c302_cm_read_t = txt_cross_z
         c302_pred_t = model.predictor(c302_cm_read_t)
@@ -3373,32 +2324,14 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         # DEV §2.2.198：cross-attn 模式需要把源 token/mask 传给 TextDecoder；
         # append 模式仍走旧拼接路径（配置校验已保证两者不同时开启）。
         _ce_src, _ce_src_mask = _txt_cross_source_i, _txt_cross_source_valid
-    # DEV §2.2.95 / C344：加性源词读出（默认 0）。读出只加在 CE 目标位置。
-    _swr_readout, _swr_weight = source_word_readout_term(
-        model, cfg, _txt_cross_source_i, _txt_cross_source_valid)
-    sbpt_pair_ce_val = None
-    sbpt_pair_positions_val = 0
-    if sbpt_loss_mask is not None:
-        # DEV §2.2.304 SBPT Stage 1：paired batch 仅监督配对位置 p 的标准 CE；
-        # all-mask query 下 txt 是该源图像的原始 caption，目标 token 在 p 上。
-        if sbpt_loss_mask.shape != valid_t.shape:
-            raise ValueError(
-                f"sbpt_loss_mask 形状 {tuple(sbpt_loss_mask.shape)} "
-                f"!= valid_t {tuple(valid_t.shape)}")
-        cross_ce_targets = sbpt_loss_mask.to(device=valid_t.device) & valid_t
     recon_txt_cross, cross_logits, cross_ce_valid = text_reconstruction_loss(
         model.text_decoder, txt_cross_z, txt, pad_id,
         source_is_text=False, valid=valid_t if _cross_decoder_valid else None,
         loss_valid=cross_ce_targets,
         decoder_grad_block=_cross_decoder_grad_block,
         source_tokens=_ce_src, source_mask=_ce_src_mask,
-        readout=_swr_readout, readout_weight=_swr_weight,
         decoder_h=_slot_h,
     )
-    if sbpt_loss_mask is not None:
-        # 仅用于日志/预注册监控：paired batch 的位置 p 平均 CE 与证书值。
-        sbpt_pair_ce_val = float(recon_txt_cross.detach())
-        sbpt_pair_positions_val = int(cross_ce_valid.sum().detach().cpu())
     if spt_on:
         # SPT aux（路径/能量/门控/恒等）；端点概率由上方 decoder CE 提供。
         from training.optin.spt_losses import spt_loss as _spt_loss
@@ -3444,335 +2377,15 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
             spt_stats["spt_disp_rmse"] = float(
                 (spt_out["z_final"].detach().float()
                  - spt_z0.detach().float()).pow(2).mean().sqrt())
-    # —— DEV §2.2.266：CG-MCE-M 同 caption 嵌套掩码上下文 token 软分布蒸馏 ——
-    # 默认 weight=0：不增加任何前向/日志键/state_dict 行为；启用时才创建并使用
-    # 冻结 EMA 教师拷贝（text_decoder_target/txt_from_img_target）。
-    cg_mce_loss_val = torch.zeros((), device=device)
-    cg_mce_info = {"valid": False, "positions": 0, "candidate_positions": 0,
-                   "extra_context_positions": 0, "loss": None}
-    _cg_mce_w = float(getattr(cfg, "cg_mce_weight", 0.0) or 0.0)
-    if _cg_mce_w > 0.0:
-        from training.optin.cg_mce import cg_mce_loss
-        # 当既有跨模态文本路径与学生视图逐位一致时，复用其已算好的学生 logits，
-        # 避免重复学生 reader/decoder 前向；任何特殊路径开启时退回独立学生前向。
-        _cg_reuse_student_logits = (
-            not bool(getattr(cfg, "cross_text_all_mask_query", False))
-            and _gen_point == "reader"
-            and int(getattr(cfg, "cross_txt_extra_slots", 0) or 0) == 0
-            and _swr_readout is None
-            and _cross_decoder_grad_block == 0.0
-            and not bool(getattr(cfg, "cross_text_content_only_ce", False))
-        )
-        cg_mce_loss_val, cg_mce_info = cg_mce_loss(
-            model, cfg, txt, valid_t, txt_ctx, replaced_txt,
-            img_tgt, img_tgt_valid, pad_id, mask_id,
-            student_source_tokens=_txt_cross_source_i,
-            student_source_valid=_txt_cross_source_valid,
-            decoder_source_tokens=_ce_src,
-            decoder_source_valid=_ce_src_mask,
-            decoder_valid=(valid_t if _cross_decoder_valid else None),
-            student_logits=(cross_logits if _cg_reuse_student_logits else None),
-            student_logits_valid=(
-                cross_ce_valid if _cg_reuse_student_logits else None),
-        )
-    # —— DEV §2.2.130 / C525：reader 输出上的丢弃式内容词辅助头（默认关闭）——
-    # 只读 txt_cross_z（送进 text decoder 之前的 reader 输出）；U 是 trainer 侧参数
-    # （不在 model.state_dict），推理不使用。weight=0 / 未开启时不计算、不加键，
-    # 与旧路径逐位等价。
-    content_word_head_loss_val = torch.zeros((), device=device)
-    cwh_info = {"valid": False, "rows": 0, "loss": None, "top1": None,
-                "ap": None, "classes": 0, "ids": None}
-    _cwh_w = float(getattr(cfg, "content_word_head_weight", 0.0) or 0.0)
-    if _cwh_w > 0.0:
-        _cwh_head = getattr(model, "content_word_head", None)
-        if _cwh_head is None or getattr(model, "content_word_head_ids", None) is None:
-            raise RuntimeError(
-                "content_word_head_weight>0 但 trainer 未创建 content_word_head/id 表")
-        if _gen_point != "reader":
-            raise ValueError("content_word_head 只支持 cross_text_gen_point=reader")
-        if model.training:
-            from training.optin.losses import content_word_head_loss
-            content_word_head_loss_val, cwh_info = content_word_head_loss(
-                txt_cross_z, cross_ce_valid, txt, _cwh_head.weight,
-                model.content_word_head_ids, pad_id)
-    # —— DEV §2.2.149：源必要内容对比 SNC（默认关闭）——
-    # 每个样本一个内容答案位；donor≠（答案不同）与 donor=（答案相同）来自队列，
-    # 三支共用同一 query 与候选对，梯度经 reader/decoder 回传（donor 源 detach）。
-    snc_loss_val = txt_cross_z.sum() * 0.0  # 冷启动零：与 reader 计算图相连
-    snc_info = {"valid": False, "pairs": 0, "delta": None, "delta_ctl": None,
-                "own_margin": None, "diff_margin": None, "same_margin": None,
-                "answer_pair_stats": {},
-                "tau": float(getattr(cfg, "snc_tau", 0.5)),
-                "eps": float(getattr(cfg, "snc_eps", 0.05))}
-    _snc_w = float(getattr(cfg, "snc_weight", 0.0) or 0.0)
-    _snc_donor_ce_w = float(getattr(cfg, "snc_donor_ce_weight", 0.0) or 0.0)
-    if _snc_w > 0.0 and model.training:
-        if _gen_point != "reader":
-            raise ValueError("SNC 只支持 cross_text_gen_point=reader")
-        _snc_bank = getattr(model, "snc_donor_bank", None)
-        _snc_ids = getattr(model, "snc_answer_ids", None)
-        if _snc_bank is None or _snc_ids is None:
-            raise RuntimeError(
-                "snc_weight>0 但未创建 snc_donor_bank / snc_answer_ids（见 train.py）")
-        _ans_mask = torch.isin(
-            txt, _snc_ids.to(device=txt.device, dtype=txt.dtype))
-        _cand = _ans_mask & cross_ce_targets
-        _has_ans = _cand.any(dim=1)
-        _ans_pos = torch.full((batch,), -1, dtype=torch.long, device=device)
-        if bool(_has_ans.any()):
-            _first = _cand.to(torch.long).argmax(dim=1)
-            _ans_pos = torch.where(_has_ans, _first, torch.full_like(_first, -1))
-        _own_ans = torch.full((batch,), -1, dtype=torch.long, device=device)
-        _has_pos = _ans_pos >= 0
-        if bool(_has_pos.any()):
-            _own_ans[_has_pos] = txt[_has_pos, _ans_pos[_has_pos]]
-        if int(getattr(_snc_bank, "size", 0)) > 0 and bool(_has_pos.any()):
-            _diff_z, _diff_v, _same_z, _same_v, _pair, _diff_ans = _snc_bank.match(
-                _own_ans)
-            _alt = torch.where(_pair, _diff_ans.to(device),
-                               torch.full_like(_diff_ans.to(device), -1))
-            if bool(_pair.any()):
-                from training.optin.losses import snc_content_loss
-                snc_loss_val, snc_info = snc_content_loss(
-                    model.txt_from_img, model.text_decoder, txt_cross_ctx, txt,
-                    cross_ce_valid, cross_logits, _ans_pos, _alt,
-                    _diff_z, _diff_v, _same_z, _same_v,
-                    float(getattr(cfg, "snc_tau", 0.5)),
-                    float(getattr(cfg, "snc_eps", 0.05)),
-                    pad_id=pad_id, query_valid=valid_t,
-                    decoder_valid=_cross_decoder_valid,
-                    donor_answer_weight=_snc_donor_ce_w)
-                snc_info["bank_size"] = int(_snc_bank.size)
-        model._snc_donor_pending.append(
-            (_txt_cross_source_i.detach(), _txt_cross_source_valid.detach(),
-             _own_ans.detach()))
-    # —— DEV §2.2.86 / C325：源交换重建 margin（默认关闭）——
-    # 目标：softplus(m + CE_own - CE_donor)。own 分支与主 cross CE 同向，但铰链在
-    # gap>=m 后饱和；donor 分支抬高错误源的 CE。donor 的源 token 由 bank detach，
-    # 但 donor 分支的 reader/decoder 参数仍可回传——这是抬高 donor CE 的唯一途径。
-    source_swap_loss = torch.zeros((), device=device)
-    source_swap_info = {"valid": False, "bank_size": 0,
-                        "own_ce": None, "donor_ce": None}
-    _ssm_w = float(getattr(cfg, "source_swap_margin_weight", 0.0) or 0.0)
-    if _ssm_w > 0.0 and model.training:
-        from model.optin.source_margin import source_swap_margin
-        _bank = getattr(model, "source_donor_bank", None)
-        if _bank is None:
-            raise RuntimeError(
-                "source_swap_margin_weight>0 但模型未创建 source_donor_bank")
-        if _gen_point == "reader":
-            _donor, _donor_valid = _bank.sample()
-            if _donor is not None:
-                # §2.2.110：donor 分支必须与 own 分支使用同一源视图，否则
-                # centered 训练时 donor 仍是 full，source-swap 目标比较的不是同一接口。
-                if _src_view in ("centered", "mean"):
-                    _donor, _donor_valid = source_view_tokens(
-                        _donor, _donor_valid, _src_view)
-                _z_don = model.txt_from_img(
-                    txt_cross_ctx, _donor, q_valid=valid_t,
-                    source_valid=_donor_valid)
-                _don_readout = None
-                if _swr_weight > 0.0:
-                    _don_readout, _ = source_word_readout_term(
-                        model, cfg, _donor, _donor_valid)
-                _ce_don, _, _ = text_reconstruction_loss(
-                    model.text_decoder, _z_don, txt, pad_id,
-                    source_is_text=False,
-                    valid=valid_t if _cross_decoder_valid else None,
-                    loss_valid=cross_ce_targets,
-                    decoder_grad_block=_cross_decoder_grad_block,
-                    source_tokens=_donor if _src_access == "append" else None,
-                    source_mask=_donor_valid if _src_access == "append" else None,
-                    readout=_don_readout, readout_weight=_swr_weight)
-                source_swap_loss = source_swap_margin(
-                    _ce_don, recon_txt_cross,
-                    float(getattr(cfg, "source_swap_margin_m", 0.2)))
-                source_swap_info = {
-                    "valid": True, "bank_size": int(_bank.size),
-                    "own_ce": float(recon_txt_cross.detach()),
-                    "donor_ce": float(_ce_don.detach()),
-                    "gap": float(_ce_don.detach() - recon_txt_cross.detach()),
-                }
-            model._source_donor_pending.append(
-                (_txt_cross_source_i.detach(), _txt_cross_source_valid.detach()))
-    cross_cf_loss = torch.zeros((), device=device)
-    cf_info = {"valid": False, "own_ce": None, "other_ce": None, "x": None}
-    target_logit_loss = torch.zeros((), device=device)
-    tl_info = {"valid": False, "own_score": None, "other_score": None, "x": None}
-    cross_ms_loss = torch.zeros((), device=device)
-    ms_info = {"valid": False, "sources": 0, "own_weight": None,
-               "other_weights": None, "max_violation": None}
-    zero_util_loss = torch.zeros((), device=device)
-    zero_util_info = {"valid": False, "own_ce": None, "zero_ce": None, "x": None}
-    hard_pair_token_loss = torch.zeros((), device=device)
-    hp_info = {"valid": False, "n_sources": 0, "teacher_blocked": 0,
-               "hard_sim": None, "hard_index": None}
-    hard_pair_text_token_loss = torch.zeros((), device=device)
-    hpt_info = {"valid": False, "n_sources": 0, "teacher_blocked": 0,
-                "hard_sim": None, "hard_index": None}
-    _hp_w = float(getattr(cfg, "hard_pair_token_weight", 0.0) or 0.0)
-    _hpt_w = float(getattr(cfg, "hard_pair_text_token_weight", 0.0) or 0.0)
-    _zero_util_w = float(getattr(cfg, "cross_zero_util_weight", 0.0) or 0.0)
-    _cf_w = float(getattr(cfg, "cross_cf_weight", 0.0) or 0.0)
-    _tl_w = float(getattr(cfg, "cross_target_logit_weight", 0.0) or 0.0)
-    _ms_w = float(getattr(cfg, "cross_ms_weight", 0.0) or 0.0)
-    if _ms_w > 0.0 and model.training:
-        from training.optin.losses import multi_source_ranking_loss
-        history = getattr(model, "_cross_ms_images", None) or []
-        cross_ms_loss, ms_info = multi_source_ranking_loss(
-            model.txt_from_img, model.text_decoder, txt_cross_ctx, txt,
-            cross_ce_valid, recon_txt_cross, history, pad_id=pad_id,
-            query_valid=valid_t, decoder_valid=_cross_decoder_valid,
-            other_detach=bool(getattr(cfg, "cross_ms_other_detach", False)))
-        max_sources = max(1, int(getattr(cfg, "cross_ms_max_sources", 3)))
-        model._cross_ms_images = (history + [(img_tokens.detach(), valid_i.detach())])[-max_sources:]
-    if (_cf_w > 0.0 or _tl_w > 0.0) and model.training:
-        prev = getattr(model, "_cross_cf_prev_image", None)
-        if batch > 1:
-            other_z = torch.roll(img_tokens.detach(), shifts=1, dims=0)
-            other_valid = torch.roll(valid_i, shifts=1, dims=0)
-        elif prev is not None:
-            other_z, other_valid = prev
-        else:
-            other_z = other_valid = None
-        if other_z is not None:
-            from training.optin.losses import counterfactual_source_ranking_loss
-            cross_cf_loss, cf_info = counterfactual_source_ranking_loss(
-                model.txt_from_img, model.text_decoder, txt_cross_ctx, txt,
-                cross_ce_valid, recon_txt_cross, other_z, other_valid,
-                float(getattr(cfg, "cross_cf_margin", 0.1)),
-                other_detach=bool(getattr(cfg, "cross_cf_other_detach", True)),
-                pad_id=pad_id, query_valid=valid_t,
-                decoder_valid=_cross_decoder_valid)
-        if _tl_w > 0.0 and other_z is not None:
-            from training.optin.losses import target_logit_source_margin_loss
-            target_logit_loss, tl_info = target_logit_source_margin_loss(
-                model.txt_from_img, model.text_decoder, txt_cross_ctx, txt,
-                cross_ce_valid, cross_logits, other_z, other_valid,
-                float(getattr(cfg, "cross_cf_margin", 0.1)),
-                other_detach=bool(getattr(cfg, "cross_cf_other_detach", True)),
-                pad_id=pad_id, query_valid=valid_t,
-                decoder_valid=_cross_decoder_valid)
-        # 只保存 detach 图像 Z；下一个 B=1 microbatch 使用，step 开始时清空。
-        model._cross_cf_prev_image = (img_tokens.detach(), valid_i.detach())
-    if _zero_util_w > 0.0 and model.training:
-        from training.optin.losses import zero_attention_source_utility_loss
-        zero_util_loss, zero_util_info = zero_attention_source_utility_loss(
-            model.txt_from_img, model.text_decoder, txt_cross_ctx, txt,
-            cross_ce_valid, recon_txt_cross, img_tokens, valid_i,
-            float(getattr(cfg, "cross_zero_util_margin", 0.1)), pad_id=pad_id,
-            query_valid=valid_t, decoder_valid=_cross_decoder_valid)
-    if _hp_w > 0.0 and model.training:
-        from training.optin.losses import hard_pair_token_routing_loss
-        hard_pair_token_loss, hp_info = hard_pair_token_routing_loss(
-            model.txt_from_img, model.text_decoder, txt_cross_ctx, txt,
-            cross_ce_valid, recon_txt_cross, valid_t,
-            masked_token_mean(txt_tokens, semantic_t),
-            getattr(model, "hard_pair_token_bank", None),
-            margin=float(getattr(cfg, "hard_pair_token_margin", 0.1)),
-            pad_id=pad_id, decoder_valid=_cross_decoder_valid,
-            teacher_query=global_t,
-            teacher_gate=bool(getattr(cfg, "hard_pair_token_teacher_gate", True)),
-            teacher_fn_tau=float(getattr(cfg, "teacher_audit_fn_tau", 0.9)),
-            min_count=int(getattr(cfg, "hard_pair_token_min_count", 1)))
-    if _hpt_w > 0.0 and model.training:
-        from training.optin.losses import hard_pair_text_token_routing_loss
-        hard_pair_text_token_loss, hpt_info = hard_pair_text_token_routing_loss(
-            model.img_from_txt, model.image_decoder, img_cross_q, img, valid_i,
-            recon_img_cross, valid_i,
-            masked_token_mean(img_tokens, valid_i),
-            getattr(model, "hard_pair_text_token_bank", None), cfg,
-            margin=float(getattr(cfg, "hard_pair_text_token_margin", 0.0)),
-            teacher_query=global_i,
-            teacher_gate=bool(getattr(
-                cfg, "hard_pair_text_token_teacher_gate", True)),
-            teacher_fn_tau=float(getattr(cfg, "teacher_audit_fn_tau", 0.9)),
-            min_count=int(getattr(cfg, "hard_pair_text_token_min_count", 1)))
-    # —— DEV §2.2.128 / C407：target-side minimal pair（默认关闭）——
-    # 与 C1/C100 一族（同目标换源）对偶：同一图像源、同一已被 mask 的目标位置上把内容词
-    # 换成语义同类单 token 词，负分支只多一次 decoder 前向，不新增参数、不用批内负例。
-    minimal_pair_loss = torch.zeros((), device=device)
-    mp_info = {"valid": False, "rows": 0, "pairs": 0, "loss": None,
-               "gap": None, "own_ce": None, "neg_ce": None}
-    _mp_w = float(getattr(cfg, "minimal_pair_weight", 0.0) or 0.0)
-    if _mp_w > 0.0 and model.training:
-        from training.optin.losses import minimal_pair_target_loss
-        _scene_ids = None
-        if region_meta is not None:
-            _scene_ids = [
-                (m or {}).get("scene_text_ids") for m in region_meta]
-        prior_logits = None
-        if bool(getattr(cfg, "minimal_pair_delta_reference", True)):
-            if _slot_h is not None or _src_access == "append" or _swr_weight > 0:
-                raise ValueError(
-                    "minimal_pair_delta_reference 暂不兼容 slots/source 直连/"
-                    "source-word-readout；请先统一 reference 通路")
-            # M1'：零注意力参考源给出与图像无关的词先验。该分支保留梯度，
-            # 与 own 分支组成 delta=gap-g_prior；源不敏感时共同先验梯度抵消。
-            # 当前 reader/decoder 无 dropout；若未来引入随机层，必须共享 RNG
-            # 或临时切 eval，否则 delta 会混入两路采样噪声。
-            def _zero_attend(_q, source, _source_valid):
-                return source.new_zeros(
-                    (source.size(0), _q.size(1), model.txt_from_img.dim))
-
-            with mock.patch.object(
-                    model.txt_from_img, "_attend", side_effect=_zero_attend):
-                prior_z = model.txt_from_img(
-                    txt_cross_ctx, _txt_cross_source_i,
-                    q_valid=valid_t, source_valid=_txt_cross_source_valid)
-                if _gen_point == "predictor":
-                    prior_z = model.predictor(prior_z)
-                _, prior_logits, _ = text_reconstruction_loss(
-                    model.text_decoder, prior_z, txt, pad_id,
-                    source_is_text=False,
-                    valid=valid_t if _cross_decoder_valid else None,
-                    loss_valid=cross_ce_targets,
-                    decoder_grad_block=_cross_decoder_grad_block,
-                    source_tokens=None, source_mask=None,
-                    readout=None, readout_weight=0.0,
-                    decoder_h=None)
-        minimal_pair_loss, mp_info = minimal_pair_target_loss(
-            txt, cross_ce_valid, cross_logits,
-            getattr(model, "minimal_pair_map", None),
-            float(getattr(cfg, "minimal_pair_margin", 0.1)), pad_id=pad_id,
-            clean_ids=txt, scene_text_ids=_scene_ids,
-            require_scene_filter=bool(getattr(
-                cfg, "minimal_pair_require_scene_filter", False)),
-            prior_logits=prior_logits)
-
-    _within_w = float(getattr(cfg, "token_within_weight", 0.0) or 0.0)
     _pmpr_w = float(getattr(cfg, "pooled_mean_pr_weight", 0.0) or 0.0)
-    _within_pr_w = float(getattr(cfg, "token_within_pr_weight", 0.0) or 0.0)
-    _pos_pr_w = float(getattr(cfg, "token_pos_pr_weight", 0.0) or 0.0)
-    _within_e_w = float(getattr(cfg, "token_within_energy_weight", 0.0) or 0.0)
-    _pos_e_w = float(getattr(cfg, "token_pos_energy_weight", 0.0) or 0.0)
-    _group_cfg = dict(
-        r_goal=int(getattr(cfg, "token_group_pr_r_goal", 4)),
-        eps_t=float(getattr(cfg, "token_group_pr_eps", 1e-12)),
-        tau_w=float(getattr(cfg, "token_group_energy_tau", 1.0)),
-        std_eps=float(getattr(cfg, "token_group_energy_std_eps", 1e-6)),
-        use_energy_gate=bool(getattr(cfg, "token_group_energy_gate", False)),
-        q0=float(getattr(cfg, "token_group_energy_q0", 0.1)),
-        q1=float(getattr(cfg, "token_group_energy_q1", 0.5)))
     _mbar_enabled = bool(getattr(getattr(model, "memory_bank", None), "enabled", False))
-    # EMA W/G 要按 optimizer step 连续提交；若只在诊断步提供分组，其他步
-    # 会把非空 token 槽标记为 unknown，并使 EMA 序列证据失效。关闭 M̄ 时
-    # 仅局部诊断或显式 within 实验需要计算。
     _need_sequence_state = (
-        full_diagnostics or _within_w > 0.0
-        or _within_pr_w > 0.0 or _within_e_w > 0.0
-        or (model.training and _mbar_enabled))
+        full_diagnostics or (model.training and _mbar_enabled))
     seq_i = seq_t = None
     if _need_sequence_state:
-        # W/G 是只读记忆状态；仅已启用的 within 实验损失需要保留计算图。
-        # 其余训练步在 no_grad 下计算，避免为诊断保留中间激活。
-        if _within_w > 0.0 or _within_pr_w > 0.0 or _within_e_w > 0.0:
+        with torch.no_grad():
             seq_i = token_within_between(img_tokens, valid_i)
             seq_t = token_within_between(txt_tokens, semantic_t)
-        else:
-            with torch.no_grad():
-                seq_i = token_within_between(img_tokens, valid_i)
-                seq_t = token_within_between(txt_tokens, semantic_t)
     # token 序列 Z 的 M̄ 观测：图像使用全部有效行，文本只选择 valid；返回高阶
     # 有效位，供谱势/escape/higher 共用同一次 observe，避免重复前向与重复矩。
     n_tok_i, mu_tok_i, C_tok_i, _, M4_tok_i, hv_tok_i = observe_valid_rows(
@@ -3785,39 +2398,10 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     # C103：每条有效序列只产生一个 masked mean。历史行在之前 microbatch
     # backward 前 detach；当前块保留梯度，并在计算后才加入历史。
     stats = {}
-    if sbpt_loss_mask is not None:
-        stats["sbpt_pair_ce"] = sbpt_pair_ce_val
-        stats["sbpt_pair_positions"] = sbpt_pair_positions_val
     if spt_stats:
         stats.update(spt_stats)
     if _jepa_unc_diag:
         stats.update(_jepa_unc_diag)
-    if _cg_mce_w > 0.0:
-        stats.update({
-            "cg_mce_loss": float(cg_mce_info.get("loss") or 0.0),
-            "cg_mce_positions": int(cg_mce_info.get("positions", 0)),
-            "cg_mce_candidate_positions": int(
-                cg_mce_info.get("candidate_positions", 0)),
-            "cg_mce_extra_context_positions": int(
-                cg_mce_info.get("extra_context_positions", 0)),
-            "cg_mce_valid": 1 if cg_mce_info.get("valid") else 0,
-            "cg_mce_teacher_entropy": float(
-                cg_mce_info.get("teacher_entropy") or 0.0),
-            "cg_mce_teacher_top1": float(
-                cg_mce_info.get("teacher_top1") or 0.0),
-            "cg_mce_student_top1": float(
-                cg_mce_info.get("student_top1") or 0.0),
-            "cg_mce_teacher_true_prob": float(
-                cg_mce_info.get("teacher_true_prob") or 0.0),
-            "cg_mce_kl": float(cg_mce_info.get("kl") or 0.0),
-            "cg_mce_soft_grad_norm": float(
-                cg_mce_info.get("soft_grad_norm") or 0.0),
-            "cg_mce_soft_hard_grad_diff": float(
-                cg_mce_info.get("soft_hard_grad_diff") or 0.0),
-            "cg_mce_hard_ce": float(cg_mce_info.get("hard_ce") or 0.0),
-            "cg_mce_student_logits_reused": (
-                1 if cg_mce_info.get("student_logits_reused") else 0),
-        })
     # §2.2.106：谱带地板的诊断（只在开启时由 ImageEncoder 写入；此处透传入 stats）。
     _floor_info = getattr(
         getattr(model, "image_online", None), "last_spectral_floor_info", None)
@@ -3827,29 +2411,6 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                 stats[f"token_spectral_floor_{_k}"] = int(_v)
             elif isinstance(_v, (int, float)):
                 stats[f"token_spectral_floor_{_k}"] = float(_v)
-    # C325：margin 的 gap/own_ce/donor_ce 是 G1 的直接观测量，必须在每个日志步
-    # 无条件输出；此前它被 full_diagnostics 门控，导致 C325 两条臂的日志里只有
-    # 标量 loss，只能反解 gap（见 experiments/2026-12-14_c325-source-swap-margin）。
-    for _key, _value in source_swap_info.items():
-        if _value is None:
-            continue
-        stats[f"source_swap_margin_{_key}"] = (
-            _value if isinstance(_value, float) else int(_value))
-    # DEV (10p) gauge fix 跟踪：记录配对 pooled 行（与 PR 守卫无关），供 step 末闭式重估。
-    _gauge_rows = getattr(model, "_gauge_rows", None)
-    if (_gauge_rows is not None and model.training
-            and int(getattr(cfg, "image_gauge_fix_track_every", 0) or 0) > 0):
-        _cap = 2 * int(getattr(cfg, "image_gauge_fix_track_rows", 256) or 256)
-        for _mod, _tokens, _valid in (("image", img_tokens, valid_i),
-                                      ("text", txt_tokens, semantic_t)):
-            _w = _valid.unsqueeze(-1).to(dtype=torch.float32)
-            _m = ((_tokens.float() * _w).sum(dim=1)
-                  / _w.sum(dim=1).clamp_min(1.0))
-            _keep = _valid.any(dim=1)
-            if bool(_keep.any()):
-                _gauge_rows[_mod].append(_m[_keep].detach().cpu())
-                if len(_gauge_rows[_mod]) > _cap:
-                    del _gauge_rows[_mod][:-_cap]
     pooled_mean_pr = torch.zeros((), device=device)
     pmpr_info = {"image": {"g": 0, "r": 0, "valid": False},
                  "text": {"g": 0, "r": 0, "valid": False}}
@@ -4024,182 +2585,16 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         var_i = var_t = cov_i = cov_t = torch.zeros((), device=device)
     token_spectral = torch.zeros((), device=device)
     token_trace = torch.zeros((), device=device)
-    token_trace_norm = torch.zeros((), device=device)
-    tn_info = {"img_valid": False, "txt_valid": False}
-    token_mpr = torch.zeros((), device=device)
-    mpr_info = {"img_r": 0, "txt_r": 0, "img_pr": None, "txt_pr": None,
-                "img_valid": False, "txt_valid": False}
-    token_corr = torch.zeros((), device=device)
-    corr_info = {"img_m": 0, "txt_m": 0, "img_valid": False, "txt_valid": False}
-    token_within_spectral = torch.zeros((), device=device)
-    token_pos_spectral = torch.zeros((), device=device)
-    token_within_pr = torch.zeros((), device=device)
-    token_pos_pr = torch.zeros((), device=device)
-    token_within_energy = torch.zeros((), device=device)
-    token_pos_energy = torch.zeros((), device=device)
-    token_within_pr_raw = torch.zeros((), device=device)
-    token_pos_pr_raw = torch.zeros((), device=device)
-    token_within_energy_raw = torch.zeros((), device=device)
-    token_pos_energy_raw = torch.zeros((), device=device)
-    grouped_info = {"within_i": None, "within_t": None, "pos_i": None, "pos_t": None}
-    pos_loss_i = pos_loss_t = None
-    pos_stats_i = pos_stats_t = None
-    _pos_w = float(getattr(cfg, "token_pos_spectral_weight", 0.0) or 0.0)
-    _need_within_group = model.training and (_within_pr_w > 0.0 or _within_e_w > 0.0)
-    if _need_within_group and seq_i is not None and seq_t is not None:
-        # 当前 microbatch 的完整序列组；不使用 detach 的 M̄ window_W。
-        from training.optin.losses import grouped_spectral_shape_loss
-        wi, wt = seq_i["Cw"], seq_t["Cw"]
-        ni, nt = int(seq_i["n"]), int(seq_t["n"])
-        ai, at = int(seq_i["g"]), int(seq_t["g"])
-        li, grouped_info["within_i"] = grouped_spectral_shape_loss(
-            wi, n=ni, a=ai, d=cfg.dim, nu=ni-ai,
-            pr_weight=_within_pr_w, energy_weight=_within_e_w, **_group_cfg)
-        lt, grouped_info["within_t"] = grouped_spectral_shape_loss(
-            wt, n=nt, a=at, d=cfg.dim, nu=nt-at,
-            pr_weight=_within_pr_w, energy_weight=_within_e_w, **_group_cfg)
-        # pr_raw/energy_raw 未乘配置权重；pr_term/energy_term 是实际加权项。
-        token_within_pr = escale(
-            grouped_info["within_i"]["pr_term"],
-            grouped_info["within_t"]["pr_term"])
-        token_within_energy = escale(
-            grouped_info["within_i"]["energy_term"],
-            grouped_info["within_t"]["energy_term"])
-        token_within_pr_raw = escale(
-            grouped_info["within_i"]["pr_raw"],
-            grouped_info["within_t"]["pr_raw"])
-        token_within_energy_raw = escale(
-            grouped_info["within_i"]["energy_raw"],
-            grouped_info["within_t"]["energy_raw"])
-    _need_pos_group = model.training and (_pos_w > 0.0 or _pos_pr_w > 0.0 or _pos_e_w > 0.0)
-    if _need_pos_group:
-        # 实验项共享同一个 rank-local step 窗口，避免重复 Chan 合并当前块。
-        pos_stats_i = position_centered_diagnostics(
-            img_tokens, valid_i,
-            state=getattr(model, "_pos_diag_i", None), differentiable=True)
-        pos_stats_t = position_centered_diagnostics(
-            txt_tokens, semantic_t,
-            state=getattr(model, "_pos_diag_t", None), differentiable=True)
-        model._pos_diag_i = pos_stats_i["state"]
-        model._pos_diag_t = pos_stats_t["state"]
-        pos_i = pos_stats_i
-        pos_t = pos_stats_t
-        if _pos_w > 0.0:
-            from training.optin.losses import _position_spectral_term
-            pos_loss_i, pos_stats_i, pos_i = _position_spectral_term(
-                model, "i", img_tokens, valid_i, cfg.dim, pos=pos_stats_i)
-            pos_loss_t, pos_stats_t, pos_t = _position_spectral_term(
-                model, "t", txt_tokens, semantic_t, cfg.dim, pos=pos_stats_t)
-            token_pos_spectral = 0.5 * (pos_loss_i + pos_loss_t)
-        if _pos_pr_w > 0.0 or _pos_e_w > 0.0:
-            from training.optin.losses import grouped_spectral_shape_loss
-            pli, grouped_info["pos_i"] = grouped_spectral_shape_loss(
-                pos_i["W"], n=pos_i["n"], a=pos_i["q"],
-                d=cfg.dim, nu=pos_i["nu"],
-                pr_weight=_pos_pr_w, energy_weight=_pos_e_w, **_group_cfg)
-            plt, grouped_info["pos_t"] = grouped_spectral_shape_loss(
-                pos_t["W"], n=pos_t["n"], a=pos_t["q"],
-                d=cfg.dim, nu=pos_t["nu"],
-                pr_weight=_pos_pr_w, energy_weight=_pos_e_w, **_group_cfg)
-            # q 为 rank-local 图像/文本等权平均，不乘 DDP world size。
-            token_pos_pr = 0.5 * (
-                grouped_info["pos_i"]["pr_term"] + grouped_info["pos_t"]["pr_term"])
-            token_pos_energy = 0.5 * (
-                grouped_info["pos_i"]["energy_term"] + grouped_info["pos_t"]["energy_term"])
-            token_pos_pr_raw = 0.5 * (
-                grouped_info["pos_i"]["pr_raw"] + grouped_info["pos_t"]["pr_raw"])
-            token_pos_energy_raw = 0.5 * (
-                grouped_info["pos_i"]["energy_raw"] + grouped_info["pos_t"]["energy_raw"])
     native_pool_loss = torch.zeros((), device=device)
     native_pool_info = {"valid": False, "image_cos": None, "text_cos": None}
-    canonical_distill = torch.zeros((), device=device)
-    canonical_info = {"valid": False, "image_cos": None, "text_cos": None}
     np_pairs = {}
     pooled_rows = None
-    _np_cf_adapters = None
-    if _np_w > 0.0 or _np_rw > 0.0 or _ta_on or _cd_w > 0.0:
+    if _np_w > 0.0 or _np_rw > 0.0:
         teachers = getattr(model, "_native_pool_teachers", None) or {}
         # §2.2.28 item 6：C42/C43 必须复用样本级读出，否则 attention query
         # 收不到任何稠密教师梯度；sample_pool_kind=mean 时与旧行为逐位等价。
         pool_i = sample_pooled(model, img_tokens, valid_i)
         pool_t = sample_pooled(model, txt_tokens, semantic_t)
-        # DEV §2.2.179：规范坐标蒸馏（逐样本、96 维目标，帧与标准化参数固定）。
-        if (float(getattr(cfg, "canonical_distill_weight", 0.0) or 0.0) > 0.0
-                and bool(getattr(model, "_canon_ready", False))):
-            # C571（DEV §2.2.185）：帧的输入空间可选 teacher（冻结 SigLIP2 pooler，
-            # 实测 96 维 InfoNCE 帧 u_self .77/.79，前端 masked-mean 只有 .53/.56）。
-            _csrc = str(getattr(cfg, "canonical_source", "frontend") or "frontend").lower()
-            if _csrc == "teacher":
-                _fi = (teachers or {}).get("image")
-                _ft = (teachers or {}).get("text")
-                if _fi is None or _ft is None:
-                    raise RuntimeError(
-                        "canonical_source=teacher 需要 native pool teacher；"
-                        "请同时打开 native_pool_distill_weight>0（或任何触发 hook 的项）")
-                # C571 协议修复（DEV §2.2.185 补记）：规范帧与读出教师都在 SigLIP2
-                # pooler 的**固定长度无 mask 协议**（attention_mask=None）上标定：
-                # 配对 cos .168、帧内 u_self .77。而 `teachers["text"]` 捕获自 target
-                # 前端，默认 `native_text_no_mask_target=0` ⇒ 传 valid mask；mask 化后
-                # 末位 pad 查询的 pooler 行几乎不与图像对齐（配对 cos .025、同帧
-                # u_self .23），把它当 u_t 会让文本目标变成另一坐标系的噪声
-                # （C5 首步 self_text/cross_image 离线匹配失败的根因）。这里直接对
-                # 冻结文本塔按无 mask 协议重算 pooler 行；图像侧不受协议影响。
-                _ttower = getattr(
-                    getattr(getattr(model, "text_target", None), "patch_embed", None),
-                    "text", None)
-                if _ttower is None:
-                    raise RuntimeError(
-                        "canonical_source=teacher 需要 SigLIP 文本塔（text_target.patch_embed.text）"
-                        "以取得 no-mask pooler 目标")
-                with torch.no_grad():
-                    _ft = _ttower(
-                        input_ids=teacher_txt, attention_mask=None).pooler_output.detach()
-                _fi, _ft = _fi.float(), _ft.float()
-            else:
-                _fi = getattr(model, "_frontend_pool_image", None)
-                _ft = getattr(model, "_frontend_pool_text", None)
-                if _fi is None or _ft is None:
-                    raise RuntimeError(
-                        "canonical_distill 缺少前端池化行；干净前向未走 return_frontend_pool "
-                        "分支（检查 _canon_ready 与编码调用路径）")
-            _ui = ((_fi.float() - model.canon_image_mean) / model.canon_image_std) @ \
-                model.canon_image_map
-            _ut = ((_ft.float() - model.canon_text_mean) / model.canon_text_std) @ \
-                model.canon_text_map
-            _pi = model.canonical_head(pool_i.float())
-            _pt = model.canonical_head(pool_t.float())
-            # C571：cross 目标 = 预测**配对侧**的规范坐标（与读出 ro(z_i W, u_t) 同一量）。
-            # 配对关系就是 batch 内的同一行 ⇒ B=1 有定义，不需要队列或负例。
-            _cobj = str(getattr(cfg, "canonical_objective", "self") or "self").lower()
-            if _cobj == "cross":
-                _ti, _tt = _ut, _ui
-            elif _cobj == "self":
-                _ti, _tt = _ui, _ut
-            else:
-                raise ValueError(f"canonical_objective={_cobj} 不支持（self / cross）")
-            _cos_i = torch.nn.functional.cosine_similarity(
-                _pi, _ti, dim=-1, eps=float(getattr(cfg, "native_pool_distill_eps", 1e-12)))
-            _cos_t = torch.nn.functional.cosine_similarity(
-                _pt, _tt, dim=-1, eps=float(getattr(cfg, "native_pool_distill_eps", 1e-12)))
-            _va = valid_i.any(dim=1) & semantic_t.any(dim=1)
-            if bool(_va.any()):
-                canonical_distill = 0.5 * ((1.0 - _cos_i[_va]).mean()
-                                           + (1.0 - _cos_t[_va]).mean())
-                canonical_info = {"valid": True,
-                                  "image_cos": float(_cos_i[_va].mean().detach()),
-                                  "text_cos": float(_cos_t[_va].mean().detach())}
-                # cross 目标下额外记录"自身"余弦，用于分辨"cos 涨了但读数没涨"是目标错位
-                # 还是主干没动（§2.2.185）。
-                if _cobj == "cross":
-                    _eps = float(getattr(cfg, "native_pool_distill_eps", 1e-12))
-                    canonical_info["self_cos"] = (
-                        float(torch.nn.functional.cosine_similarity(
-                            _pi, _ui, dim=-1, eps=_eps)[_va].mean().detach()),
-                        float(torch.nn.functional.cosine_similarity(
-                            _pt, _ut, dim=-1, eps=_eps)[_va].mean().detach()))
-            else:
-                canonical_distill = (pool_i.sum() + pool_t.sum()) * 0.0
-                canonical_info = {"valid": False, "image_cos": None, "text_cos": None}
         # DEV §2.2.172 代码事实：上面的 img_tokens/txt_tokens 已由干净输入算出，
         # img_ctx/txt_ctx 才是 masked-context 前向；因此默认 NP/NCE pooled 行已经是
         # clean 性能点，并非 JEPA 的 mask token 上下文。本开关只用于历史 C562u 冗余
@@ -4216,60 +2611,24 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
             pooled_rows = {"image": pool_i, "text": pool_t}
             _nm = (_nm_i, _nm_vi, _nm_t, _nm_vt)
         paired_active = valid_i.any(dim=1) & semantic_t.any(dim=1)
-        # DEV §2.2.119 (9k)：闭式适配器先观测 detach 行，就绪后才允许计算损失。
-        # 未就绪时两项都返回连接零（本段 np_pairs 留空），不污染日志与分母。
-        _np_cf_adapters = _native_pool_closed_form_step(
-            model, pool_i, pool_t, teachers, paired_active)
-        _np_cf_ready = (_np_cf_adapters is None
-                        or all(bool(a.fitted) for a in _np_cf_adapters))
         # C228：valid-mask 文本 pooler 的原生配对远弱于固定长度 no-mask 读出。
-        # learned 路径保持旧行为（残差项用 valid-mask、直接项可 no-mask）；
-        # closed_form 下同一个 W 只能有一个文本目标，故两项统一用 no-mask（若可用）。
+        # learned 路径保持旧行为（残差项用 valid-mask、直接项可 no-mask）。
         _np_text_teacher = teachers["text"]
-        if _np_cf_adapters is not None and "text_last_nomask" in teachers:
-            _np_text_teacher = teachers["text_last_nomask"]
-        # DEV §2.2.156：教师锚定流式帧只观测 detach 的配对行；无梯度、不进优化器。
-        if _ta_on and model.training:
-            _ta = getattr(model, "teacher_anchor", None)
-            if _ta is None:
-                raise RuntimeError(
-                    "teacher_anchor_frame 打开但模型未创建 teacher_anchor")
-            if bool(paired_active.any()):
-                _ta_text_teacher = teachers.get("text_last_nomask", teachers["text"])
-                # 锚定帧的导出/评测口径是 masked token mean（与 image_final_mean/
-                # text_final_mean 一致），不跟随 sample_pool（attn/crossattn）；
-                # 否则训练目标与部署读出不是同一个 pooled 量。
-                if _nm is not None:
-                    # 帧也必须观测**部署性能点**（未掩码）的池化行，否则它拟合的是
-                    # 掩码分布，部署时同样只有四成信号（§2.2.172）。
-                    _ta_pi = masked_token_mean(_nm[0].float(), _nm[1])
-                    _ta_pt = masked_token_mean(_nm[2].float(), _nm[3])
-                else:
-                    _ta_pi = masked_token_mean(img_tokens.float(), valid_i)
-                    _ta_pt = masked_token_mean(txt_tokens.float(), semantic_t)
-                _ta.observe(_ta_pi[paired_active], _ta_pt[paired_active],
-                            teachers["image"][paired_active],
-                            _ta_text_teacher[paired_active])
-        if _np_cf_ready:
-            proj_i = model.native_pool_image(pool_i.float())
-            proj_t = model.native_pool_text(pool_t.float())
-            np_pairs = {
-                "image": (pool_i, proj_i, teachers["image"].detach().float(),
-                          paired_active),
-                "text": (pool_t, proj_t, _np_text_teacher.detach().float(),
-                         paired_active),
-            }
+        proj_i = model.native_pool_image(pool_i.float())
+        proj_t = model.native_pool_text(pool_t.float())
+        np_pairs = {
+            "image": (pool_i, proj_i, teachers["image"].detach().float(),
+                      paired_active),
+            "text": (pool_t, proj_t, _np_text_teacher.detach().float(),
+                     paired_active),
+        }
     if _np_w > 0.0:
-        if np_pairs:
-            direct_text_teacher = teachers.get("text_last_nomask", teachers["text"])
-            native_pool_loss, native_pool_info = native_pool_cosine_from_pooled(
-                pool_i, pool_t, teachers["image"], direct_text_teacher,
-                model.native_pool_image, model.native_pool_text,
-                valid=valid_i.any(dim=1) & semantic_t.any(dim=1),
-                eps=float(getattr(cfg, "native_pool_distill_eps", 1e-12)))
-        else:
-            # 闭式适配器 warmup：观测已发生，但尚无 W*，损失为连接零。
-            native_pool_loss = pool_i.sum() * 0.0 + pool_t.sum() * 0.0
+        direct_text_teacher = teachers.get("text_last_nomask", teachers["text"])
+        native_pool_loss, native_pool_info = native_pool_cosine_from_pooled(
+            pool_i, pool_t, teachers["image"], direct_text_teacher,
+            model.native_pool_image, model.native_pool_text,
+            valid=valid_i.any(dim=1) & semantic_t.any(dim=1),
+            eps=float(getattr(cfg, "native_pool_distill_eps", 1e-12)))
     native_token_loss = torch.zeros((), device=device)
     native_token_info = {}
     if _nt_w > 0.0:
@@ -4279,20 +2638,6 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
             teachers["image_tokens"], teachers["text_tokens"],
             model.native_pool_image, model.native_pool_text,
             eps=float(getattr(cfg, "native_pool_distill_eps", 1e-12)))
-    teacher_token_anchor = torch.zeros((), device=device)
-    tta_info = {"valid": False, "image_cos": None, "text_cos": None,
-                "image_tokens": 0, "text_tokens": 0}
-    if _tta_w > 0.0:
-        from training.optin.losses import teacher_token_anchor_loss
-        teachers = getattr(model, "_native_pool_teachers", None) or {}
-        if "image_tokens" not in teachers or "text_tokens" not in teachers:
-            raise RuntimeError(
-                "teacher_token_anchor_weight>0 需要捕获教师 hidden tokens")
-        teacher_token_anchor, tta_info = teacher_token_anchor_loss(
-            img_tokens, valid_i, txt_tokens, valid_t,
-            teachers["image_tokens"], teachers["text_tokens"],
-            getattr(model, "teacher_token_proj", None),
-            eps=float(getattr(cfg, "teacher_token_anchor_eps", 1e-6)))
     native_pool_residual_loss = torch.zeros((), device=device)
     np_residual_info = {}
     if _np_rw > 0.0 and np_pairs:
@@ -4326,836 +2671,29 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                 else:
                     pending[mod] = (z_sum, p_sum, t_sum, count)
         native_pool_residual_loss = 0.5 * sum(terms)
-    # —— DEV §2.2.159 关系度量蒸馏（Gram 匹配；默认关闭）——
-    # 匹配「我们的 pooled Z」与「冻结教师 pooler」的**成对相似度矩阵**，对正交变换与正尺度
-    # 不变；只要教师行不全同，塌缩解损失严格为正（Lean RelationDistill R1–R3）。先用旧记忆
-    # 算损失，再把当前行写入 FIFO，避免同一行在 Gram 里出现两次。
-    relational_loss = torch.zeros((), device=device)
-    relational_info: dict = {"valid": False, "rows": 0}
-    relational_nce_loss = torch.zeros((), device=device)
-    if (_rm_w > 0.0 or _rm_nce_w > 0.0) and model.training:
-        _rm = getattr(model, "relational_metric", None)
-        if _rm is None:
-            raise RuntimeError("relational_metric_weight>0 但模型未创建 relational_metric")
-        _rm_teachers = getattr(model, "_native_pool_teachers", None) or {}
-        if "image" in _rm_teachers and "text" in _rm_teachers:
-            # 与 pooled 侧同源（§2.2.172）：开关打开时也读未掩码前向的池化行。
-            if (pooled_rows is not None
-                    and bool(getattr(cfg, "pooled_unmasked_tap", False))
-                    and model.training):
-                _rm_pi = pooled_rows["image"]
-                _rm_pt = pooled_rows["text"]
-            else:
-                _rm_pi = sample_pooled(model, img_tokens, valid_i)
-                _rm_pt = sample_pooled(model, txt_tokens, semantic_t)
-            _rm_paired = valid_i.any(dim=1) & semantic_t.any(dim=1)
-            _rm_text_teacher = _rm_teachers.get("text_last_nomask", _rm_teachers["text"])
-            if bool(_rm_paired.any()):
-                relational_loss, relational_info = _rm.loss(
-                    _rm_pi[_rm_paired], _rm_teachers["image"][_rm_paired],
-                    _rm_pt[_rm_paired], _rm_text_teacher[_rm_paired])
-                # §2.2.170：队列 InfoNCE——用队列里的**教师行**当负例，把"配对相似度"
-                # 与"其它样本相似度"放进同一个 softmax。逐样本梯度，不需要全局 Gram 协调；
-                # 查询侧经 native_pool 适配器（与 §2.2.171 的共享开关配合才有定帧力）。
-                if _rm_nce_w > 0.0:
-                    _nce_m = int(_rm.filled.item())
-                    _nce_adapter_i = getattr(model, "native_pool_image", None)
-                    _nce_adapter_t = getattr(model, "native_pool_text", None)
-                    if _nce_m >= 8 and _nce_adapter_i is not None and _nce_adapter_t is not None:
-                        _q_i = F.normalize(
-                            _nce_adapter_i(_rm_pi[_rm_paired].float()), dim=1)
-                        _q_t = F.normalize(
-                            _nce_adapter_t(_rm_pt[_rm_paired].float()), dim=1)
-                        _n_txt = F.normalize(
-                            _rm.t_txt[:_nce_m].to(device).float(), dim=1)
-                        _n_img = F.normalize(
-                            _rm.t_img[:_nce_m].to(device).float(), dim=1)
-                        _p_txt = F.normalize(
-                            _rm_text_teacher[_rm_paired].float(), dim=1)
-                        _p_img = F.normalize(
-                            _rm_teachers["image"][_rm_paired].float(), dim=1)
-                        _tau = max(1e-6, float(_rm_nce_tau))
-                        _pos_t = (_q_i * _p_txt).sum(-1) / _tau      # 图像行 ↔ 自己的文本教师
-                        _pos_i = (_q_t * _p_img).sum(-1) / _tau      # 文本行 ↔ 自己的图像教师
-                        _neg_t = (_q_i @ _n_txt.t()) / _tau          # 图像行 ↔ 队列文本教师
-                        _neg_i = (_q_t @ _n_img.t()) / _tau
-                        _zero = torch.zeros_like(_pos_t)[:, None]
-                        # log(1 + Σ exp(neg − pos)) = logsumexp([0, neg−pos])
-                        _d_t = torch.cat([_zero, _neg_t - _pos_t[:, None]], dim=1)
-                        _d_i = torch.cat([_zero, _neg_i - _pos_i[:, None]], dim=1)
-                        relational_nce_loss = 0.5 * (
-                            torch.logsumexp(_d_t, dim=1).mean()
-                            + torch.logsumexp(_d_i, dim=1).mean())
-                        relational_info["nce"] = {
-                            "loss": float(relational_nce_loss.detach()),
-                            "pos_t": float(_pos_t.detach().mean()),
-                            "pos_i": float(_pos_i.detach().mean()),
-                            "neg_t_max": float(_neg_t.detach().max()),
-                            "queued": _nce_m}
-                _rm.observe(_rm_pi[_rm_paired], _rm_teachers["image"][_rm_paired],
-                            _rm_pt[_rm_paired], _rm_text_teacher[_rm_paired])
-    if _np_cf_adapters is not None:
-        # (9k) 可审计的三元组：是否已拟合、拟合用了多少行、拟合行余弦。
-        native_pool_info = dict(native_pool_info)
-        native_pool_info["adapter_kind"] = "closed_form"
-        native_pool_info["adapter_fitted"] = bool(
-            all(bool(a.fitted) for a in _np_cf_adapters))
-        native_pool_info["adapter_rows"] = int(model.native_pool_image.filled)
-        native_pool_info["adapter_fit_rows"] = int(model.native_pool_image.fit_rows)
-        native_pool_info["adapter_fit_cos"] = (
-            float(model.native_pool_image.fit_cos)
-            if bool(model.native_pool_image.fitted) else None)
-    native_pool_diag = dict(native_pool_info)
-    _nce_info = relational_info.get("nce")
-    if _rm_nce_w > 0.0 and isinstance(_nce_info, dict):
-        # C561 教训：只记录加权总项无法区分队列未就绪、正负间隔未学习或目标冲突。
-        # 这里只展开既有诊断，不改变 NCE 数值、梯度或默认关闭时的日志。
-        for _nk in ("loss", "pos_t", "pos_i", "neg_t_max", "queued"):
-            if _nk in _nce_info:
-                stats[f"relational_metric_nce_{_nk}"] = float(_nce_info[_nk])
-    if _rm_w > 0.0:
-        # §2.2.159 的 G0/G3 读数只存在于 info 里：不落到 stats/parts 就无法从日志判定
-        # "FIFO 行数够不够、退化行剔除多少、image/text 分项在不在动"，会把 warmup 的零损失
-        # 误读成已对齐（与 native_pool_adapter_* 同一教训）。
-        stats["relational_metric_valid"] = int(bool(relational_info.get("valid", False)))
-        stats["relational_metric_rows"] = int(relational_info.get("rows", 0))
-        for _rm_mod in ("image", "text", "cross"):
-            _rm_sub = relational_info.get(_rm_mod)
-            if not isinstance(_rm_sub, dict):
-                continue
-            stats[f"relational_metric_{_rm_mod}_rows"] = int(_rm_sub.get("rows", 0))
-            stats[f"relational_metric_{_rm_mod}_loss"] = float(
-                _rm_sub.get("loss", 0.0))
-            stats[f"relational_metric_{_rm_mod}_collapse_penalty"] = float(
-                _rm_sub.get("collapse_penalty", 0.0))
-            stats[f"relational_metric_{_rm_mod}_dropped"] = int(
-                _rm_sub.get("dropped", 0))
-            if "paired_mean" in _rm_sub:
-                # §2.2.164 联合模式：跨模态块的配对/教师配对余弦——这正是"gauge 是否被定住"
-                # 的直接读数，比看总损失更早给出信号。
-                stats[f"relational_metric_{_rm_mod}_paired_mean"] = float(
-                    _rm_sub["paired_mean"])
-                stats[f"relational_metric_{_rm_mod}_teacher_paired_mean"] = float(
-                    _rm_sub.get("teacher_paired_mean", 0.0))
-    # —— 教师共享子空间的非对称蒸馏（SSD，DEV §2.2.132；默认关闭）——
-    # FIFO 只存 detach 行（教师对 + 学生 pooled Z）；岭化 CCA 与学生侧适配器在
-    # CPU 上闭式重估（non-trainable），损失梯度只经学生 pooled Z 回 encoder。
-    # 未拟合时为连接零，不污染日志分母；G0 必须读 ssd_fit_cos/post_cos，不能把
-    # warmup 期间的零损失当作已对齐。
-    shared_subspace_loss = torch.zeros((), device=device)
-    ssd_info = {"valid": False, "cos": None, "fitted": False,
-                "rows": 0, "fit_cos": None, "canon_corr": None}
-    if _ssd_w > 0.0 and model.training:
-        _ssd_mod = getattr(model, "shared_subspace_distill", None)
-        _ssd_teachers = getattr(model, "_native_pool_teachers", None) or {}
-        if _ssd_mod is not None and "image" in _ssd_teachers and "text" in _ssd_teachers:
-            _ssd_paired = valid_i.any(dim=1) & semantic_t.any(dim=1)
-            if bool(_ssd_paired.any()):
-                # 文本教师与 C56 直接项一致：优先固定长度 no-mask 末位 pooler
-                # （C228：valid-mask 原生配对弱得多）。
-                _ssd_text_teacher = _ssd_teachers.get(
-                    "text_last_nomask", _ssd_teachers["text"])
-                # img_tokens/txt_tokens 来自 forward_losses 开头的**无 mask**
-                # 学生前向（masked context 另为 img_ctx/txt_ctx），因此 SSD 的
-                # token mean 与导出 text_final_mean 同性能点；无需 _nm 二次前向。
-                _ssd_pool_side = (
-                    masked_token_mean(txt_tokens, semantic_t) if _ssd_mod.side == "text"
-                    else masked_token_mean(img_tokens, valid_i))
-                _ssd_y_i = _ssd_teachers["image"].detach().float()[_ssd_paired]
-                _ssd_y_t = _ssd_text_teacher.detach().float()[_ssd_paired]
-                _ssd_mod.observe(
-                    _ssd_y_i, _ssd_y_t, _ssd_pool_side.detach()[_ssd_paired])
-                _ssd_mod.maybe_fit()
-                _ssd_target = _ssd_mod.project_target(_ssd_y_i, _ssd_y_t)
-                shared_subspace_loss, ssd_info = _ssd_mod.cosine_loss(
-                    _ssd_pool_side[_ssd_paired], _ssd_target)
-    # —— 逐样本跨模态教师蒸馏（CPD，math/active.md §2.2.20；默认关闭）——
-    # 每条样本的图像 pooled Z 线性映射到配对 teacher text，文本对称；B=1
-    # 逐样本有定义，无队列/负样本。教师 stop-gradient，不做 batch 统计。
-    cross_pool_distill = torch.zeros((), device=device)
-    cpd_info = {
-        "valid": False, "n": 0, "image_cos": None, "text_cos": None,
-        "image_cos_mean": None, "text_cos_mean": None,
-    }
-    if _cpd_w > 0.0 and model.training:
-        teachers = getattr(model, "_native_pool_teachers", None) or {}
-        if "image" not in teachers or "text" not in teachers:
-            raise RuntimeError(
-                "cross_pool_distill_weight>0 需要捕获冻结 SigLIP image/text pooler；"
-                "请检查前端类型与 freeze 配置")
-        if getattr(model, "cross_pool_distill", None) is None:
-            raise RuntimeError("cross_pool_distill_weight>0 但模型未创建适配器")
-        pool_i = masked_token_mean(img_tokens, valid_i)
-        pool_t = masked_token_mean(txt_tokens, semantic_t)
-        paired_active = valid_i.any(dim=1) & semantic_t.any(dim=1)
-        # C229: when the existing no-mask native text teacher is captured, use
-        # that stronger fixed target for CPD too.  Default runs without this
-        # key keep the historical valid-mask teacher and identical behavior.
-        cpd_text_teacher = teachers.get("text_last_nomask", teachers["text"])
-        cpd_text_mean = getattr(model, "np_teacher_mean_text", None)
-        if (getattr(model, "_cpd_text_pending", None) is not None
-                and "text_last_nomask" in teachers):
-            if bool(model.cpd_text_nomask_mean_initialized.item()):
-                cpd_text_mean = model.cpd_text_nomask_teacher_mean
-            else:
-                # Match CPD-C's first-step zero-mean behavior.
-                cpd_text_mean = torch.zeros_like(
-                    model.cpd_text_nomask_teacher_mean)
-            active_count = int(paired_active.sum().item())
-            if model.training and active_count > 0:
-                model._cpd_text_pending.append((
-                    cpd_text_teacher.detach().float()[paired_active].sum(dim=0),
-                    torch.tensor(float(active_count), device=paired_active.device)))
-        cross_pool_distill, cpd_info = model.cross_pool_distill(
-            pool_i.float(), pool_t.float(),
-            teachers["image"], cpd_text_teacher, paired_active,
-            eps=float(getattr(cfg, "cross_pool_distill_eps", 1e-6)),
-            student_mean_i=getattr(model, "np_z_mean_image", None),
-            student_mean_t=getattr(model, "np_z_mean_text", None),
-            teacher_mean_i=getattr(model, "np_teacher_mean_image", None),
-            teacher_mean_t=cpd_text_mean)
-    # —— 语义锥（DEV §2.2.119.4；默认关闭）——
-    # 居中 pooled 配对余弦低于 τ 时对图像侧施 hinge；文本侧默认 stop-grad。
-    # 与 CPD 的区别：目标不是教师（§2.2.119.3 已证 pooled 级不可达），而是另一模态
-    # 自身的内容方向，因此没有不可达目标；代价由 τ 与 text_weight 控制。
-    semantic_cone = torch.zeros((), device=device)
-    cone_info = {"valid": False, "count": 0, "cos_image": None, "cos_text": None,
-                 "active_image": None, "active_text": None}
-    if _cone_w > 0.0 and model.training:
-        # 口径：masked-mean pooled Z。它与 §2.2.119 的间隙证据、eval 导出的
-        # `image_final_mean`/`text_final_mean` 以及反事实混合曲线是同一空间；
-        # 不能改用 sample_pooled——`init-from` 的 ckpt 没有 sample_pool 模块，
-        # 新建的 attention pool 未训练，其图文余弦主要是共模（Lean C1），
-        # 会把锥变成「已满足」的假象（预检实测 hinge .051→0）。
-        from training.optin.losses import semantic_cone_loss
-        cone_pool_i = masked_token_mean(img_tokens, valid_i)
-        cone_pool_t = masked_token_mean(txt_tokens, semantic_t)
-        cone_active = valid_i.any(dim=1) & semantic_t.any(dim=1)
-        cone_mean_i = getattr(model, "cone_z_mean_image", None)
-        cone_mean_t = getattr(model, "cone_z_mean_text", None)
-        if cone_mean_i is None or cone_mean_t is None:
-            raise RuntimeError(
-                "semantic_cone_weight>0 需要模型注册 cone_z_mean_* 缓冲（jepa 侧）")
-        # pending：detach 本 microbatch 的 masked-mean 和与计数，optimizer step 末
-        # 由 commit_semantic_cone_means 提交（与 np_z 的 pending 语义一致）。
-        if model.training and getattr(model, "_semantic_cone_pending", None) is not None:
-            cnt = cone_active.sum().float().reshape(())
-            if float(cnt) > 0.0:
-                model._semantic_cone_pending.append((
-                    cone_pool_i.detach().float()[cone_active].sum(dim=0),
-                    cone_pool_t.detach().float()[cone_active].sum(dim=0), cnt))
-        cone_proj = None
-        if bool(getattr(cfg, "semantic_cone_anchor_project", False)):
-            # 冻结锚行空间 A 的正交补投影 P=I−Aᵀ(AAᵀ)⁻¹A。缓存为普通属性
-            # （不持久化），device/dim 变化时重建；head 必须冻结。
-            head = getattr(model, "shared_concept_head", None)
-            if head is None:
-                raise RuntimeError(
-                    "semantic_cone_anchor_project 需要 shared_concept_head")
-            if bool(head.weight.requires_grad):
-                raise RuntimeError(
-                    "semantic_cone_anchor_project 需要冻结锚（head 不可训练）")
-            _d = int(cone_pool_i.size(1))
-            _dev = cone_pool_i.device
-            _cached = getattr(model, "_cone_anchor_proj", None)
-            if (_cached is None or _cached.device != _dev
-                    or int(_cached.size(0)) != _d):
-                _W = head.weight.detach().float().to(device=_dev)
-                # 求解用 float64 再回转：float32 的 solve 让 P 的幂等误差到 1e-4，
-                # 会把锥的梯度漏回锚行空间（一阶不变性失效的量级同阶）。
-                _W64 = _W.double()
-                _G = _W64 @ _W64.t() + 1e-6 * torch.eye(
-                    _W64.size(0), device=_dev, dtype=_W64.dtype)
-                _P = (torch.eye(_d, device=_dev, dtype=_W64.dtype)
-                      - _W64.t() @ torch.linalg.solve(_G, _W64)).float()
-                model._cone_anchor_proj = _P
-                _cached = _P
-            cone_proj = _cached
-        semantic_cone, cone_info = semantic_cone_loss(
-            cone_pool_i.float(), cone_pool_t.float(),
-            cone_mean_i, cone_mean_t,
-            cone_active, tau=_cone_tau, text_weight=_cone_tw,
-            eps=float(getattr(cfg, "semantic_cone_eps", 1e-6)),
-            proj=cone_proj)
-    # —— DEV §2.2.154：学习式 pooled 帧；§2.2.155：流式最小二乘帧（均默认关闭）——
-    # §2.2.154：文本 pooled y 经线性帧 W 投到图像坐标，逐样本平方损失；image 侧 stop-grad。
-    # §2.2.155：不训练 W，而是把配对二阶矩当记忆累加（`observe`），闭式 refresh 读出帧；
-    #   帧是 buffer，故这条路径不产生任何梯度，只增加 O(d²) 记忆与每 N 步一次 O(d³) 解。
-    # —— DEV §2.2.202 / C632：自适应坐标帧（默认 off，零张量不改变 total）——
-    adaptive_frame_loss = torch.zeros((), device=device)
-    if _af_mode != "off" and model.training:
-        from model.optin.adaptive_frame import adaptive_learnable_loss
-        _af_i = model.image_online.adaptive_frame
-        _af_t = model.text_online.adaptive_frame
-        _zpi = masked_token_mean(img_tokens, valid_i)
-        _zpt = masked_token_mean(txt_tokens, semantic_t)
-        _paired = valid_i.any(dim=1) & semantic_t.any(dim=1)
-        if bool(_paired.any()):
-            _zpi = _zpi[_paired]
-            _zpt = _zpt[_paired]
-            if _af_mode in ("ridge", "cca"):
-                _est = model.adaptive_frame_estimator
-                _n = _est.observe(_zpi, _zpt)
-                af_info.update(observed=int(_n), rows=int(_est.rows.item()))
-            elif _af_mode == "learnable":
-                # 两个模态共享同一可学习 U；z detach，主干不接收该辅助项梯度。
-                _qi = _zpi.detach() @ _af_i.U
-                _qt = _zpt.detach() @ _af_t.U
-                adaptive_frame_loss, _al_info = adaptive_learnable_loss(
-                    _qi, _qt, model.adaptive_queue_image, model.adaptive_queue_text,
-                    tau=float(getattr(cfg, "adaptive_frame_tau", 0.07)),
-                    var_weight=float(getattr(cfg, "adaptive_frame_var_weight", 0.01)))
-                af_info.update(_al_info)
-            elif _af_mode == "dual":
-                _di = _af_i.aux_dual_loss
-                _dt = _af_t.aux_dual_loss
-                if _di is not None and _dt is not None:
-                    adaptive_frame_loss = 0.5 * (_di + _dt)
-                    af_info["drift_i"] = float(_af_i.last_dual_drift)
-                    af_info["drift_t"] = float(_af_t.last_dual_drift)
-                    af_info["lambda_i"] = float(_af_i.dual_lambda)
-                    af_info["lambda_t"] = float(_af_t.dual_lambda)
+    # —— DEV §2.2.155：流式最小二乘帧（默认关闭）——
     pooled_frame = torch.zeros((), device=device)
     pf_info = {"valid": False}
-    _pf_w = float(getattr(cfg, "pooled_frame_weight", 0.0) or 0.0)
     _pf_stream = bool(getattr(cfg, "pooled_stream_frame", False))
-    if (_pf_w > 0.0 or _pf_stream) and model.training:
+    if _pf_stream and model.training:
         _pf = getattr(model, "pooled_frame", None)
         if _pf is None:
             raise RuntimeError("pooled_frame 配置打开但模型未创建 pooled_frame")
         _pf_i = masked_token_mean(img_tokens, valid_i)
         _pf_t = masked_token_mean(txt_tokens, semantic_t)
         _pf_use = valid_i.any(dim=1) & semantic_t.any(dim=1)
-        if _pf_stream and bool(_pf_use.any()):
+        if bool(_pf_use.any()):
             _observe = getattr(_pf, "observe", None)
             if _observe is None:
                 raise RuntimeError("pooled_stream_frame 要求 StreamingPooledFrame")
             _observe(_pf_t[_pf_use], _pf_i[_pf_use])
             pf_info = {"valid": True, "rows": int(_pf_use.sum()), "stream": True}
-        if _pf_w > 0.0 and bool(_pf_use.any()):
-            _pf_pred = _pf_t @ _pf.weight.t()
-            _pf_d = _pf_pred.size(1)
-            _pf_err = ((_pf_pred - _pf_i.detach()) ** 2).sum(dim=1) / _pf_d
-            pooled_frame = _pf_err[_pf_use].mean()
-            pf_info = {"valid": True, "rows": int(_pf_use.sum()),
-                       "mse": float(pooled_frame.detach()),
-                       "stream": _pf_stream}
-    # —— 跨模态词原型对齐（WPA，DEV §2.2.119.4(9c)；默认关闭）——
-    # 只用「caption 里出现过哪些词」：两模态各维护 EMA 词原型，损失=以对方模态原型
-    # 为分类权重的多正例 softmax。刻意**不用**逐样本完整配对（配对 identity 会把
-    # caption 不含的细节罚掉，§2.2.119.1）；梯度只落在本 batch 在场词方向张成的
-    # 空间内（W1），故一阶不损私有细节。作用域 rank≤C，验收必须用留出词（(9b)）。
-    word_proto = torch.zeros((), device=device)
-    wp_info = {"valid": False}
-    # 日志用：把 info 里的数值统一消毒成有限 float（nan 是 truthy，`or 0.0` 拦不住）。
-    _wp_log = {}
-    _wp_w_i = float(getattr(cfg, "word_proto_weight_img", 0.0) or 0.0)
-    _wp_w_t = float(getattr(cfg, "word_proto_weight_text", 0.0) or 0.0)
-    if (_wp_w_i > 0.0 or _wp_w_t > 0.0) and model.training:
-        from model.optin.word_prototype_align import (
-            attach_word_prototype_bank, word_prototype_loss)
-        from model.optin.shared_concept import concept_labels
-        from model.optin.shared_concept import concept_labels
-        from model.optin.shared_concept import concept_labels
-        _wp_bank = attach_word_prototype_bank(model, cfg)
-        _wp_ids = getattr(model, "shared_concept_lexicon_ids", None)
-        _wp_present, _, _wp_active = concept_labels(txt, valid_t, _wp_ids)
-        _wp_pool_i = masked_token_mean(img_tokens, valid_i)
-        _wp_pool_t = masked_token_mean(txt_tokens, semantic_t)
-        _wp_li, _wp_lt, wp_info = word_prototype_loss(
-            _wp_pool_i.float(), _wp_pool_t.float(), _wp_present, _wp_bank,
-            tau=float(getattr(cfg, "word_proto_tau", 0.1)),
-            min_count=float(getattr(cfg, "word_proto_min_count", 1.0)))
-        word_proto = _wp_w_i * _wp_li + _wp_w_t * _wp_lt
-        _wp_log = {_k: (float(_v) if isinstance(_v, (int, float)) and _v == _v else 0.0)
-                   for _k, _v in wp_info.items()}
-        if full_diagnostics:
-            stats["word_proto_valid"] = int(bool(wp_info["valid"]))
-            for _key in ("cos_image_to_text_proto", "cos_text_to_image_proto",
-                         "proto_pair_cos", "proto_spread_image",
-                         "proto_spread_text"):
-                _val = wp_info.get(_key)
-                if _val is not None and _val == _val:
-                    stats[f"word_proto_{_key}"] = float(_val)
-            stats["word_proto_words_ready_image"] = int(
-                wp_info.get("words_ready_image", 0))
-            stats["word_proto_words_ready_text"] = int(
-                wp_info.get("words_ready_text", 0))
-            stats["word_proto_words_collapsed_image"] = int(
-                wp_info.get("words_collapsed_image", 0))
-            stats["word_proto_words_collapsed_text"] = int(
-                wp_info.get("words_collapsed_text", 0))
-    # —— 教师 Gram 锚定跨模态对齐（TGA，math/active.md §2.2.19；默认关闭）——
-    # 只读当前 optimizer step 的 paired pooled Z 与冻结 SigLIP2 teacher pooler；
-    # 教师 stop-gradient，历史学生行 detach，当前块保留梯度。G=1 精确旁路。
-    teacher_cross_gram = torch.zeros((), device=device)
-    tcg_info = {
-        "valid": False, "g": 0, "current_g": 0, "mse": 0.0,
-        "current_mse": 0.0, "teacher_i2t_top1": None, "teacher_t2i_top1": None,
-        "student_i2t_top1": None, "student_t2i_top1": None,
-        "teacher_own_minus_other": None, "student_own_minus_other": None,
-    }
-    if _tcg_w > 0.0 and model.training:
-        from model.optin.teacher_cross_gram import teacher_cross_gram_loss
-        teachers = getattr(model, "_native_pool_teachers", None) or {}
-        if "image" not in teachers or "text" not in teachers:
-            raise RuntimeError(
-                "teacher_cross_gram_weight>0 需要捕获冻结 SigLIP image/text pooler；"
-                "请检查前端类型与 freeze 配置")
-        pool_i = masked_token_mean(img_tokens, valid_i)
-        pool_t = masked_token_mean(txt_tokens, semantic_t)
-        paired_active = valid_i.any(dim=1) & semantic_t.any(dim=1)
-        cur_i = pool_i[paired_active]
-        cur_t = pool_t[paired_active]
-        cur_ti = teachers["image"].detach()[paired_active]
-        cur_tt = teachers["text"].detach()[paired_active]
-        current_g = int(cur_i.size(0))
-        history = getattr(model, "_teacher_cross_gram_rows", None) or []
-        if history:
-            old_i = torch.cat([h[0] for h in history], dim=0)
-            old_t = torch.cat([h[1] for h in history], dim=0)
-            old_ti = torch.cat([h[2] for h in history], dim=0)
-            old_tt = torch.cat([h[3] for h in history], dim=0)
-            if current_g:
-                all_i = torch.cat([old_i, cur_i], dim=0)
-                all_t = torch.cat([old_t, cur_t], dim=0)
-                all_ti = torch.cat([old_ti, cur_ti], dim=0)
-                all_tt = torch.cat([old_tt, cur_tt], dim=0)
-            else:
-                all_i, all_t, all_ti, all_tt = old_i, old_t, old_ti, old_tt
-        else:
-            all_i, all_t, all_ti, all_tt = cur_i, cur_t, cur_ti, cur_tt
-        if current_g:
-            model._teacher_cross_gram_rows = history + [(
-                cur_i.detach(), cur_t.detach(),
-                cur_ti.detach(), cur_tt.detach())]
-        teacher_cross_gram, tcg_info = teacher_cross_gram_loss(
-            all_i, all_t, all_ti, all_tt,
-            current_count=current_g,
-            min_pairs=int(getattr(cfg, "teacher_cross_gram_min_pairs", 2)),
-            eps=float(getattr(cfg, "teacher_cross_gram_eps", 1e-6)))
-    # —— 冻结教师记忆检索蒸馏（TMRD，math/active.md §2.2.21；默认关闭）——
-    teacher_memory_distill = torch.zeros((), device=device)
-    tmd_info = {
-        "valid": False, "n": 0, "memory_size": 0,
-        "image_mse": 0.0, "text_mse": 0.0,
-        "teacher_energy_image": 0.0, "teacher_energy_text": 0.0,
-        "teacher_top1_image": None, "teacher_top1_text": None,
-        "student_top1_image": None, "student_top1_text": None,
-        "teacher_margin_image": None, "teacher_margin_text": None,
-    }
-    if _tmd_w > 0.0 and model.training:
-        from model.optin.teacher_memory_distill import teacher_memory_distill_loss
-        teachers = getattr(model, "_native_pool_teachers", None) or {}
-        if "image" not in teachers or "text" not in teachers:
-            raise RuntimeError(
-                "teacher_memory_distill_weight>0 需要捕获冻结 SigLIP image/text pooler")
-        module = getattr(model, "teacher_memory_distill", None)
-        if module is None:
-            raise RuntimeError(
-                "teacher_memory_distill_weight>0 但模型未创建教师记忆")
-        pool_i = masked_token_mean(img_tokens, valid_i)
-        pool_t = masked_token_mean(txt_tokens, semantic_t)
-        paired_active = valid_i.any(dim=1) & semantic_t.any(dim=1)
-        mem_si, mem_st, mem_ti, mem_tt = module.snapshot()
-        teacher_memory_distill, tmd_info = teacher_memory_distill_loss(
-            pool_i, pool_t, teachers["image"], teachers["text"],
-            mem_si, mem_st, mem_ti, mem_tt, paired_active,
-            min_size=int(getattr(cfg, "teacher_memory_min_size", 8)),
-            min_energy=float(getattr(cfg, "teacher_memory_min_energy", 1e-4)),
-            eps=float(getattr(cfg, "teacher_memory_eps", 1e-6)))
-        if bool(paired_active.any()):
-            model._teacher_memory_pending.append((
-                pool_i[paired_active].detach(), pool_t[paired_active].detach(),
-                teachers["image"].detach()[paired_active],
-                teachers["text"].detach()[paired_active]))
-    paired_hsic = torch.zeros((), device=device)  # 实际加入 total 的 -HSIC
-    hsic_info = {"g": 0, "valid": False}
-    paired_contrast = torch.zeros((), device=device)
-    pc_info = {"g": 0, "current_g": 0, "valid": False,
-               "own_cos": None, "other_cos": None}
-    caption_bow = torch.zeros((), device=device)
-    caption_bow_i = torch.zeros((), device=device)
-    caption_bow_t = torch.zeros((), device=device)
-    bow_info = {"image_rows": 0, "text_rows": 0,
-                "image_skipped": 0, "text_skipped": 0}
-    _bow_w = float(getattr(cfg, "caption_bow_weight", 0.0) or 0.0)
-    if _bow_w > 0.0:
-        from model.optin.caption_bow import caption_bag_targets, caption_bow_loss
-        _bow_head = getattr(model, "caption_bow_head", None)
-        if _bow_head is None:
-            raise RuntimeError("caption_bow_weight>0 但模型未创建 caption_bow_head")
-        _bow_target, _bow_text_rows = caption_bag_targets(
-            txt, valid_t,
-            vocab_size=int(getattr(cfg, "caption_bow_vocab_size", 0)),
-            pad_id=int(pad_id), mask_id=int(mask_id),
-            special_ids=getattr(cfg, "text_special_token_ids", ()) or ())
-        _bow_image_rows = valid_i.any(dim=1)
-        _bow_pool_i = sample_pooled(model, img_tokens, valid_i)
-        _bow_pool_t = sample_pooled(model, txt_tokens, semantic_t)
-        caption_bow, caption_bow_i, caption_bow_t, bow_info = caption_bow_loss(
-            _bow_head, _bow_pool_i, _bow_pool_t, _bow_target,
-            _bow_image_rows, _bow_text_rows)
-        if full_diagnostics:
-            for _key, _value in bow_info.items():
-                stats[f"caption_bow_{_key}"] = int(_value.detach().cpu())
-    # —— DEV §2.2.140.1：ITM 判别的健康/内容读数（默认关闭时零成本）——
-    # `itm_floor` 是该 K 的常数解下界；低于它才说明用上了样本特异信息。
-    if _itm_w > 0.0:
-        stats["itm_valid"] = int(bool(itm_info.get("valid", False)))
-        stats["itm_k"] = int(itm_info.get("k", 0))
-        stats["itm_floor"] = float(itm_info.get("floor", 0.0))
-        stats["itm_pool"] = int(itm_info.get("pool", 0))
-        stats["itm_rows"] = int(itm_info.get("rows", 0))
-        for _itm_key in ("acc", "logit_own", "logit_other", "pos_frac"):
-            _itm_val = itm_info.get(_itm_key)
-            if _itm_val is not None:
-                stats[f"itm_{_itm_key}"] = float(_itm_val)
-    # —— DEV §2.2.130 / C525：内容词辅助头的有效性读数（weight=0 时不加键）——
-    # rows=0 与 top1/AP 缺失必须能与「机制无效」区分，故 valid 单独记录。
-    if _cwh_w > 0.0:
-        stats["content_word_head_valid"] = int(bool(cwh_info["valid"]))
-        stats["content_word_head_rows"] = int(cwh_info["rows"])
-        stats["content_word_head_classes"] = int(cwh_info["classes"])
-        for _cwh_key in ("loss", "top1", "ap"):
-            _cwh_val = cwh_info.get(_cwh_key)
-            if _cwh_val is not None:
-                stats[f"content_word_head_{_cwh_key}"] = float(_cwh_val)
-    # —— DEV §2.2.149：SNC 的有效性读数（weight=0 时不加键）——
-    # pairs=0（队列未预热 / 无同答案 donor）必须能与「机制无效」区分，故单独记 valid。
-    if _snc_w > 0.0:
-        stats["snc_valid"] = int(bool(snc_info["valid"]))
-        stats["snc_pairs"] = int(snc_info["pairs"])
-        stats["snc_bank_size"] = int(snc_info.get("bank_size", 0))
-        for _snc_key in ("delta", "delta_ctl", "own_margin", "diff_margin",
-                         "same_margin", "donor_answer_ce",
-                         "donor_answer_active_frac",
-                         "frac_delta_pos", "at_zero_frac"):
-            _snc_val = snc_info.get(_snc_key)
-            if _snc_val is not None:
-                stats[f"snc_{_snc_key}"] = float(_snc_val)
-        # Per-direction exposure/CE for the configured answer ids only.
-        _answer_tensor = getattr(model, "snc_answer_ids", None)
-        _answer_ids = (set(int(x) for x in _answer_tensor.tolist())
-                       if _answer_tensor is not None else set())
-        for _pair_key, (_n, _ce_sum) in snc_info.get("answer_pair_stats", {}).items():
-            _a, _d = (int(x) for x in _pair_key.split("_", 1))
-            if _a not in _answer_ids or _d not in _answer_ids:
-                continue
-            stats[f"snc_pair_{_pair_key}_n"] = float(_n)
-            stats[f"snc_pair_{_pair_key}_donor_ce"] = float(_ce_sum / max(_n, 1))
-    # —— DEV §2.2.101：无标签正交跨模态桥的配对 pooled Z 观测（默认关闭）——
-    # 只把本 microbatch 的配对 pooled Z（detach、fp32）排进 pending，
-    # optimizer step 后由 `commit_cross_modal_bridge` 写进矩记忆；不改前向、
-    # 不产生梯度路径，未启用时零开销。
-    _band = getattr(model, "pooled_spectral_band", None)
-    if _band is not None and model.training:
-        _band_rows = valid_i.any(dim=1)
-        if bool(_band_rows.any()):
-            model._pooled_band_pending.append(
-                masked_token_mean(img_tokens.float(), valid_i)[_band_rows].detach())
-    _cmb = getattr(model, "cross_modal_bridge", None)
-    if _cmb is not None and model.training:
-        _cmb_paired = valid_i.any(dim=1) & semantic_t.any(dim=1)
-        if bool(_cmb_paired.any()):
-            # 只用**两侧都非空**的行：空行池化为零向量，会把矩记忆的中心拉偏。
-            model._cross_modal_bridge_pending.append((
-                masked_token_mean(img_tokens.float(), valid_i)[_cmb_paired].detach(),
-                masked_token_mean(txt_tokens.float(), semantic_t)[_cmb_paired].detach()))
-    shared_concept = torch.zeros((), device=device)
-    shared_concept_i = torch.zeros((), device=device)
-    shared_concept_t = torch.zeros((), device=device)
-    shared_concept_info = {"active_rows": 0, "image_rows": 0,
-                           "text_rows": 0, "gold_classes": 0}
-    shared_concept_token = torch.zeros((), device=device)
-    shared_concept_token_mil = torch.zeros((), device=device)
-    _scon_w = float(getattr(cfg, "shared_concept_weight", 0.0) or 0.0)
-    if _scon_w > 0.0:
-        from model.optin.shared_concept import (
-            concept_labels, shared_concept_loss)
-        _scon_head = getattr(model, "shared_concept_head", None)
-        _scon_ids = getattr(model, "shared_concept_lexicon_ids", None)
-        if _scon_head is None or _scon_ids is None:
-            raise RuntimeError(
-                "shared_concept_weight>0 但模型未创建 shared_concept_head/lexicon")
-        _scon_prior = tuple(float(x) for x in
-                            (getattr(cfg, "shared_concept_class_prior", ()) or ()))
-        _scon_bias = tuple(float(x) for x in
-                           (getattr(cfg, "shared_concept_logit_bias", ()) or ()))
-        _bridge = getattr(model, "cross_modal_bridge", None)
-        _bridge_on = _bridge is not None and bool(
-            getattr(cfg, "cross_modal_bridge_readout", False))
-        _center = bool(getattr(cfg, "shared_concept_center", False))
-        shared_concept, shared_concept_i, shared_concept_t, shared_concept_info = (
-            shared_concept_loss(
-                _scon_head, img_tokens, txt_tokens, valid_i, valid_t, txt,
-                _scon_ids,
-                tau=float(getattr(cfg, "shared_concept_tau", 0.07)),
-                image_weight=float(getattr(
-                    cfg, "shared_concept_image_weight", 1.0)),
-                text_weight=float(getattr(
-                    cfg, "shared_concept_text_weight", 1.0)),
-                detach_text=not bool(getattr(
-                    cfg, "shared_concept_text_grad", False)),
-                min_rows=int(getattr(cfg, "shared_concept_min_rows", 1)),
-                class_prior=_scon_prior or None,
-                class_balance=float(getattr(
-                    cfg, "shared_concept_class_balance", 0.0) or 0.0),
-                class_balance_cap=float(getattr(
-                    cfg, "shared_concept_class_balance_cap", 0.0) or 0.0),
-                logit_bias=_scon_bias or None,
-                logit_bias_ema=float(getattr(
-                    cfg, "shared_concept_logit_bias_ema", 0.0) or 0.0),
-                logit_bias_state=getattr(model, "shared_concept_bias_ema", None),
-                logit_bias_ready=getattr(
-                    model, "shared_concept_bias_ema_ready", None),
-                update_bias=bool(model.training),
-                multi_positive=bool(getattr(
-                    cfg, "shared_concept_multi_positive", False)),
-                # DEV §2.2.101：图像侧读出经无标签正交桥（未就绪时恒等），
-                # 以及两侧的运行均值中心化。默认两者都不给 → 逐位旧行为。
-                image_map=(_bridge.apply if _bridge_on else None),
-                center=(_bridge.mu_x if (_center and _bridge is not None) else None),
-                center_text=(_bridge.mu_y if (_center and _bridge is not None) else None)))
-        if full_diagnostics:
-            for _key, _value in shared_concept_info.items():
-                stats[f"shared_concept_{_key}"] = (
-                    _value if isinstance(_value, float) else int(_value))
-    # —— DEV §2.2.125：实例保护（冻结实例码本，opt-in，默认关闭）——
-    # 正例=该样本的冻结商空间码（按 caption 哈希索引），负例=冻结码本抽样；
-    # 绝对 log-loss ⇒ 常数解立即付出 ln(K+1)，没有"自己匹配自己"的瞬态捷径。
-    instance_retention = torch.zeros((), device=device)
-    _ir_w = float(getattr(cfg, "instance_retention_weight", 0.0) or 0.0)
-    if _ir_w > 0.0:
-        from model.optin.instance_retention import (
-            caption_key, image_path_key, instance_retention_loss)
-        from model.optin.shared_concept import concept_labels
-        from model.optin.shared_concept import concept_labels
-        from model.optin.shared_concept import concept_labels
-        _ir_bank = getattr(model, "instance_bank", None)
-        _ir_ids = getattr(model, "instance_quotient_lexicon_ids", None)
-        _ir_At = getattr(model, "instance_quotient_A_text", None)
-        if _ir_bank is None or _ir_ids is None or _ir_At is None:
-            raise RuntimeError(
-                "instance_retention_weight>0 但模型未创建 instance_bank / quotient 缓冲")
-        _ir_P, _, _ = concept_labels(txt, valid_t, _ir_ids)
-        # 与 dev/export_eval_pooled_features.py 的银行特征固定同一 masked-mean
-        # 读出；不能随 sample_pool_kind=attn/crossattn 改用另一个查询空间。
-        _ir_pool_t = masked_token_mean(txt_tokens.float(), semantic_t)
-        if _ir_bank.identity_kind == "image_path":
-            if image_keys is None or len(image_keys) != txt.size(0):
-                raise ValueError(
-                    "image_path 实例银行要求 batch 提供等长 image_paths；"
-                    f"got {None if image_keys is None else len(image_keys)}, "
-                    f"batch={txt.size(0)}")
-            _ir_keys = torch.tensor(
-                [image_path_key(x) for x in image_keys],
-                dtype=torch.int64, device=device)
-        else:
-            _ir_keys = caption_key(txt, valid_t)
-        _ir_micro = (global_micro_step if global_micro_step is not None
-                     else int(step or 0))
-        _ir_seed = (int(getattr(cfg, "instance_retention_seed", 1234))
-                    + 1_000_003 * int(_ir_micro)) % (2**63 - 1)
-        _ir_gen = torch.Generator(device=device)
-        _ir_gen.manual_seed(_ir_seed)
-        instance_retention, _ir_info = instance_retention_loss(
-            _ir_pool_t, _ir_keys, _ir_P.float(), _ir_At, _ir_bank,
-            tau=float(getattr(cfg, "instance_retention_tau", 0.07)),
-            negatives=int(getattr(cfg, "instance_retention_capacity", 256)),
-            generator=_ir_gen)
-        _ir_info["negative_seed"] = int(_ir_seed)
-        for _key, _value in _ir_info.items():
-            if full_diagnostics or _key in ("valid", "hit", "rows"):
-                stats[f"instance_retention_{_key}"] = _value
-    # —— DEV §2.2.114：集合值文本锚 MIL（opt-in，默认关闭）——
-    # 与上面的 pooled CE 不同：不经过 masked_mean，逐词在有效 token 上取
-    # logsumexp，梯度逐 token；锚恒 detach，文本路不参与。
-    _sct_w = float(getattr(cfg, "shared_concept_token_weight", 0.0) or 0.0)
-    if _sct_w > 0.0:
-        from model.optin.shared_concept import (
-            concept_labels, token_set_mil_loss)
-        _sct_head = getattr(model, "shared_concept_head", None)
-        _sct_ids = getattr(model, "shared_concept_lexicon_ids", None)
-        if _sct_head is None or _sct_ids is None:
-            raise RuntimeError(
-                "shared_concept_token_weight>0 但模型未创建 "
-                "shared_concept_head/lexicon")
-        shared_concept_token, shared_concept_token_mil, _sct_info = (
-            token_set_mil_loss(
-                _sct_head, img_tokens, valid_i, txt, valid_t, _sct_ids,
-                tau=float(getattr(cfg, "shared_concept_tau", 0.07)),
-                image_weight=float(getattr(
-                    cfg, "shared_concept_image_weight", 1.0)),
-                min_rows=int(getattr(cfg, "shared_concept_min_rows", 1)),
-                coverage_weight=float(getattr(
-                    cfg, "shared_concept_token_coverage_weight", 0.0) or 0.0),
-                coverage_gamma=float(getattr(
-                    cfg, "shared_concept_token_coverage_gamma", 0.5) or 0.5),
-                center_tokens=bool(getattr(
-                    cfg, "shared_concept_token_center", True)),
-                class_ce=bool(getattr(
-                    cfg, "shared_concept_token_class_ce", False))))
-        if full_diagnostics:
-            for _key, _value in _sct_info.items():
-                stats[f"shared_concept_token_{_key}"] = (
-                    _value if isinstance(_value, float) else int(_value))
-    # —— DEV §2.2.109：类均值 Gram 记忆目标（opt-in，默认关闭）——
-    # 逐类 EMA 记忆图像 pooled Z（no_grad 写入；当前 microbatch 的行保梯度），
-    # 去共模余弦 Gram 对齐冻结锚行 Gram。rank-local、B=1 可估，不接 reader/decoder。
-    class_gram = torch.zeros((), device=device)
-    class_gram_info = {"valid": False, "classes": 0, "touched": 0, "coverage": 0.0,
-                       "mse": 0.0, "rsa_proxy": None, "mean_abs": 0.0}
-    _cg_w = float(getattr(cfg, "class_gram_weight", 0.0) or 0.0)
-    if _cg_w > 0.0 and model.training:
-        from model.optin.shared_concept import concept_labels
-        _cg_mod = getattr(model, "class_gram", None)
-        _cg_head = getattr(model, "shared_concept_head", None)
-        _cg_ids = getattr(model, "shared_concept_lexicon_ids", None)
-        if _cg_mod is None or _cg_head is None or _cg_ids is None:
-            raise RuntimeError(
-                "class_gram_weight>0 但模型缺少 class_gram/shared_concept_head/lexicon")
-        _cg_present, _, _ = concept_labels(txt, valid_t, _cg_ids)
-        _cg_pool = masked_token_mean(img_tokens, valid_i)
-        class_gram, class_gram_info = _cg_mod.loss(
-            _cg_pool, _cg_present, _cg_head.weight.detach())
-        _cg_mod.observe(_cg_pool, _cg_present)
-        if full_diagnostics:
-            stats["class_gram_valid"] = int(bool(class_gram_info["valid"]))
-            stats["class_gram_classes"] = int(class_gram_info["classes"])
-            stats["class_gram_touched"] = int(class_gram_info["touched"])
-            stats["class_gram_coverage"] = float(class_gram_info["coverage"])
-            stats["class_gram_mse"] = float(class_gram_info["mse"])
-            stats["class_gram_mean_abs"] = float(class_gram_info["mean_abs"])
-            if class_gram_info["rsa_proxy"] is not None:
-                stats["class_gram_rsa_proxy"] = float(class_gram_info["rsa_proxy"])
-    # —— DEV §2.2.101 / C351：把 pooled 图像 Z 与词典金标暂存给训练侧 word_readout_bank ——
-    if bool(getattr(cfg, "word_readout_bank", False)) and model.training:
-        from model.optin.shared_concept import concept_labels
-        _wb_ids = tuple(getattr(cfg, "shared_concept_lexicon_ids", ()) or ())
-        if _wb_ids:
-            _wb_pool = sample_pooled(model, img_tokens, valid_i)
-            _, _wb_gold, _wb_active = concept_labels(
-                txt, valid_t, torch.tensor(_wb_ids, device=txt.device))
-            _wb_item = (_wb_pool.detach().float(), _wb_gold.detach(),
-                        _wb_active.detach())
-            _wb_pending = getattr(model, "_word_bank_pending", None)
-            if _wb_pending is None:
-                model._word_bank_pending = [_wb_item]
-            else:
-                _wb_pending.append(_wb_item)
-    # —— DEV §2.2.84 / C323：per-class EMA 残差 + FIFO 双队列 InfoNCE ——
-    residual_queue = torch.zeros((), device=device)
-    residual_queue_info = {"active_rows": 0, "queue_size": 0, "valid": False}
-    _rq_w = float(getattr(cfg, "residual_queue_weight", 0.0) or 0.0)
-    if _rq_w > 0.0 and model.training:
-        from model.optin.shared_concept import concept_labels
-        _rq_module = getattr(model, "residual_queue", None)
-        _rq_ids = (getattr(_rq_module, "lexicon_ids", None)
-                   if _rq_module is not None else None)
-        if _rq_module is None or _rq_ids is None or _rq_ids.numel() < 2:
-            raise RuntimeError(
-                "residual_queue_weight>0 但模型未创建 residual_queue/lexicon")
-        # gold 与 C315 同源：caption 中第一个词表词；这里只要求"至少出现一个
-        # 词表词 + 图文都有效"。concept_labels 的 active 额外排除"同句含全部
-        # 词表词"的行（那是词 CE 无负例的限制），对残差队列不适用。
-        _rq_present, _rq_gold, _ = concept_labels(txt, valid_t, _rq_ids)
-        _rq_active = (_rq_present.any(dim=1) & valid_i.any(dim=1)
-                      & valid_t.any(dim=1))
-        _rq_pool_i = masked_token_mean(img_tokens, valid_i)
-        _rq_pool_t = masked_token_mean(txt_tokens, semantic_t)
-        residual_queue, residual_queue_info = _rq_module.loss(
-            _rq_pool_i, _rq_pool_t, _rq_gold, _rq_active,
-            diagnostics=full_diagnostics)
-        if bool(_rq_active.any()):
-            model._residual_queue_pending.append((
-                _rq_pool_i[_rq_active].detach(), _rq_pool_t[_rq_active].detach(),
-                _rq_gold[_rq_active].detach()))
-        if full_diagnostics:
-            for _key, _value in residual_queue_info.items():
-                stats[f"residual_queue_{_key}"] = (
-                    _value if isinstance(_value, float) else int(_value))
-    # —— DEV §2.2.85 / C324：残差 VICReg（对齐 + 方差铰链 + 协方差）——
-    residual_vicreg = torch.zeros((), device=device)
-    residual_vicreg_info = {"active_rows": 0, "queue_size": 0, "valid": False}
-    _rv_w = float(getattr(cfg, "residual_vicreg_weight", 0.0) or 0.0)
-    if _rv_w > 0.0 and model.training:
-        from model.optin.shared_concept import concept_labels
-        _rv_module = getattr(model, "residual_vicreg", None)
-        _rv_ids = (getattr(_rv_module, "lexicon_ids", None)
-                   if _rv_module is not None else None)
-        if _rv_module is None or _rv_ids is None or _rv_ids.numel() < 2:
-            raise RuntimeError(
-                "residual_vicreg_weight>0 但模型未创建 residual_vicreg/lexicon")
-        _rv_present, _rv_gold, _ = concept_labels(txt, valid_t, _rv_ids)
-        _rv_active = (_rv_present.any(dim=1) & valid_i.any(dim=1)
-                      & valid_t.any(dim=1))
-        _rv_pool_i = masked_token_mean(img_tokens, valid_i)
-        _rv_pool_t = masked_token_mean(txt_tokens, semantic_t)
-        residual_vicreg, residual_vicreg_info = _rv_module.loss(
-            _rv_pool_i, _rv_pool_t, _rv_gold, _rv_active,
-            diagnostics=full_diagnostics)
-        if bool(_rv_active.any()):
-            model._residual_vicreg_pending.append((
-                _rv_pool_i[_rv_active].detach(), _rv_pool_t[_rv_active].detach(),
-                _rv_gold[_rv_active].detach()))
-        if full_diagnostics:
-            for _key, _value in residual_vicreg_info.items():
-                stats[f"residual_vicreg_{_key}"] = (
-                    _value if isinstance(_value, float) else int(_value))
-    # DEV §2.2.93 / C341：白化跨模态谱目标 J=tr(T^T T) + 跨 step 协方差记忆。
-    # 默认关闭；白化与自协方差来自 detach 记忆，只有当前 microbatch 的交叉项可微。
-    cross_spectrum = torch.zeros((), device=device)
-    cross_spectrum_info = {"ready": False, "rows": 0, "J": 0.0}
-    _cs_w = float(getattr(cfg, "cross_spectrum_weight", 0.0) or 0.0)
-    if _cs_w > 0.0 and model.training:
-        _cs_module = getattr(model, "cross_spectrum", None)
-        if _cs_module is None:
-            raise RuntimeError(
-                "cross_spectrum_weight>0 但模型未创建 cross_spectrum")
-        _cs_pool_i = masked_token_mean(img_tokens, valid_i)
-        _cs_pool_t = masked_token_mean(txt_tokens, semantic_t)
-        _cs_mask = valid_i.any(dim=1) & semantic_t.any(dim=1)
-        cross_spectrum, cross_spectrum_info = _cs_module.loss(
-            _cs_pool_i, _cs_pool_t, _cs_mask, diagnostics=full_diagnostics)
-        if bool(_cs_mask.any()):
-            model._cross_spectrum_pending.append((
-                _cs_pool_i[_cs_mask].detach(), _cs_pool_t[_cs_mask].detach()))
-        if full_diagnostics:
-            for _key, _value in cross_spectrum_info.items():
-                stats[f"cross_spectrum_{_key}"] = (
-                    _value if isinstance(_value, (int, float, bool))
-                    else float(_value))
-    if (_np_w > 0.0 or _np_rw > 0.0 or _ssd_w > 0.0) and full_diagnostics:
-        if _ssd_w > 0.0:
-            # DEV §2.2.132 G0 读数：fit_cos 是拟合行上的适配器余弦，
-            # post_cos 是当前 batch 的 text→s 余弦；warmup 期间 fitted=0。
-            stats["ssd_valid"] = int(bool(ssd_info["valid"]))
-            stats["ssd_fitted"] = int(bool(ssd_info["fitted"]))
-            stats["ssd_fit_rows"] = int(ssd_info["rows"])
-            if ssd_info["fit_cos"] is not None:
-                stats["ssd_fit_cos"] = float(ssd_info["fit_cos"])
-            if ssd_info["cos"] is not None:
-                stats["ssd_post_cos"] = float(ssd_info["cos"])
-            if ssd_info["canon_corr"]:
-                stats["ssd_canon_corr_top"] = float(ssd_info["canon_corr"][0])
-    if (_np_w > 0.0 or _np_rw > 0.0 or _nt_w > 0.0
-            or _tta_w > 0.0 or _tgt_w > 0.0 or _tgp_w > 0.0) and full_diagnostics:
+    if (_np_w > 0.0 or _np_rw > 0.0 or _nt_w > 0.0 or _tgt_w > 0.0) and full_diagnostics:
         if _np_w > 0.0 or _np_rw > 0.0:
-            stats["native_pool_valid"] = int(native_pool_diag["valid"])
-            if native_pool_diag["image_cos"] is not None:
-                stats["native_pool_img_cos"] = native_pool_diag["image_cos"]
-                stats["native_pool_txt_cos"] = native_pool_diag["text_cos"]
-            if native_pool_diag.get("adapter_kind") == "closed_form":
-                # (9k) G0 门禁读数：warmup 期间 fitted=0，损失为 0 不代表对齐。
-                stats["native_pool_adapter_fitted"] = int(
-                    native_pool_diag["adapter_fitted"])
-                stats["native_pool_adapter_rows"] = native_pool_diag["adapter_rows"]
-                stats["native_pool_adapter_fit_rows"] = native_pool_diag[
-                    "adapter_fit_rows"]
-                if native_pool_diag["adapter_fit_cos"] is not None:
-                    stats["native_pool_adapter_fit_cos"] = native_pool_diag[
-                        "adapter_fit_cos"]
+            stats["native_pool_valid"] = int(native_pool_info["valid"])
+            if native_pool_info["image_cos"] is not None:
+                stats["native_pool_img_cos"] = native_pool_info["image_cos"]
+                stats["native_pool_txt_cos"] = native_pool_info["text_cos"]
         for mod, info in native_token_info.items():
             stats[f"native_token_valid_{mod}"] = int(bool(info["valid"]))
             stats[f"native_token_rows_{mod}"] = info["rows"]
@@ -5166,14 +2704,6 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
             stats[f"native_residual_raw_{mod}"] = float(info["raw"])
             if info["cos"] is not None:
                 stats[f"native_residual_cos_{mod}"] = info["cos"]
-        if _tta_w > 0.0:
-            stats["teacher_token_anchor_valid"] = int(bool(tta_info["valid"]))
-            for mod in ("image", "text"):
-                stats[f"teacher_token_anchor_tokens_{mod}"] = tta_info[
-                    f"{mod}_tokens"]
-                if tta_info[f"{mod}_cos"] is not None:
-                    stats[f"teacher_token_anchor_cos_{mod}"] = tta_info[
-                        f"{mod}_cos"]
         if _tgt_w > 0.0 and global_i is not None:
             stats["teacher_global_norm_img"] = float(
                 global_i.norm(dim=-1).mean())
@@ -5183,134 +2713,12 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
             if bool(_gp.any()):
                 stats["teacher_global_pair_cos"] = float(F.cosine_similarity(
                     global_i[_gp], global_t[_gp], dim=-1).mean())
-        if _tgp_w > 0.0 and tgp_info["valid"]:
-            stats["teacher_global_pred_img_cos"] = tgp_info["image_cos"]
-            stats["teacher_global_pred_txt_cos"] = tgp_info["text_cos"]
-        if _tgp_anti_w > 0.0 and tgp_anti_info.get("valid"):
-            stats["teacher_global_pred_anti_n"] = int(tgp_anti_info["n"])
-            stats["teacher_global_pred_anti_var"] = float(tgp_anti_info["var_term"])
-            stats["teacher_global_pred_anti_cov"] = float(tgp_anti_info["cov_term"])
-            stats["teacher_global_pred_anti_cov_eff"] = float(
-                tgp_anti_info["cov_weight_effective"])
-        if _tk_w > 0.0 and tk_info.get("valid"):
-            stats["teacher_key_contrast_n"] = int(tk_info["n_query"])
-            stats["teacher_key_contrast_keys"] = int(tk_info["n_key"])
-            if tk_info["pos_logit"] is not None:
-                stats["teacher_key_contrast_pos"] = float(tk_info["pos_logit"])
-                stats["teacher_key_contrast_neg"] = float(tk_info["neg_logit"])
-            if tk_info["q_energy_image"] is not None:
-                stats["teacher_key_contrast_energy_img"] = float(
-                    tk_info["q_energy_image"])
-                stats["teacher_key_contrast_energy_txt"] = float(
-                    tk_info["q_energy_text"])
-        if _fb_w > 0.0 and fb_info.get("valid"):
-            stats["frozen_bank_n"] = int(fb_info["n_query"])
-            stats["frozen_bank_keys"] = int(fb_info["n_key"])
-            if fb_info["pos_logit"] is not None:
-                stats["frozen_bank_pos"] = float(fb_info["pos_logit"])
-                stats["frozen_bank_neg"] = float(fb_info["neg_logit"])
-    if _tcg_w > 0.0 and full_diagnostics:
-        stats["teacher_cross_gram_valid"] = int(bool(tcg_info["valid"]))
-        stats["teacher_cross_gram_g"] = int(tcg_info["g"])
-        stats["teacher_cross_gram_current_g"] = int(tcg_info["current_g"])
-        if tcg_info["valid"]:
-            stats["teacher_cross_gram_mse"] = float(tcg_info["mse"])
-            stats["teacher_cross_gram_current_mse"] = float(tcg_info["current_mse"])
-            for key in ("teacher_i2t_top1", "teacher_t2i_top1",
-                        "student_i2t_top1", "student_t2i_top1",
-                        "teacher_own_minus_other", "student_own_minus_other"):
-                if tcg_info[key] is not None:
-                    stats[f"teacher_cross_gram_{key}"] = float(tcg_info[key])
-    if _cpd_w > 0.0 and full_diagnostics:
-        stats["cross_pool_distill_valid"] = int(bool(cpd_info["valid"]))
-        stats["cross_pool_distill_n"] = int(cpd_info["n"])
-        for key in ("image_cos", "text_cos", "image_cos_mean", "text_cos_mean"):
-            if cpd_info[key] is not None:
-                stats[f"cross_pool_distill_{key}"] = float(cpd_info[key])
-    if _cone_w > 0.0:
-        # S0（§2.2.119.4）：没有这一项就无法区分「机制没生效」与「机制无效」。
-        # 不按 full_diagnostics 门控——它是本机制的唯一有效性读数。
-        stats["semantic_cone_valid"] = int(bool(cone_info["valid"]))
-        stats["semantic_cone_count"] = int(cone_info["count"])
-        for key in ("cos_image", "cos_text", "active_image", "active_text"):
-            if cone_info.get(key) is not None:
-                stats[f"semantic_cone_{key}"] = float(cone_info[key])
-    if _tmd_w > 0.0 and full_diagnostics:
-        stats["teacher_memory_distill_valid"] = int(bool(tmd_info["valid"]))
-        stats["teacher_memory_distill_n"] = int(tmd_info["n"])
-        stats["teacher_memory_size"] = int(tmd_info["memory_size"])
-        if tmd_info["valid"]:
-            for key in ("image_mse", "text_mse",
-                        "teacher_energy_image", "teacher_energy_text",
-                        "teacher_top1_image", "teacher_top1_text",
-                        "student_top1_image", "student_top1_text",
-                        "teacher_margin_image", "teacher_margin_text"):
-                if tmd_info[key] is not None:
-                    stats[f"teacher_memory_distill_{key}"] = float(tmd_info[key])
-    if _pc_w > 0.0 and model.training:
-        # 与 HSIC 相同的 paired masked-mean 行，但单独保存：HSIC 可能跳过无变异
-        # 窗口，对比损失仍需要全部配对；两者都不进入 M̄ 或 checkpoint。
-        # C276 只切换辅助损失的表示点；head hidden 不进入额外 reader/decoder 通路。
-        if _pc_source == "head":
-            pc_i = pc_head_store_i["head_output"]
-            pc_t = pc_head_store_t["head_output"]
-        else:
-            pc_i, pc_t = img_tokens, txt_tokens
-        pi = masked_token_mean(pc_i, valid_i)
-        pt = masked_token_mean(pc_t, semantic_t)
-        paired = valid_i.any(dim=1) & semantic_t.any(dim=1)
-        current_i = pi[paired]
-        current_t = pt[paired]
-        current_g = int(current_i.size(0))
-        history = getattr(model, "_paired_contrast_rows", None) or []
-        if history:
-            old_i, old_t = (torch.cat([h[k] for h in history], dim=0).detach()
-                            for k in (0, 1))
-            if current_g:
-                all_i = torch.cat([old_i, current_i], dim=0)
-                all_t = torch.cat([old_t, current_t], dim=0)
-            else:
-                all_i, all_t = old_i, old_t
-        else:
-            all_i, all_t = current_i, current_t
-        if current_g:
-            model._paired_contrast_rows = history + [(
-                current_i.detach(), current_t.detach())]
-        if all_i.size(0):
-            from training.optin.losses import paired_contrastive_loss
-            paired_contrast, pc_info = paired_contrastive_loss(
-                all_i, all_t, current_g,
-                float(getattr(cfg, "paired_contrast_temperature", 0.07)))
-            if full_diagnostics:
-                stats["paired_contrast_g"] = pc_info["g"]
-                stats["paired_contrast_current_g"] = pc_info["current_g"]
-                stats["paired_contrast_valid"] = int(pc_info["valid"])
-                if pc_info["own_cos"] is not None:
-                    stats["paired_contrast_own_cos"] = pc_info["own_cos"]
-                    stats["paired_contrast_other_cos"] = pc_info["other_cos"]
     # —— P1：样本级对比头 + B=1 FIFO 队列 / 当前窗口反塌缩（math/active.md §2.2.18）——
     sample_contrast = torch.zeros((), device=device)
-    sample_slot = torch.zeros((), device=device)
-    sample_contrast_anti = torch.zeros((), device=device)
-    sample_anti = torch.zeros((), device=device)
-    sample_window_anti = torch.zeros((), device=device)
-    source_margin = torch.zeros((), device=device)
     sample_info = {}
-    slot_info = {}
-    source_margin_info = {}
-    window_info = {"valid": False, "image": {}, "text": {}}
     _sc_w = float(getattr(cfg, "sample_contrast_weight", 0.0) or 0.0)
-    _sa_w = float(getattr(cfg, "sample_anticollapse_weight", 0.0) or 0.0)
-    _sw_w = float(getattr(cfg, "sample_window_weight", 0.0) or 0.0)
-    _ss_w = float(getattr(cfg, "sample_pool_slot_weight", 0.0) or 0.0)
-    _sca_w = float(getattr(cfg, "sample_contrast_anti_weight", 0.0) or 0.0)
-    _sm_w = float(getattr(cfg, "source_margin_weight", 0.0) or 0.0)
-    _ta_enable = bool(getattr(cfg, "teacher_audit_enable", False))
-    _hp_w = float(getattr(cfg, "hard_pair_token_weight", 0.0) or 0.0)
-    _hpt_w = float(getattr(cfg, "hard_pair_text_token_weight", 0.0) or 0.0)
-    if (_sc_w > 0.0 or _sa_w > 0.0 or _sw_w > 0.0 or _sm_w > 0.0
-            or _hp_w > 0.0 or _hpt_w > 0.0 or _ss_w > 0.0) and model.training:
-        if _sc_w > 0.0 and getattr(model, "sample_contrast", None) is None:
+    if _sc_w > 0.0 and model.training:
+        if getattr(model, "sample_contrast", None) is None:
             raise ValueError("sample_contrast_weight>0 需要 sample_contrast 头")
         _use_teacher_global = bool(getattr(
             cfg, "sample_contrast_use_teacher_global", False))
@@ -5322,77 +2730,18 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
             pool_i = sample_pooled(model, img_tokens, valid_i)
             pool_t = sample_pooled(model, txt_tokens, semantic_t)
         paired = valid_i.any(dim=1) & semantic_t.any(dim=1)
-        if _ss_w > 0.0:
-            _slot_pool = getattr(model, "sample_pool", None)
-            if _slot_pool is None or not hasattr(_slot_pool, "num_queries"):
-                raise ValueError(
-                    "sample_pool_slot_weight>0 需要 crossattn 样本池化")
-            _slot_dtype = _slot_pool.query.dtype
-            _si = _slot_pool(
-                img_tokens.to(dtype=_slot_dtype), valid_i, return_slots=True)
-            _st = _slot_pool(
-                txt_tokens.to(dtype=_slot_dtype), semantic_t, return_slots=True)
-            _slot_loss, _slot_var, slot_info, _slot_pi, _slot_pt = \
-                sample_slot_contrast_loss(
-                    _si, _st, paired,
-                    getattr(model, "sample_slot_queue_image", None),
-                    getattr(model, "sample_slot_queue_text", None),
-                    temperature=float(getattr(
-                        cfg, "sample_pool_slot_temperature", 0.07)),
-                    min_queue=int(getattr(
-                        cfg, "sample_pool_slot_min_queue", 32)),
-                    center=bool(getattr(cfg, "sample_pool_slot_center", 1)),
-                    var_weight=float(getattr(
-                        cfg, "sample_pool_slot_var_weight", 0.0)))
-            sample_slot = _ss_w * _slot_loss + _ss_w * float(getattr(
-                cfg, "sample_pool_slot_var_weight", 0.0)) * _slot_var
-            if bool(_slot_pi.numel()):
-                model._sample_slot_pending["image"].append(_slot_pi)
-                model._sample_slot_pending["text"].append(_slot_pt)
-        if _ta_enable:
-            if global_i is None or global_t is None:
-                raise RuntimeError(
-                    "teacher_audit_enable 需要 teacher_global_token=True 的教师 g")
-            _ta_paired = paired
-            if bool(_ta_paired.any()):
-                model._teacher_audit_pending["teacher_image"].append(
-                    global_i[_ta_paired].detach())
-                model._teacher_audit_pending["teacher_text"].append(
-                    global_t[_ta_paired].detach())
-                model._teacher_audit_pending["student_image"].append(
-                    masked_token_mean(img_tokens, valid_i)[_ta_paired].detach())
-                model._teacher_audit_pending["student_text"].append(
-                    masked_token_mean(txt_tokens, semantic_t)[_ta_paired].detach())
-        if _hp_w > 0.0 and getattr(model, "hard_pair_token_bank", None) is not None:
-            _hp_key = masked_token_mean(img_tokens, valid_i).detach()
-            model._hard_pair_pending["tokens"].append(img_tokens.detach())
-            model._hard_pair_pending["valid"].append(valid_i.detach())
-            model._hard_pair_pending["keys"].append(_hp_key)
-            if global_i is not None and int(global_i.size(0)) == int(img_tokens.size(0)):
-                model._hard_pair_pending["teacher"].append(global_i.detach())
-        if _hpt_w > 0.0 and getattr(
-                model, "hard_pair_text_token_bank", None) is not None:
-            _hpt_key = masked_token_mean(txt_tokens, semantic_t).detach()
-            model._hard_pair_text_pending["tokens"].append(txt_tokens.detach())
-            model._hard_pair_text_pending["valid"].append(semantic_t.detach())
-            model._hard_pair_text_pending["keys"].append(_hpt_key)
-            if global_t is not None and int(global_t.size(0)) == int(txt_tokens.size(0)):
-                model._hard_pair_text_pending["teacher"].append(global_t.detach())
         _auto_ctx = (torch.autocast(device_type=device.type, enabled=False)
                      if device.type in ("cuda", "cpu") else nullcontext())
         _key_source = str(getattr(cfg, "sample_contrast_key_source", "online"))
         with _auto_ctx:
-            if _key_source == "target" and _sc_w > 0.0:
-                if _sa_w > 0.0:
-                    raise ValueError(
-                        "sample_contrast_key_source=target 不与 sample anti 混用")
+            if _key_source == "target":
                 if _tgt_w > 0.0 and global_i is not None:
                     # 教师 pooler 对 online/target 相同（冻结塔），key 与 query 同源。
                     target_pool_i, target_pool_t = global_i, global_t
                 else:
                     target_pool_i = sample_pooled(model, img_tgt, img_tgt_valid)
                     target_pool_t = sample_pooled(model, txt_tgt, txt_tgt_valid)
-                (sample_contrast, sample_contrast_anti, sample_info,
+                (sample_contrast, _, sample_info,
                  _pending_i, _pending_t) = target_key_contrast_loss(
                     getattr(model, "sample_contrast", None), pool_i, pool_t,
                     target_pool_i, target_pool_t, paired,
@@ -5400,199 +2749,49 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                     temperature=float(getattr(cfg, "sample_contrast_temperature", 0.07)),
                     bias=float(getattr(cfg, "sample_contrast_bias", -10.0)),
                     min_queue=int(getattr(cfg, "sample_contrast_min_queue", 32)),
-                    loss_mode=str(getattr(cfg, "sample_contrast_loss", "infonce")),
-                    center=bool(getattr(cfg, "sample_contrast_center", False)),
-                    anti_weight=float(getattr(
-                        cfg, "sample_contrast_anti_weight", 0.0) or 0.0),
-                    anti_gamma=float(getattr(
-                        cfg, "sample_contrast_anti_gamma", 1.0)),
-                    anti_cov_weight=float(getattr(
-                        cfg, "sample_contrast_anti_cov_weight", 0.0)),
-                    anti_min_count=int(getattr(
-                        cfg, "sample_contrast_anti_min_count", 32)),
-                    anti_eps=float(getattr(
-                        cfg, "sample_contrast_anti_eps", 1e-6)))
+                    loss_mode=str(getattr(cfg, "sample_contrast_loss", "infonce")))
                 if _pending_i.numel():
                     model._sample_pending["image"].append(_pending_i)
                 if _pending_t.numel():
                     model._sample_pending["text"].append(_pending_t)
-            elif _sc_w > 0.0 or _sa_w > 0.0:
-                _cond = getattr(model, "conditional_memory", None)
-                if _cond is not None:
-                    if _key_source != "online":
-                        raise ValueError(
-                            "conditional_memory 只支持 sample_contrast_key_source=online")
-                    _queue_i = _cond.contrast_queue("image")
-                    _queue_t = _cond.contrast_queue("text")
-                    _anti_queue_i = _cond.stats_queue("image")
-                    _anti_queue_t = _cond.stats_queue("text")
-                else:
-                    _queue_i = model.sample_queue_image
-                    _queue_t = model.sample_queue_text
-                    _anti_queue_i = None
-                    _anti_queue_t = None
-                (sample_contrast, sample_anti, sample_info,
+            elif _key_source == "online":
+                (sample_contrast, _, sample_info,
                  _pending_i, _pending_t) = sample_level_losses(
                     getattr(model, "sample_contrast", None), pool_i, pool_t, paired,
-                    _queue_i, _queue_t,
-                    contrast_weight=_sc_w, anti_weight=_sa_w,
+                    model.sample_queue_image, model.sample_queue_text,
+                    contrast_weight=_sc_w, anti_weight=0.0,
                     temperature=float(getattr(cfg, "sample_contrast_temperature", 0.07)),
                     bias=float(getattr(cfg, "sample_contrast_bias", -10.0)),
                     min_queue=int(getattr(cfg, "sample_contrast_min_queue", 32)),
-                    var_gamma=float(getattr(cfg, "sample_anticollapse_var_gamma", 1.0)),
-                    cov_weight=float(getattr(cfg, "sample_anticollapse_cov_weight", 1.0)),
-                    min_count=int(getattr(cfg, "sample_anticollapse_min_count", 16)),
-                    eps=float(getattr(cfg, "sample_anticollapse_eps", 1e-6)),
-                    loss_mode=str(getattr(cfg, "sample_contrast_loss", "infonce")),
-                    anti_queue_i=_anti_queue_i,
-                    anti_queue_t=_anti_queue_t,
-                    center=bool(getattr(cfg, "sample_contrast_center", False)))
+                    var_gamma=1.0, cov_weight=0.0, min_count=32, eps=1e-6,
+                    loss_mode=str(getattr(cfg, "sample_contrast_loss", "infonce")))
                 if _pending_i.numel():
                     model._sample_pending["image"].append(_pending_i)
                 if _pending_t.numel():
                     model._sample_pending["text"].append(_pending_t)
-                if _sm_w > 0.0:
-                    if _cond is None:
-                        raise ValueError(
-                            "source_margin_weight>0 需要 conditional_memory")
-                    _cf_i, _cf_ti = _cond.cf_negatives_with_teacher("image")
-                    _cf_t, _cf_tt = _cond.cf_negatives_with_teacher("text")
-                    source_margin, source_margin_info = source_margin_loss(
-                        getattr(model, "sample_contrast", None),
-                        pool_i, pool_t, paired,
-                        _cf_i, _cf_t,
-                        margin=float(getattr(cfg, "source_margin_margin", 0.1)),
-                        mode=str(getattr(cfg, "source_margin_mode", "both")),
-                        query_teacher_i=global_i,
-                        query_teacher_t=global_t,
-                        neg_i_teacher=_cf_ti, neg_t_teacher=_cf_tt,
-                        teacher_fn_tau=float(getattr(
-                            cfg, "teacher_audit_fn_tau", 0.9)),
-                        teacher_gate=bool(getattr(
-                            cfg, "source_margin_teacher_gate", True)))
-            if _sw_w > 0.0:
-                local_i = pool_i.float()[paired]
-                local_t = pool_t.float()[paired]
-                n_local = int(local_i.size(0))
-                if n_local:
-                    prev_i = (torch.cat(model._sample_step_rows["image"], dim=0)
-                              if model._sample_step_rows["image"]
-                              else local_i.new_zeros((0, local_i.size(1))))
-                    prev_t = (torch.cat(model._sample_step_rows["text"], dim=0)
-                              if model._sample_step_rows["text"]
-                              else local_t.new_zeros((0, local_t.size(1))))
-                    win_i = torch.cat([prev_i, local_i], dim=0)
-                    win_t = torch.cat([prev_t, local_t], dim=0)
-                    _wg = float(getattr(cfg, "sample_anticollapse_var_gamma", 1.0))
-                    _wc = float(getattr(cfg, "sample_anticollapse_cov_weight", 1.0))
-                    _wm = int(getattr(cfg, "sample_window_min_count", 2))
-                    _we = float(getattr(cfg, "sample_anticollapse_eps", 1e-6))
-                    win_loss_i, win_info_i = queue_vicreg(
-                        win_i, n_local, _wg, _wc, _wm, _we)
-                    win_loss_t, win_info_t = queue_vicreg(
-                        win_t, n_local, _wg, _wc, _wm, _we)
-                    sample_window_anti = 0.5 * (win_loss_i + win_loss_t)
-                    window_info = {
-                        "valid": bool(win_info_i["valid"] and win_info_t["valid"]),
-                        "image": win_info_i, "text": win_info_t,
-                    }
-                    model._sample_step_rows["image"].append(local_i.detach())
-                    model._sample_step_rows["text"].append(local_t.detach())
-        if full_diagnostics:
-            if sample_info:
-                stats["sample_contrast_valid"] = int(sample_info["contrast_valid"])
-                stats["sample_contrast_n_query"] = int(sample_info["contrast_n_query"])
-                stats["sample_contrast_n_key"] = int(sample_info["contrast_n_key"])
-                stats["sample_queue_image"] = int(sample_info["queue_image"])
-                stats["sample_queue_text"] = int(sample_info["queue_text"])
-                stats["sample_global_pairs"] = int(sample_info["n_global_pairs"])
-                stats["sample_local_pairs"] = int(sample_info["n_local_pairs"])
-                stats["sample_contrast_center"] = int(
-                    bool(sample_info.get("center", False)))
-                stats["sample_contrast_anti_valid"] = int(
-                    sample_info["anti_valid"])
-                if sample_info.get("center", False):
-                    stats["sample_contrast_center_norm_image"] = \
-                        sample_info["center_image_norm"]
-                    stats["sample_contrast_center_norm_text"] = \
-                        sample_info["center_text_norm"]
-                if sample_info["contrast_valid"]:
-                    stats["sample_contrast_pos_logit"] = sample_info["contrast_pos_logit"]
-                    stats["sample_contrast_neg_logit"] = sample_info["contrast_neg_logit"]
-                for _mod in ("image", "text"):
-                    _cai = (sample_info["anti_image"] if _mod == "image"
-                            else sample_info["anti_text"])
-                    if not _cai:
-                        stats[f"sample_contrast_anti_n_{_mod}"] = 0
-                        stats[f"sample_contrast_anti_full_rank_{_mod}"] = 0
-                        continue
-                    stats[f"sample_contrast_anti_n_{_mod}"] = int(_cai["n"])
-                    stats[f"sample_contrast_anti_full_rank_{_mod}"] = int(
-                        _cai["full_rank"])
-                    if _cai["valid"]:
-                        stats[f"sample_contrast_anti_var_{_mod}"] = _cai["var_term"]
-                        stats[f"sample_contrast_anti_corr_{_mod}"] = _cai["cov_term"]
-                        stats[f"sample_contrast_anti_corr_eff_{_mod}"] = \
-                            _cai["cov_weight_effective"]
-                        stats[f"sample_contrast_anti_scale_{_mod}"] = _cai["scale"]
-                stats["sample_anti_valid"] = int(sample_info["anti_valid"])
-                for _mod in ("image", "text"):
-                    _ai = (sample_info["anti_image"] if _mod == "image"
-                           else sample_info["anti_text"])
-                    if not _ai:
-                        stats[f"sample_anti_n_{_mod}"] = 0
-                        stats[f"sample_anti_full_rank_{_mod}"] = 0
-                        continue
-                    stats[f"sample_anti_n_{_mod}"] = int(_ai["n"])
-                    stats[f"sample_anti_full_rank_{_mod}"] = int(_ai["full_rank"])
-                    if _ai["valid"]:
-                        stats[f"sample_anti_var_{_mod}"] = _ai["var_term"]
-                        stats[f"sample_anti_corr_{_mod}"] = _ai["cov_term"]
-                        stats[f"sample_anti_corr_eff_{_mod}"] = _ai["cov_weight_effective"]
-                        stats[f"sample_anti_scale_{_mod}"] = _ai["scale"]
-            if slot_info:
-                stats["sample_slot_valid"] = int(slot_info["valid"])
-                stats["sample_slot_n"] = int(slot_info["n"])
-                stats["sample_slot_queue_image"] = int(slot_info["queue_image"])
-                stats["sample_slot_queue_text"] = int(slot_info["queue_text"])
-                if slot_info["valid"]:
-                    stats["sample_slot_pos_logit"] = slot_info["pos_logit"]
-                    stats["sample_slot_neg_logit"] = slot_info["neg_logit"]
-            if _sw_w > 0.0:
-                stats["sample_window_valid"] = int(window_info["valid"])
-                for _mod in ("image", "text"):
-                    _wi = window_info[_mod]
-                    stats[f"sample_window_n_{_mod}"] = int(_wi.get("n", 0))
-                    stats[f"sample_window_full_rank_{_mod}"] = int(
-                        _wi.get("full_rank", 0))
-                    if _wi.get("valid", False):
-                        stats[f"sample_window_var_{_mod}"] = _wi["var_term"]
-                        stats[f"sample_window_corr_{_mod}"] = _wi["cov_term"]
-                        stats[f"sample_window_corr_eff_{_mod}"] = _wi["cov_weight_effective"]
-                        stats[f"sample_window_scale_{_mod}"] = _wi["scale"]
-            _cond_diag = getattr(model, "conditional_memory", None)
-            if _cond_diag is not None:
-                stats.update(_cond_diag.diagnostics())
-            if _sm_w > 0.0:
-                stats["source_margin_valid"] = int(
-                    source_margin_info.get("valid", False))
-                stats["source_margin_n_query"] = int(
-                    source_margin_info.get("n_query", 0))
-                stats["source_margin_n_neg_image"] = int(
-                    source_margin_info.get("n_neg_image", 0))
-                stats["source_margin_n_neg_text"] = int(
-                    source_margin_info.get("n_neg_text", 0))
-                if source_margin_info.get("valid", False):
-                    for _k in ("txt_from_img", "img_from_txt",
-                               "pos_sim_t2i", "neg_sim_t2i",
-                               "pos_sim_i2t", "neg_sim_i2t",
-                               "teacher_gate", "teacher_blocked_t2i",
-                               "teacher_blocked_i2t",
-                               "teacher_available_t2i",
-                               "teacher_available_i2t"):
-                        _v = source_margin_info.get(_k)
-                        if _v is not None:
-                            stats[f"source_margin_{_k}"] = _v
+            else:
+                raise ValueError(
+                    f"sample_contrast_key_source 只支持 online|target，收到 {_key_source}")
+        if full_diagnostics and sample_info:
+            stats["sample_contrast_valid"] = int(sample_info["contrast_valid"])
+            stats["sample_contrast_n_query"] = int(sample_info["contrast_n_query"])
+            stats["sample_contrast_n_key"] = int(sample_info["contrast_n_key"])
+            stats["sample_queue_image"] = int(sample_info["queue_image"])
+            stats["sample_queue_text"] = int(sample_info["queue_text"])
+            stats["sample_global_pairs"] = int(sample_info["n_global_pairs"])
+            stats["sample_local_pairs"] = int(sample_info["n_local_pairs"])
+            stats["sample_contrast_center"] = int(
+                bool(sample_info.get("center", False)))
+            stats["sample_contrast_anti_valid"] = int(
+                sample_info["anti_valid"])
+            if sample_info.get("center", False):
+                stats["sample_contrast_center_norm_image"] = \
+                    sample_info["center_image_norm"]
+                stats["sample_contrast_center_norm_text"] = \
+                    sample_info["center_text_norm"]
+            if sample_info["contrast_valid"]:
+                stats["sample_contrast_pos_logit"] = sample_info["contrast_pos_logit"]
+                stats["sample_contrast_neg_logit"] = sample_info["contrast_neg_logit"]
     escape_loss = torch.zeros((), device=device)
     align_higher = torch.zeros((), device=device)
     if full_diagnostics:
@@ -5605,75 +2804,6 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         stats["cross_txt_dense_ce"] = int(_dense_cross_ce)
         stats["cross_txt_content_only_ce"] = int(
             bool(getattr(cfg, "cross_text_content_only_ce", False)))
-        stats["cross_cf_valid"] = int(cf_info["valid"])
-        if cf_info["valid"]:
-            stats["cross_cf_own_ce"] = cf_info["own_ce"]
-            stats["cross_cf_other_ce"] = cf_info["other_ce"]
-            stats["cross_cf_violation"] = cf_info["x"]
-        stats["hard_pair_token_valid"] = int(hp_info.get("valid", False))
-        stats["hard_pair_token_n_sources"] = int(hp_info.get("n_sources", 0))
-        stats["hard_pair_token_teacher_blocked"] = int(
-            hp_info.get("teacher_blocked", 0))
-        if hp_info.get("valid", False):
-            stats["hard_pair_token_own_ce"] = hp_info.get("own_ce")
-            stats["hard_pair_token_other_ce"] = hp_info.get("other_ce")
-            stats["hard_pair_token_violation"] = hp_info.get("x")
-            stats["hard_pair_token_hard_sim"] = hp_info.get("hard_sim")
-        stats["hard_pair_text_token_valid"] = int(hpt_info.get("valid", False))
-        stats["hard_pair_text_token_n_sources"] = int(
-            hpt_info.get("n_sources", 0))
-        stats["hard_pair_text_token_teacher_blocked"] = int(
-            hpt_info.get("teacher_blocked", 0))
-        if hpt_info.get("valid", False):
-            stats["hard_pair_text_token_own_mse"] = hpt_info.get("own_mse")
-            stats["hard_pair_text_token_other_mse"] = hpt_info.get("other_mse")
-            stats["hard_pair_text_token_violation"] = hpt_info.get("x")
-            stats["hard_pair_text_token_hard_sim"] = hpt_info.get("hard_sim")
-        stats["cross_ms_valid"] = int(ms_info["valid"])
-        stats["cross_ms_sources"] = int(ms_info["sources"])
-        if ms_info["valid"]:
-            stats["cross_ms_own_weight"] = ms_info["own_weight"]
-            other_weights = ms_info["other_weights"] or []
-            if other_weights:
-                stats["cross_ms_other_weight_mean"] = sum(other_weights) / len(other_weights)
-                stats["cross_ms_other_weight_max"] = max(other_weights)
-            stats["cross_ms_max_violation"] = ms_info["max_violation"]
-        stats["target_logit_valid"] = int(tl_info["valid"])
-        if tl_info["valid"]:
-            stats["target_logit_own_score"] = tl_info["own_score"]
-            stats["target_logit_other_score"] = tl_info["other_score"]
-            stats["target_logit_violation"] = tl_info["x"]
-            stats["target_logit_own_max_abs"] = tl_info["max_abs_logit"]
-            stats["target_logit_other_max_abs"] = tl_info.get("other_max_abs_logit")
-        stats["minimal_pair_valid"] = int(mp_info.get("valid", False))
-        stats["minimal_pair_rows"] = int(mp_info.get("rows", 0))
-        stats["minimal_pair_pairs"] = int(mp_info.get("pairs", 0))
-        stats["minimal_pair_filtered_repeated_src"] = int(
-            mp_info.get("filtered_repeated_src", 0))
-        stats["minimal_pair_filtered_present_dst"] = int(
-            mp_info.get("filtered_present_dst", 0))
-        stats["minimal_pair_filtered_scene_dst"] = int(
-            mp_info.get("filtered_scene_dst", 0))
-        stats["minimal_pair_scene_filter_available"] = int(
-            mp_info.get("scene_filter_available", False))
-        if mp_info.get("valid", False):
-            stats["minimal_pair_loss"] = mp_info.get("loss")
-            stats["minimal_pair_gap"] = mp_info.get("gap")
-            stats["minimal_pair_gap_prior"] = mp_info.get("gap_prior")
-            stats["minimal_pair_delta"] = mp_info.get("delta")
-            stats["minimal_pair_delta_median"] = mp_info.get("delta_median")
-            stats["minimal_pair_frac_delta_gt_m"] = mp_info.get("frac_delta_gt_m")
-            stats["minimal_pair_own_ce"] = mp_info.get("own_ce")
-            stats["minimal_pair_neg_ce"] = mp_info.get("neg_ce")
-            stats["minimal_pair_gap_median"] = mp_info.get("gap_median")
-            stats["minimal_pair_gap_q10"] = mp_info.get("gap_q10")
-            stats["minimal_pair_gap_q90"] = mp_info.get("gap_q90")
-            stats["minimal_pair_frac_gap_gt_m"] = mp_info.get("frac_gap_gt_m")
-        stats["cross_zero_util_valid"] = int(zero_util_info["valid"])
-        if zero_util_info["valid"]:
-            stats["cross_zero_util_own_ce"] = zero_util_info["own_ce"]
-            stats["cross_zero_util_zero_ce"] = zero_util_info["zero_ce"]
-            stats["cross_zero_util_violation"] = zero_util_info["x"]
     _esc_w = float(getattr(cfg, "escape_loss_weight", 0.0) or 0.0)
     _higher_w = float(getattr(cfg, "higher_order_weight", 0.0) or 0.0)
     _spec_kind = str(getattr(cfg, "spectral_reg", "none") or "none")
@@ -5699,24 +2829,14 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     # —— token M̄ 反塌缩：谱势、escape、高阶共用同一次 observe ——
     # 只使用 token_spectral_weight；旧 spectral_weight 已随 align 投影空间删除。
     _token_spec_effective_w = _tok_spec_w
-    _rank_adaptive = str(getattr(cfg, "spectral_smallbatch_mode", "full")) == "rank_adaptive"
     if _token_spec_effective_w > 0.0 and _spec_kind != "none":
-        if _rank_adaptive:
-            _tsp_i, _r_i, _ok_i = rank_adaptive_spectral_from_moments(n_tok_i, C_tok_i)
-            _tsp_t, _r_t, _ok_t = rank_adaptive_spectral_from_moments(n_tok_t, C_tok_t)
-            if full_diagnostics:
-                stats["token_rank_r_img"] = int(_r_i)
-                stats["token_rank_r_txt"] = int(_r_t)
-                stats["token_rank_target_valid_img"] = int(_ok_i)
-                stats["token_rank_target_valid_txt"] = int(_ok_t)
-        else:
-            _spec_eps = float(getattr(cfg, "spectral_eps", 1e-6))
-            _tsp_i = spectral_from_moments(n_tok_i, C_tok_i, _spec_kind, eps=_spec_eps)
-            _tsp_t = spectral_from_moments(n_tok_t, C_tok_t, _spec_kind, eps=_spec_eps)
+        _spec_eps = float(getattr(cfg, "spectral_eps", 1e-6))
+        _tsp_i = spectral_from_moments(n_tok_i, C_tok_i, _spec_kind, eps=_spec_eps)
+        _tsp_t = spectral_from_moments(n_tok_t, C_tok_t, _spec_kind, eps=_spec_eps)
         if bool(getattr(cfg, "token_spectral_pac_ungated", False)):
-            # C139: preserve Adapt-M5 lambda, but use equal 1/2 modality
-            # coefficients instead of PAC p/(1-p).  This does not affect any
-            # other escale/adapt_avg term or the PAC optimizer schedule.
+            # C139: preserve Adapt-M5 lambda, use equal 1/2 modality
+            # coefficients.  This does not affect any other escale/adapt_avg
+            # term or the optimizer schedule.
             if getattr(cfg, "adapt_gate_enabled", False):
                 token_spectral = 0.5 * (lam_i * _tsp_i + lam_t * _tsp_t)
             else:
@@ -5732,129 +2852,11 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                 stats["token_spectral_gate_img"] = float(image_gate)
                 stats["token_spectral_gate_txt"] = float(text_gate)
 
-    if joint_window_recorder is not None:
-        if not _mbar_enabled:
-            raise ValueError("joint-window correction requires enabled M-bar history")
-        if _rank_adaptive or _spec_kind != "gauss":
-            raise ValueError("joint-window correction supports only full gauss spectral_reg")
-        if bool(getattr(cfg, "token_spectral_pac_ungated", False)):
-            scales = {
-                "image": 0.5 * (lam_i if getattr(cfg, "adapt_gate_enabled", False) else 1.0),
-                "text": 0.5 * (lam_t if getattr(cfg, "adapt_gate_enabled", False) else 1.0),
-            }
-        elif getattr(cfg, "adapt_gate_enabled", False):
-            scales = {"image": image_gate * lam_i, "text": text_gate * lam_t}
-        else:
-            scales = {"image": image_gate, "text": text_gate}
-        joint_window_recorder.record_prefix(
-            img=img.detach().clone(), txt=txt.detach().clone(), pad_id=pad_id,
-            valid_i=valid_i.detach().clone(), valid_t=semantic_t.detach().clone(),
-            prefixes={"image": (n_tok_i.detach(), mu_tok_i.detach(), C_tok_i.detach()),
-                      "text": (n_tok_t.detach(), mu_tok_t.detach(), C_tok_t.detach())},
-            modality_scales=scales,
-            raw_weight=_tok_spec_w,
-            active=bool(_token_spec_effective_w > 0.0 and _spec_kind != "none"))
-
     if _trace_w > 0.0:
         token_trace = escale(
             excess_trace_energy_from_moments(n_tok_i, C_tok_i),
             excess_trace_energy_from_moments(n_tok_t, C_tok_t),
         )
-
-    _tn_w = float(getattr(cfg, "token_trace_norm_weight", 0.0) or 0.0)
-    if _tn_w > 0.0:
-        _tn_i, tn_i_ok = trace_normalized_spectral_from_moments(n_tok_i, C_tok_i)
-        _tn_t, tn_t_ok = trace_normalized_spectral_from_moments(n_tok_t, C_tok_t)
-        token_trace_norm = escale(_tn_i, _tn_t)
-        tn_info = {"img_valid": tn_i_ok, "txt_valid": tn_t_ok}
-
-    _mpr_w = float(getattr(cfg, "token_mpr_weight", 0.0) or 0.0)
-    if _mpr_w > 0.0:
-        _r_cap = int(getattr(cfg, "token_mpr_r_cap", 32))
-        _mpr_eps = float(getattr(cfg, "token_mpr_eps", 1e-12))
-        _mpr_i, mi_info = minimum_pr_spectral_from_moments(
-            n_tok_i, C_tok_i, r_cap=_r_cap, eps=_mpr_eps)
-        _mpr_t, mt_info = minimum_pr_spectral_from_moments(
-            n_tok_t, C_tok_t, r_cap=_r_cap, eps=_mpr_eps)
-        token_mpr = escale(_mpr_i, _mpr_t)
-        mpr_info = {
-            "img_r": mi_info["r"], "txt_r": mt_info["r"],
-            "img_pr": mi_info["pr"], "txt_pr": mt_info["pr"],
-            "img_valid": mi_info["valid"], "txt_valid": mt_info["valid"],
-        }
-
-    _corr_w = float(getattr(cfg, "token_corr_weight", 0.0) or 0.0)
-    if _corr_w > 0.0:
-        _corr_eps = float(getattr(cfg, "token_corr_var_eps", 1e-8))
-        _corr_i, ci_info = correlation_spectral_from_moments(
-            n_tok_i, C_tok_i, var_eps=_corr_eps)
-        _corr_t, ct_info = correlation_spectral_from_moments(
-            n_tok_t, C_tok_t, var_eps=_corr_eps)
-        token_corr = escale(_corr_i, _corr_t)
-        corr_info = {
-            "img_m": ci_info["m"], "txt_m": ct_info["m"],
-            "img_valid": ci_info["valid"], "txt_valid": ct_info["valid"],
-        }
-
-    if full_diagnostics:
-        # 必须在各实验项计算后写入；否则 TB 只会记录初始化的 False/0。
-        stats["token_trace_norm_valid_img"] = int(tn_info["img_valid"])
-        stats["token_trace_norm_valid_txt"] = int(tn_info["txt_valid"])
-        for _mod in ("img", "txt"):
-            stats[f"token_mpr_r_{_mod}"] = mpr_info[f"{_mod}_r"]
-            stats[f"token_mpr_valid_{_mod}"] = int(mpr_info[f"{_mod}_valid"])
-            if mpr_info[f"{_mod}_pr"] is not None:
-                stats[f"token_mpr_pr_{_mod}"] = mpr_info[f"{_mod}_pr"]
-        stats["token_corr_m_img"] = corr_info["img_m"]
-        stats["token_corr_m_txt"] = corr_info["txt_m"]
-        stats["token_corr_valid_img"] = int(corr_info["img_valid"])
-        stats["token_corr_valid_txt"] = int(corr_info["txt_valid"])
-
-    if _within_w > 0.0:
-        # 现有实验损失仍只使用当前 microbatch 的 Cw；持久化 W/G 是独立
-        # 只读状态，不改变这里的 n、r_w、梯度或权重口径。
-        def _within_term(decomp):
-            r_w = min(cfg.dim, sum(max(int(n) - 1, 0) for n in decomp["counts"].tolist()))
-            if r_w <= 0:
-                return decomp["Cw"].sum() * 0.0
-            n_w = torch.tensor(float(decomp["n"]), device=device)
-            loss, _, _ = rank_adaptive_spectral_from_moments(n_w, decomp["Cw"], r=r_w)
-            return loss
-        token_within_spectral = escale(_within_term(seq_i), _within_term(seq_t))
-
-    _hsic_w = float(getattr(cfg, "paired_hsic_weight", 0.0) or 0.0)
-    if _hsic_w > 0.0 and model.training:
-        # 每个 paired sequence 只贡献一个 masked mean；历史 microbatch detach，
-        # 当前块保留梯度。全 pad 行不进入，也不通过零向量伪造配对样本。
-        pi = masked_token_mean(img_tokens, valid_i)
-        pt = masked_token_mean(txt_tokens, semantic_t)
-        paired = valid_i.any(dim=1) & semantic_t.any(dim=1)
-        current = torch.stack([pi[paired], pt[paired]], dim=1)  # [g,2,d]
-        history = getattr(model, "_paired_hsic_rows", None) or []
-        if history:
-            old = torch.cat(history, dim=0).detach()
-            all_rows = torch.cat([old, current], dim=0) if current.numel() else old
-        else:
-            all_rows = current
-        if current.numel():
-            # 仅保存 detach 的当前块；window 复位由 train.py 每步执行。
-            model._paired_hsic_rows = history + [current.detach()]
-        if all_rows.size(0):
-            from training.optin.losses import paired_hsic_loss
-            hsic_input_i = all_rows[:, 0]
-            hsic_input_t = all_rows[:, 1]
-            hsic_value, hsic_info = paired_hsic_loss(
-                hsic_input_i, hsic_input_t,
-                explicit_sigma=float(getattr(cfg, "paired_hsic_sigma", 0.0)),
-                min_pairs=int(getattr(cfg, "paired_hsic_min_pairs", 3)))
-            # HSIC 越大表示配对依赖越强；总损失最小化 -HSIC。
-            paired_hsic = -hsic_value
-            if full_diagnostics:
-                stats["paired_hsic_value"] = hsic_value.detach()
-                stats["paired_hsic_g"] = hsic_info["g"]
-                stats["paired_hsic_valid"] = int(hsic_info["valid"])
-                stats["paired_hsic_sigma2_i"] = hsic_info["sigma2_i"]
-                stats["paired_hsic_sigma2_t"] = hsic_info["sigma2_t"]
 
     if _esc_w > 0.0:
         tau = float(getattr(cfg, "escape_loss_tau", 1.0) or 1.0)
@@ -5899,43 +2901,8 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         token_anchor_i = frozen_token_anchor_loss(img_tokens, img_anchor, valid_i)
         token_anchor_t = frozen_token_anchor_loss(txt_tokens, txt_anchor, semantic_t)
 
-    _center_cos_w = float(getattr(cfg, "token_center_cos_weight", 0.0) or 0.0)
-    _center_cos_img_w = float(getattr(cfg, "token_center_cos_img_weight", 0.0) or 0.0)
-    center_cos_t = torch.zeros((), device=device)
-    center_cos_energy_t = torch.zeros((), device=device)
-    center_cos_anchor_energy_t = torch.zeros((), device=device)
-    center_cos_i = torch.zeros((), device=device)
-    center_cos_energy_i = torch.zeros((), device=device)
-    center_cos_anchor_energy_i = torch.zeros((), device=device)
-    if _center_cos_w > 0.0 or _center_cos_img_w > 0.0:
-        if txt_anchor is None or img_anchor is None:
-            raise ValueError("token_center_cos_*_weight>0 需要 anchor_frozen=True")
-    if _center_cos_w > 0.0:
-        from training.optin.losses import centered_cosine_anchor_loss
-        center_cos_t, center_cos_energy_t, center_cos_anchor_energy_t = \
-            centered_cosine_anchor_loss(txt_ctx, txt_anchor, semantic_t, replaced_txt)
-    if _center_cos_img_w > 0.0:
-        from training.optin.losses import centered_cosine_anchor_loss
-        center_cos_i, center_cos_energy_i, center_cos_anchor_energy_i = \
-            centered_cosine_anchor_loss(img_ctx, img_anchor, valid_i, img_mask & valid_i)
-
-    front_cos_t = torch.zeros((), device=device)
-    front_cos_energy_t = torch.zeros((), device=device)
-    front_cos_anchor_energy_t = torch.zeros((), device=device)
-    front_cos_i = torch.zeros((), device=device)
-    front_cos_energy_i = torch.zeros((), device=device)
-    front_cos_anchor_energy_i = torch.zeros((), device=device)
-    if _front_center_w > 0.0:
-        from training.optin.losses import centered_cosine_anchor_loss
-        front_cos_t, front_cos_energy_t, front_cos_anchor_energy_t = \
-            centered_cosine_anchor_loss(front_online_t, front_anchor_t, semantic_t, semantic_t)
-    if _front_center_img_w > 0.0:
-        from training.optin.losses import centered_cosine_anchor_loss
-        front_cos_i, front_cos_energy_i, front_cos_anchor_energy_i = \
-            centered_cosine_anchor_loss(front_online_i, front_anchor_i, valid_i, valid_i)
-
     # C78：与 C16 同一 frontend.norm 捕获点，但使用 C8 的非尺度不变、
-    # 锚能量归一化平方残差；不与最终 Z 的 C8 项合并或再次 PAC 门控。
+    # 锚能量归一化平方残差；不与最终 Z 的 C8 项合并或再次模态门控。
     front_anchor_loss_i = front_anchor_loss_t = torch.zeros((), device=device)
     front_anchor_info = {"img": {}, "txt": {}}
     if _front_anchor_w > 0.0:
@@ -5943,12 +2910,6 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
             raise ValueError("C78 文本项需要同次在线/anchor frontend 输出")
         front_anchor_loss_t, front_anchor_info["txt"] = centered_anchor_normalized_loss(
             front_online_t, front_anchor_t, semantic_t,
-            min_energy=float(getattr(cfg, "token_center_anchor_min_energy", 0.01)))
-    if _front_anchor_img_w > 0.0:
-        if front_online_i is None or front_anchor_i is None:
-            raise ValueError("C78 图像项需要同次在线/anchor frontend 输出")
-        front_anchor_loss_i, front_anchor_info["img"] = centered_anchor_normalized_loss(
-            front_online_i, front_anchor_i, valid_i,
             min_energy=float(getattr(cfg, "token_center_anchor_min_energy", 0.01)))
 
     center_anchor_i = center_anchor_t = torch.zeros((), device=device)
@@ -5962,111 +2923,6 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         center_anchor_t, center_anchor_info["txt"] = centered_anchor_normalized_loss(
             txt_tokens, txt_anchor, semantic_t, min_energy=_ca_min_e)
 
-    # —— §2.2.33 逐序列 token 居中方差下限（VICReg 式；只做序列内统计）——
-    token_var_i = token_var_t = torch.zeros((), device=device)
-    token_var_info = {"img": {}, "txt": {}}
-    _var_w = float(getattr(cfg, "token_var_weight", 0.0) or 0.0)
-    if _var_w > 0.0:
-        from training.optin.losses import token_variance_floor_loss
-        _v_gamma_i = float(getattr(cfg, "token_var_gamma_img", 0.2))
-        _v_gamma_t = float(getattr(cfg, "token_var_gamma_txt", 0.1))
-        _v_eps = float(getattr(cfg, "token_var_eps", 1e-6))
-        token_var_i, token_var_info["img"] = token_variance_floor_loss(
-            img_tokens, valid_i, gamma=_v_gamma_i, eps=_v_eps)
-        token_var_t, token_var_info["txt"] = token_variance_floor_loss(
-            txt_tokens, semantic_t, gamma=_v_gamma_t, eps=_v_eps)
-
-    # —— §2.2.255 / C775 逐样本文本 token 秩敏感势（默认 0 关闭）——
-    _rank_sens_w_raw = getattr(cfg, "token_rank_sensitive_weight", 0.0)
-    _rank_sens_w = 0.0 if _rank_sens_w_raw is None else float(_rank_sens_w_raw)
-    if not (math.isfinite(_rank_sens_w) and _rank_sens_w >= 0.0):
-        raise ValueError("token_rank_sensitive_weight 必须是有限非负数")
-    rank_sensitive_t = torch.zeros((), device=device)
-    rank_sensitive_info = {}
-    if _rank_sens_w > 0.0:
-        from training.optin.losses import rank_sensitive_token_loss
-        _rs_eps_raw = getattr(cfg, "token_rank_sensitive_eps", 1e-8)
-        _rs_eps = 1e-8 if _rs_eps_raw is None else float(_rs_eps_raw)
-        rank_sensitive_t, rank_sensitive_info = rank_sensitive_token_loss(
-            txt_tokens, semantic_t, eps=_rs_eps)
-
-    c17_i = c17_t = torch.zeros((), device=device)
-    c17_info = {"img": {}, "txt": {}}
-    if _c17_w > 0.0 or _c17_img_w > 0.0:
-        if img_anchor is None or txt_anchor is None:
-            raise ValueError("token_c17_*_weight>0 需要有效冻结 anchor 前向")
-        c17_kwargs = dict(
-            rho=float(getattr(cfg, "token_c17_rho", 0.01)),
-            r_cap=int(getattr(cfg, "token_c17_r_cap", 16)),
-            eps=float(getattr(cfg, "token_c17_eps", 1e-12)),
-        )
-        if _c17_img_w > 0.0:
-            from training.optin.losses import whitened_anchor_projection_loss
-            c17_i, c17_info["img"] = whitened_anchor_projection_loss(
-                img_tokens, img_anchor, valid_i, **c17_kwargs)
-        if _c17_w > 0.0:
-            from training.optin.losses import whitened_anchor_projection_loss
-            c17_t, c17_info["txt"] = whitened_anchor_projection_loss(
-                txt_tokens, txt_anchor, semantic_t, **c17_kwargs)
-
-    center_pr_i = center_pr_t = torch.zeros((), device=device)
-    center_pr_info = {"img": {}, "txt": {}}
-    _center_pr_w = float(getattr(cfg, "token_center_pr_weight", 0.0) or 0.0)
-    if _center_pr_w > 0.0:
-        from training.optin.losses import sequence_energy_gated_pr_loss
-        _pr_r_cap = int(getattr(cfg, "token_center_pr_r_cap", 4))
-        _pr_low = float(getattr(cfg, "token_center_pr_energy_low", 0.01))
-        _pr_high = float(getattr(cfg, "token_center_pr_energy_high", 0.03))
-        _pr_eps = float(getattr(cfg, "token_center_pr_eps", 1e-12))
-        center_pr_i, center_pr_info["img"] = sequence_energy_gated_pr_loss(
-            img_tokens, valid_i, r_cap=_pr_r_cap, energy_low=_pr_low,
-            energy_high=_pr_high, eps=_pr_eps)
-        center_pr_t, center_pr_info["txt"] = sequence_energy_gated_pr_loss(
-            txt_tokens, semantic_t, r_cap=_pr_r_cap, energy_low=_pr_low,
-            energy_high=_pr_high, eps=_pr_eps)
-
-    c9_i = c9_t = torch.zeros((), device=device)
-    c9_info = {"img": {}, "txt": {}}
-    if _c9_w > 0.0:
-        from training.optin.losses import anchor_spectral_interpolation_loss
-        if img_anchor is None or txt_anchor is None:
-            raise ValueError("token_c9_weight>0 需要有效冻结 anchor 前向")
-        c9_kwargs = dict(
-            r_cap=int(getattr(cfg, "token_c9_r_cap", 16)),
-            eta=float(getattr(cfg, "token_c9_eta", 0.125)),
-            r99_fraction=float(getattr(cfg, "token_c9_r99_fraction", 0.99)),
-            min_anchor_energy=float(getattr(cfg, "token_c9_min_anchor_energy", 0.01)),
-            energy_low=float(getattr(cfg, "token_c9_energy_low", 0.01)),
-            energy_high=float(getattr(cfg, "token_c9_energy_high", 0.03)),
-            eps=float(getattr(cfg, "token_c9_eps", 1e-12)),
-        )
-        c9_i, c9_info["img"] = anchor_spectral_interpolation_loss(
-            img_tokens, img_anchor, valid_i, **c9_kwargs)
-        c9_t, c9_info["txt"] = anchor_spectral_interpolation_loss(
-            txt_tokens, txt_anchor, semantic_t, **c9_kwargs)
-
-    mid_cos_i = mid_cos_t = torch.zeros((), device=device)
-    if _mid_cos_w > 0.0:
-        if mid_online_i is None or mid_anchor_i is None:
-            raise ValueError("token_mid_cos_weight>0 需要同次在线/锚 block 输出")
-        mid_cos_i = cosine_loss(mid_online_i, mid_anchor_i.detach(), valid=valid_i)
-        mid_cos_t = cosine_loss(mid_online_t, mid_anchor_t.detach(), valid=semantic_t)
-
-    c10_i = c10_t = torch.zeros((), device=device)
-    c10_info = {"img": {}, "txt": {}}
-    _c10_w = float(getattr(cfg, "token_c10_weight", 0.0) or 0.0)
-    if _c10_w > 0.0:
-        from training.optin.losses import weak_direction_floor_loss
-        c10_kwargs = dict(
-            alpha=float(getattr(cfg, "token_c10_alpha", 0.02)),
-            r_cap=int(getattr(cfg, "token_c10_r_cap", 16)),
-            eps=float(getattr(cfg, "token_c10_eps", 1e-12)),
-        )
-        c10_i, c10_info["img"] = weak_direction_floor_loss(
-            img_tokens, valid_i, **c10_kwargs)
-        c10_t, c10_info["txt"] = weak_direction_floor_loss(
-            txt_tokens, valid_t, **c10_kwargs)
-
     # 交叉掩码：复用共同 Z reader，不要求图文等长；目标为 stop-gradient target Z。
     cross_pred_i = torch.zeros((), device=device)
     cross_pred_t = torch.zeros((), device=device)
@@ -6074,48 +2930,6 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     cp_layer_info = None
     cp_norm_mode = str(getattr(cfg, "cross_pred_normalization", "legacy"))
     pred_i = pred_t = None
-    cross_center_i = torch.zeros((), device=device)
-    cross_center_t = torch.zeros((), device=device)
-    stat_pred_i = stat_pred_t = torch.zeros((), device=device)
-    stat_pred_raw_i = stat_pred_raw_t = torch.zeros((), device=device)
-    stat_pred_info = {"img": {}, "txt": {}}
-    _sp_w = float(getattr(cfg, "stat_pred_weight", 0.0) or 0.0)
-    _sp_iw = float(getattr(cfg, "stat_pred_img_weight", 0.0) or 0.0)
-    if _sp_w > 0.0 or _sp_iw > 0.0:
-        if getattr(model, "stat_predictors", None) is None:
-            raise ValueError("stat_pred_weight>0 requires initialized stat_predictors")
-        from model.optin.stat_prediction import (
-            coordinate_indices,
-            masked_stat_prediction_loss,
-            projected_covariance_stats,
-            sample_coordinate_mask,
-        )
-        rank = int(cfg.stat_pred_rank)
-        num_coords = rank * (rank + 1) // 2
-        hidden_ratio = float(getattr(cfg, "stat_pred_hidden_ratio", 0.5))
-        for mod, enabled, ctx_z, ctx_valid, tgt_z, tgt_valid in (
-                ("txt", _sp_w > 0.0, txt_ctx, semantic_t, txt_tgt, txt_tgt_valid),
-                ("img", _sp_iw > 0.0, img_ctx, valid_i, img_tgt, img_tgt_valid)):
-            if not enabled:
-                continue
-            q = getattr(model, f"stat_q_{'text' if mod == 'txt' else 'image'}")
-            ctx_s, ctx_mean, ctx_n = projected_covariance_stats(ctx_z, ctx_valid, q)
-            tgt_s, _tgt_mean, tgt_n = projected_covariance_stats(tgt_z, tgt_valid, q)
-            hidden = sample_coordinate_mask(ctx_s.size(0), num_coords, hidden_ratio, device)
-            valid_rows = (ctx_n >= 2) & (tgt_n >= 2)
-            predictor = model.stat_predictors["text" if mod == "txt" else "image"]
-            raw, info = masked_stat_prediction_loss(
-                predictor, ctx_s, ctx_mean, ctx_n, tgt_s, valid_rows, hidden)
-            info["mean_target_var"] = float(
-                tgt_s[:, coordinate_indices(rank, device)[0]
-                      == coordinate_indices(rank, device)[1]].mean().detach())
-            stat_pred_info[mod] = info
-            if mod == "txt":
-                stat_pred_raw_t = raw
-                stat_pred_t = _sp_w * raw
-            else:
-                stat_pred_raw_i = raw
-                stat_pred_i = _sp_iw * raw
     img_drop_query = txt_drop_query = False
     cm_target_valid_i = torch.zeros_like(valid_i, dtype=torch.bool)
     cm_target_valid_t = torch.zeros_like(valid_t, dtype=torch.bool)
@@ -6124,12 +2938,8 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     # good-view 目标的实际 valid；未开启时与 cm_target_valid 同步。
     cp_tgt_i_valid = cm_target_valid_i
     cp_tgt_t_valid = cm_target_valid_t
-    _center_w = float(getattr(cfg, "cross_pred_center_weight", 0.0) or 0.0)
-    center_info_i = {"count": 0, "valid": False, "target_residual_norm_mean": 0.0}
-    center_info_t = dict(center_info_i)
     if cfg.cross_mask:
-        cm_ratio = cross_mask_ratio(
-            step, total_steps, cfg.cross_mask_ratio_start, cfg.cross_mask_ratio_end)
+        cm_ratio = curriculum_cross_mask_ratio(step, total_steps, cfg)
         cm_txt_masked = mask_text(txt, mask_id, cm_ratio, device, pad_id=pad_id)
         if c302_pred_t is not None:
             # C302 已在 CE 前按相同 step/ratio 构造这份图像视图；复用同一
@@ -6217,11 +3027,6 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         if cp_norm_mode == "layered":
             # 仅复用上面已经计算的预测/目标；不增加 encoder 或 reader 前向。
             # target_coeff 在这里只用于最终组合，不进入 active target 分母。
-            _cp_target_weights = {}
-            _cp_weights_raw = str(getattr(cfg, "cross_pred_target_weights", "") or "").strip()
-            if _cp_weights_raw:
-                import json
-                _cp_target_weights = json.loads(_cp_weights_raw)
             _cp_edges = [
                 {
                     "target": "image", "source": "text",
@@ -6245,86 +3050,11 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                 row_weight=str(getattr(cfg, "cross_pred_row_weight", "instance")),
                 missing=str(getattr(cfg, "cross_pred_missing", "legacy_target_only")),
                 target_coeff={"image": image_gate, "text": text_gate},
-                target_weights=_cp_target_weights,
                 pair_scale=float(getattr(cfg, "cross_pred_pair_scale", 2.0)),
             )
             # 保留旧变量供 raw parts 使用；实际 total 改用 layered 标量。
             cross_pred_i = cp_layer_info["targets"]["image"]["loss"]
             cross_pred_t = cp_layer_info["targets"]["text"]["loss"]
-        if _center_w > 0.0:
-            from training.optin.losses import centered_prediction_loss
-            cross_center_i, center_info_i = centered_prediction_loss(
-                pred_i, cp_tgt_i, valid=cp_tgt_i_valid,
-                eps=float(getattr(cfg, "cross_pred_center_eps", 1e-6)))
-            cross_center_t, center_info_t = centered_prediction_loss(
-                pred_t, cp_tgt_t, valid=cp_tgt_t_valid,
-                eps=float(getattr(cfg, "cross_pred_center_eps", 1e-6)))
-        else:
-            center_info_i = {"count": 0, "valid": False, "target_residual_norm_mean": 0.0}
-            center_info_t = dict(center_info_i)
-    # —— §2.2.50 cross-pred pooled 残差：减 FIFO target 均值后比较样本特异方向 ——
-    _cpr_w = float(getattr(cfg, "cross_pred_pool_residual_weight", 0.0) or 0.0)
-    cross_pred_pool_residual = cross_pred_i.sum() * 0.0
-    cpr_info = {"valid": False, "count": 0, "cos_i": 0.0, "cos_t": 0.0,
-                "target_norm_i": 0.0, "target_norm_t": 0.0}
-    if _cpr_w > 0.0 and cfg.cross_mask:
-        _cpr_min = int(getattr(cfg, "cross_pred_pool_min_rows", 2))
-        _cpr_eps = float(getattr(cfg, "cross_pred_pool_eps", 1e-6))
-        q_i = getattr(model, "cross_pred_pool_queue_image", None)
-        q_t = getattr(model, "cross_pred_pool_queue_text", None)
-        if q_i is not None and q_t is not None:
-            target_pool_i = masked_token_mean(cp_tgt_i.float(), cp_tgt_i_valid)
-            target_pool_t = masked_token_mean(cp_tgt_t.float(), cp_tgt_t_valid)
-            row_i = cp_tgt_i_valid.any(dim=1)
-            row_t = cp_tgt_t_valid.any(dim=1)
-            loss_i = loss_t = cross_pred_pool_residual
-            info_i = info_t = {}
-            if int(q_i.size.item()) >= _cpr_min:
-                pred_pool_i = masked_token_mean(pred_i.float(), cp_tgt_i_valid)
-                loss_i, info_i = pooled_residual_cosine_loss(
-                    pred_pool_i, target_pool_i,
-                    q_i.snapshot().to(device).float().mean(dim=0), row_i, _cpr_eps)
-            if int(q_t.size.item()) >= _cpr_min:
-                pred_pool_t = masked_token_mean(pred_t.float(), cp_tgt_t_valid)
-                loss_t, info_t = pooled_residual_cosine_loss(
-                    pred_pool_t, target_pool_t,
-                    q_t.snapshot().to(device).float().mean(dim=0), row_t, _cpr_eps)
-            cpr_valid_i = bool(info_i.get("valid", False))
-            cpr_valid_t = bool(info_t.get("valid", False))
-            if cpr_valid_i and cpr_valid_t:
-                cross_pred_pool_residual = 0.5 * (loss_i + loss_t)
-            elif cpr_valid_i:
-                cross_pred_pool_residual = 0.5 * loss_i
-            elif cpr_valid_t:
-                cross_pred_pool_residual = 0.5 * loss_t
-            cpr_info = {
-                "valid": cpr_valid_i or cpr_valid_t,
-                "count": int(info_i.get("count", 0)) + int(info_t.get("count", 0)),
-                "cos_i": float(info_i.get("cos_mean", 0.0)),
-                "cos_t": float(info_t.get("cos_mean", 0.0)),
-                "target_norm_i": float(info_i.get("target_residual_norm_mean", 0.0)),
-                "target_norm_t": float(info_t.get("target_residual_norm_mean", 0.0)),
-            }
-            if bool(row_i.any()):
-                model._cross_pred_pool_pending["image"].append(
-                    target_pool_i[row_i].detach())
-            if bool(row_t.any()):
-                model._cross_pred_pool_pending["text"].append(
-                    target_pool_t[row_t].detach())
-    if full_diagnostics:
-        stats["cross_pred_center_n_img"] = center_info_i["count"]
-        stats["cross_pred_center_n_txt"] = center_info_t["count"]
-        stats["cross_pred_center_valid_img"] = int(center_info_i["valid"])
-        stats["cross_pred_center_valid_txt"] = int(center_info_t["valid"])
-        stats["cross_pred_center_target_norm_img"] = center_info_i["target_residual_norm_mean"]
-        stats["cross_pred_center_target_norm_txt"] = center_info_t["target_residual_norm_mean"]
-        stats["cross_pred_pool_residual_valid"] = int(cpr_info["valid"])
-        stats["cross_pred_pool_residual_count"] = int(cpr_info["count"])
-        stats["cross_pred_pool_residual_cos_img"] = cpr_info["cos_i"]
-        stats["cross_pred_pool_residual_cos_txt"] = cpr_info["cos_t"]
-        stats["cross_pred_pool_residual_target_norm_img"] = cpr_info["target_norm_i"]
-        stats["cross_pred_pool_residual_target_norm_txt"] = cpr_info["target_norm_t"]
-
     # —— PSCO 算子（§3.7.3 + §3.7）：防塌缩五道 + 推理两目标（L_stop / L_consist）——
     psi_readout_i = psi_readout_t = torch.zeros((), device=device)
     psi_var_i = psi_var_t = torch.zeros((), device=device)
@@ -6346,9 +3076,8 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         psi_nontriv_i, psi_nontriv_t = p["nontriv_i"], p["nontriv_t"]
         img_ctx_star, txt_ctx_star = p["img_ctx_star"], p["txt_ctx_star"]
         # §3.9 生成 = D(Ψ(Z))：把算子不动点 Z*=Ψ(Z_ctx)（掩码上下文的完成）解码回目标。
-        # L1 效率：gates["psi_change"]==0（S1/S2，t<curriculum_s3_start）时总损失此项乘 0
-        # （L633），跳过 decoder 前向 + mse/ce——损失值与梯度完全等价（psi_gen_i/t 已初始化为
-        # 0 张量，0*gate(0)≡0；不构建计算图 ⇒ 反向也不遍历该分支）。S3 门控开启后照常计算。
+        # 课程门控（placeholder 当前 gates["psi_change"]≡1.0）：若未来课程置 0，
+        # 总损失此项乘 0，跳过 decoder 前向 + mse/ce——损失值与梯度完全等价。
         if gates["psi_change"] > 0:
             img_gen = model.image_decoder(img_ctx_star, valid=valid_i)
             psi_gen_i = image_reconstruction_mse(cfg, img_gen, img)
@@ -6357,10 +3086,11 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                 valid=valid_t, loss_valid=semantic_t,
             )
 
-    # —— Flow Matching（§4.1.2 + §4.1.8）：curriculum 门控（flow_in_pretrain=False 时主预训不计）——
+    # —— Flow Matching（§4.1.2 + §4.1.8）：显式 flow_in_pretrain 控制主预训是否计入 ——
     flow_i = flow_t = torch.zeros((), device=device)
     flow_cond_i = flow_cond_t = torch.zeros((), device=device)
-    if cfg.flow_enabled and model.velocity is not None and gates["flow"] > 0:
+    if (cfg.flow_enabled and model.velocity is not None and cfg.flow_in_pretrain
+            and gates["flow"] > 0):
         flow_i = flow_loss(model.velocity, img_tgt, target_valid=valid_i)
         flow_t = flow_loss(model.velocity, txt_tgt, target_valid=semantic_t)
         if cfg.flow_cond_enabled:
@@ -6375,7 +3105,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     # —— EBReg 反塌缩 score 场（§2.2.9 速度-分数对偶）：复用 Flow 速度场主干 + score 头 ——
     # DSM 训 score 头拟合 Z 的 score（z detach，只训 score 网络）；entropy_max 把 encoder 的 Z
     # 推向最大熵目标 N(0,I)（s detach，只训 encoder）。主预训阶段启用（表征层反塌缩，与
-    # VICReg/Gram-anchoring 同层）；Flow 生成仍在 S4 冻结 E 单独训速度头（共享主干不冲突）。
+    # VICReg/Gram-anchoring 同层）；Flow 生成仍在独立 train_flow_stage 冻结 E 训练速度头（共享主干不冲突）。
     score_dsm_i = score_dsm_t = torch.zeros((), device=device)
     score_anchor_i = score_anchor_t = torch.zeros((), device=device)
     if (cfg.score_enabled and model.velocity is not None and model.velocity.score_enabled
@@ -6390,9 +3120,9 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         score_dsm_t = denoising_score_loss(
             model.velocity, txt_tokens, cfg.score_sigma_min, cfg.score_sigma_max,
             valid=_score_valid_t)
-        # L1 效率：gates["score_anchor"]==0（t<score_anchor_start）时总损失此项乘 0
-        # （L637），跳过 score 头前向——损失值与梯度等价（score_anchor_i/t 已初始化为 0）。
-        # 门控=1 后照常计算。DSM 不受影响（始终是表征层反塌缩主信号）。
+        # 课程门控（placeholder 当前 gates["score_anchor"]≡1.0）：若未来课程置 0，
+        # 总损失此项乘 0，跳过 score 头前向——损失值与梯度等价。
+        # DSM 不受影响（始终是表征层反塌缩主信号）。
         if gates["score_anchor"] > 0:
             score_anchor_i = score_anchor_loss(
                 img_tokens, model.velocity.score, cfg.score_anchor_sigma,
@@ -6424,199 +3154,41 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         model._ac_buf_tok_i = tok_buf_i + [img_tok_flat.clone()]
         model._ac_buf_tok_t = tok_buf_t + [txt_tok_flat.clone()]
 
-    # —— DEV §2.2.215 ICB：原生 Z token 集合的双向内容绑定（默认关闭）——
-    # C661 donor provenance：bank 只存原始样本输入；被选 donor 由当前 optimizer step
-    # 的 θ_t 用 online 编码器当代重编码（no_grad + 隔离 RNG），own 与 donor 同帧。
-    # C663 中心化：compute_icb_loss 用 bank 的 per-modality 因果 running mean μ
-    # 先减 μ 再 ℓ2 归一化（own 与 donor 同 μ），消除 global-mean 主导/CE 塌缩捷径。
-    # 禁止缓存旧权重 token（Lean stale_donor_margin_counterexample）。仅训练态更新 bank；
-    # 空/零范数集合由 compute_icb_loss 精确旁路；非训练态不产生 ICB 损失。
-    _icb_w = float(getattr(cfg, "icb_weight", 0.0) or 0.0)
-    icb_loss = torch.zeros((), device=device)
-    icb_stats = {}
-    if _icb_w > 0.0:
-        from model.optin.icb import (
-            ICB_EPS_DEFAULT,
-            ICB_TAU_DEFAULT,
-            ICBDonorBank,
-            compute_icb_loss,
-        )
-        if model.training:
-            bank = getattr(model, "_icb_bank", None)
-            if bank is None:
-                bank = ICBDonorBank(
-                    capacity=int(getattr(cfg, "icb_bank_capacity", 64)),
-                    seed=int(getattr(cfg, "icb_seed", 123)),
-                    tau=float(getattr(cfg, "icb_tau", ICB_TAU_DEFAULT)),
-                    eps=float(getattr(cfg, "icb_eps", ICB_EPS_DEFAULT)))
-                model._icb_bank = bank
-
-            def _icb_encode_donors(donor_img, donor_txt):
-                # 当代 donor：用当前参数 θ_t 的 online image/text encoder 重编码捐赠样本；
-                # no_grad 不建图，fork_rng 不消耗主训练 RNG（对照臂 RNG 序列不变）。
-                _devs = [donor_img.device.index] if donor_img.device.type == "cuda" else []
-                with torch.no_grad(), torch.random.fork_rng(devices=_devs):
-                    d_img_tokens, d_img_valid = model.image_online(
-                        donor_img, update_frame_stats=False)
-                    d_txt_tokens, d_txt_valid = model.text_online(
-                        donor_txt, pad_id=pad_id, update_frame_stats=False)
-                return d_img_tokens, d_img_valid, d_txt_tokens, d_txt_valid
-
-            icb_loss, icb_stats = compute_icb_loss(
-                img_tokens, valid_i, txt_tokens, valid_t, txt, image_keys, bank,
-                pad_id=pad_id,
-                donor_encoder=_icb_encode_donors, img_raw=img,
-                special_ids=tuple(getattr(cfg, "text_special_token_ids", ()) or ()),
-                tau=float(getattr(cfg, "icb_tau", ICB_TAU_DEFAULT)),
-                eps=float(getattr(cfg, "icb_eps", ICB_EPS_DEFAULT)),
-                objective=str(getattr(cfg, "icb_objective", "ce") or "ce"),
-                hinge_margin=float(getattr(cfg, "icb_hinge_margin", 0.5)))
-            stats.update(icb_stats)
-
-    # —— 组装总损失：PAC 模态门控（mscale）× 课程阶段门控（gates）——
+    # —— 组装总损失：模态门控（mscale）× 课程门控（gates，placeholder 当前恒 1）——
     # base 只缓存已经算过的张量组合，不重复执行任何编码器/解码器前向。total 保持原有
     # 分组与相加顺序；return_contrib 时另生成逐模态、实际加权后的 detached 归因表。
     world = ddp_world_size()
-    _pc_warmup = int(getattr(cfg, "paired_contrast_warmup_steps", 100) or 0)
-    if _pc_warmup > 0:
-        _pc_ramp = min(1.0, max(0, int(step or 1)) / float(_pc_warmup))
-    else:
-        _pc_ramp = 1.0
     base = {
         "jepa": cfg.jepa_weight * mscale(jepa_i, jepa_t),
         "recon": cfg.recon_weight * mscale(recon_img_self, recon_txt_self),
-        "image_flow": _image_flow_w * image_flow_raw,
         "cross": (cfg.cross_weight * image_gate * recon_img_cross
                   + float(getattr(cfg, "cross_txt_weight", None)
                           if getattr(cfg, "cross_txt_weight", None) is not None
                           else cfg.cross_weight) * text_gate * recon_txt_cross),
-        "cross_cf": _cf_w * text_gate * cross_cf_loss,
-        "hard_pair_token": _hp_w * text_gate * hard_pair_token_loss,
-        "hard_pair_text_token": (
-            _hpt_w * image_gate * hard_pair_text_token_loss),
-        "target_logit": _tl_w * text_gate * target_logit_loss,
-        "minimal_pair": _mp_w * text_gate * minimal_pair_loss,
-        # DEV §2.2.130：weight=0 时不加键，旧日志与 contrib 集合逐字不变。
-        **({"content_word_head": _cwh_w * content_word_head_loss_val}
-           if _cwh_w > 0.0 else {}),
-        # DEV §2.2.149：SNC 同样只在开启时加键。
-        **({"snc": _snc_w * text_gate * snc_loss_val} if _snc_w > 0.0 else {}),
-        # DEV §2.2.266：CG-MCE-M 同样只在 weight>0 时加键，默认日志/contrib 不变。
-        **({"cg_mce": _cg_mce_w * text_gate * cg_mce_loss_val}
-           if _cg_mce_w > 0.0 else {}),
-        # DEV §4.1.14 / SPT：opt-in 辅助项；默认关闭不加键，旧日志逐字不变。
         **({"spt": spt_aux_val} if spt_on else {}),
-        "cross_ms": _ms_w * text_gate * cross_ms_loss,
-        "cross_zero_util": _zero_util_w * zero_util_loss,
         "native_pool": _np_w * native_pool_loss,
-        **({"canonical_distill": _cd_w * canonical_distill} if _cd_w > 0.0 else {}),
         **({"raw_teacher_mean": _rtm_w * raw_teacher_mean}
            if _rtm_w > 0.0 else {}),
-        **({"raw_teacher_wc": _wc_w * raw_teacher_wc}
-           if _wc_w > 0.0 else {}),
-        **({"raw_teacher_pgct": _pgct_w * raw_teacher_pgct}
-           if _pgct_w > 0.0 else {}),
-        **({"raw_teacher_bltca": _bltca_w * raw_teacher_bltca}
-           if _bltca_w > 0.0 else {}),
-        **({"raw_teacher_obdc": _obdc_w * raw_teacher_obdc}
-           if _obdc_w > 0.0 else {}),
-        **({"raw_teacher_cdnrd": _cdnrd_w * raw_teacher_cdnrd}
-           if _cdnrd_w > 0.0 else {}),
-        # §2.2.286 RTA-SP-CDNRD：主锚点 raw_teacher_mean 系数恒为 1；这里只加
-        # λ * w_S(≡1) * 辅助项（变体 A stop-grad z，仅训练预测器）。
-        **({"raw_teacher_cdnrd": _cdnrd_sp_lam * raw_teacher_cdnrd}
-           if _cdnrd_sp else {}),
         "native_pool_residual": _np_rw * native_pool_residual_loss,
-        # DEV §2.2.159：weight=0 时不加键，旧日志与 contrib 集合逐字不变。
-        **({"relational_metric": _rm_w * relational_loss}
-           if _rm_w > 0.0 else {}),
-        "shared_subspace": _ssd_w * shared_subspace_loss,
         "native_token": _nt_w * native_token_loss,
-        "teacher_token_anchor": _tta_w * teacher_token_anchor,
-        "teacher_global_pred": _tgp_w * teacher_global_pred,
-        "teacher_global_pred_anti": _tgp_anti_w * teacher_global_pred_anti,
-        "teacher_key_contrast": _tk_w * (teacher_key_contrast + teacher_key_energy),
-        "frozen_bank": _fb_w * frozen_bank,
-        "cross_pool_distill": _cpd_w * cross_pool_distill,
-        "semantic_cone": _cone_w * semantic_cone,
-        "word_proto": word_proto,   # 已在计算处加权（img/text 两个权重）
-        "teacher_memory_distill": _tmd_w * teacher_memory_distill,
-        "teacher_cross_gram": _tcg_w * teacher_cross_gram,
-        "class_gram": _cg_w * class_gram,
         "token_spectral": _token_spec_effective_w * token_spectral,
         "token_trace": _trace_w * token_trace,
-        "token_trace_norm": _tn_w * token_trace_norm,
-        "token_mpr": _mpr_w * token_mpr,
-        "token_corr": _corr_w * token_corr,
-        "token_within": _within_w * token_within_spectral,
         "pooled_mean_pr": _pmpr_w * pooled_mean_pr,
         **({"co_train_window_pr": _ct_window_w * co_train_window_pr,
             "co_train_mean_pr": _ct_mean_w * co_train_mean_pr}
            if _ct_guard else {}),
-        "token_pos_spectral": _pos_w * token_pos_spectral,
-        # 辅助函数已分别乘 PR/能量权重；此处只做总损失组装。
-        "token_within_pr": token_within_pr,
-        "token_pos_pr": token_pos_pr,
-        "token_within_energy": token_within_energy,
-        "token_pos_energy": token_pos_energy,
-        "paired_hsic": _hsic_w * paired_hsic,
-        "paired_contrast": _pc_w * _pc_ramp * paired_contrast,
-        "caption_bow": _bow_w * caption_bow,
-        **({"icb": _icb_w * icb_loss} if _icb_w > 0.0 else {}),
-        "itm": _itm_w * itm_loss,
-        "shared_concept": _scon_w * shared_concept,
-        "shared_concept_token": _sct_w * shared_concept_token,
-        "instance_retention": _ir_w * instance_retention,
-        "source_swap_margin": _ssm_w * source_swap_loss,
-        "residual_queue": _rq_w * residual_queue,
-        "residual_vicreg": _rv_w * residual_vicreg,
-        "cross_spectrum": _cs_w * cross_spectrum,
-        "pooled_frame": _pf_w * pooled_frame,  # DEV §2.2.154：pooled 帧，rank-local
-        **({"adaptive_frame": adaptive_frame_loss} if _af_mode != "off" else {}),
-        "sample_contrast": _sc_w * sample_contrast,
-        "sample_slot": sample_slot,
-        "source_margin": _sm_w * source_margin,
-        "sample_contrast_anti": _sca_w * sample_contrast_anti,
-        "sample_anti": _sa_w * sample_anti,
-        "sample_window_anti": _sw_w * sample_window_anti,
         "escape_loss": _esc_w * escape_loss,
         "align_higher": _higher_w * align_higher,
         "ssm_spec": _ssm_spec_w * ssm_spec,
         "gram_anchor": cfg.gram_anchor_weight * mscale(gram_i, gram_t),
         "token_anchor": _token_anchor_w * mscale(token_anchor_i, token_anchor_t),
         "token_center_anchor": _center_anchor_w * mscale(center_anchor_i, center_anchor_t),
-        "token_var": _var_w * mscale(token_var_i, token_var_t),
-        **({"token_rank_sensitive": _rank_sens_w * rank_sensitive_t}
-           if _rank_sens_w > 0.0 else {}),
-        "token_center_pr": _center_pr_w * mscale(center_pr_i, center_pr_t),
-        "token_c9": _c9_w * mscale(c9_i, c9_t),
-        "token_c10": _c10_w * mscale(c10_i, c10_t),
-        "token_mid_cos": _mid_cos_w * mscale(mid_cos_i, mid_cos_t),
-        "token_direct_ctx": _direct_ctx_w * mscale(direct_ctx_i, direct_ctx_t),
-        "token_ctx_recon": _ctx_recon_w * mscale(ctx_recon_i, ctx_recon_t),
-        "token_center_cos": _center_cos_w * center_cos_t,
-        "token_center_cos_img": _center_cos_img_w * center_cos_i,
-        "token_frontend_center_cos": _front_center_w * front_cos_t,
-        "token_frontend_center_cos_img": _front_center_img_w * front_cos_i,
         "token_frontend_center_anchor": _front_anchor_w * front_anchor_loss_t,
-        "token_frontend_center_anchor_img": _front_anchor_img_w * front_anchor_loss_i,
-        "token_c17": _c17_w * c17_t,
-        "token_c17_img": _c17_img_w * c17_i,
+        "sample_contrast": _sc_w * sample_contrast,
         "cross_pred": (
             cfg.cross_mask_weight * cp_layered_raw
             if cp_norm_mode == "layered"
             else cfg.cross_mask_weight * mscale(cross_pred_i, cross_pred_t)),
-        "cross_pred_pool_residual": _cpr_w * cross_pred_pool_residual,
-        "region_jepa": float(getattr(cfg, "region_jepa_weight", 0.0) or 0.0) * region_jepa,
-        "region_phrase_margin": (
-            float(getattr(cfg, "region_phrase_margin_weight", 0.0) or 0.0)
-            * region_phrase),
-        "asv_verifier": (
-            float(getattr(cfg, "asv_verifier_weight", 0.0) or 0.0)
-            * asv_verifier),
-        "stat_pred_img": stat_pred_i,
-        "stat_pred_txt": stat_pred_t,
-        "cross_center": _center_w * mscale(cross_center_i, cross_center_t),
         "psi_readout": cfg.psi_readout_weight * mscale(psi_readout_i, psi_readout_t),
         "psi_stop": cfg.psi_stop_weight * mscale(psi_stop_i, psi_stop_t),
         "psi_var": cfg.psi_var_weight * escale(psi_var_i, psi_var_t),
@@ -6677,145 +3249,47 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     # —— 实验消融：只让 allowlist 中的损失进入 total/backward ——
     # full=既有总损失；paired_only 是 sample_contrast 的兼容别名；
     # 其他值为逗号分隔的 base 键（如 "recon,cross"），未列出的全部清零。
-    # 在 base 组装后清零，确保课程/PAC/world-size 包装都无法重新引入。
+    # 在 base 组装后清零，确保课程/world-size 包装都无法重新引入。
     _scope_raw = str(getattr(cfg, "loss_scope", "full")).strip()
     _scope = "sample_contrast" if _scope_raw == "paired_only" else _scope_raw
     if _scope != "full":
         if str(getattr(cfg, "ladder_stage", "full")) != "full":
             raise ValueError("loss_scope 非 full 时要求 ladder_stage=full")
         _allowed = {t.strip() for t in _scope.split(",") if t.strip()}
-        _content_word_head_allowed = "content_word_head" in _allowed
-        _allowed.discard("content_word_head")
         _unknown = _allowed - set(base)
         if _unknown:
             raise ValueError(f"loss_scope 未知损失键: {sorted(_unknown)}")
         for _key in base:
             if _key not in _allowed:
                 base[_key] = base[_key] * 0.0
-        if not _content_word_head_allowed:
-            content_word_head_loss_val = content_word_head_loss_val * 0.0
         stats["loss_scope"] = _scope_raw
-    # —— 统一重建–生成课程（DEV §2.2.75；默认关闭，逐字等价旧行为）——
-    # T1 跨模态权重按步数先打开；T3 生成权重需 source_gate 通过或到回退上界。
-    # Lean UnifiedReconGen U1/U3：w 为 0 时退化为同模态项；门未过且未到上界不推进。
-    if getattr(cfg, "unified_gen_curriculum", False):
-        from training.optin.losses import unified_gen_weights
-        _w_cross, _w_gen, _ = unified_gen_weights(
-            step, total_steps, cfg, source_gate=source_gate)
-        base["cross"] = _w_cross * base["cross"]
-        if "cross_pred" in base:
-            base["cross_pred"] = _w_cross * base["cross_pred"]
-        for _key in ("flow", "flow_cond", "image_flow", "psi_gen"):
-            if _key in base:
-                base[_key] = _w_gen * base[_key]
     # 谱势、escape 与高阶项只计算有效 token 空间，并按 DDP 全局矩口径缩放。
     total = (
         base["jepa"]
         + base["recon"]
-        + base["image_flow"]
         + base["cross"]
         + world * (
             base["token_spectral"]
             + base["token_trace"]
-            + base["token_trace_norm"]
-            + base["token_mpr"]
-            + base["token_corr"]
-            + base["token_within"]
             + base["escape_loss"]
             + base["align_higher"]
         )
-        + base["pooled_mean_pr"]      # C103：rank-local 前缀均值，不跨 rank 归并
-        + base.get("co_train_window_pr", 0.0)  # C609：encoder 共训窗口总协方差 PR
-        + base.get("co_train_mean_pr", 0.0)    # C609：encoder 共训均值 FIFO PR
-        + base["token_pos_spectral"]  # rank-local 位置统计，不乘 DDP world size
-        + base["token_within_pr"]      # 当前 microbatch W，rank-local，不乘 world
-        + base["token_pos_pr"]
-        + base["token_within_energy"]
-        + base["token_pos_energy"]
+        + base["pooled_mean_pr"]
+        + base.get("co_train_window_pr", 0.0)
+        + base.get("co_train_mean_pr", 0.0)
         + base["ssm_spec"]
         + base["gram_anchor"]
         + base["token_anchor"]
-        + base["token_center_anchor"]  # 当前 microbatch rank-local，不乘 world
-        + base["token_var"]            # §2.2.33 逐序列居中方差下限，rank-local
-        + (base["token_rank_sensitive"] if _rank_sens_w > 0.0 else 0.0)
-        + base["token_center_pr"]      # 同上；DDP 只归并参数梯度
-        + base["token_c9"]             # 逐序列 rank-local token 加权，不自动做 DDP 全局计数
-        + base["token_c10"]            # 同为当前 microbatch 逐序列弱方向目标
-        + base["token_mid_cos"]        # 中间前端块方向锚，rank-local
-        + base["token_direct_ctx"]     # C13：被替换位置 context→target，rank-local
-        + base["token_ctx_recon"]      # C14：masked context 的 replaced-only 重建
-        + base["token_center_cos"]     # C15：文本居中 context→anchor，rank-local
-        + base["token_center_cos_img"]  # C15：图像同构项，独立开关
-        + base["token_frontend_center_cos"]  # C16：文本 frontend norm 输出
-        + base["token_frontend_center_cos_img"]  # C16：图像 frontend norm 输出
-        + base["token_frontend_center_anchor"]  # C78：文本 frontend 锚能量归一化残差
-        + base["token_frontend_center_anchor_img"]  # C78：图像同构项，独立开关
-        + base["token_c17"]                      # C17：文本 anchor 白化残差，rank-local
-        + base["token_c17_img"]                  # C17：图像独立开关
+        + base["token_center_anchor"]
+        + base["token_frontend_center_anchor"]
         + base["cross_pred"]
-        + base["cross_pred_pool_residual"]
-        + base["region_jepa"]
-        + base["region_phrase_margin"]
-        + base["asv_verifier"]
-        + base["stat_pred_img"]
-        + base["stat_pred_txt"]
-        + base["cross_center"]
-        + base["cross_cf"]
-        + base["hard_pair_token"]
-        + base["hard_pair_text_token"]
-        + base["target_logit"]
-        + base["minimal_pair"]
-        + _cwh_w * content_word_head_loss_val  # DEV §2.2.130（weight=0 时精确 0）
-        + _snc_w * text_gate * snc_loss_val  # DEV §2.2.149（weight=0 时精确 0）
-        + base["cross_ms"]
-        + text_gate * base["cross_zero_util"]
         + base["native_pool"]
         + base["native_pool_residual"]
-        + base.get("canonical_distill", 0.0)  # DEV §2.2.179：CCD 必须进入 total/backward
-        + base.get("raw_teacher_mean", 0.0)  # DEV §2.2.226：RTA 必须进入 total/backward
-        + base.get("raw_teacher_wc", 0.0)  # DEV §2.2.259：WC-RTA 进入 total/backward
-        + base.get("raw_teacher_pgct", 0.0)  # DEV §2.2.275：PGCT 进入 total/backward
-        + base.get("raw_teacher_bltca", 0.0)  # DEV §2.2.278：BL-TCA 进入 total/backward
-        + base.get("raw_teacher_obdc", 0.0)  # DEV §2.2.279：OBDC 进入 total/backward
-        + base.get("raw_teacher_cdnrd", 0.0)  # DEV §2.2.281：CD-NRD 进入 total/backward
-        + base.get("cg_mce", 0.0)  # DEV §2.2.266：CG-MCE-M 默认关闭
-        + base.get("spt", 0.0)  # DEV §4.1.14 / SPT opt-in（默认关=精确 0）
-        + base.get("relational_metric", 0.0)  # DEV §2.2.159：默认关闭
-        + base.get("relational_metric_nce", 0.0)  # DEV §2.2.170：默认关闭
-        + base.get("z_mean_energy_barrier", 0.0)  # DEV §2.2.218 B2：默认关闭
-        + base["shared_subspace"]  # DEV §2.2.132：默认关闭；开启时必须进入 total/backward
+        + base.get("raw_teacher_mean", 0.0)
+        + base.get("spt", 0.0)
+        + base.get("z_mean_energy_barrier", 0.0)
         + base["native_token"]
-        + base["teacher_token_anchor"]
-        + base["teacher_global_pred"]
-        + base["teacher_global_pred_anti"]
-        + base["teacher_key_contrast"]
-        + base["frozen_bank"]
-        + base["cross_pool_distill"]
-        + base["semantic_cone"]
-        + base["word_proto"]     # DEV §2.2.119.4(9c)：词原型对齐，rank-local
-        + base["teacher_memory_distill"]
-        + base["teacher_cross_gram"]
-        + base["class_gram"]   # DEV §2.2.109：类均值 Gram 记忆目标，rank-local
-        + base["paired_hsic"]  # rank-local 配对统计，不乘 DDP world size
-        + base["paired_contrast"]  # 同为 rank-local 窗口配对，不跨 rank 归并
-        + base["caption_bow"]      # C209：B=1 有定义的多标签 BCE，不跨 rank 归并
-        + base.get("icb", 0.0)     # DEV §2.2.215：ICB token 集合绑定，rank-local
-        + base["itm"]              # §2.2.140.1：逐对 BCE，下界不含 Z；rank-local
-        + base["shared_concept"]   # DEV §2.2.80：文本锚定语义商空间 CE，rank-local
-        + base["shared_concept_token"]  # DEV §2.2.114：集合值 token MIL，rank-local
-        + base["instance_retention"]  # DEV §2.2.125：实例保护，rank-local
-        + base["source_swap_margin"]  # DEV §2.2.86：源交换重建 margin，rank-local
-        + base["residual_queue"]   # DEV §2.2.84：残差队列 InfoNCE，rank-local
-        + base["residual_vicreg"]  # DEV §2.2.85：残差 VICReg，rank-local
-        + base["cross_spectrum"]  # DEV §2.2.93：白化跨模态谱，rank-local
-        + base["pooled_frame"]    # DEV §2.2.154：pooled 帧对齐，rank-local
-        + base.get("adaptive_frame", 0.0)  # C632：U 学习或对偶软保护
-        + base["sample_contrast"]  # 样本级对比；DDP 只平均 local query 梯度
-        + base["sample_slot"]      # §2.2.52 共享槽级 InfoNCE；rank-local
-        + base["source_margin"]    # 反事实源 margin；错误源 detach，rank-local
-        + base["sample_contrast_anti"]  # P2：target 队列投影后的 VICReg，rank-local
-        + base["sample_anti"]      # 样本级队列 VICReg；同样不乘 world size
-        + base["sample_window_anti"]  # 当前 step 窗口 VICReg；rank-local
+        + base["sample_contrast"]
         + base["psi_readout"] * gates["psi_read"]
         + base["psi_stop"] * gates["psi_read"]
         + world * gates["psi_reg"] * (
@@ -6831,268 +3305,24 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         + base["score_dsm"]
         + base["score_anchor"] * gates["score_anchor"]
     )
-    if _af_mode != "off" and full_diagnostics:
-        for _af_key, _af_value in af_info.items():
-            if isinstance(_af_value, bool):
-                stats[f"adaptive_frame_{_af_key}"] = int(_af_value)
-            elif isinstance(_af_value, (int, float)):
-                stats[f"adaptive_frame_{_af_key}"] = float(_af_value)
     parts = {
         "jepa": (_ladder["image"] * jepa_i + _ladder["text"] * jepa_t),
         "jepa_img": jepa_i.detach(),
         "jepa_txt": jepa_t.detach() * _ladder["text"],
         "recon_img": recon_img_self * _ladder["decoder"],
         "recon_txt": recon_txt_self * _ladder["decoder"],
-        "image_flow": image_flow_raw * (0.0 if _ladder["decoder"] == 0 else 1.0),
         "cross_img": recon_img_cross * _ladder["cross"],
         "cross_txt": recon_txt_cross * _ladder["cross"],
-        "cross_cf": cross_cf_loss * _ladder["cross"],
-        "hard_pair_token": hard_pair_token_loss * _ladder["cross"],
-        "hard_pair_text_token": hard_pair_text_token_loss * _ladder["cross"],
-        "target_logit": target_logit_loss * _ladder["cross"],
-        "minimal_pair": minimal_pair_loss * _ladder["cross"],
-        **({"content_word_head": content_word_head_loss_val}
-           if _cwh_w > 0.0 else {}),
-        **({"snc": snc_loss_val} if _snc_w > 0.0 else {}),
-        **({"cg_mce": cg_mce_loss_val} if _cg_mce_w > 0.0 else {}),
         **({"spt": spt_aux_val} if spt_on else {}),
-        "cross_ms": cross_ms_loss * _ladder["cross"],
-        "cross_zero_util": zero_util_loss * _ladder["cross"],
         "native_pool": native_pool_loss,
         "native_pool_residual": native_pool_residual_loss,
-        **({"canonical_distill": canonical_distill} if _cd_w > 0.0 else {}),
         **({"raw_teacher_mean": raw_teacher_mean,
             "raw_teacher_mean_cos_image": float(rtm_info.get("image_cos") or 0.0),
             "raw_teacher_mean_cos_text": float(rtm_info.get("text_cos") or 0.0),
             "raw_teacher_mean_mse_image": float(rtm_info.get("image_mse") or 0.0),
             "raw_teacher_mean_mse_text": float(rtm_info.get("text_mse") or 0.0)}
            if _rtm_w > 0.0 else {}),
-        **({"raw_teacher_mean_full_cos_image": float(rtm_info.get("image_full_cos") or 0.0),
-            "raw_teacher_mean_full_cos_text": float(rtm_info.get("text_full_cos") or 0.0)}
-           if (_rtm_w > 0.0 and bool(rtm_info.get("shared_active"))) else {}),
-        **({f"semantic_core_residual_{k}": float(v)
-            for k, v in (rtm_info.get("corems") or {}).items()}
-           if (rtm_info.get("corems") or {}) else {}),
-        **({"raw_teacher_wc_cos_image": float(wc_info.get("image_cos") or 0.0),
-            "raw_teacher_wc_cos_text": float(wc_info.get("text_cos") or 0.0),
-            "raw_teacher_wc_mse_image": float(wc_info.get("image_mse") or 0.0),
-            "raw_teacher_wc_mse_text": float(wc_info.get("text_mse") or 0.0)}
-           if _wc_w > 0.0 else {}),
-        **({"raw_teacher_pgct": raw_teacher_pgct,
-            "raw_teacher_pgct_active": float(pgct_info.get("active") or 0.0),
-            "raw_teacher_pgct_ready": float(pgct_info.get("ready") or 0.0),
-            "raw_teacher_pgct_cos_image": float(pgct_info.get("image_cos") or 0.0),
-            "raw_teacher_pgct_cos_text": float(pgct_info.get("text_cos") or 0.0),
-            "raw_teacher_pgct_loss_image": float(pgct_info.get("image_loss") or 0.0),
-            "raw_teacher_pgct_loss_text": float(pgct_info.get("text_loss") or 0.0),
-            "raw_teacher_pgct_trace_image": float(pgct_info.get("image_W_trace") or 0.0),
-            "raw_teacher_pgct_trace_text": float(pgct_info.get("text_W_trace") or 0.0)}
-           if _pgct_w > 0.0 else {}),
-        **({"raw_teacher_bltca": raw_teacher_bltca,
-            "raw_teacher_bltca_active": float(bltca_info.get("active") or 0.0),
-            "raw_teacher_bltca_valid_rows": float(bltca_info.get("valid_rows") or 0),
-            "raw_teacher_bltca_loss_image": float(bltca_info.get("image_loss") or 0.0),
-            "raw_teacher_bltca_loss_text": float(bltca_info.get("text_loss") or 0.0),
-            "raw_teacher_bltca_shared_image": float(bltca_info.get("shared_image") or 0.0),
-            "raw_teacher_bltca_shared_text": float(bltca_info.get("shared_text") or 0.0),
-            "raw_teacher_bltca_private_image": float(bltca_info.get("private_image") or 0.0),
-            "raw_teacher_bltca_private_text": float(bltca_info.get("private_text") or 0.0),
-            "raw_teacher_bltca_cos_shared_image": float(
-                bltca_info.get("cos_shared_image") or 0.0),
-            "raw_teacher_bltca_cos_shared_text": float(
-                bltca_info.get("cos_shared_text") or 0.0),
-            "raw_teacher_bltca_cos_private_image": float(
-                bltca_info.get("cos_private_image") or 0.0),
-            "raw_teacher_bltca_cos_private_text": float(
-                bltca_info.get("cos_private_text") or 0.0),
-            "raw_teacher_bltca_private_mean_count": float(
-                bltca_info.get("private_mean_count") or 0)}
-           if _bltca_w > 0.0 else {}),
-        **({"raw_teacher_obdc": raw_teacher_obdc,
-            "raw_teacher_obdc_active": float(obdc_info.get("active") or 0.0),
-            "raw_teacher_obdc_valid_rows": float(obdc_info.get("valid_rows") or 0),
-            "raw_teacher_obdc_loss_image": float(obdc_info.get("image_loss") or 0.0),
-            "raw_teacher_obdc_loss_text": float(obdc_info.get("text_loss") or 0.0),
-            "raw_teacher_obdc_shared_image": float(obdc_info.get("shared_image") or 0.0),
-            "raw_teacher_obdc_shared_text": float(obdc_info.get("shared_text") or 0.0),
-            "raw_teacher_obdc_private_image": float(obdc_info.get("private_image") or 0.0),
-            "raw_teacher_obdc_private_text": float(obdc_info.get("private_text") or 0.0),
-            "raw_teacher_obdc_private_calibrated_image": float(
-                obdc_info.get("private_calibrated_image") or 0.0),
-            "raw_teacher_obdc_private_calibrated_text": float(
-                obdc_info.get("private_calibrated_text") or 0.0),
-            "raw_teacher_obdc_private_raw_image": float(
-                obdc_info.get("private_raw_image") or 0.0),
-            "raw_teacher_obdc_private_raw_text": float(
-                obdc_info.get("private_raw_text") or 0.0),
-            "raw_teacher_obdc_cos_shared_image": float(
-                obdc_info.get("cos_shared_image") or 0.0),
-            "raw_teacher_obdc_cos_shared_text": float(
-                obdc_info.get("cos_shared_text") or 0.0),
-            "raw_teacher_obdc_cos_private_image": float(
-                obdc_info.get("cos_private_image") or 0.0),
-            "raw_teacher_obdc_cos_private_text": float(
-                obdc_info.get("cos_private_text") or 0.0),
-            "raw_teacher_obdc_k_star": float(obdc_info.get("k_star") or 0),
-            "raw_teacher_obdc_private_dim": float(obdc_info.get("private_dim") or 0),
-            "raw_teacher_obdc_private_mean_count": float(
-                obdc_info.get("private_mean_count") or 0),
-            "raw_teacher_obdc_private_scale_image": float(
-                obdc_info.get("private_scale_image") or 0.0),
-            "raw_teacher_obdc_private_scale_text": float(
-                obdc_info.get("private_scale_text") or 0.0),
-            "raw_teacher_obdc_private_shrink_count_image": float(
-                obdc_info.get("private_shrink_count_image") or 0),
-            "raw_teacher_obdc_private_shrink_count_text": float(
-                obdc_info.get("private_shrink_count_text") or 0),
-            "raw_teacher_obdc_private_shrink_P_image": float(
-                obdc_info.get("private_shrink_P_image") or 0.0),
-            "raw_teacher_obdc_private_shrink_P_text": float(
-                obdc_info.get("private_shrink_P_text") or 0.0),
-            "raw_teacher_obdc_private_shrink_C_image": float(
-                obdc_info.get("private_shrink_C_image") or 0.0),
-            "raw_teacher_obdc_private_shrink_C_text": float(
-                obdc_info.get("private_shrink_C_text") or 0.0),
-            "raw_teacher_obdc_private_shrink_T_image": float(
-                obdc_info.get("private_shrink_T_image") or 0.0),
-            "raw_teacher_obdc_private_shrink_T_text": float(
-                obdc_info.get("private_shrink_T_text") or 0.0)}
-           if _obdc_w > 0.0 else {}),
-        **({"raw_teacher_cdnrd": raw_teacher_cdnrd,
-            "raw_teacher_cdnrd_active": float(cdnrd_info.get("active") or 0.0),
-            "raw_teacher_cdnrd_valid_rows": float(
-                cdnrd_info.get("valid_rows") or 0),
-            "raw_teacher_cdnrd_loss_image": float(
-                cdnrd_info.get("image_loss") or 0.0),
-            "raw_teacher_cdnrd_loss_text": float(
-                cdnrd_info.get("text_loss") or 0.0),
-            "raw_teacher_cdnrd_risk_empty_cur": float(
-                cdnrd_info.get("risk_empty_cur") or 0.0),
-            "raw_teacher_cdnrd_risk_m_cur": float(
-                cdnrd_info.get("risk_m_cur") or 0.0),
-            "raw_teacher_cdnrd_risk_o_cur": float(
-                cdnrd_info.get("risk_o_cur") or 0.0),
-            "raw_teacher_cdnrd_risk_j_cur": float(
-                cdnrd_info.get("risk_j_cur") or 0.0),
-            "raw_teacher_cdnrd_risk_empty_ema": float(
-                cdnrd_info.get("risk_empty_ema") or 0.0),
-            "raw_teacher_cdnrd_risk_m_ema": float(
-                cdnrd_info.get("risk_m_ema") or 0.0),
-            "raw_teacher_cdnrd_risk_o_ema": float(
-                cdnrd_info.get("risk_o_ema") or 0.0),
-            "raw_teacher_cdnrd_risk_j_ema": float(
-                cdnrd_info.get("risk_j_ema") or 0.0),
-            "raw_teacher_cdnrd_g_m_ema": float(
-                cdnrd_info.get("g_m_ema") or 0.0),
-            "raw_teacher_cdnrd_g_o_ema": float(
-                cdnrd_info.get("g_o_ema") or 0.0),
-            "raw_teacher_cdnrd_g_m_given_o_ema": float(
-                cdnrd_info.get("g_m_given_o_ema") or 0.0),
-            "raw_teacher_cdnrd_g_o_given_m_ema": float(
-                cdnrd_info.get("g_o_given_m_ema") or 0.0),
-            "raw_teacher_cdnrd_iota_ema": float(
-                cdnrd_info.get("iota_ema") or 0.0),
-            "raw_teacher_cdnrd_swap_requested": float(
-                cdnrd_info.get("swap_requested") or 0.0),
-            "raw_teacher_cdnrd_swap_applied": float(
-                cdnrd_info.get("swap_applied") or 0.0),
-            "raw_teacher_cdnrd_swap_frac": float(
-                cdnrd_info.get("swap_frac") or 0.0),
-            "raw_teacher_cdnrd_swap_fallback": float(
-                cdnrd_info.get("swap_fallback") or 0.0),
-            "raw_teacher_cdnrd_cond_empty_count": float(
-                (cdnrd_info.get("cond_counts") or [0, 0, 0, 0])[0]),
-            "raw_teacher_cdnrd_cond_m_count": float(
-                (cdnrd_info.get("cond_counts") or [0, 0, 0, 0])[1]),
-            "raw_teacher_cdnrd_cond_o_count": float(
-                (cdnrd_info.get("cond_counts") or [0, 0, 0, 0])[2]),
-            "raw_teacher_cdnrd_cond_j_count": float(
-                (cdnrd_info.get("cond_counts") or [0, 0, 0, 0])[3]),
-            "raw_teacher_cdnrd_donor_count": float(
-                cdnrd_info.get("donor_count") or 0.0),
-            "raw_teacher_cdnrd_risk_count": float(
-                cdnrd_info.get("risk_count") or 0.0),
-            **({
-                "raw_teacher_cdnrd_soft_weight_enabled": 1.0,
-                "raw_teacher_cdnrd_weighted_loss_image": float(
-                    cdnrd_info.get("weighted_image_loss") or 0.0),
-                "raw_teacher_cdnrd_weighted_loss_text": float(
-                    cdnrd_info.get("weighted_text_loss") or 0.0),
-                "raw_teacher_cdnrd_soft_weight_empty": float(
-                    cdnrd_info.get("soft_weight_empty") or 0.0),
-                "raw_teacher_cdnrd_soft_weight_m": float(
-                    cdnrd_info.get("soft_weight_m") or 0.0),
-                "raw_teacher_cdnrd_soft_weight_o": float(
-                    cdnrd_info.get("soft_weight_o") or 0.0),
-                "raw_teacher_cdnrd_soft_weight_j": float(
-                    cdnrd_info.get("soft_weight_j") or 0.0),
-                "raw_teacher_cdnrd_soft_weight_min": float(
-                    cdnrd_info.get("soft_weight_min") or 0.0),
-                "raw_teacher_cdnrd_soft_weight_max": float(
-                    cdnrd_info.get("soft_weight_max") or 0.0),
-                "raw_teacher_cdnrd_risk_fast_empty_ema": float(
-                    cdnrd_info.get("risk_fast_empty_ema") or 0.0),
-                "raw_teacher_cdnrd_risk_fast_m_ema": float(
-                    cdnrd_info.get("risk_fast_m_ema") or 0.0),
-                "raw_teacher_cdnrd_risk_fast_o_ema": float(
-                    cdnrd_info.get("risk_fast_o_ema") or 0.0),
-                "raw_teacher_cdnrd_risk_fast_j_ema": float(
-                    cdnrd_info.get("risk_fast_j_ema") or 0.0),
-                "raw_teacher_cdnrd_cond_eff_empty_count": float(
-                    (cdnrd_info.get("cond_eff_counts") or [0, 0, 0, 0])[0]),
-                "raw_teacher_cdnrd_cond_eff_m_count": float(
-                    (cdnrd_info.get("cond_eff_counts") or [0, 0, 0, 0])[1]),
-                "raw_teacher_cdnrd_cond_eff_o_count": float(
-                    (cdnrd_info.get("cond_eff_counts") or [0, 0, 0, 0])[2]),
-                "raw_teacher_cdnrd_cond_eff_j_count": float(
-                    (cdnrd_info.get("cond_eff_counts") or [0, 0, 0, 0])[3]),
-            } if cdnrd_info.get("soft_weight_enabled") else {}),
-            **({
-                "raw_teacher_cdnrd_rta_sp": 1.0,
-                "raw_teacher_cdnrd_rta_sp_lambda": float(
-                    cdnrd_info.get("rta_sp_lambda") or 0.0),
-                "raw_teacher_cdnrd_aux_unweighted": float(
-                    cdnrd_info.get("rta_sp_aux_unweighted") or 0.0),
-                "raw_teacher_cdnrd_cond_eff_empty_count": float(
-                    (cdnrd_info.get("cond_eff_counts") or [0, 0, 0, 0])[0]),
-                "raw_teacher_cdnrd_cond_eff_m_count": float(
-                    (cdnrd_info.get("cond_eff_counts") or [0, 0, 0, 0])[1]),
-                "raw_teacher_cdnrd_cond_eff_o_count": float(
-                    (cdnrd_info.get("cond_eff_counts") or [0, 0, 0, 0])[2]),
-                "raw_teacher_cdnrd_cond_eff_j_count": float(
-                    (cdnrd_info.get("cond_eff_counts") or [0, 0, 0, 0])[3]),
-            } if cdnrd_info.get("rta_sp_enabled") else {})}
-           if (_cdnrd_w > 0.0 or _cdnrd_sp) else {}),
-        # DEV §2.2.179：CCD 的两侧 cos 必须可观测（无诊断就无法区分“头在拟合”与
-        # “主干把 u 变得线性可读”）。
-        **({"canonical_distill_cos_image": float(canonical_info.get("image_cos") or 0.0),
-            "canonical_distill_cos_text": float(canonical_info.get("text_cos") or 0.0)}
-           if _cd_w > 0.0 else {}),
-        **({"canonical_distill_cos_self_image": float(canonical_info["self_cos"][0]),
-            "canonical_distill_cos_self_text": float(canonical_info["self_cos"][1])}
-           if (_cd_w > 0.0 and canonical_info.get("self_cos")) else {}),
-        # §2.2.159/§2.2.164 加权项、FIFO 行数与**分块未加权值**都进纯文本 loss 行：
-        # stats 只进 TB，而 G3 的「末步 ≤ 0.8× 首次非零步」与「cross 块在不在动」
-        # 需要在 train.log 里直接可读（联合模式下 cross 块才是机制本体）。
-        **({"relational_metric_nce": _rm_nce_w * relational_nce_loss}
-           if _rm_nce_w > 0.0 else {}),
-        **({"relational_metric": _rm_w * relational_loss,
-            "relational_metric_rows": float(relational_info.get("rows", 0)),
-            **{f"relational_metric_{_m}_blk": float(relational_info[_m]["loss"])
-               for _m in ("image", "text", "cross")
-               if isinstance(relational_info.get(_m), dict)}}
-           if _rm_w > 0.0 else {}),
-        **({"shared_subspace": shared_subspace_loss}
-           if _ssd_w > 0.0 else {}),
-        # (9k) 闭式适配器的 G0 读数必须进纯文本 loss 行（stats 只进 TB）：
-        # warmup 期间 fitted=0 且两项损失为 0，不能当作「已对齐」。
-        **({"native_pool_adapter_fitted": 1.0 if native_pool_info.get(
-                "adapter_fitted") else 0.0,
-            "native_pool_adapter_rows": float(native_pool_info.get(
-                "adapter_rows", 0)),
-            "native_pool_adapter_fit_cos": float(native_pool_info.get(
-                "adapter_fit_cos") or 0.0),
-            "native_pool_post_cos_image": float(native_pool_info.get(
+        **({"native_pool_post_cos_image": float(native_pool_info.get(
                 "image_cos") or 0.0),
             "native_pool_post_cos_text": float(native_pool_info.get(
                 "text_cos") or 0.0),
@@ -7100,47 +3330,8 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                 np_residual_info.get("image", {}).get("cos") or 0.0),
             "native_pool_residual_cos_text": float(
                 np_residual_info.get("text", {}).get("cos") or 0.0)}
-           if _np_cf_adapters is not None else {}),
+           if _np_w > 0.0 or _np_rw > 0.0 else {}),
         "native_token": native_token_loss,
-        "teacher_token_anchor": teacher_token_anchor,
-        "teacher_global_pred": teacher_global_pred,
-        "teacher_global_pred_anti": teacher_global_pred_anti,
-        "teacher_key_contrast": teacher_key_contrast + teacher_key_energy,
-        "frozen_bank": frozen_bank,
-        "cross_pool_distill": cross_pool_distill,
-        "semantic_cone": semantic_cone,
-        # 与 semantic_cone 的 S0 诊断同理：默认关时不加键，保持旧日志逐字不变。
-        **({"word_proto": word_proto,
-            "word_proto_valid": 1.0 if wp_info.get("valid") else 0.0,
-            "word_proto_cos_image_to_text_proto": _wp_log.get(
-                "cos_image_to_text_proto", 0.0),
-            "word_proto_cos_text_to_image_proto": _wp_log.get(
-                "cos_text_to_image_proto", 0.0),
-            "word_proto_words_ready_image": _wp_log.get("words_ready_image", 0.0),
-            "word_proto_words_ready_text": _wp_log.get("words_ready_text", 0.0),
-            # G1 裁决必须能在纯文本 loss 行里读到（stats 只进 TB，不入这行）：
-            # proto_pair_cos 要上升、proto_spread_* 不能塌、collapsed 词数要可控。
-            "word_proto_proto_pair_cos": _wp_log.get("proto_pair_cos", 0.0),
-            "word_proto_proto_spread_image": _wp_log.get("proto_spread_image", 0.0),
-            "word_proto_proto_spread_text": _wp_log.get("proto_spread_text", 0.0),
-            "word_proto_words_collapsed_image": _wp_log.get(
-                "words_collapsed_image", 0.0),
-            "word_proto_words_collapsed_text": _wp_log.get(
-                "words_collapsed_text", 0.0)}
-           if (_wp_w_i > 0.0 or _wp_w_t > 0.0) else {}),
-        # S0（§2.2.119.4）：锥的有效性读数必须出现在训练日志里（默认关时不加键，
-        # 保持旧日志逐字不变）。没有这三项就无法区分「机制没生效」与「机制无效」。
-        **({"semantic_cone_valid": 1.0 if cone_info["valid"] else 0.0,
-            "semantic_cone_cos_image": float(cone_info["cos_image"] or 0.0),
-            "semantic_cone_cos_image_raw": float(
-                cone_info.get("cos_image_raw") or 0.0),
-            "semantic_cone_mean_ready": float(bool(getattr(
-                model, "cone_mean_initialized", torch.zeros((), dtype=torch.bool)).item())),
-            "semantic_cone_active_image": float(cone_info["active_image"] or 0.0),
-            "semantic_cone_anchor_project": 1.0 if cone_info.get("proj") else 0.0}
-           if _cone_w > 0.0 else {}),
-        # 2026-12-15 秩守卫 engagement（DEV §2.2.119.4(10f)）：权重 0 时不加键，
-        # 旧日志逐字不变。没有这三项就无法判断「守卫没生效」与「守卫无效」。
         **({"pooled_mean_pr_guard_pr_image": float(
                 pmpr_info["image"].get("pr") or 0.0),
             "pooled_mean_pr_guard_valid_image": 1.0 if pmpr_info["image"].get(
@@ -7149,8 +3340,6 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                 pmpr_info["image"].get("r") or 0.0),
             "pooled_mean_pr_guard_g_image": float(
                 pmpr_info["image"].get("g") or 0.0),
-            # 2026-12-16：`pooled_mean_pr_side=text` 时也需要同样的 engagement 读数，
-            # 否则无法区分「守卫没生效」与「守卫无效」（与上面 image 键同源同口径）。
             "pooled_mean_pr_guard_pr_text": float(
                 pmpr_info["text"].get("pr") or 0.0),
             "pooled_mean_pr_guard_valid_text": 1.0 if pmpr_info["text"].get(
@@ -7160,8 +3349,6 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
             "pooled_mean_pr_guard_g_text": float(
                 pmpr_info["text"].get("g") or 0.0)}
            if _pmpr_w > 0.0 else {}),
-        # DEV (10s) EMA 守卫 engagement：β>0 时才加键（默认 0 时旧日志逐字不变）。
-        # n_eff 与 updates 是「可估计边界」的直接证据：r 必须 < n_eff-1 才有非空零集。
         **({"pooled_mean_pr_ema_beta": float(
                 getattr(cfg, "pooled_mean_pr_ema_beta", 0.0) or 0.0),
             "pooled_mean_pr_ema_n_eff_image": float(
@@ -7170,67 +3357,13 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                 pmpr_info["image"].get("ema_updates") or 0.0)}
            if float(getattr(cfg, "pooled_mean_pr_ema_beta", 0.0) or 0.0) > 0.0
            and _pmpr_w > 0.0 else {}),
-        "teacher_memory_distill": teacher_memory_distill,
-        "teacher_cross_gram": teacher_cross_gram,
         "token_spectral": token_spectral,
         "token_trace": token_trace,
-        "token_trace_norm": token_trace_norm,
-        "token_mpr": token_mpr,
-        "token_corr": token_corr,
-        "token_within": token_within_spectral,
         "pooled_mean_pr": pooled_mean_pr,
         **({"co_train_window_pr": co_train_window_pr,
             "co_train_mean_pr": co_train_mean_pr}
            if _ct_guard else {}),
-        "token_pos_spectral": token_pos_spectral,
-        "token_within_pr": token_within_pr_raw,
-        "token_pos_pr": token_pos_pr_raw,
-        "token_within_energy": token_within_energy_raw,
-        "token_pos_energy": token_pos_energy_raw,
-        "paired_hsic": paired_hsic,  # -HSIC；paired_hsic_value 是原始正值
-        "paired_contrast": paired_contrast,
-        "caption_bow": caption_bow,
-        **({
-            "icb": icb_loss,
-            "icb_valid_t2i": icb_stats.get("icb_valid_t2i", 0),
-            "icb_valid_i2t": icb_stats.get("icb_valid_i2t", 0),
-            "icb_invalid": icb_stats.get("icb_invalid", 0),
-            "icb_bank_size": icb_stats.get("icb_bank_size", 0),
-            "icb_donor_reencoded": icb_stats.get("icb_donor_reencoded", 0),
-            **{k: icb_stats.get(k, 0.0)
-               for k in ("icb_t2i", "icb_i2t",
-                         "icb_t2i_own", "icb_t2i_matched", "icb_t2i_random",
-                         "icb_t2i_margin_matched", "icb_t2i_margin_random",
-                         "icb_i2t_own", "icb_i2t_matched", "icb_i2t_random",
-                         "icb_i2t_margin_matched", "icb_i2t_margin_random",
-                         "icb_matched_surface_score", "icb_random_surface_score",
-                         "icb_valid_frac",
-                         "icb_mean_count", "icb_mean_updates",
-                         "icb_mean_img_norm", "icb_mean_txt_norm",
-                         "icb_centered_norm_ratio_img",
-                         "icb_centered_norm_ratio_txt")}
-        } if _icb_w > 0.0 else {}),
-        "itm": itm_loss.detach(),
-        "caption_bow_img": caption_bow_i.detach(),
-        "caption_bow_txt": caption_bow_t.detach(),
-        "shared_concept": shared_concept,
-        "shared_concept_token": shared_concept_token,
-        "shared_concept_token_mil": shared_concept_token_mil.detach(),
-        "instance_retention": instance_retention,
-        "source_swap_margin": source_swap_loss.detach(),
-        "shared_concept_img": shared_concept_i.detach(),
-        "shared_concept_txt": shared_concept_t.detach(),
-        "residual_queue": residual_queue.detach(),
-        "residual_vicreg": residual_vicreg.detach(),
-        "cross_spectrum": cross_spectrum.detach(),
-        "pooled_frame": pooled_frame.detach(),
-        **({"adaptive_frame": adaptive_frame_loss.detach()} if _af_mode != "off" else {}),
         "sample_contrast": sample_contrast,
-        "sample_slot": sample_slot,
-        "source_margin": source_margin,
-        "sample_contrast_anti": sample_contrast_anti,
-        "sample_anti": sample_anti,
-        "sample_window_anti": sample_window_anti,
         "escape_loss": escape_loss, "align_higher": align_higher,
         "ssm_spec": ssm_spec,
         "gram_anchor": gram_i + gram_t,
@@ -7238,80 +3371,11 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         "token_anchor_img": token_anchor_i.detach(),
         "token_anchor_txt": token_anchor_t.detach(),
         "token_center_anchor": center_anchor_i + center_anchor_t,
-        "token_var": token_var_i + token_var_t,
-        **({"token_rank_sensitive": rank_sensitive_t}
-           if _rank_sens_w > 0.0 else {}),
         "token_center_anchor_img": center_anchor_i.detach(),
         "token_center_anchor_txt": center_anchor_t.detach(),
-        "token_center_pr": center_pr_i + center_pr_t,
-        "token_center_pr_img": center_pr_i.detach(),
-        "token_center_pr_txt": center_pr_t.detach(),
-        "token_c9": c9_i + c9_t,
-        "token_c9_img": c9_i.detach(),
-        "token_c9_txt": c9_t.detach(),
-        "token_c10": c10_i + c10_t,
-        "token_c10_img": c10_i.detach(),
-        "token_c10_txt": c10_t.detach(),
-        "token_mid_cos": mid_cos_i + mid_cos_t,
-        "token_mid_cos_img": mid_cos_i.detach(),
-        "token_mid_cos_txt": mid_cos_t.detach(),
-        "token_direct_ctx": direct_ctx_i + direct_ctx_t,
-        "token_direct_ctx_img": direct_ctx_i.detach(),
-        "token_direct_ctx_txt": direct_ctx_t.detach(),
-        "token_direct_ctx_count_img": (img_mask & valid_i).sum().detach(),
-        "token_direct_ctx_count_txt": replaced_txt.sum().detach(),
-        "token_ctx_recon": ctx_recon_i + ctx_recon_t,
-        "token_ctx_recon_img": ctx_recon_i.detach(),
-        "token_ctx_recon_txt": ctx_recon_t.detach(),
-        "token_ctx_recon_count_img": (img_mask & valid_i).sum().detach(),
-        "token_ctx_recon_count_txt": replaced_txt.sum().detach(),
-        "token_center_cos": center_cos_t.detach(),
-        "token_center_cos_energy_txt": center_cos_energy_t,
-        "token_center_cos_anchor_energy_txt": center_cos_anchor_energy_t,
-        "token_center_cos_count_txt": replaced_txt.sum().detach(),
-        "token_center_cos_img_raw": center_cos_i.detach(),
-        "token_center_cos_energy_img": center_cos_energy_i,
-        "token_center_cos_anchor_energy_img": center_cos_anchor_energy_i,
-        "token_center_cos_count_img": (img_mask & valid_i).sum().detach(),
-        "token_frontend_center_cos": front_cos_t.detach(),
-        "token_frontend_center_cos_energy_txt": front_cos_energy_t,
-        "token_frontend_center_cos_anchor_energy_txt": front_cos_anchor_energy_t,
-        "token_frontend_center_cos_count_txt": valid_t.sum().detach(),
-        "token_frontend_center_cos_img_raw": front_cos_i.detach(),
-        "token_frontend_center_cos_energy_img": front_cos_energy_i,
-        "token_frontend_center_cos_anchor_energy_img": front_cos_anchor_energy_i,
-        "token_frontend_center_cos_count_img": valid_i.sum().detach(),
         "token_frontend_center_anchor": front_anchor_loss_t.detach(),
-        "token_frontend_center_anchor_img_raw": front_anchor_loss_i.detach(),
-        "token_c17": c17_t.detach(),
-        "token_c17_img_raw": c17_i.detach(),
         "cross_pred": (cp_layer_info["loss"] if cp_layer_info is not None
                        else cross_pred_i + cross_pred_t),
-        "cross_pred_pool_residual": cross_pred_pool_residual.detach(),
-        "region_jepa": region_info["loss"],
-        "region_jepa_groups": float(region_info["groups"]),
-        "region_jepa_images": float(region_info["images"]),
-        "region_jepa_patches": float(region_info["patches"]),
-        "region_jepa_valid": float(region_info["valid"]),
-        "region_jepa_pred_rms": region_info["pred_rms"],
-        "region_jepa_target_rms": region_info["target_rms"],
-        "region_phrase_margin": region_phrase_info["loss"],
-        "region_phrase_margin_valid": float(region_phrase_info["valid"]),
-        "region_phrase_margin_images": float(region_phrase_info["images"]),
-        "region_phrase_margin_groups": float(region_phrase_info["groups"]),
-        "region_phrase_margin_pairs": float(region_phrase_info["pairs"]),
-        "region_phrase_margin_pos_cos": region_phrase_info["pos_cos"],
-        "region_phrase_margin_neg_cos": region_phrase_info["neg_cos"],
-        "region_phrase_margin_gap": region_phrase_info["gap"],
-        "asv_verifier": asv_verifier_info["loss"],
-        "asv_verifier_valid": float(asv_verifier_info["valid"]),
-        "asv_verifier_rows": float(asv_verifier_info["rows"]),
-        "asv_verifier_pos_cos": asv_verifier_info["pos_cos"],
-        "asv_verifier_neg_cos": asv_verifier_info["neg_cos"],
-        "asv_verifier_gap": asv_verifier_info["gap"],
-        "stat_pred": stat_pred_raw_i + stat_pred_raw_t,
-        "stat_pred_img": stat_pred_raw_i.detach(),
-        "stat_pred_txt": stat_pred_raw_t.detach(),
         "cross_pred_img": cross_pred_i.detach(),
         "cross_pred_txt": cross_pred_t.detach(),
         "cross_pred_query_img_drop": float(img_drop_query),
@@ -7330,13 +3394,12 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                                        if cp_layer_info else cp_tgt_i_valid.any(dim=1).sum().detach()),
         "cross_pred_active_rows_txt": (cp_layer_info["targets"]["text"]["active_rows"].detach()
                                        if cp_layer_info else cp_tgt_t_valid.any(dim=1).sum().detach()),
-        "cross_center": cross_center_i + cross_center_t,
         "psi_readout": psi_readout_i + psi_readout_t,
         "psi_var": psi_var_i + psi_var_t,
         "psi_h_var": (psi_h_var_i + psi_h_var_t) * gates["psi_reg"],
         "psi_h_cov": (psi_h_cov_i + psi_h_cov_t) * gates["psi_reg"],
         "psi_stop": psi_stop_i + psi_stop_t,
-        # 改端（consist/nontriv/gen）记入阶段门控后的值：S1/S2 为 0，S3 起非 0（课程可观测）
+        # 改端（consist/nontriv/gen）记入门控后的值（placeholder 当前与未门控相同）
         "psi_consist": (psi_consist_i + psi_consist_t) * gates["psi_change"],
         "psi_nontriv": (psi_nontriv_i + psi_nontriv_t) * gates["psi_change"],
         "psi_gen": (psi_gen_i + psi_gen_t) * gates["psi_change"],
@@ -7374,21 +3437,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                 if info.get(key) is not None:
                     value = int(info[key]) if key in ("valid", "sequences", "tokens") else info[key]
                     parts[f"token_center_anchor_{key}_{mod}"] = value
-    if _var_w > 0.0:
-        for mod in ("img", "txt"):
-            info = token_var_info[mod]
-            for key in ("valid", "sequences", "tokens", "energy", "active_fraction"):
-                if info.get(key) is not None:
-                    value = int(info[key]) if key in ("valid", "sequences", "tokens") else info[key]
-                    parts[f"token_var_{key}_{mod}"] = value
-    if _rank_sens_w > 0.0:
-        info = rank_sensitive_info
-        for key in ("valid", "sequences", "tokens", "r_mean", "l_rank_mean",
-                    "trace_mean", "frob_mean", "effrank_over_r_mean"):
-            if info.get(key) is not None:
-                value = int(info[key]) if key in ("valid", "sequences", "tokens") else info[key]
-                parts[f"token_rank_sensitive_{key}_txt"] = value
-    if _front_anchor_w > 0.0 or _front_anchor_img_w > 0.0:
+    if _front_anchor_w > 0.0:
         for mod in ("img", "txt"):
             info = front_anchor_info[mod]
             for key in ("valid", "sequences", "tokens", "eligible_fraction",
@@ -7396,75 +3445,6 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                 if info.get(key) is not None:
                     value = int(info[key]) if key in ("valid", "sequences", "tokens") else info[key]
                     parts[f"token_frontend_center_anchor_{key}_{mod}"] = value
-    if _sp_w > 0.0 or _sp_iw > 0.0:
-        for mod, info in stat_pred_info.items():
-            for key in ("valid", "sequences", "coords", "hidden_fraction",
-                        "mean_target_var"):
-                if info.get(key) is not None:
-                    parts[f"stat_pred_{key}_{mod}"] = info[key]
-    if _center_pr_w > 0.0:
-        for mod in ("img", "txt"):
-            info = center_pr_info[mod]
-            for key in ("valid", "gate", "energy", "r", "pr", "sequences", "tokens", "raw_loss"):
-                if info.get(key) is not None:
-                    value = int(info[key]) if key in ("valid", "r", "sequences", "tokens") else info[key]
-                    parts[f"token_center_pr_{key}_{mod}"] = value
-    if _c9_w > 0.0:
-        for mod in ("img", "txt"):
-            info = c9_info[mod]
-            for key in ("valid", "loss_valid", "gate", "energy", "sequences", "tokens",
-                        "observed_tokens", "excluded_tokens", "eligible_fraction",
-                        "excluded_fraction", "r_mean", "r_min", "r_max", "r99_mean",
-                        "anchor_energy_mean", "online_energy_mean", "alpha_top_mean",
-                        "online_trace_min", "online_topr_trace_min", "raw_loss_d"):
-                if info.get(key) is not None:
-                    value = int(info[key]) if key in (
-                        "valid", "loss_valid", "sequences", "tokens", "observed_tokens",
-                        "excluded_tokens", "r_min", "r_max"
-                    ) else info[key]
-                    parts[f"token_c9_{key}_{mod}"] = value
-            for reason, count in info.get("reasons", {}).items():
-                parts[f"token_c9_reason_{reason}_{mod}"] = int(count)
-            for reason, count in info.get("reason_tokens", {}).items():
-                parts[f"token_c9_reason_tokens_{reason}_{mod}"] = int(count)
-            top1_fraction = info.get("anchor_r99_lt_2_top1_fraction_mean")
-            if top1_fraction is not None:
-                parts[f"token_c9_r99_lt_2_top1_fraction_{mod}"] = float(top1_fraction)
-    if _c10_w > 0.0:
-        for mod in ("img", "txt"):
-            info = c10_info[mod]
-            for key in ("valid", "loss_valid", "sequences", "tokens", "r_mean",
-                        "weak_mean", "weak_min", "active_directions", "raw_loss",
-                        "observed_tokens"):
-                if info.get(key) is not None:
-                    value = info[key]
-                    if key in ("valid", "loss_valid", "sequences", "tokens",
-                               "active_directions", "observed_tokens"):
-                        value = int(value)
-                    parts[f"token_c10_{key}_{mod}"] = value
-            for reason, count in info.get("reasons", {}).items():
-                parts[f"token_c10_reason_{reason}_{mod}"] = int(count)
-            for reason, count in info.get("reason_tokens", {}).items():
-                parts[f"token_c10_reason_tokens_{reason}_{mod}"] = int(count)
-    if _c17_w > 0.0 or _c17_img_w > 0.0:
-        for mod, enabled in (("img", _c17_img_w > 0.0), ("txt", _c17_w > 0.0)):
-            if not enabled:
-                continue
-            info = c17_info[mod]
-            for key in ("valid", "sequences", "tokens", "r_mean", "r_min", "r_max",
-                        "lambda_top_mean", "lambda_last_mean",
-                        "online_projection_energy_mean", "anchor_projection_energy_mean",
-                        "raw_loss", "observed_tokens"):
-                if info.get(key) is not None:
-                    value = info[key]
-                    if key in ("valid", "sequences", "tokens", "r_min", "r_max",
-                               "observed_tokens"):
-                        value = int(value)
-                    parts[f"token_c17_{key}_{mod}"] = value
-            for reason, count in info.get("reasons", {}).items():
-                parts[f"token_c17_reason_{reason}_{mod}"] = int(count)
-            for reason, count in info.get("reason_tokens", {}).items():
-                parts[f"token_c17_reason_tokens_{reason}_{mod}"] = int(count)
     # 细粒度 W/B 与 online/context/target/anchor 局部能量只在完整诊断或显式
     # micro-trace 时计算，避免默认每步额外 GPU→CPU 标量同步。均为只读 detach。
     detail_diagnostics = full_diagnostics or bool(os.environ.get("JEPA_MICRO_TRACE"))
@@ -7539,7 +3519,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                     parts[f"token_local_{suffix}_{mod}"] = zero
 
     # —— 诊断统计（不参与反传，仅 TensorBoard 观测；验证 math.md 核心命题是否成立）——
-    # 课程 gate 的实际效果已由乘 gate 的损失分项与 train/stage 覆盖。
+    # 课程 gate 的实际效果由乘 gate 的损失分项与 loss_contrib_* 覆盖。
     if full_diagnostics:
         # 1) 潜空间健康度与跨模态对齐：只在完整诊断步做归约/额外投影前向。
         from evaluation.evidence import Evidence
@@ -7577,16 +3557,14 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         with torch.no_grad():
             # 位置条件诊断在同一 optimizer step 的 microbatch 间做 Chan 合并；
             # 它不是 M̄/EMA checkpoint 状态，也不做 DDP 全局化。
-            if pos_stats_i is None:
-                old_pos_i = getattr(model, "_pos_diag_i", None) if model.training else None
-                pos_i = position_centered_diagnostics(img_tokens, valid_i, old_pos_i)
-                if model.training:
-                    model._pos_diag_i = pos_i["state"]
-            if pos_stats_t is None:
-                old_pos_t = getattr(model, "_pos_diag_t", None) if model.training else None
-                pos_t = position_centered_diagnostics(txt_tokens, semantic_t, old_pos_t)
-                if model.training:
-                    model._pos_diag_t = pos_t["state"]
+            old_pos_i = getattr(model, "_pos_diag_i", None) if model.training else None
+            pos_i = position_centered_diagnostics(img_tokens, valid_i, old_pos_i)
+            if model.training:
+                model._pos_diag_i = pos_i["state"]
+            old_pos_t = getattr(model, "_pos_diag_t", None) if model.training else None
+            pos_t = position_centered_diagnostics(txt_tokens, semantic_t, old_pos_t)
+            if model.training:
+                model._pos_diag_t = pos_t["state"]
             for mod, pos in (("img", pos_i), ("txt", pos_t)):
                 prefix = f"token_pos_{mod}"
                 stats[f"{prefix}_n"] = pos["n"]
@@ -7595,10 +3573,6 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                 stats[f"{prefix}_l2"] = pos["l2"]
                 stats[f"{prefix}_rank_r"] = pos["r"]
                 stats[f"{prefix}_rank_pooled"] = pos["r_pooled"]
-                if _pos_w > 0.0 and pos_stats_i is not None and mod == "img":
-                    stats[f"{prefix}_loss_valid"] = int(pos_stats_i["valid"])
-                elif _pos_w > 0.0 and pos_stats_t is not None and mod == "txt":
-                    stats[f"{prefix}_loss_valid"] = int(pos_stats_t["valid"])
                 top1, pr = covariance_rank_diagnostics(
                     pos["W"].new_tensor(pos["n"]), pos["W"])
                 if pos["l2"] > 0 and math.isfinite(float(top1)) and math.isfinite(float(pr)):
@@ -7611,25 +3585,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                     stats[f"{prefix}_pr_over_d"] = Evidence.unavailable(
                         "NO_POSITION_WITH_N_GE_2_OR_ZERO_WITHIN_GRAM",
                         n=int(pos["n"]))
-                ginfo = grouped_info["pos_i" if mod == "img" else "pos_t"]
-                if ginfo is not None:
-                    for key in ("reason", "r_max"):
-                        stats[f"group_pos_{key}_{mod}"] = ginfo[key]
-                    for key in ("pr", "t", "q_sigma", "gate", "energy", "h"):
-                        value = ginfo[key]
-                        if value is not None:
-                            stats[f"group_pos_{key}_{mod}"] = (
-                                float(value.detach().cpu()) if torch.is_tensor(value) else float(value))
             for mod, key in (("img", "within_i"), ("txt", "within_t")):
-                ginfo = grouped_info[key]
-                if ginfo is not None:
-                    for stat_key in ("reason", "r_max"):
-                        stats[f"group_within_{stat_key}_{mod}"] = ginfo[stat_key]
-                    for stat_key in ("pr", "t", "q_sigma", "gate", "energy", "h"):
-                        value = ginfo[stat_key]
-                        if value is not None:
-                            stats[f"group_within_{stat_key}_{mod}"] = (
-                                float(value.detach().cpu()) if torch.is_tensor(value) else float(value))
                 seq = seq_i if mod == "img" else seq_t
                 if seq is not None:
                     stats[f"group_within_n_{mod}"] = seq["n"]
@@ -7768,14 +3724,12 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                                 "INSUFFICIENT_SEQUENCES_G_LT_2", n=int(g_value))
 
     # M̄ 的 slow 方差赤字与 fast−slow 漂移只在其消费者启用时记录：Adapt-M5 读取
-    # adapt_gate_space，M̄ Δ 课程门控读取 token；完整逐空间状态可用 dev/diag_mbar.py
-    # 从 checkpoint 离线检查，避免每次诊断写 16 条无人消费的曲线。
+    # adapt_gate_space；完整逐空间状态可用 dev/diag_mbar.py 从 checkpoint 离线检查，
+    # 避免每次诊断写 16 条无人消费的曲线。
     mbar_spaces = set()
     if getattr(cfg, "adapt_gate_enabled", False):
         _adapt_space = getattr(cfg, "adapt_gate_space", "token")
         mbar_spaces.add("token" if _adapt_space in ("align", "pooled") else _adapt_space)
-    if getattr(cfg, "curriculum_use_mbar_delta", False):
-        mbar_spaces.add("token")
     if full_diagnostics and mbar_spaces and hasattr(model, "memory_bank"):
         for mod in ("image", "text"):
             for space in sorted(mbar_spaces):
@@ -7792,95 +3746,21 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         # 与 total 使用完全相同的 gate/world-size；recon/cross 在原始 parts 中拆成
         # 图像与文本，这里保留总损失的组合键，便于逐项求和与总 loss 对账。
         gate_factor = {
-            "jepa": 1.0, "recon": 1.0, "image_flow": 1.0, "cross": 1.0,
-            # base["cross_cf"] 已在上面乘过一次 text_gate；total 直接加
-            # base["cross_cf"]，这里不得再次门控，否则 weighted 归因变成 g_T²。
-            "cross_cf": 1.0,
-            "hard_pair_token": 1.0,
-            "hard_pair_text_token": 1.0,
-            # base["target_logit"] 与 C1 一样已经乘过文本门，不得二次门控。
-            "target_logit": 1.0,
-            "minimal_pair": 1.0,
-            # DEV §2.2.130：base 里的人头项已含 _cwh_w，且未乘 text_gate。
-            "content_word_head": 1.0,
-            # DEV §2.2.149：base["snc"] 已含 _snc_w 与 text_gate，不得二次门控。
-            "snc": 1.0,
-            "cross_ms": 1.0,
-            "cross_zero_util": text_gate,
+            "jepa": 1.0, "recon": 1.0, "cross": 1.0,
+            "spt": 1.0,
             "native_pool": 1.0,
             "native_pool_residual": 1.0,
-            # DEV §2.2.179：base["canonical_distill"] 已含 _cd_w，逐样本、无课程门。
-            "canonical_distill": 1.0,
-            # DEV §4.1.14 / SPT：base["spt"] 已含各项权重，逐样本、无额外门。
-            "spt": 1.0,
             "raw_teacher_mean": 1.0,
-            "raw_teacher_wc": 1.0,
-            "raw_teacher_pgct": 1.0,
-            "raw_teacher_bltca": 1.0,
-            "raw_teacher_obdc": 1.0,
-            "raw_teacher_cdnrd": 1.0,
-            "shared_subspace": 1.0,
             "native_token": 1.0,
-            "instance_retention": 1.0,
-            "teacher_token_anchor": 1.0,
-            "teacher_global_pred": 1.0,
-            "teacher_global_pred_anti": 1.0,
-            "teacher_key_contrast": 1.0,
-            "frozen_bank": 1.0,
-            "cross_pool_distill": 1.0,
-            "semantic_cone": 1.0,
-            "word_proto": 1.0,
-            "teacher_memory_distill": 1.0,
-            "teacher_cross_gram": 1.0,
-            "class_gram": 1.0,  # rank-local，不跨 rank 归并
             "token_spectral": world, "token_trace": world,
-            "token_trace_norm": world, "token_mpr": world, "token_corr": world,
-            "token_within": world, "pooled_mean_pr": 1.0,
+            "pooled_mean_pr": 1.0,
             "co_train_window_pr": 1.0, "co_train_mean_pr": 1.0,
-            "token_pos_spectral": 1.0,
-            "token_within_pr": 1.0, "token_pos_pr": 1.0,
-            "token_within_energy": 1.0, "token_pos_energy": 1.0,
-            "paired_hsic": 1.0, "paired_contrast": 1.0,
-            "caption_bow": 1.0,
-            "icb": 1.0,
-            # §2.2.140.1：base["itm"] 已含 itm_weight，与 caption_bow 同口径。
-            "itm": 1.0,
-            "shared_concept": 1.0,
-            "shared_concept_token": 1.0,
-            "source_swap_margin": 1.0,
-            "residual_queue": 1.0,
-            "residual_vicreg": 1.0,
-            "cross_spectrum": 1.0,
-            "pooled_frame": 1.0,  # DEV §2.2.154：rank-local，已含权重
-            "adaptive_frame": 1.0,  # C632：rank-local，已含 λ
-            "sample_contrast": 1.0, "sample_slot": 1.0, "source_margin": 1.0,
-            "sample_contrast_anti": 1.0, "sample_anti": 1.0,
-            "sample_window_anti": 1.0,
+            "sample_contrast": 1.0,
             "escape_loss": world, "align_higher": world,
             "ssm_spec": 1.0, "gram_anchor": 1.0, "token_anchor": 1.0,
-            "token_center_anchor": 1.0, "token_center_pr": 1.0,
-            "token_var": 1.0,
-            "token_rank_sensitive": 1.0,
-            "token_c9": 1.0,
-            "token_c10": 1.0,
-            "token_mid_cos": 1.0,
-            "token_direct_ctx": 1.0,
-            "token_ctx_recon": 1.0,
-            "cg_mce": 1.0,
-            "token_center_cos": 1.0,
-            "token_center_cos_img": 1.0,
-            "token_frontend_center_cos": 1.0,
-            "token_frontend_center_cos_img": 1.0,
+            "token_center_anchor": 1.0,
             "token_frontend_center_anchor": 1.0,
-            "token_frontend_center_anchor_img": 1.0,
-            "token_c17": 1.0, "token_c17_img": 1.0,
             "cross_pred": 1.0,
-            "cross_pred_pool_residual": 1.0,
-            "region_jepa": 1.0,
-            "region_phrase_margin": 1.0,
-            "asv_verifier": 1.0,
-            "stat_pred_img": 1.0, "stat_pred_txt": 1.0,
-            "cross_center": 1.0,
             "psi_readout": gates["psi_read"], "psi_stop": gates["psi_read"],
             "psi_var": world * gates["psi_reg"],
             "psi_h_var": world * gates["psi_reg"],
@@ -7888,9 +3768,6 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
             "psi_consist": gates["psi_change"], "psi_nontriv": gates["psi_change"],
             "psi_gen": gates["psi_change"], "flow": 1.0, "flow_cond": 1.0,
             "score_dsm": 1.0, "score_anchor": gates["score_anchor"],
-            # DEV §2.2.159：关系度量蒸馏是全局项（不按 token 门控）。
-            "relational_metric": 1.0,
-            # DEV §2.2.218 B2：全局均值能量势垒（默认关闭）。
             "z_mean_energy_barrier": 1.0,
         }
         contrib = {
@@ -7933,40 +3810,13 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                 "higher": world * base["align_higher"],
                 "gram_anchor": base["gram_anchor"],
                 "token_anchor": base["token_anchor"],
-                **({"token_rank_sensitive": base["token_rank_sensitive"]}
-                   if _rank_sens_w > 0.0 else {}),
-                "token_within_pr": base["token_within_pr"],
-                "token_pos_pr": base["token_pos_pr"],
-                "token_within_energy": base["token_within_energy"],
-                "token_pos_energy": base["token_pos_energy"],
                 "cross_pred": base["cross_pred"],
-                "cross_pool_distill": base["cross_pool_distill"],
-                "teacher_memory_distill": base["teacher_memory_distill"],
-                "teacher_cross_gram": base["teacher_cross_gram"],
                 "sample_contrast": base["sample_contrast"],
-                "source_margin": base["source_margin"],
-                "sample_contrast_anti": base["sample_contrast_anti"],
-                "sample_anti": base["sample_anti"],
-                "sample_window_anti": base["sample_window_anti"],
-                # §2.2.28 item 7：C42/C43 的读出梯度必须可见，否则无法区分
-                # “query 没有梯度”与“query 有梯度但被共模压小”。
                 "native_pool": float(getattr(cfg, "native_pool_distill_weight", 0.0)
                                      or 0.0) * base["native_pool"],
                 "native_pool_residual": float(getattr(
                     cfg, "native_pool_residual_weight", 0.0) or 0.0)
                     * base["native_pool_residual"],
-                "shared_subspace": float(getattr(
-                    cfg, "shared_subspace_distill_weight", 0.0) or 0.0)
-                    * base["shared_subspace"],
-                "teacher_token_anchor": float(getattr(
-                    cfg, "teacher_token_anchor_weight", 0.0) or 0.0)
-                    * base["teacher_token_anchor"],
-                "teacher_global_pred": float(getattr(
-                    cfg, "teacher_global_pred_weight", 0.0) or 0.0)
-                    * base["teacher_global_pred"],
-                "teacher_global_pred_anti": float(getattr(
-                    cfg, "teacher_global_pred_anti_weight", 0.0) or 0.0)
-                    * base["teacher_global_pred_anti"],
                 "psi_readout": base["psi_readout"] * gates["psi_read"],
                 "psi_var": world * gates["psi_reg"] * base["psi_var"],
                 "psi_h_var": world * gates["psi_reg"] * base["psi_h_var"],

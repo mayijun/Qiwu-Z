@@ -7,6 +7,8 @@
 > 2026-12-14 归档整理：正文自身结论已明确停止/否定且不再保留开放前提的 §2.2.47、§2.2.48、§2.2.50、§2.2.51、§2.2.52、§2.2.56、§2.2.71 已迁入 [archive.md](archive.md)，原位保留 `<a id>` 指针。其余阴性记录仍留在本文件，作为边界证据或开放候选。
 >
 > 2026-12-22 代码清理：未接默认训练/前向的 modality 协议、参考标定与 reliability/readout_routing 等死模块已从 `model/` 删除，相关记录保留为历史推导；opt-in 实验模块统一迁至 `model/optin/`（下文原 `model/<name>.py` 路径对应改为 `model/optin/<name>.py`），默认主干字段留在 `model/config.py`，opt-in 字段在 `model/optin/config.py`。训练侧同构清理：未接入活跃路径的 `training/z_transform.py` 已删除；`cg_mce`、`joint_window`、opt-in 损失 helper、opt-in CLI 参数与 `build_config` 关键字统一迁至 `training/optin/` 并按分支懒加载（下文涉及这些实现的位置以 `training/optin/` 为准），历史实验记录中的旧路径仅作归档参考。
+> 2026-12-25 新分支 opt-in 清理：切换到 transformer 主干 + MLSR + SPT auto-z0 新分支后，除 SPT、MLSR、sequence_mean_bank 及 0.3b_stream 仍在用的 RTA/SAP/pooled_mean_pr/reader LIF 参数外，旧分支 opt-in 模块（含 PGCT、BLTCA、OBDC、CDNRD、teacher_anchor、shared_concept、adaptive_frame、source_adaln、MT-LRA、SBPT、joint_window、closed_form adapter 等）及其配置字段、CLI、损失/模型分支与测试已从代码整块删除。**下文各节中“已实现 opt-in / `model/optin/<name>.py` / `training/optin/<name>.py` / 对应 CLI 与测试”等描述均指 2026-12-25 清理前的历史实现，不再代表当前代码；相关数学推导与实验记录仅作为历史候选与边界证据保留。**
+>
 > 2026-12-22 归档整理（语义对齐框架）：正文自身已停止/否定、实测失败或仅保留历史证据的 §2.2.86、§2.2.90、§2.2.112、§2.2.114、§2.2.119（主节及 .6/.7/.8；既有 .5/.9/.10 归档指针保留）、§2.2.123、§2.2.124、§2.2.125、§2.2.133、§2.2.134、§2.2.141、§2.2.148、§2.2.149、§2.2.156、§2.2.178、§2.2.215、§2.2.256、§2.2.263–§2.2.265、§2.2.269–§2.2.270、§2.2.272、§2.2.276、§2.2.278 已迁入 [archive.md](archive.md)，原位保留 `<a id>` 指针。其余阴性记录仍留在本文件，作为边界证据或开放候选。
 >
 > 返回 [math.md 索引](../math.md)。
@@ -1312,7 +1314,7 @@ $$\mathbb E_{z,z'}[(z^\top z')^r]=\sum_{j_1,\dots,j_r}\bigl(\mathbb E[z_{j_1}\cd
 
 **推论：S1 的全分布 / 高阶约束路径。**
 
-- **已可用**：`score_anchor`（EBReg，§2.2.9）把 $Z$ 推向解析固定目标 $\mathcal N(0,I)$（score $=-z$），不依赖批统计、也不依赖累积核统计，$B=1$ 有效、塌缩处逃逸梯度非零（`collapse_score_anchor_pos_of_ne_zero`），且现已全程开启（`score_anchor_start` 默认 0.0，与课程阶段解耦，见 [losses.py](file:///home/simon-ma/JEPA/training/losses.py) `curriculum_stage`）。这是当前 S1 最稳健的全分布兜底。
+- **已可用**：`score_anchor`（EBReg，§2.2.9）把 $Z$ 推向解析固定目标 $\mathcal N(0,I)$（score $=-z$），不依赖批统计、也不依赖累积核统计，$B=1$ 有效、塌缩处逃逸梯度非零（`collapse_score_anchor_pos_of_ne_zero`），且现已无条件全程开启（旧 `score_anchor_start` 与课程门控已于 2026-12-25 随 §3.4.2 移除，见 [losses.py](file:///home/simon-ma/JEPA/training/losses.py) `forward_losses`）。这是当前最稳健的全分布兜底。
 - **若要核机制进 S1**：需扩展 $\bar M$ 存**随机傅里叶特征（RFF）均值** $\bar\phi=\frac{1}{n}\sum_i\phi(z_i)$（$\phi$ 为 $k$ 的 RFF 映射，固定维 $m$），目标 $\mathbb E_{z\sim\mathcal N(0,I)}[\phi(z)]$ 解析可算；$\bar\phi$ 跨 step 可累积、小 batch 友好。但这是**新存储结构**（既非 $(n,\mu,C)$ 也非边际高阶矩），需新推导（RFF 近似误差界、与 §2.6 $Z$ 连续性契约、小 batch 累积稳定性）+ Lean 验证，目前未做——按 AGENTS.md 门禁，落地前必须先补推导与证明，否定即停止。
 
 > **空间相对性补注（2026-12-03）**：本节「核机制在 S1 不可用」的结论是**空间相关**的——它针对 align 投影空间（$n=B_{\text{eff}}\ll d$，核 Gram 恒秩亏）。在 backbone token $Z$ 空间，$n=B_{\text{eff}}\times N$（$N$ = 每图 token 数），0.3b 及以上单图即有 $N>d$，当前 microbatch 的核 Gram 可**绕过 $\bar M$ 直接计算**，S1 可用、无需 RFF 新存储。完整推导见 **§2.2.13.8**；§2.2.13.7 轴 4 的状态据此更新。
@@ -3654,7 +3656,7 @@ $$\mathcal L_{\text{repel}}^{\text{hinge}}(Z):=\frac{1}{n(T-1)}\sum_{i,t}\max\!\
 | 1 | math.md 推导完成（本节） | ✅ |
 | 2 | Lean 形式化验证 SFC-1（边缘不可区分）/ SFC-2（repel 区分）/ hinge 性质，无 sorry，`lake build` 通过 | ✅（`AntiCollapse/Temporal/TimeRepulsion.lean`，hinge 部分为本次新增） |
 | 3 | 实验验证：hinge 在小 batch 下不引入不稳定、表征信息含量（探针 / 下游任务）改善 | ⏳ 未做；否定即停止，不得落地 |
-| 4 | 与现有课程门控（§3.4.2 四阶段）的兼容性：S1（先写 / 建 Z）阶段是否应关闭 repel hinge（避免在建 Z 期惩罚必要的慢启动） | ⏳ 待设计，参照 score_anchor 的「全程开启 + 冷启动小非零初始化」策略（score 头 $\mathcal N(0,0.02^2)$ 初始化 + `score_anchor_start` 默认 0.0 与课程解耦） |
+| 4 | 与课程门控的兼容性：旧 §3.4.2 四阶段课程已于 2026-12-25 移除（归档见 archive §3.4.2），当前默认 `curriculum_mode="stream"`（单阶段全损失静态开启）；是否关闭 repel hinge 需待新课程模式确定后再设计 | ⏳ 待设计，参照 score_anchor 的「全程开启 + 冷启动小非零初始化」策略（score 头 $\mathcal N(0,0.02^2)$ 初始化，无课程门控） |
 
 
 <a id="sec-2.2.16"></a>
@@ -4601,7 +4603,11 @@ L_P=\begin{cases}
 **裁决与边界。** 暂不实现“固定一个随机 \(P\) 的谱势百步训练”，不扫描 \(r\)/种子，也不据此否定所有子空间方法。只覆盖两个同构 ckpt、64个 eval 样本和预定三个 \(r\)，不覆盖训练分布、其他 step/seed、多投影平均、长度校正或跨 step 记忆。若继续，必须先区分三种统计单位，规定 \(G\le r\) 时序列均值 INVALID 或合法跨 step 记忆，建立长度/秩帽基线及多 \(P\) 聚合，并在第二数据流复现；任何新损失仍须先推导投影协方差的零集/尺度/梯度边界、Lean 核心命题、B=1/g=4 与固定 held-out 验收。详见 [C118 报告](../experiments/2026-12-09_c118-subspace-audit/README.md)。后续 C132 用同批真实特征做跨窗口只读反事实：文本长度线性模型仅解释均值能量约17–23%，前两主方向占42–51%；长度/top1/top2 去除提高 PR 但所有 pooled retrieval margin 区间跨0、长度相关跨窗变号，故不提出简单长度残差化或去主方向训练目标，也不把 PR 上升当配对收益；不否定独立 train 参考、非线性/位置/内容校正或 token 级方案，详见 [C132 报告](../experiments/2026-12-09_c132-pooled-confounds/README.md)。
 
 <a id="sec-2.2.16-c139"></a>
-**C139. `token_spectral` 的 PAC 模态门控解耦（DEV；先 Lean，再默认关闭接线；不预设收益）。** C134 日志显示早期文本谱核可高于图像（step5 \(L_T\approx2.19,L_I\approx1.14\)），但默认图像锚定 \(g_T=1-p\approx0.091\)，而 \(g_I=p\approx0.909\)。因此总谱标量仍主要由图像项决定。PAC-off 历史对照同时改变损失门控、new 组 \(3\times\) lr 与 shared 在 S2 的 \(0.1\times\) lr，不能识别这一耦合的独立作用；C139 只检验 `token_spectral` 的组合方式，不重复 PAC 全关实验。
+**C139. `token_spectral` 的 PAC 模态门控解耦（历史 DEV；2026-12-25 旧 PAC/课程已移除归档，见 [archive §3.4.2](archive.md#sec-3.4.2)）。**
+
+> **现状注记**：`pac_anchor_prob` 与 PAC 门控已删除；默认 `curriculum_mode="stream"`（以及 `"none"`）下 `curriculum_gates` 恒为 1.0（stream 仅保留 cross-mask 300 步线性爬升）；因此默认 `escale` 项为 \(\lambda_I L_I+\lambda_T L_T\)，而 `token_spectral_pac_ungated=True` 改为等权 \(\tfrac12(\lambda_I L_I+\lambda_T L_T)\)。以下含 \(p\) 的推导仅作历史记录，不再对应当前默认契约。
+
+C134 日志显示早期文本谱核可高于图像（step5 \(L_T\approx2.19,L_I\approx1.14\)），但默认图像锚定 \(g_T=1-p\approx0.091\)，而 \(g_I=p\approx0.909\)。因此总谱标量仍主要由图像项决定。PAC-off 历史对照同时改变损失门控、new 组 \(3\times\) lr 与 shared 在 S2 的 \(0.1\times\) lr，不能识别这一耦合的独立作用；C139 只检验 `token_spectral` 的组合方式，不重复 PAC 全关实验。 C134 日志显示早期文本谱核可高于图像（step5 \(L_T\approx2.19,L_I\approx1.14\)），但默认图像锚定 \(g_T=1-p\approx0.091\)，而 \(g_I=p\approx0.909\)。因此总谱标量仍主要由图像项决定。PAC-off 历史对照同时改变损失门控、new 组 \(3\times\) lr 与 shared 在 S2 的 \(0.1\times\) lr，不能识别这一耦合的独立作用；C139 只检验 `token_spectral` 的组合方式，不重复 PAC 全关实验。
 
 **定义。** 令 \(L_I,L_T\) 为同一 `observe` 返回的 `calib⊕window` 谱核，\(w_s\) 为既有 `token_spectral_weight`，\(\lambda_I,\lambda_T>0\) 为 Adapt-M5 系数（关闭时均为1），\(p\in[0,1]\) 为 `pac_anchor_prob`。旧路径为
 \[
@@ -4843,7 +4849,7 @@ x=m+\ell_{\rm own}-\ell_{\rm other}^{\rm sg},\qquad
 \mathcal L_{\rm cf}=\operatorname{softplus}(x)=\log(1+e^x), \tag{C1.1}
 \]
 
-其中 \(m>0\) 是边际；默认 `sg` 表示 other 分支在 `no_grad` 下计算且不回传。实验开关 `cross_cf_other_detach=False` 可保留 other reader/decoder/query 的梯度（other 源 Z 仍 detach），此时使用完整差分 \(\nabla\ell_{\rm own}-\nabla\ell_{\rm other}\)，与 stop-grad 版不是同一目标梯度。实际 total 再乘独立配置权重与文本目标 PAC gate \(g_T\)，不乘 DDP world size。C50 起 `base` 已含一次 \(g_T\)，归因表不得再次相乘；默认图像锚定 \(g_T=1-p\)，文本锚定 \(g_T=p\)。详见 [§3.4.2 C50](active.md#sec-3.4.2-c50)。它只要求正确源的 CE 比错误源低 \(m\)，不是 InfoNCE、不是全局图文相似度，也不使用大 batch 负样本分母。
+其中 \(m>0\) 是边际；默认 `sg` 表示 other 分支在 `no_grad` 下计算且不回传。实验开关 `cross_cf_other_detach=False` 可保留 other reader/decoder/query 的梯度（other 源 Z 仍 detach），此时使用完整差分 \(\nabla\ell_{\rm own}-\nabla\ell_{\rm other}\)，与 stop-grad 版不是同一目标梯度。实际 total 再乘独立配置权重与文本目标门控 \(g_T\)（由 `training/curriculum.py::curriculum_gates` 提供；当前默认 `curriculum_mode="stream"` 下恒为 1.0（`none` 亦同；旧 PAC 映射 \(g_T=1-p\) 或 \(p\) 已随 2026-12-25 移除归档，见 [archive §3.4.2 C50](archive.md#sec-3.4.2-c50)）），不乘 DDP world size。C50 起 `base` 组装仍保留一次 \(g_T\) 的口径：若未来课程模式重新引入非 1 门控，归因表不得再次相乘。它只要求正确源的 CE 比错误源低 \(m\)，不是 InfoNCE、不是全局图文相似度，也不使用大 batch 负样本分母。
 
 **小 batch 负源。** \(B>1\) 时在当前 microbatch 内循环轮换图像源；\(B=1\) 时使用同一 optimizer window 内**上一个 microbatch** 的 detached \(Z_I\) 与 valid；严格 \(B=1,g=1\)、窗口尚无历史或当前文本无有效目标时精确旁路。每步清空，不使用跨 step 队列、不入 checkpoint。故默认额外状态只有上一块图像 Z/valid，约一份 \(B L_I d\) 激活的 detached 存储；不保存全量历史。负源不要求独立同分布，连续轨迹或相邻样本可能近似重复；other 也可能与 own 语义相近，因此“other 一定是错误配对”只是实验构造，不是数据定理。
 
@@ -5843,7 +5849,7 @@ C30 在首个 32 eval 行未发现精确/高相似 caption 或重复/近重复�
 \[
 x=m+\ell_{\rm own}-\ell_0,\qquad L_{\rm zu}=\operatorname{softplus}(x),
 \]
-total 加入 \(w_{\rm zu}g_TL_{\rm zu}\)，其中 \(g_T\) 是**文本目标**的 PAC 门控：默认 `anchor_modality=image` 时 \(g_T=1-p=g_{\rm new}\)，文本锚定时 \(g_T=p=g_{\rm anchor}\)；不乘 DDP world size。C50 前的实现硬编码 \(g_{\rm new}\)，只在默认图像锚定下等价；详见 [§3.4.2 C50](active.md#sec-3.4.2-c50)。`cross_zero_util_weight=0` 时不执行额外 reader/decoder 前向；>0 时每 microbatch 增加一次 detached reader+decoder 前向，但不保存基线激活，也不重跑图像/文本 encoder。`pad_id` 由 `forward_losses` 显式传入，不能沿用 C1 辅助函数中 pad=0 的历史默认。
+total 加入 \(w_{\rm zu}g_TL_{\rm zu}\)，其中 \(g_T\) 是**文本目标**门控，由 `training/curriculum.py::curriculum_gates` 提供（当前默认 `curriculum_mode="stream"` 下恒为 1.0，`none` 亦同；旧 PAC 映射 \(g_T=1-p\) 或 \(p\) 已随 2026-12-25 移除归档）；不乘 DDP world size。C50 的 `base` 组装口径与旧门控映射见 [archive §3.4.2 C50](archive.md#sec-3.4.2-c50)。`cross_zero_util_weight=0` 时不执行额外 reader/decoder 前向；>0 时每 microbatch 增加一次 detached reader+decoder 前向，但不保存基线激活，也不重跑图像/文本 encoder。`pad_id` 由 `forward_losses` 显式传入，不能沿用 C1 辅助函数中 pad=0 的历史默认。
 
 **C25.2 数学与 Lean 边界。** `ZeroAttentionUtility.lean` 复用 `CounterfactualSourceRanking` 的 violation/softplus/own 导数，证明 \(a+m\le z\Rightarrow x\le0\)、softplus 严格为正、等 CE 且 m=0 时 own 标量导数为 \(1/2\)；另用标量 witness 区分“零 attention 保留 q”与“全空 source 抑制整个 reader 状态”。它不证明真实 attention/MLP/Jacobian 非零、own 参数梯度非零、基线与诊断探针在所有 mask 下完全一致、Adam 更新、收敛、样本配对、检索或 grounding。满足 margin 时 softplus 仍为正，不是精确零 hinge；\(\ell_0\) detach 后只反传 own，不存在“把 zero 基线推高”的梯度。
 
@@ -7082,13 +7088,13 @@ R(s_t)=\frac{s_t}{\sqrt{\operatorname{mean}_j s_{tj}^2+\epsilon}},
    \tag{C307.1}
    \]
    因此 **C282 的 `legacy_init` 严格等式只在 \(s=0\) 时成立**；\(s>0\) 不再逐字等价旧前向。抽样在隔离的 CPU RNG 状态中进行，不消耗其他模块、mask 或数据流的全局随机数。旧 ckpt 缺读出键时，online 的初始化值复制到对应 target/anchor；已经保存的 EMA/anchor 值不被覆盖。
-3. **读出参数 LR：** `cd_rms`，\(s=0,\alpha=1\)，倍率 \(r=10,100\)，对照 C288 \(r=1\)。只把可训练的 `SSMBranchReadout` 参数从原来源组移入 `readout_<source>`，不改前向、损失或权重形状。若来源组原基础 LR 为 \(\eta_q\)（new/new_decoder 含 `pac_new_lr_scale`，shared 为基准），则
+3. **读出参数 LR：** `cd_rms`，\(s=0,\alpha=1\)，倍率 \(r=10,100\)，对照 C288 \(r=1\)。只把可训练的 `SSMBranchReadout` 参数从原来源组移入 `readout_<source>`，不改前向、损失或权重形状。若来源组原基础 LR 为 \(\eta_q\)（new/new_decoder 含静态倍率 `new_modality_lr_scale`，旧名 `pac_new_lr_scale`；shared 为基准），则
    \[
    \eta_{r,q}=r\eta_q,\qquad
-   \eta_{\rm readout\_shared}(t)=r\,\eta_{\rm base}\,z_{\rm PAC}(t),
+   \eta_{\rm readout\_shared}(t)=r\,\eta_{\rm base},
    \tag{C307.2}
    \]
-   其中 \(z_{\rm PAC}\) 与普通 shared 组相同；new/new_decoder 不乘 shared 的 PAC-z 系数。`PsiLayer.readout` 不是 SSM 分支读出，不得进入这些组。resume 的参数组顺序/state 兼容不在本轮新 run 的恢复路径中使用；若以后从 LR 实验 resume，必须先处理新增/重排参数组的 optimizer state 映射，不能假定旧 state 按位置自动对应。
+   旧公式中的课程缩放 \(z_{\rm PAC}(t)\) 已随 2026-12-25 旧课程/PAC 移除（当前课程 placeholder 恒 1）；new/new_decoder 也不乘 shared 的任何旧 PAC-z 系数。`PsiLayer.readout` 不是 SSM 分支读出，不得进入这些组。resume 的参数组顺序/state 兼容不在本轮新 run 的恢复路径中使用；若以后从 LR 实验 resume，必须先处理新增/重排参数组的 optimizer state 映射，不能假定旧 state 按位置自动对应。
 
 **证明与成本边界。** 本轮没有新的结构、损失或表征目标，不需要新的收敛定理；引用的 `SSMReadout.lean` 只支持上述有限代数及零门控边界，不证明高斯初始化有界、训练稳定、非零更新、跨模态配对或语义恢复。LR 缩放是优化器参数分组变化，不改变前向公式，也不构成学习率缩放收敛结论。读出参数数量与 C288 相同，α 不增加参数；三档均可由同一配置切换，B=1 下不依赖跨样本统计，不增加扫描串行阶段。主要成本仍是既有 \(d\to d\) 的 `c_proj` 与 0.3B 全模型前反向；独立参数组只改变 optimizer state 归属和日志，不显著改变显存/FLOPs。
 
@@ -7350,7 +7356,7 @@ w_g(t)\uparrow \iff \mathrm{gate}_t=\text{true}\ \lor\ t\ge t_{\max},\tag{URGC-2
 
 **7.1 C303 执行结果（B 臂，负结果）。** `p0h_s400` 续训 100 次 optimizer step（`B=1`、`grad_accum=4`、schedule 500），仅加课程开关：训练健康成立（`loss_contrib_psi_gen`/`flow`/`image_flow` 在 401–500 全 100 步精确为 0，无非有限 loss/grad，单点 grad 尖峰 step 493 被全局裁剪控制），但只读源依赖门在 step 400 与 step 500 的两窗口都不通过：own 与 zero/shuffled 的 CE 差最大仅 \(+0.0093\) nats（阈 0.05），step 500 上甚至反号（zero 略优，CI 不含 0），own 严格 top1 0.09–0.19 低于 \(1/K\) 与置换零 97.5% 分位。结论：T1 区间内提高 \(w_{\rm cross}\) 并关闭生成项没有让图像 source 在文本跨模态 CE 上可分辨；按预注册停在 T2，T3 保持关闭，下一步只做只读诊断（reader 忽略 vs decoder 不敏感），不追加训练、不调阈值。机制证据：同一行上 own 与 zero 的 CE 相关 0.999、斜率≈1，源身份只贡献 \(10^{-3}\) nats 量级、去掉源反而略优；跨 checkpoint 的 reader→decoder 分解显示源位移与 CE 一阶梯度近似正交（\(10\times\) 的 \(\Delta z\) 只对应 \(10^{-3}\) 的 \(\Delta\)CE，残留为二阶 nuisance），且读者输出本身仍可读出目标身份（C302）。证据见 [C303](../experiments/2026-12-13_c303-urgc-source-gate-b-arm/README.md)（单 seed、单 ckpt、100 步，非收敛或语义对齐结论）。
 
-**8. 接线点（实现保持默认关闭）。** `ladder_stage`（[losses.py](../training/losses.py)）承载 T0–T3 阶段标签；`curriculum_stage` / `curriculum_gates` 继续负责表征平稳判据，源依赖门并列接入而不替代 drift 门；`pac_anchor_prob` 只负责模态锚定；`cross_mask_ratio` 负责 T1/T2 内部难度；`cross_text_all_mask_query` / `cross_text_dense_ce` 为 T2 现成开关；`flow_stage_steps` 为 T3 入口，`flow_in_pretrain` 初期保持 False。已落地字段：`unified_gen_curriculum`（总开关，False ⇒ 逐字旧行为）、`gen_ramp_start`、`gen_ramp_end`、`source_gate_max_frac`、`source_gate_value`，对应 CLI `--unified-gen-curriculum`、`--gen-ramp-start`、`--gen-ramp-end`、`--source-gate-max-frac`、`--source-gate-value`；`w_cross` 缩放 cross/cross_pred，`w_gen` 缩放 flow/flow_cond/image_flow/psi_gen，不改变任何损失定义。
+**8. 接线点（实现保持默认关闭）。** `ladder_stage`（[losses.py](../training/losses.py)）承载 T0–T3 阶段标签；旧 `curriculum_stage` / 旧 `curriculum_gates` / `pac_anchor_prob` 已于 2026-12-25 随旧课程/PAC 移除（当前默认 `curriculum_mode="stream"`；trunk 全部门控恒 1、仅 cross-mask 在 300 步内爬升，实验课程走 opt-in `curriculum_optin_mode`）；`curriculum_cross_mask_ratio` 负责 T1/T2 内部难度；`cross_text_all_mask_query` / `cross_text_dense_ce` 为 T2 现成开关；`flow_stage_steps` 为 T3 入口，`flow_in_pretrain` 初期保持 False。已落地字段：`unified_gen_curriculum`（总开关，False ⇒ 逐字旧行为）、`gen_ramp_start`、`gen_ramp_end`、`source_gate_max_frac`、`source_gate_value`，对应 CLI `--unified-gen-curriculum`、`--gen-ramp-start`、`--gen-ramp-end`、`--source-gate-max-frac`、`--source-gate-value`；`w_cross` 缩放 cross/cross_pred，`w_gen` 缩放 flow/flow_cond/image_flow/psi_gen，不改变任何损失定义。
 
 <a id="sec-2.2.77"></a>
 #### 2.2.77 文本 head excitation-only SADL（SADL-TX1，DEV 设计，Lean 已过，只读审计已做，未实现）
@@ -14267,7 +14273,7 @@ D z_1=D z_2,\ z_1\neq z_2\ \Longrightarrow\ \exists\,\Psi_1\neq\Psi_2,\ \forall 
 | P2 | 跨模态非恒等生成 | `flow_cond_enabled`、§3.19 的 \(\Delta\) 与反事实项 | \(\Delta\) 显著为正（§3.19.6） |
 | P3 | 联合共训 + 幂等正则 | 新增 \(\|P^2-P\|\)（待实现） | 往返幂等残差 |
 
-**门控必须用指标而不是步数**：塌缩状态下 recon 可被「低秩 Z + 记忆型 decoder」平凡满足（§2.2.8.1.3 的共模低秩结论），按步数推进等于在假对齐上继续往下走。`curriculum_dynamic_gating` / `curriculum_use_mbar_delta` 已是这种形态，当前只是门控 S1→S3，而非本表阶段。
+**门控必须用指标而不是步数**：塌缩状态下 recon 可被「低秩 Z + 记忆型 decoder」平凡满足（§2.2.8.1.3 的共模低秩结论），按步数推进等于在假对齐上继续往下走。旧 `curriculum_dynamic_gating` / `curriculum_use_mbar_delta`（已随 2026-12-25 §3.4.2 移除归档）曾按指标门控 S1→S3；任何新课程模式接入 `training/curriculum.py` 占位接口时仍须遵循本原则。
 
 **与现行 ladder 的张力（诚实）**：现有 `ladder_gates` 的顺序是 `image → text → shared → cross → decoder`，即自重建 decoder 在跨模态之后，与本节「先建可信尺子」字面相反。两种取舍都可辩护：decoder 后置避免记忆化，但早期无法测量可逆性；recon 前置可早测，风险是 decoder 拟合出不忠实的逆。可行折中是**早期不优化 recon、只做往返残差测量**，把可辨识性证据当门禁观测量，不引入记忆化风险。
 
@@ -29622,7 +29628,7 @@ s=\frac{\sum_{j=1}^{N_s} m_{s,j} z_{s,j}}{\max(1,\sum_j m_{s,j})}\in\mathbb R^d 
 | B4 解释既有失败并给可证伪预测 | 已列 | §1 区分 C977/C925/C926/C983 并解释 MLSR 不同；§4 给冻结预测；C977 FAIL 等既有边界不被重开 |
 | B5 不允许独立门/正则作主方案 | 满足（单一结构模块，无新 loss） | 只新增逐 block token-level source cross-attn 残差模块；不加稀疏/一致性/CE/margin 正则，不叠其他门；外层 gate 仅零初始化残差开关，无独立训练目标；SCSR 正则明确留作后续独立提案，不并入 C984 |
 | B6 单变更原则 | 满足 | 相对 ctrl 唯一结构变量为 `decoder_block_source_attn`（与对应 cap 默认）；训练目标、数据、查询协议、评测、旧 final SCA 与 lr 分组规则不变；不扫 cap/lr/depth/step |
-| C1 Stage 0 最小核心复现 | 已通过（CPU 最小核心 + 主树 CPU 不变量测试；GPU 1-step smoke/远程待做） | `stage0_report.md` 验证最小 decoder 核心的初始化恒等、旧参数梯度=ctrl、消息参数梯度=0、至少一门梯度非零且小步下降、B=1/g=4 与 g=1 finite；主树 `tests/test_mlsr_source_reread.py` 6 passed（含 resume/optimizer 分组/保存恢复/无 batch 统计），全量 `tests/` 318 passed；尚未运行 GPU 1-step smoke/C984 |
+| C1 Stage 0 最小核心复现 | 已通过（CPU 最小核心 + 主树 CPU 不变量测试 + GPU 1-step smoke；100 步 C984 待做） | `stage0_report.md` 验证最小 decoder 核心的初始化恒等、旧参数梯度=ctrl、消息参数梯度=0、至少一门梯度非零且小步下降、B=1/g=4 与 g=1 finite；主树 `tests/test_mlsr_source_reread.py` 6 passed（含 resume/optimizer 分组/保存恢复/无 batch 统计），全量 `tests/` 318 passed；GPU smoke Q0256 `raw/smoke.json` `all_pass=true`（ctrl/mlsr loss 差 0、737 共享梯度差 0、outer gate 梯度 5.35e-6、旧 SCA 输入/输出差 0、峰值 6959 MiB < 24083 MiB、step 8.9/9.8/9.7s）；100 步 C984 尚未运行 |
 | C2 代理可信边界 | 已列 | C983 注意力熵/覆盖只作机制诊断代理，不当端到端收益证据；主门用冻结 evaluator 的端到端 detail497；代理失效不阻止按门停止 |
 | C3 便宜但忠实预判门 | 降级声明 | 无法回放旧 C977/C882 臂（新模块不在旧 ckpt/轨迹中），故不声称有忠实预判门；采用 Stage 0 CPU 可行方向检查 + GPU 1-step smoke + step50 中间评测作为轨迹守卫（见 §5），并明确它不等于端到端预判保证 |
 | C4 旧栈约束自检 | 已列 | 不改旧 final SCA/旧 loss/数据协议；2026-12-25 用户指示默认开关改为 True（显式 False 可关闭旧路径）；最小对照即同一 ckpt 同协议显式 flag off ctrl；实现后自检 flag off 无新参数/逐位一致 |
@@ -29722,7 +29728,7 @@ h_\ell=u_\ell+\gamma_\ell\rho\,M_\ell(u_\ell,Z_s,m_s),\qquad \Delta_\ell:=\rho M
 5. **C984 100 步两臂 screen**：按预注册顺序执行 ctrl/mlsr（同 job 单租约、双臂顺序、不抢占其他队列/租约），step50 中间评测 + step100 主评测；通过才另写 200 步扩展预注册；失败则 `stop_record` 并保持默认关闭。
 6. **默认化**：原预注册约定多 seed、多步及额外预注册通过前默认 False；**2026-12-25 用户指示先行将 `decoder_block_source_attn` 改为默认 True 以确保未来远程实验统一使用**（`0.3b_real` 历史 pin 显式保留 False；C984 双臂仍显式 0/1），`math/current-contract.md` 暂不改。
 
-**当前进度（2026-12-25，本地 CPU）**：Stage 0 CPU 最小核心 PASS；主树实现（`model/optin/source_reread.py` + `TextDecoder`/`MultimodalJEPA`/config/CLI/optimizer resume/update_scope wiring；2026-12-25 用户指示 `decoder_block_source_attn` 默认 True，显式 False 仍走旧路径）；`tests/test_mlsr_source_reread.py` 6 passed（`tests/` 全量 318 passed）；C984 仍未运行，GPU 1-step smoke 已提交队列 Q0248 等待 host 空闲，下一步不得跳过。
+**当前进度（2026-12-25）**：Stage 0 CPU 最小核心 PASS；主树实现（`model/optin/source_reread.py` + `TextDecoder`/`MultimodalJEPA`/config/CLI/optimizer resume/update_scope wiring；2026-12-25 用户指示 `decoder_block_source_attn` 默认 True，显式 False 仍走旧路径）；`tests/test_mlsr_source_reread.py` 6 passed（`tests/` 全量 318 passed）；GPU 1-step smoke Q0256 PASS（`raw/smoke.json` `all_pass=true`，真实 s5300 ckpt，B=1/g=4 1–2 步，峰值 6959 MiB/24083 MiB，旧路径/初始化/optimizer/gate 梯度检查通过）；C984 100 步 screen 仍未运行，下一步需固化 100 步脚本与旧 manifest 协议后再执行。
 
 **7. 可证伪预测（B4；仅诊断假设，C984 门才是权威阈值）。**
 - **H1（机制假设，正向）**：若 MLSR 的逐层 token-level 条件确实补足当前单层近均匀源读出的不足，则 100 步后至少一个外层门离开 0（`|γ_l|≥1e-4` 且训练轨迹中持续非零）且 `Δsd_ce ≤ −0.01`（95% CI 上界 <0）、`Δsd_top1 ≥ 0`、`Δown−query_only ≥ 0`，A 守卫通过；每 block gate 分布在不同深度可异质。

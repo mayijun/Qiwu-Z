@@ -1,11 +1,11 @@
 # 训练课程、优化器、数据与评测协议
 
-> **关注问题**：训练过程与协议：PAC 分组 lr/课程、平稳性课程、URGC、EMA 调度、P0 阶梯、参数冻结、优化器/更新/动量诊断、梯度归因、loss 口径、冻结/共训、训练顺序/幂等、数据掩码/valid/padding/空目标聚合协议。
+> **关注问题**：训练过程与协议：trunk 课程（默认 stream / none）与 opt-in 课程扩展、静态分层 lr、URGC、EMA 调度、P0 阶梯、参数冻结、优化器/更新/动量诊断、梯度归因、loss 口径、冻结/共训、训练顺序/幂等、数据掩码/valid/padding/空目标聚合协议。（旧 PAC/平稳性课程已归档，见 §3.4/§3.4.2）
 > **lean-math 对应**：[`LeanMath/Reasoning/`](../../lean-math/LeanMath/Reasoning) · [`LeanMath/Encoder/`](../../lean-math/LeanMath/Encoder) · [`LeanMath/InfoTheory/`](../../lean-math/LeanMath/InfoTheory)
 > **相关实验方向**：[训练、优化器、调度与恢复](../../docs/experiments/experiment-index/training-optimizer.md) · [数据、评测与实验协议审计](../../docs/experiments/experiment-index/data-eval-protocol.md) · [损失目标、蒸馏与训练目标设计](../../docs/experiments/experiment-index/loss-objective.md)
 > **相关功能页**：[损失目标、跨模态 CE、对比与蒸馏](loss-objective.md) · [推理、算子谱系、时间轴与反馈](reasoning-operator.md) · [损失与跨模态诊断（§2.2.16 C 系列及证据）](loss-diagnostics.md) · [语义对齐、坐标帧与源接口](alignment-coordinate.md)
 > 返回 [功能索引](README.md) · [math.md](../../math.md) · [全量章节路由](../section-index.md) · [现行契约](../current-contract.md)
-> 共 **28** 条（现行 5 / DEV 22 / 归档 0 / 混合 1）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
+> 共 **28** 条（现行 3 / DEV 22 / 归档 3 / 混合 0）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
 
 | 章节 | 功能 / 主题（检索关键词） | 状态 | Lean 证明（lean-math） |
 |---|---|---|---|
@@ -21,9 +21,9 @@
 | [§2.2.35](../active.md#sec-2.2.35) | P0 最小 JEPA 阶梯：image→text→shared→cross→decoder 的阶段门；非 full 只保留对应损失 | 现行 | — |
 | [§2.2.70](../dev.md#sec-2.2.70) | 完整 text-decoder 参数冻结、grad=None 跳过 Adam/weight decay 与 reader 输入梯度保留 | DEV·默认关闭 | — |
 | [§2.2.75](../dev.md#sec-2.2.75) | 统一重建–生成课程（URGC）：任务可见度阶梯、源依赖门与代数边界 | DEV | [UnifiedReconGen.lean](../../lean-math/LeanMath/Reasoning/UnifiedReconGen.lean) |
-| [§3.4](../active.md#sec-3.4) | 多模态硬对齐的训练策略（PAC） | 混合 | [JEPAAntiCollapse.lean](../../lean-math/LeanMath/AntiCollapse/SecondOrder/JEPAAntiCollapse.lean) |
-| [§3.4.2](../active.md#sec-3.4.2) | 平稳性门控的多阶段课程（Stationarity-Gated Curriculum） | 现行 | [LossAttribution.lean](../../lean-math/LeanMath/Encoder/LossAttribution.lean) · [Curriculum.lean](../../lean-math/LeanMath/Reasoning/Curriculum.lean) · [CurriculumDynamicGating.lean](../../lean-math/LeanMath/Reasoning/CurriculumDynamicGating.lean) · 等4个 |
-| [§3.4.2 C50](../active.md#sec-3.4.2-c50) | 损失观测 parts 与实际 loss_contrib 的口径、按目标模态的 PAC 门控、CF 单次门控归因及 ZU 组装 | 现行 | [LossAttribution.lean](../../lean-math/LeanMath/Encoder/LossAttribution.lean) · [CurriculumGating.lean](../../lean-math/LeanMath/Reasoning/CurriculumGating.lean) |
+| [§3.4](../archive.md#sec-3.4) | 多模态硬对齐的训练策略（PAC，2026-12-25 已移除归档） | 归档 | [JEPAAntiCollapse.lean](../../lean-math/LeanMath/AntiCollapse/SecondOrder/JEPAAntiCollapse.lean) |
+| [§3.4.2](../archive.md#sec-3.4.2) | 平稳性门控的多阶段课程（Stationarity-Gated Curriculum，2026-12-25 已移除归档） | 归档 | [LossAttribution.lean](../../lean-math/LeanMath/Encoder/LossAttribution.lean) · [Curriculum.lean](../../lean-math/LeanMath/Reasoning/Curriculum.lean) · [CurriculumDynamicGating.lean](../../lean-math/LeanMath/Reasoning/CurriculumDynamicGating.lean) · 等4个 |
+| [§3.4.2 C50](../archive.md#sec-3.4.2-c50) | 损失观测 parts 与实际 loss_contrib 的口径、按目标模态的 PAC 门控（历史）、CF 单次门控归因及 ZU 组装 | 归档 | [LossAttribution.lean](../../lean-math/LeanMath/Encoder/LossAttribution.lean) · [CurriculumGating.lean](../../lean-math/LeanMath/Reasoning/CurriculumGating.lean) |
 | [§3.20](../dev.md#sec-3.20) | 训练顺序与幂等对齐：重建 / 生成的有序组合（对齐 = 幂等投影而非往返恒等、解码器单射性决定顺序、同模态零残差不产生对齐、幂等残差两端退化）；未实现 | DEV | [IdempotentAlignment.lean](../../lean-math/LeanMath/Reasoning/IdempotentAlignment.lean) |
 | [§3.20.2](../dev.md#sec-3.20.2) | 命题 A：像集 = 不动点集、交换性充分条件、非交换反例 | DEV | — |
 | [§3.20.3](../dev.md#sec-3.20.3) | 命题 B/C：解码器单射性决定算子可辨识性；同模态残差为零不产生对齐 | DEV | — |

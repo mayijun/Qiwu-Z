@@ -3,10 +3,12 @@
 > **关注问题**：decoder/reader 是否真正消费源内容：own/other/zero/donor 反事实、source-necessary/SNC、源残差与 skip、cross-attention（M4/M4b）、gate/cap/softcap/余弦覆盖/线性增益、reader 汇聚与源通路定位。
 > **相关方向**：[读出、线性探针与检索/语义测量](readout-probe.md)、[损失目标、蒸馏与训练目标设计](loss-objective.md)、[训练、优化器、调度与恢复](training-optimizer.md)、[数据、评测与实验协议审计](data-eval-protocol.md)
 > 返回 [方向索引](README.md) · [实验文档索引](../../../Experiments.md)
-> 共 **104** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
+> 共 **106** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
 
 | 日期 | 实验 | 标题/简报 | 状态/裁决 | 其他方向 |
 |---|---|---|---|---|
+| 2026-12-25 | [E008](../../../experiments/2026-12-25_e008-new-branch-spt-from0-s100/README.md) | [E] E008 新分支 from-0 基线 s100：transformer 主干 + MLSR + SPT loop auto-z0 + chat/content-mask | s100 PASS：健康/机制全过（z0 gate .052、step_mean .0468、disp .0104）；recon_txt 8.82→5.20、cos_img .692；chat 诊断 sd CE 6.360、primary .026、own−query_only −.041、qc CE 1.405 → source usage 仍早期；续训 s200 | [数据协议](data-eval-protocol.md)、[主干](encoder-trunk-pooling.md) |
+| 2026-12-25 | [C986](../../../experiments/2026-12-25_c986-content-masked-from0-s2000/README.md) | [E] C986 content-masked 协议修正后从 0 训练 2000 步（旧 hybrid 主干） | done/健康 PASS：chat 主口径 A text CE 3.341/top1 .431、qc CE 1.457/top1 .831 恢复可见语义，但 sd CE 5.419、own−query_only .428、own top1 .008 → source usage 仍弱；cross_txt 停滞 5.47–6.01；不续训旧分支，转 E008 新分支 | — |
 | 2026-12-25 | [C981](../../../experiments/2026-12-25_c981-source-adaln-chattemplate-s100/README.md) | [E] C981 chat_template + caption concat 下 Source-AdaLN 100 步双臂 screen（C977 续问） | FAIL/stop_record：adaln−ctrl sd_ce +0.0899 [+0.0130,+0.1675]，primary 无收益；新协议 ctrl 相对 s5300 旧 detail497 Δsd_ce=+1.6323、A text CE 3.156→4.966；保持默认关 | [数据/评测][] |
 | 2026-12-24 | [C958-ctrl](../../../experiments/2026-12-24_c958-ctrl-s5300-1600step-source-curve/README.md) | [E] C958-ctrl fresh-stream s3700→s5300 1600 步源忠实性曲线（当前最大问题证据） | s5300 source_decidable 497/9984=4.98%，sd CE 3.797→3.993、top1 108→77/497、own−query_only 1.177→.981；own/A text 改善主要来自 query_context，默认不变 | [数据/评测][] |
 | 2026-12-24 | [C956-ctrl](../../../experiments/2026-12-24_c956-ctrl-s2900-400step-source-curve/README.md) | [E] C956-ctrl fresh-stream s2500→s2900 400 步源忠实性曲线（ctrl 递进） | s2900 +.73715 [+.57042,+.90851]；own support/top1 新高，A 指标 best；health/ckpt PASS；`fresh_high_plateau_continuing`，不转默认 | [数据/评测][] |

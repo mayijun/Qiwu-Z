@@ -138,7 +138,7 @@ class EMAScopeTests(unittest.TestCase):
 class TrainLoopScopeIntegrationTests(unittest.TestCase):
     def test_B1_g4_text_then_image_updates_only_active_side_and_ema(self):
         from model import MultimodalJEPA, build_config; from training.train import make_optimizer, train
-        cfg = build_config('tiny', dim=16, hidden_dim=16, depth=1, heads=4, image_size=8, patch_size=8, text_max_len=4, flow_heads=2, flow_depth=1, psi_enabled=False, anchor_frozen=False, cross_mask=False, flow_enabled=False, score_enabled=False, token_spectral_weight=0.0, escape_loss_weight=0.0, higher_order_weight=0.0, gram_anchor_weight=0.0, curriculum_enabled=False, pac_enabled=False, share_trunk=True, modality_update_mode='phases', modality_update_schedule='text:1,image:1,joint:1')
+        cfg = build_config('tiny', dim=16, hidden_dim=16, depth=1, heads=4, image_size=8, patch_size=8, text_max_len=4, flow_heads=2, flow_depth=1, psi_enabled=False, anchor_frozen=False, cross_mask=False, flow_enabled=False, score_enabled=False, token_spectral_weight=0.0, escape_loss_weight=0.0, higher_order_weight=0.0, gram_anchor_weight=0.0, share_trunk=True, modality_update_mode='phases', modality_update_schedule='text:1,image:1,joint:1')
         model = MultimodalJEPA(cfg, 32); optimizer = make_optimizer(model, 0.0001, 'adamw')
         batches = [(torch.randn(1, 3, 8, 8), torch.tensor([[1, 2, 3, 4]])), (torch.randn(1, 3, 8, 8), torch.tensor([[2, 3, 4, 5]])), (torch.randn(1, 3, 8, 8), torch.tensor([[3, 4, 5, 6]])), (torch.randn(1, 3, 8, 8), torch.tensor([[4, 5, 6, 7]]))]
         cursor = 0
@@ -169,7 +169,7 @@ class TrainLoopScopeIntegrationTests(unittest.TestCase):
         self.assertFalse(torch.equal(after_image['image_target'], after_text['image_target']))
     def test_B1_g1_text_update_is_finite(self):
         from model import MultimodalJEPA, build_config; from training.train import train
-        cfg = build_config('tiny', dim=16, hidden_dim=16, depth=1, heads=4, image_size=8, patch_size=8, text_max_len=4, flow_heads=2, flow_depth=1, psi_enabled=False, anchor_frozen=False, cross_mask=False, flow_enabled=False, score_enabled=False, token_spectral_weight=0.0, escape_loss_weight=0.0, higher_order_weight=0.0, gram_anchor_weight=0.0, curriculum_enabled=False, pac_enabled=False, modality_update_mode='text')
+        cfg = build_config('tiny', dim=16, hidden_dim=16, depth=1, heads=4, image_size=8, patch_size=8, text_max_len=4, flow_heads=2, flow_depth=1, psi_enabled=False, anchor_frozen=False, cross_mask=False, flow_enabled=False, score_enabled=False, token_spectral_weight=0.0, escape_loss_weight=0.0, higher_order_weight=0.0, gram_anchor_weight=0.0, modality_update_mode='text')
         model = MultimodalJEPA(cfg, 32); batch = (torch.randn(1, 3, 8, 8), torch.tensor([[1, 2, 3, 4]]))
         train(model, lambda: batch, pad_id=0, mask_id=10, device=torch.device('cpu'), steps=1, lr=0.0001, optim='adamw', max_grad_norm=1.0, grad_accum=1, diag_every=1, schedule_steps=1)
         for p in model.text_decoder.parameters():
@@ -183,7 +183,7 @@ class TrainLoopScopeIntegrationTests(unittest.TestCase):
         self.assertEqual(config_from_checkpoint(asdict(c2)).modality_update_mode, 'text_decoder')
     def test_B1_g4_text_decoder_updates_only_decoder_and_no_ema(self):
         from model import MultimodalJEPA, build_config; from training.train import train
-        cfg = build_config('tiny', dim=16, hidden_dim=16, depth=1, heads=4, image_size=8, patch_size=8, text_max_len=4, flow_heads=2, flow_depth=1, psi_enabled=False, anchor_frozen=False, cross_mask=False, flow_enabled=False, score_enabled=False, token_spectral_weight=0.0, escape_loss_weight=0.0, higher_order_weight=0.0, gram_anchor_weight=0.0, curriculum_enabled=False, pac_enabled=False, share_trunk=True, modality_update_mode='text_decoder')
+        cfg = build_config('tiny', dim=16, hidden_dim=16, depth=1, heads=4, image_size=8, patch_size=8, text_max_len=4, flow_heads=2, flow_depth=1, psi_enabled=False, anchor_frozen=False, cross_mask=False, flow_enabled=False, score_enabled=False, token_spectral_weight=0.0, escape_loss_weight=0.0, higher_order_weight=0.0, gram_anchor_weight=0.0, share_trunk=True, modality_update_mode='text_decoder')
         model = MultimodalJEPA(cfg, 32)
         before = {n: p.detach().clone() for n, p in model.named_parameters() if p.requires_grad and not n.startswith('text_decoder.') and not n.startswith('block_source_attn.')}
         decoder_before = [p.detach().clone() for p in model.text_decoder.parameters()]

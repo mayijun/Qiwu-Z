@@ -30,7 +30,6 @@ def _tiny_cfg(**overrides):
         dim=16, hidden_dim=16, depth=2, heads=4, image_size=16,
         patch_size=8, text_max_len=6, flow_heads=2, flow_depth=1,
         psi_enabled=False, flow_enabled=False, score_enabled=False,
-        pac_enabled=False, curriculum_enabled=False,
         decoder_source_cross_attn=True,
         decoder_block_source_attn=False,
         decoder_cross_attn_qk_norm="cosine",

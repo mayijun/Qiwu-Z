@@ -25,7 +25,7 @@ class PooledMeanPRFunctionTests(unittest.TestCase):
 
 class PooledMeanPRTrainingTests(unittest.TestCase):
     def _model(self, **overrides):
-        cfg = build_config('tiny', image_size=16, patch_size=8, text_max_len=8, heads=2, dim=8, hidden_dim=8, depth=1, core_depth=1, core_attn_layers=1, share_trunk=True, anchor_frozen=False, flow_enabled=False, score_enabled=False, psi_enabled=False, curriculum_enabled=False, **overrides)
+        cfg = build_config('tiny', image_size=16, patch_size=8, text_max_len=8, heads=2, dim=8, hidden_dim=8, depth=1, core_depth=1, core_attn_layers=1, share_trunk=True, anchor_frozen=False, flow_enabled=False, score_enabled=False, psi_enabled=False, **overrides)
         model = MultimodalJEPA(cfg, 32); model.train(); return (cfg, model)
     def _batch(self):
         img = torch.randn(1, 3, 16, 16); ids = torch.tensor([[2, 5, 6, 7, 3, 0, 0, 0]]); return (img, ids)
@@ -67,7 +67,7 @@ class PooledMeanPRTrainingTests(unittest.TestCase):
         self.assertNotIn('pooled_mean_pr_g_image', stats)
     def test_train_loop_contribution_save_restore_and_empty_resume_state(self):
         from training.train import save_checkpoint, train; from tests.test_memory_and_losses import RecordingWriter
-        cfg = build_config('tiny', dim=16, hidden_dim=16, depth=1, heads=4, image_size=16, patch_size=8, text_max_len=8, psi_enabled=False, anchor_frozen=False, flow_enabled=False, score_enabled=False, token_spectral_weight=0.0, escape_loss_weight=0.0, higher_order_weight=0.0, gram_anchor_weight=0.0, curriculum_enabled=False, pac_enabled=False, pooled_mean_pr_weight=0.1)
+        cfg = build_config('tiny', dim=16, hidden_dim=16, depth=1, heads=4, image_size=16, patch_size=8, text_max_len=8, psi_enabled=False, anchor_frozen=False, flow_enabled=False, score_enabled=False, token_spectral_weight=0.0, escape_loss_weight=0.0, higher_order_weight=0.0, gram_anchor_weight=0.0, pooled_mean_pr_weight=0.1)
         model = MultimodalJEPA(cfg, 32); before = model.image_online.patch_embed.weight.detach().clone(); img = torch.randn(1, 3, 16, 16)
         ids = torch.tensor([[1, 2, 3, 4, 3, 3, 3, 3]]); samples = iter([(img, ids) for _ in range(4)]); writer = RecordingWriter()
         train(model, lambda: next(samples), pad_id=3, mask_id=10, device=torch.device('cpu'), steps=1, lr=0.0001, optim='adamw', max_grad_norm=1.0, grad_accum=4, diag_every=1, schedule_steps=1, writer=writer)
@@ -139,12 +139,11 @@ class CoTrainGuardTests(unittest.TestCase):
         self.assertFalse(hasattr(model, '_co_train_window_history'))
     def test_forward_losses_auto_gate_adds_terms_only_for_ce_only(self):
         cfg = build_config('tiny', dim=8, hidden_dim=8, depth=1, heads=2, image_size=16, patch_size=8, text_max_len=8,
-                           flow_enabled=False, score_enabled=False, psi_enabled=False, curriculum_enabled=False,
-                           pac_enabled=False, anchor_frozen=False, token_spectral_weight=0.0, escape_loss_weight=0.0,
+                           flow_enabled=False, score_enabled=False, psi_enabled=False,
+                           anchor_frozen=False, token_spectral_weight=0.0, escape_loss_weight=0.0,
                            higher_order_weight=0.0, gram_anchor_weight=0.0, cross_mask_weight=0.0,
                            jepa_weight=0.0, recon_weight=0.0, cross_weight=1.0,
-                           native_pool_distill_weight=0.0, native_pool_residual_weight=0.0,
-                           adaptive_frame_k=8)
+                           native_pool_distill_weight=0.0, native_pool_residual_weight=0.0)
         torch.manual_seed(3)
         model = MultimodalJEPA(cfg, 32); model.train()
         img = torch.randn(1, 3, 16, 16); txt = torch.tensor([[1, 2, 3, 4, 5, 0, 0, 0]])
@@ -153,12 +152,12 @@ class CoTrainGuardTests(unittest.TestCase):
         self.assertEqual(stats['co_train_guard_active'], 1.0)
         self.assertTrue(torch.isfinite(total))
         base_cfg = build_config('tiny', dim=8, hidden_dim=8, depth=1, heads=2, image_size=16, patch_size=8, text_max_len=8,
-                                flow_enabled=False, score_enabled=False, psi_enabled=False, curriculum_enabled=False,
-                                pac_enabled=False, anchor_frozen=False, token_spectral_weight=0.0, escape_loss_weight=0.0,
+                                flow_enabled=False, score_enabled=False, psi_enabled=False,
+                                anchor_frozen=False, token_spectral_weight=0.0, escape_loss_weight=0.0,
                                 higher_order_weight=0.0, gram_anchor_weight=0.0, cross_mask_weight=0.0,
                                 jepa_weight=0.0, recon_weight=0.0, cross_weight=1.0,
                                 native_pool_distill_weight=0.0, native_pool_residual_weight=0.0,
-                                encoder_co_train_guard='off', adaptive_frame_k=8)
+                                encoder_co_train_guard='off')
         model_off = MultimodalJEPA(base_cfg, 32); model_off.train()
         _, parts_off, stats_off = model_off(img, txt, pad_id=0, mask_id=10, step=1, total_steps=1, diagnostics=True)
         self.assertNotIn('co_train_window_pr', parts_off)

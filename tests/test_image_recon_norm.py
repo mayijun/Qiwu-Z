@@ -3,7 +3,7 @@ import dataclasses; import tempfile; import unittest; from types import SimpleNa
 from model.config import build_config, config_from_checkpoint; from model.image_recon import denormalize_image, image_reconstruction_mse, normalize_image_target
 from model.jepa import MultimodalJEPA
 def cfg(**overrides):
-    values = dict(dim=16, hidden_dim=16, depth=1, heads=4, image_size=8, patch_size=8, text_max_len=4, flow_heads=2, flow_depth=1, psi_enabled=False, anchor_frozen=False, cross_mask=False, flow_enabled=False, score_enabled=False, token_spectral_weight=0.0, escape_loss_weight=0.0, higher_order_weight=0.0, gram_anchor_weight=0.0, curriculum_enabled=False, pac_enabled=False, image_frontend='patch')
+    values = dict(dim=16, hidden_dim=16, depth=1, heads=4, image_size=8, patch_size=8, text_max_len=4, flow_heads=2, flow_depth=1, psi_enabled=False, anchor_frozen=False, cross_mask=False, flow_enabled=False, score_enabled=False, token_spectral_weight=0.0, escape_loss_weight=0.0, higher_order_weight=0.0, gram_anchor_weight=0.0, image_frontend='patch')
     values.update(overrides); return build_config('tiny', **values)
 class ReductionTests(unittest.TestCase):
     def test_default_pixel_mean_is_exact_old_mse_and_gradient(self):

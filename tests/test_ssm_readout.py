@@ -95,7 +95,7 @@ class SSMReadoutTests(unittest.TestCase):
             cross_mask=False, flow_enabled=False, score_enabled=False,
             token_spectral_weight=0.0, escape_loss_weight=0.0,
             higher_order_weight=0.0, gram_anchor_weight=0.0,
-            curriculum_enabled=False, pac_enabled=False, share_trunk=True,
+            share_trunk=True,
             encoder='hybrid', trunk_backbone='hybrid', decoder='hybrid',
             core_depth=1, core_attn_layers=0, frontend_depth=1,
             attn_layers=0, ssm_selective=False, ssm_readout=readout)

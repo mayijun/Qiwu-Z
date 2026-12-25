@@ -52,67 +52,6 @@ def masked_token_mean(x, valid):
     return (x * weights).sum(dim=1) / weights.sum(dim=1).clamp_min(1.0)
 
 
-def dct_orthonormal_frame(dim, rank):
-    """DEV §2.2.297 MT-LRA：固定 DCT-II 非零模式列正交帧 A [dim, rank]。
-
-    A[:,k] = sqrt(2/dim) * cos(pi * (h+0.5) * (k+1) / dim)，k=0..rank-1；
-    列正交（A^T A = I），不消耗 RNG，不进入 state_dict（非持久 buffer）。
-    """
-    dim = int(dim)
-    rank = int(rank)
-    if not (1 <= rank < dim):
-        raise ValueError(f"MT-LRA rank 必须满足 1 <= rank < dim，得到 rank={rank}, dim={dim}")
-    h = torch.arange(dim, dtype=torch.float64)
-    k = torch.arange(1, rank + 1, dtype=torch.float64)
-    frame = math.sqrt(2.0 / dim) * torch.cos(
-        math.pi * (h[:, None] + 0.5) * k[None, :] / dim)
-    return frame.to(torch.float32).contiguous()
-
-
-class ImageConnectorTokenAdapter(nn.Module):
-    """DEV §2.2.297 MT-LRA：冻结图像连接器 token 输出的零均值低秩残差。
-
-    输入 tower token u_t [B,L,D]、冻结 connector 输出 p_t [B,L,H]；
-    逐样本中心化 u~_t = u_t - mean_t(u_t)，Delta p_t = A B u~_t，
-    p'_t = p_t + Delta p_t。A 固定正交（非持久 buffer），B 零初始化且是
-    唯一新增可训练参数；B=0 时前向/旧参数梯度逐位保持旧路径。
-    仅用于 image_frontend=siglip2；T2 均值保持仅在连接器输出层成立，
-    下游冻结前端/core 的非线性混合不由本模块保证。
-    """
-    def __init__(self, hidden_dim, tower_dim, rank):
-        super().__init__()
-        self.hidden_dim = int(hidden_dim)
-        self.tower_dim = int(tower_dim)
-        self.rank = int(rank)
-        self.register_buffer(
-            "A", dct_orthonormal_frame(self.hidden_dim, self.rank), persistent=False)
-        self.B = nn.Parameter(torch.zeros(self.rank, self.tower_dim))
-
-    def forward(self, tokens, tower_feat):
-        if tokens.ndim != 3 or tower_feat is None or tower_feat.ndim != 3:
-            raise ValueError("MT-LRA 需要 tokens [B,L,H] 与 tower_feat [B,L,D]")
-        if tokens.shape[:2] != tower_feat.shape[:2]:
-            raise ValueError(
-                f"MT-LRA tokens/tower_feat token 维不匹配: {tuple(tokens.shape)} vs "
-                f"{tuple(tower_feat.shape)}")
-        if int(tower_feat.shape[-1]) != self.tower_dim:
-            raise ValueError(
-                f"MT-LRA tower_feat dim {tower_feat.shape[-1]} != {self.tower_dim}")
-        if tokens.shape[-1] != self.hidden_dim:
-            raise ValueError(
-                f"MT-LRA tokens dim {tokens.shape[-1]} != {self.hidden_dim}")
-        compute_dtype = (
-            torch.float32 if tokens.dtype in (torch.float16, torch.bfloat16)
-            else tokens.dtype)
-        A = self.A.to(device=tokens.device, dtype=compute_dtype)
-        B = self.B.to(dtype=compute_dtype)
-        u = tower_feat.to(dtype=compute_dtype)
-        uc = u - u.mean(dim=1, keepdim=True)
-        coeff = F.linear(uc, B)          # [B,L,r]
-        delta = F.linear(coeff, A)        # [B,L,H]：A [H,r] 作为 out×in 权重
-        return tokens + delta.to(dtype=tokens.dtype)
-
-
 def _pooled_protect_matrix(path, side, rank, dim, mode="head"):
     """构造行向量前向使用的斜投影 ``R``（``[dim, dim]``）。
 
@@ -286,58 +225,14 @@ class SemanticAttentionPool(nn.Module):
     softmax 权重在 fp32 计算，加权和在输入 dtype 下进行，避免 bf16 溢出。
     """
 
-    def __init__(self, tower_dim, dim, block_split=False, block_split_basis="",
-                 block_split_private_shrink=False, block_split_shrink_warmup=40):
+    def __init__(self, tower_dim, dim):
         super().__init__()
         self.tower_dim = int(tower_dim)
         self.dim = int(dim)
-        self.block_split = bool(block_split)
-        self.private_shrink = bool(block_split_private_shrink)
-        if self.private_shrink and not self.block_split:
-            raise ValueError("semantic_pool private_shrink 需要 block_split=True")
-        self.private_shrink_warmup = int(block_split_shrink_warmup)
-        if self.private_shrink_warmup < 0:
-            raise ValueError("semantic_pool shrink warmup 必须 >=0")
-        if self.block_split:
-            if not block_split_basis:
-                raise ValueError("semantic_pool block_split 需要 block_split_basis 路径")
-            from model.optin.obdc import load_obdc_basis_file
-            Qs, Qp, k_star = load_obdc_basis_file(block_split_basis, self.dim)
-            self.block_k_star = int(k_star)
-            self.block_private_dim = int(self.dim - self.block_k_star)
-            self.register_buffer("block_basis_Qs", Qs.contiguous(), persistent=False)
-            self.register_buffer("block_basis_Qp", Qp.contiguous(), persistent=False)
-            self.query_shared = nn.Parameter(
-                torch.randn(self.tower_dim) / math.sqrt(self.tower_dim))
-            self.query_private = nn.Parameter(
-                torch.randn(self.tower_dim) / math.sqrt(self.tower_dim))
-            self.head_shared = nn.Linear(self.tower_dim, self.block_k_star)
-            self.head_private = nn.Linear(self.tower_dim, self.block_private_dim)
-            for head in (self.head_shared, self.head_private):
-                nn.init.normal_(head.weight, mean=0.0, std=0.02)
-                nn.init.zeros_(head.bias)
-            if self.private_shrink:
-                # §2.2.283 CAS-BSP：私有块幅度与训练因果 OLS 统计（持久 buffer）。
-                self.register_buffer(
-                    "private_scale", torch.ones((), dtype=torch.float32),
-                    persistent=True)
-                self.register_buffer(
-                    "private_shrink_P", torch.zeros((), dtype=torch.float32),
-                    persistent=True)
-                self.register_buffer(
-                    "private_shrink_C", torch.zeros((), dtype=torch.float32),
-                    persistent=True)
-                self.register_buffer(
-                    "private_shrink_T", torch.zeros((), dtype=torch.float32),
-                    persistent=True)
-                self.register_buffer(
-                    "private_shrink_count", torch.zeros((), dtype=torch.long),
-                    persistent=True)
-        else:
-            self.query = nn.Parameter(torch.randn(self.tower_dim) / math.sqrt(self.tower_dim))
-            self.head = nn.Linear(self.tower_dim, self.dim)
-            nn.init.normal_(self.head.weight, mean=0.0, std=0.02)
-            nn.init.zeros_(self.head.bias)
+        self.query = nn.Parameter(torch.randn(self.tower_dim) / math.sqrt(self.tower_dim))
+        self.head = nn.Linear(self.tower_dim, self.dim)
+        nn.init.normal_(self.head.weight, mean=0.0, std=0.02)
+        nn.init.zeros_(self.head.bias)
 
     def _pool(self, feat, query, mask=None):
         scores = torch.matmul(feat.float(), query.float()) / math.sqrt(self.tower_dim)
@@ -358,84 +253,8 @@ class SemanticAttentionPool(nn.Module):
             raise ValueError(f"semantic_pool 需要 [B,L,D] hidden，实际 {tuple(feat.shape)}")
         if feat.shape[1] <= 0:
             raise ValueError("semantic_pool 需要非空 token 序列")
-        if not self.block_split:
-            pooled = self._pool(feat, self.query, mask)
-            return self.head(pooled)
-        pooled_s = self._pool(feat, self.query_shared, mask)
-        pooled_p = self._pool(feat, self.query_private, mask)
-        y_s = self.head_shared(pooled_s)
-        y_p = self.head_private(pooled_p)
-        if self.private_shrink:
-            # clone：buffer 会在同一训练步的 loss 内在线更新；前向/反向必须
-            # 使用更新前的标量快照，避免 autograd 版本冲突。
-            scale = self.private_scale.detach().to(
-                device=y_p.device, dtype=y_p.dtype).clone()
-            y_p = y_p * scale
-        z = (F.linear(y_s.float(), self.block_basis_Qs.float())
-             + F.linear(y_p.float(), self.block_basis_Qp.float()))
-        return z.to(dtype=y_s.dtype)
-
-    @torch.no_grad()
-    def update_private_shrink(self, raw_private, target_private,
-                              valid=None, window=200):
-        """§2.2.283 CAS-BSP：用训练目标与原始私有输出的因果统计更新 s_m。
-
-        `raw_private`/`target_private` 形状 [B, d-k*]，已由调用方对齐有效行；
-        `P=mean||raw||²/d`、`C=mean(raw·target)/d`、`T=mean||target||²/d`，
-        窗口平均同 `private_mean`（每调用一步，beta=1/min(n,window)）。
-        热身 `private_shrink_warmup` 次调用内保持 s=1；随后
-        s=clip(C/(P+eps), 1e-3, 1)。全程 stop-grad，不写参数梯度。
-        """
-        if not self.private_shrink:
-            return
-        raw = raw_private.detach().float()
-        tgt = target_private.detach().float().to(device=raw.device)
-        if raw.ndim != 2 or tgt.ndim != 2 or raw.shape != tgt.shape:
-            raise ValueError(
-                f"private_shrink 形状不一致: raw={tuple(raw.shape)}, "
-                f"target={tuple(tgt.shape)}")
-        if raw.shape[-1] != self.block_private_dim:
-            raise ValueError(
-                f"private_shrink 末维需为 {self.block_private_dim}，"
-                f"实际 {raw.shape[-1]}")
-        if valid is not None:
-            m = valid.to(device=raw.device, dtype=torch.bool).reshape(-1)
-            if m.numel() != raw.shape[0]:
-                raise ValueError("private_shrink valid 行数不匹配")
-            if not bool(m.any()):
-                return
-            raw = raw[m]
-            tgt = tgt[m]
-        if raw.shape[0] == 0:
-            return
-        d = float(self.dim)
-        p_b = float(raw.pow(2).sum(dim=-1).mean().item() / d)
-        c_b = float((raw * tgt).sum(dim=-1).mean().item() / d)
-        t_b = float(tgt.pow(2).sum(dim=-1).mean().item() / d)
-        if not (math.isfinite(p_b) and math.isfinite(c_b) and math.isfinite(t_b)):
-            return
-        n = int(self.private_shrink_count.item()) + 1
-        win = max(1, int(window))
-        beta = 1.0 / float(min(n, win))
-        if n <= 1:
-            self.private_shrink_P.fill_(p_b)
-            self.private_shrink_C.fill_(c_b)
-            self.private_shrink_T.fill_(t_b)
-        else:
-            self.private_shrink_P.mul_(1.0 - beta).add_(p_b, alpha=beta)
-            self.private_shrink_C.mul_(1.0 - beta).add_(c_b, alpha=beta)
-            self.private_shrink_T.mul_(1.0 - beta).add_(t_b, alpha=beta)
-        self.private_shrink_count.fill_(n)
-        if n <= self.private_shrink_warmup:
-            self.private_scale.fill_(1.0)
-            return
-        p_ema = float(self.private_shrink_P.item())
-        c_ema = float(self.private_shrink_C.item())
-        raw_scale = c_ema / (p_ema + 1e-12)
-        if not math.isfinite(raw_scale):
-            return
-        s_new = min(1.0, max(1e-3, raw_scale))
-        self.private_scale.fill_(s_new)
+        pooled = self._pool(feat, self.query, mask)
+        return self.head(pooled)
 
 
 def _make_norm(dim, kind="layernorm", eps=1e-6):
@@ -624,15 +443,6 @@ class SSMBranchReadout(nn.Module):
         return c * state + self.d * local_input + self.gamma * rms_state
 
 
-def _apply_source_adaln(h, mod, idx):
-    """DEV §4.1.15：pre-LN 后的有界源条件仿射调制；mod=None 时恒等。"""
-    if mod is None:
-        return h
-    scale = mod[idx].to(dtype=h.dtype)
-    shift = mod[idx + 1].to(dtype=h.dtype)
-    return h * (1.0 + scale) + shift
-
-
 class TransformerBlock(nn.Module):
     """注意力块；默认 Pre-LN，C169 可选残差相加后的 Post-LN。"""
 
@@ -651,15 +461,13 @@ class TransformerBlock(nn.Module):
         _rescale_residual(self.attn.out, residual_scale)
         _rescale_residual(self.mlp[-1], residual_scale)
 
-    def forward(self, x, valid=None, mod=None):
+    def forward(self, x, valid=None):
         if self.norm_position == "post":
-            if mod is not None:
-                raise ValueError("decoder_source_adaln 只支持 pre-norm block")
             x = self.norm1(x + self.attn(x, valid=valid))
             x = self.norm2(x + self.mlp(x))
         else:
-            x = x + self.attn(_apply_source_adaln(self.norm1(x), mod, 0), valid=valid)
-            x = x + self.mlp(_apply_source_adaln(self.norm2(x), mod, 2))
+            x = x + self.attn(self.norm1(x), valid=valid)
+            x = x + self.mlp(self.norm2(x))
         return x
 
 
@@ -679,17 +487,9 @@ class TransformerEncoder(nn.Module):
         self.norm = _make_norm(dim, norm_kind)
         self.grad_checkpoint = grad_checkpoint
 
-    def forward(self, x, valid=None, mods=None):
-        if mods is None:
-            for block in self.blocks:
-                x = _ckpt(block, x, valid, enabled=self.grad_checkpoint, training=self.training)
-            return self.norm(x)
-        for i, block in enumerate(self.blocks):
-            if i < len(mods):
-                x = _ckpt(block, x, valid, mods[i], enabled=self.grad_checkpoint,
-                          training=self.training)
-            else:
-                x = _ckpt(block, x, valid, enabled=self.grad_checkpoint, training=self.training)
+    def forward(self, x, valid=None):
+        for block in self.blocks:
+            x = _ckpt(block, x, valid, enabled=self.grad_checkpoint, training=self.training)
         return self.norm(x)
 
 
@@ -721,15 +521,15 @@ class SSMBlock(nn.Module):
         # B″-2：SSM 扫描分支的增益已由谱夹层 a∈(δ,1-γ) 控制（§3.7.3），只缩放 MLP 残差分支。
         _rescale_residual(self.mlp[-1], residual_scale)
 
-    def forward(self, x, valid=None, mod=None):
+    def forward(self, x, valid=None):
         h = center_ssm_norm_input(x, valid, self.token_center)
-        hn = _apply_source_adaln(self.norm1(h), mod, 0)
+        hn = self.norm1(h)
         need_local = self.readout.kind == "cd_rms"
         scanned = self._scan(hn, valid=valid, return_input=need_local)
         state, local_input = scanned if need_local else (scanned, None)
         y = self.readout(state, local_input, hn)
         x = x + self.scan_residual_scale * y
-        x = x + self.mlp(_apply_source_adaln(self.norm2(x), mod, 2))
+        x = x + self.mlp(self.norm2(x))
         return x
 
     def _scan(self, h, valid=None, return_input=False):
@@ -812,15 +612,15 @@ class SelectiveSSMBlock(nn.Module):
         self.spec_loss = None           # 每次 forward 填入 L_spec 标量（带梯度，供 losses 聚合）
         self._last_abar = None          # detach 后 Ā，供 dev 监控 min/max/mean（不参与反传）
 
-    def forward(self, x, valid=None, mod=None):
+    def forward(self, x, valid=None):
         h = center_ssm_norm_input(x, valid, self.token_center)
-        hn = _apply_source_adaln(self.norm1(h), mod, 0)
+        hn = self.norm1(h)
         need_local = self.readout.kind == "cd_rms"
         scanned = self._scan(hn, valid=valid, return_input=need_local)
         state, local_input = scanned if need_local else (scanned, None)
         y = self.readout(state, local_input, hn)
         x = x + self.scan_residual_scale * y
-        x = x + self.mlp(_apply_source_adaln(self.norm2(x), mod, 2))
+        x = x + self.mlp(self.norm2(x))
         return x
 
     def _scan(self, h, valid=None, return_input=False):
@@ -920,17 +720,9 @@ class MambaEncoder(nn.Module):
         self.norm = _make_norm(dim, norm_kind)
         self.grad_checkpoint = grad_checkpoint
 
-    def forward(self, x, valid=None, mods=None):
-        if mods is None:
-            for block in self.blocks:
-                x = _ckpt(block, x, valid, enabled=self.grad_checkpoint, training=self.training)
-            return self.norm(x)
-        for i, block in enumerate(self.blocks):
-            if i < len(mods):
-                x = _ckpt(block, x, valid, mods[i], enabled=self.grad_checkpoint,
-                          training=self.training)
-            else:
-                x = _ckpt(block, x, valid, enabled=self.grad_checkpoint, training=self.training)
+    def forward(self, x, valid=None):
+        for block in self.blocks:
+            x = _ckpt(block, x, valid, enabled=self.grad_checkpoint, training=self.training)
         return self.norm(x)
 
 
@@ -963,17 +755,9 @@ class HybridEncoder(nn.Module):
         self.norm = _make_norm(dim, norm_kind)
         self.grad_checkpoint = grad_checkpoint
 
-    def forward(self, x, valid=None, mods=None):
-        if mods is None:
-            for block in self.blocks:
-                x = _ckpt(block, x, valid, enabled=self.grad_checkpoint, training=self.training)
-            return self.norm(x)
-        for i, block in enumerate(self.blocks):
-            if i < len(mods):
-                x = _ckpt(block, x, valid, mods[i], enabled=self.grad_checkpoint,
-                          training=self.training)
-            else:
-                x = _ckpt(block, x, valid, enabled=self.grad_checkpoint, training=self.training)
+    def forward(self, x, valid=None):
+        for block in self.blocks:
+            x = _ckpt(block, x, valid, enabled=self.grad_checkpoint, training=self.training)
         return self.norm(x)
 
 
@@ -1293,18 +1077,12 @@ class ImageEncoder(ZOutputCenterMixin, nn.Module):
                  core_norm_position="pre", frontend_z_bypass=False,
                  core_backbone="", core_norm_kind="layernorm", core_ema_blocks=0,
                  core_qk_norm=False,
-                 gauge_position="post_core", pooled_protect_rank=0,
+                 pooled_protect_rank=0,
                  pooled_protect_basis="", pooled_protect_mode="head",
-                 adaptive_frame=None, z_output_center=False,
+                 z_output_center=False,
                  z_output_center_window=200, semantic_pool_token=False,
                  semantic_pool_stopgrad_non_rta=False,
-                 semantic_core_residual=False,
-                 semantic_pool_block_split=False,
-                 semantic_pool_block_basis="",
-                 semantic_pool_block_shrink=False,
-                 semantic_pool_block_shrink_warmup=40,
-                 z_mean_feature_norm=False, z_mean_feature_norm_eps=1e-6,
-                 image_connector_token_adapter_rank=0):
+                 z_mean_feature_norm=False, z_mean_feature_norm_eps=1e-6):
         super().__init__()
         hidden_dim = hidden_dim or dim
         self.frontend_name = image_frontend
@@ -1353,11 +1131,6 @@ class ImageEncoder(ZOutputCenterMixin, nn.Module):
                                 ema_blocks=core_ema_blocks,
                                 qk_norm=core_qk_norm)
         )
-        # DEV §2.2.119 (10r)：帧作用位置。pre_core 时 frame 在 head 输出、core 输入；
-        # post_core 保持旧行为（core 输出后统一换基）。默认 post_core、逐位旧路径。
-        self.gauge_position = str(gauge_position or "post_core")
-        if self.gauge_position not in ("pre_core", "post_core"):
-            raise ValueError("gauge_position 只支持 pre_core|post_core")
         # DEV §2.2.163 / README §3.36：池化侧坐标分配。非持久 buffer ⇒ 不进
         # state_dict（由 npz 在现场重建），因此 `--init-from` 与 target/EMA 复制都不受影响。
         self.register_buffer("pooled_protect", None, persistent=False)
@@ -1367,55 +1140,25 @@ class ImageEncoder(ZOutputCenterMixin, nn.Module):
             self.pooled_protect = _pooled_protect_matrix(
                 pooled_protect_basis, "image", int(pooled_protect_rank), dim,
                 mode=pooled_protect_mode)
-        self.adaptive_frame = adaptive_frame
         _init_z_output_center(self, dim, z_output_center, z_output_center_window)
         self.z_mean_feature_norm = bool(z_mean_feature_norm)
         self.z_mean_feature_norm_eps = float(z_mean_feature_norm_eps)
         self.semantic_pool = None
-        self.semantic_core_residual = None
-        if bool(semantic_core_residual) and not bool(semantic_pool_token):
-            raise ValueError("semantic_core_residual 需要 semantic_pool_token=True")
         self.semantic_pool_stopgrad_non_rta = bool(semantic_pool_stopgrad_non_rta)
         if bool(semantic_pool_token):
             if image_frontend != "siglip2":
                 raise ValueError("semantic_pool_token 需要 image_frontend=siglip2")
             _tower_dim = int(self.patch_embed.vision.config.hidden_size)
-            self.semantic_pool = SemanticAttentionPool(
-                _tower_dim, dim,
-                block_split=bool(semantic_pool_block_split),
-                block_split_basis=str(semantic_pool_block_basis or ""),
-                block_split_private_shrink=bool(semantic_pool_block_shrink),
-                block_split_shrink_warmup=int(semantic_pool_block_shrink_warmup))
-            if bool(semantic_core_residual):
-                # §2.2.287 CORE-MS：零初始化每模态 W_m，s⁺ = s + W_m c。
-                self.semantic_core_residual = nn.Linear(dim, dim, bias=False)
-                nn.init.zeros_(self.semantic_core_residual.weight)
-        self.connector_token_adapter = None
-        _icr = int(image_connector_token_adapter_rank or 0)
-        if _icr > 0:
-            if image_frontend != "siglip2":
-                raise ValueError(
-                    "image_connector_token_adapter_rank>0 需要 image_frontend=siglip2")
-            if _icr >= int(hidden_dim):
-                raise ValueError(
-                    f"image_connector_token_adapter_rank 必须 < hidden_dim={hidden_dim}，"
-                    f"得到 {_icr}")
-            _tower_dim = int(self.patch_embed.vision.config.hidden_size)
-            self.connector_token_adapter = ImageConnectorTokenAdapter(
-                hidden_dim, _tower_dim, _icr)
+            self.semantic_pool = SemanticAttentionPool(_tower_dim, dim)
         nn.init.trunc_normal_(self.pos_embed, std=0.02)
         nn.init.trunc_normal_(self.mask_token, std=0.02)
 
-    def forward(self, x, mask=None, return_frontend_pool=False,
-                update_frame_stats=False):
+    def forward(self, x, mask=None, return_frontend_pool=False):
         if self.frontend_name == "siglip2":
             # 原始 patch 掩码必须在双向视觉塔注意力之前生效；不能先编码完整图像再覆盖特征。
-            if (self.semantic_pool is not None
-                    or self.connector_token_adapter is not None):
+            if self.semantic_pool is not None:
                 tokens, tower_feat = self.patch_embed(
                     x, patch_mask=mask, return_feat=True)  # [B,N,d_hidden], [B,N,D]
-                if self.connector_token_adapter is not None:
-                    tokens = self.connector_token_adapter(tokens, tower_feat)
             else:
                 tokens = self.patch_embed(x, patch_mask=mask)  # [B,N,d_hidden]
                 tower_feat = None
@@ -1425,39 +1168,15 @@ class ImageEncoder(ZOutputCenterMixin, nn.Module):
                 tokens = torch.where(mask.unsqueeze(-1), self.mask_token, tokens)
         # 无 CLS / pooled readout：保留完整 patch token 序列供关系核心与后续任务读取。
         h = self.frontend(tokens + self.pos_embed)
-        gauge_R = getattr(self, "gauge_R", None)
-        _pos = getattr(self, "gauge_position", "post_core")
         z_in = self.head(h)
-        if gauge_R is not None and _pos == "pre_core":
-            z_in = z_in @ gauge_R.to(device=z_in.device, dtype=z_in.dtype)
-        z_core = self.core(z_in)
-        frame_valid = torch.ones(z_in.shape[:2], dtype=torch.bool, device=z_in.device)
-        if self.adaptive_frame is not None:
-            if gauge_R is not None:
-                raise RuntimeError("adaptive_frame 与 image_gauge_fix 不能同时开启")
-            z = self.adaptive_frame(
-                z_in, z_core, h, frame_valid, self.head,
-                update_stats=bool(update_frame_stats and self.training))
-        else:
-            z = z_core
-            if self.pooled_protect is not None:
-                if gauge_R is not None:
-                    raise RuntimeError(
-                        "pooled_protect 与 image_gauge_fix 不能同时开启：保护维是固定坐标，"
-                        "post_core 换基会把它混掉（DEV §2.2.163）")
-                z = _pooled_protect_split(z_in, z, self.pooled_protect)
+        z = self.core(z_in)
+        if self.pooled_protect is not None:
+            z = _pooled_protect_split(z_in, z, self.pooled_protect)
         if self.z_bypass is not None:
             z = z + self.z_bypass(h)
         if self.semantic_pool is not None:
             # §2.2.227：语义池化 token 替换旧样本均值通道，残差保持逐 token 差。
             _sem = self.semantic_pool(tower_feat)
-            if self.semantic_core_residual is not None:
-                # §2.2.287 CORE-MS：W=0 时严格退化为 ctrl。
-                _core_mean = z.mean(dim=1)
-                _core_delta = self.semantic_core_residual(_core_mean)
-                self._last_semantic_pool_base = _sem
-                self._last_semantic_pool_delta = _core_delta.detach()
-                _sem = _sem + _core_delta
             if self.semantic_pool_stopgrad_non_rta:
                 # Stage 1：非 RTA 损失只看到 detached 语义通道；RTA 从
                 # `_last_semantic_pool` 取 attached 向量。
@@ -1470,10 +1189,6 @@ class ImageEncoder(ZOutputCenterMixin, nn.Module):
         rel = float(getattr(self, "spectral_floor_rel", 0.0) or 0.0)
         if rel > 0.0:
             z, self.last_spectral_floor_info = spectral_floor(z, valid, rel=rel)
-        # DEV (10p) 图像侧 gauge fix：post_core 时在 core 输出后换基；pre_core 已在
-        # core 输入端施加，这里不再重复。正交帧只换坐标，不改 Gram/PR。
-        if gauge_R is not None and _pos != "pre_core":
-            z = z @ gauge_R.to(device=z.device, dtype=z.dtype)
         z = self._apply_z_mean_feature_norm(z, valid)
         z = self._apply_z_output_center(z, valid)
         if return_frontend_pool:
@@ -1582,15 +1297,10 @@ class TextEncoder(ZOutputCenterMixin, nn.Module):
                  frontend_z_bypass=False, text_connector_adapter_rank=0,
                  text_connector_adapter_scale=1.0, frontend_z_bypass_source="frontend",
                  pooled_protect_rank=0, pooled_protect_basis="",
-                 pooled_protect_mode="head", adaptive_frame=None,
+                 pooled_protect_mode="head",
                  z_output_center=False, z_output_center_window=200,
                  semantic_pool_token=False,
                  semantic_pool_stopgrad_non_rta=False,
-                 semantic_core_residual=False,
-                 semantic_pool_block_split=False,
-                 semantic_pool_block_basis="",
-                 semantic_pool_block_shrink=False,
-                 semantic_pool_block_shrink_warmup=40,
                  z_mean_feature_norm=False, z_mean_feature_norm_eps=1e-6):
         super().__init__()
         hidden_dim = hidden_dim or dim
@@ -1683,14 +1393,10 @@ class TextEncoder(ZOutputCenterMixin, nn.Module):
             self.pooled_protect = _pooled_protect_matrix(
                 pooled_protect_basis, "text", int(pooled_protect_rank), dim,
                 mode=pooled_protect_mode)
-        self.adaptive_frame = adaptive_frame
         _init_z_output_center(self, dim, z_output_center, z_output_center_window)
         self.z_mean_feature_norm = bool(z_mean_feature_norm)
         self.z_mean_feature_norm_eps = float(z_mean_feature_norm_eps)
         self.semantic_pool = None
-        self.semantic_core_residual = None
-        if bool(semantic_core_residual) and not bool(semantic_pool_token):
-            raise ValueError("semantic_core_residual 需要 semantic_pool_token=True")
         self.semantic_pool_stopgrad_non_rta = bool(semantic_pool_stopgrad_non_rta)
         if bool(semantic_pool_token):
             if text_frontend != "siglip2_text":
@@ -1698,19 +1404,10 @@ class TextEncoder(ZOutputCenterMixin, nn.Module):
             if not bool(native_text_no_mask):
                 raise ValueError("semantic_pool_token 需要 native_text_no_mask=True")
             _tower_dim = int(self.patch_embed.text.config.hidden_size)
-            self.semantic_pool = SemanticAttentionPool(
-                _tower_dim, dim,
-                block_split=bool(semantic_pool_block_split),
-                block_split_basis=str(semantic_pool_block_basis or ""),
-                block_split_private_shrink=bool(semantic_pool_block_shrink),
-                block_split_shrink_warmup=int(semantic_pool_block_shrink_warmup))
-            if bool(semantic_core_residual):
-                # §2.2.287 CORE-MS：零初始化每模态 W_m，s⁺ = s + W_m c。
-                self.semantic_core_residual = nn.Linear(dim, dim, bias=False)
-                nn.init.zeros_(self.semantic_core_residual.weight)
+            self.semantic_pool = SemanticAttentionPool(_tower_dim, dim)
 
     def forward(self, ids, pad_id=None, valid=None, position_ids=None,
-                return_frontend_pool=False, update_frame_stats=False,
+                return_frontend_pool=False,
                 semantic_mask=None):
         """ids ``[B,L]``；``valid=True`` 表示真实内容（mask token 仍有效）。
 
@@ -1751,12 +1448,7 @@ class TextEncoder(ZOutputCenterMixin, nn.Module):
                 h = self.head_norm(h, valid=valid)
             z_in = self.head(h)
             z_core = self.core(z_in, valid=valid)
-            if self.adaptive_frame is not None:
-                z = self.adaptive_frame(
-                    z_in, z_core, h, valid, self.head,
-                    update_stats=bool(update_frame_stats and self.training))
-            else:
-                z = _pooled_protect_split(z_in, z_core, self.pooled_protect)
+            z = _pooled_protect_split(z_in, z_core, self.pooled_protect)
             if self.z_bypass is not None:
                 z = z + self.z_bypass(
                     _tower_feat if self.z_bypass_source == "tower" else h)
@@ -1776,12 +1468,6 @@ class TextEncoder(ZOutputCenterMixin, nn.Module):
                     dim=1, keepdim=True).clamp_min(1.0)
                 _res = torch.where(valid.unsqueeze(-1), z - _mean_u,
                                    torch.zeros_like(z))
-                if self.semantic_core_residual is not None:
-                    # §2.2.287 CORE-MS：W=0 时严格退化为 ctrl。
-                    _core_delta = self.semantic_core_residual(_mean_u.squeeze(1))
-                    self._last_semantic_pool_base = _sem
-                    self._last_semantic_pool_delta = _core_delta.detach()
-                    _sem = _sem + _core_delta
                 if self.semantic_pool_stopgrad_non_rta:
                     self._last_semantic_pool = _sem
                     z = _sem.detach().unsqueeze(1) + _res
@@ -1809,12 +1495,7 @@ class TextEncoder(ZOutputCenterMixin, nn.Module):
             h = self.head_norm(h, valid=valid)
         z_in = self.head(h)
         z_core = self.core(z_in, valid=valid)
-        if self.adaptive_frame is not None:
-            z = self.adaptive_frame(
-                z_in, z_core, h, valid, self.head,
-                update_stats=bool(update_frame_stats and self.training))
-        else:
-            z = _pooled_protect_split(z_in, z_core, self.pooled_protect)
+        z = _pooled_protect_split(z_in, z_core, self.pooled_protect)
         if self.z_bypass is not None:
             z = z + self.z_bypass(h)
         z = self._apply_z_mean_feature_norm(z, valid)

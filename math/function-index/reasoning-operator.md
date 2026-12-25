@@ -1,6 +1,6 @@
 # 推理、算子谱系、时间轴与反馈
 
-> **关注问题**：阶段二推理与算子：共享性/硬对齐、PAC/描述推理/观测器、PSCO 并行扫描与选择性扫描、重建=预测/算子谱系、Looped Z-Reasoner、时间分层/隐式时间/ZHierarchy、离散算子、液态时间常数/时变 PSCO/闭环 Lipshitz、动作条件 Z-Core、O2LaF/IDM-FDM、反馈修正。
+> **关注问题**：阶段二推理与算子：共享性/硬对齐、描述推理/观测器、PSCO 并行扫描与选择性扫描、重建=预测/算子谱系、Looped Z-Reasoner、时间分层/隐式时间/ZHierarchy、离散算子、液态时间常数/时变 PSCO/闭环 Lipshitz、动作条件 Z-Core、O2LaF/IDM-FDM、反馈修正。
 > **lean-math 对应**：[`LeanMath/Reasoning/`](../../lean-math/LeanMath/Reasoning)
 > **相关实验方向**：[动力学、Flow/Score、动作与轨迹](../../docs/experiments/experiment-index/dynamics-flow-action.md) · [训练、优化器、调度与恢复](../../docs/experiments/experiment-index/training-optimizer.md) · [Gauge、故障隔离与可靠性门控](../../docs/experiments/experiment-index/gauge-fault-isolation.md)
 > **相关功能页**：[编码器、前端、主干与池化](encoder-trunk-pooling.md) · [训练课程、优化器、数据与评测协议](training-protocol.md) · [Decoder、源消费、Flow Matching 与生成](decoder-flow.md) · [时间维反塌缩与 slow-feature collapse](anticollapse-temporal.md)

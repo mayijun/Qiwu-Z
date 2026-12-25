@@ -30,7 +30,7 @@ class RelationNormPositionTests(unittest.TestCase):
     def test_full_model_same_initial_state_and_b1_g4_update_restore(self):
         import tempfile; from model.jepa import MultimodalJEPA
         def cfg(position):
-            return build_config('tiny', dim=16, hidden_dim=16, depth=1, heads=4, image_size=8, patch_size=8, text_max_len=4, flow_heads=2, flow_depth=1, psi_enabled=False, anchor_frozen=False, cross_mask=False, flow_enabled=False, score_enabled=False, token_spectral_weight=0.0, escape_loss_weight=0.0, higher_order_weight=0.0, gram_anchor_weight=0.0, curriculum_enabled=False, pac_enabled=False, relation_norm_position=position, share_trunk=True, core_depth=1, core_attn_layers=1)
+            return build_config('tiny', dim=16, hidden_dim=16, depth=1, heads=4, image_size=8, patch_size=8, text_max_len=4, flow_heads=2, flow_depth=1, psi_enabled=False, anchor_frozen=False, cross_mask=False, flow_enabled=False, score_enabled=False, token_spectral_weight=0.0, escape_loss_weight=0.0, higher_order_weight=0.0, gram_anchor_weight=0.0, relation_norm_position=position, share_trunk=True, core_depth=1, core_attn_layers=1)
         torch.manual_seed(1691); pre = MultimodalJEPA(cfg('pre'), 11); torch.manual_seed(1691); post = MultimodalJEPA(cfg('post'), 11)
         pre_sd, post_sd = (pre.state_dict_for_save(), post.state_dict_for_save()); self.assertEqual(set(pre_sd), set(post_sd))
         for key in pre_sd:

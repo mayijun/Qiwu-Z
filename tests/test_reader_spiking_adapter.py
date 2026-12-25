@@ -1,7 +1,7 @@
 import tempfile; import unittest; from pathlib import Path; import torch; from model.config import build_config; from model.jepa import MultimodalJEPA
 from model.representation import CrossModalReader, ReaderSpikingAdapter, _SurrogateSpike
 def _tiny_config(**overrides):
-    kwargs = dict(dim=16, hidden_dim=16, depth=1, heads=4, image_size=16, patch_size=8, text_max_len=8, flow_enabled=False, score_enabled=False, psi_enabled=False, anchor_frozen=True, cross_mask=False, token_spectral_weight=0.0, escape_loss_weight=0.0, higher_order_weight=0.0, gram_anchor_weight=0.0, token_center_anchor_weight=0.0, pac_enabled=False, curriculum_enabled=False)
+    kwargs = dict(dim=16, hidden_dim=16, depth=1, heads=4, image_size=16, patch_size=8, text_max_len=8, flow_enabled=False, score_enabled=False, psi_enabled=False, anchor_frozen=True, cross_mask=False, token_spectral_weight=0.0, escape_loss_weight=0.0, higher_order_weight=0.0, gram_anchor_weight=0.0, token_center_anchor_weight=0.0)
     kwargs.update(overrides); return build_config('tiny', **kwargs)
 class ReaderSpikingAdapterTests(unittest.TestCase):
     def test_default_none_creates_no_adapter_and_restores_old_state(self):

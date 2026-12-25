@@ -185,7 +185,7 @@
 | `LeanMath/Encoder/MultiSourceRanking.lean` | [DEV §2.2.16 C111](../math/dev.md#sec-2.2.16-c111)：正 \(K\) 下多源 logistic 损失严格正、K=1 softplus 退化、own/other 标量导数、own 权重 \(S/Z\in(0,1)\)、\(w_o=\sum_a w_a\) 及等 CE 时 \(K/(K+1)\)。空历史旁路、真实 token/有效行 mean CE（尤其 B>1 的块平均而非逐 query listwise）、reader/decoder 共享参数梯度、other detach、DDP、显存、优化、语义负例、检索与训练收益均不在定理内 |
 | `LeanMath/Encoder/SourceAnswerCrossEntropy.lean` | [DEV §2.2.180](../math/dev.md#sec-2.2.180) A1–A4：显式三词 witness 证明 SNC 主项与 same 控制为零时第三词仍可 argmax；全词表 CE 非负；`CE<log2` ⇒ 目标词严格领先任一其他词（充分非必要）；只降低一个非目标竞争词时 CE 严格下降。只覆盖有限 logits，不证明 softmax 训练收敛、B=1 稳定、自然 donor 标签有效、泛化、语义对齐或 GPU 收益；全量 `lake build LeanMath` 18896 jobs 通过（2026-12-16） |
 | `LeanMath/Encoder/CrossPredictionRouting.lean` | [ACTIVE §2.2.17 C49](../math/active.md#sec-2.2.17-c49)：图像/文本 target-query→source 的两条正确 reader 路由及交换 reader 的反例；只证有限路由表，不证语义、梯度、优化、检索或训练收益 |
-| `LeanMath/Encoder/LossAttribution.lean` | [ACTIVE §3.4.2 C50](../math/active.md#sec-3.4.2-c50)：两种 anchor_modality 的图像/文本门控映射、CF 单次门控与重复门控的 \(g^2\) 差值、ZU 组装等式及原始模态和≠PAC 加权和的有限 witness；不证明完整损失表、DDP/autograd/累积、优化或训练收益 |
+| `LeanMath/Encoder/LossAttribution.lean` | [ARCHIVE §3.4.2 C50](../math/archive.md#sec-3.4.2-c50)（2026-12-25 旧课程/PAC 已移除）：两种 anchor_modality 的图像/文本门控映射、CF 单次门控与重复门控的 \(g^2\) 差值、ZU 组装等式及原始模态和≠PAC 加权和的有限 witness；不证明完整损失表、DDP/autograd/累积、优化或训练收益 |
 | `LeanMath/Encoder/ReaderSpikingAdapter.lean` | [DEV §2.2.16 C66](../math/dev.md#sec-2.2.16-c66)：硬阈值 spike 的 0/1 区间、两种 reset 分支、零输入零状态不发放、非空有限集合平均发放率在 \([0,1]\)、零输出投影时残差等于原 query；不证明 surrogate 是真导数、任意输入/β 下膜电位有界、参数梯度非零、query 多样性、配对/CE/检索、反塌缩、收敛或 GPU 收益 |
 | `LeanMath/Encoder/DecoderValidProtocol.lean` | [DEV §2.2.16 C47](../math/dev.md#sec-2.2.16-c47)：右 pad 第 j 个内容槽物理下标与 q 一致、左 pad 且 p>0 时二者不同、CE active 集合不随 decoder-valid 开关改变、空目标零均值及既有 content-safe 层复合；不证明真实 SDPA/SSM kernel、pad 有害、训练收益、配对或收敛 |
 | `LeanMath/Encoder/NativeTokenDistill.lean` | [DEV §2.2.16 C46](../math/dev.md#sec-2.2.16-c46)：非负行权重、正总权重且 \(\ell_i\in[0,2]\) 时加权均值的界，以及零加权和的逐非负项条件；不证明真实 cosine/eps、可表示性、位置去捷径、优化、跨模态对应、检索或反塌缩 |
@@ -286,9 +286,9 @@
 | `LeanMath/Reasoning/DriftingField.lean` | [DEV §2.2.240](../math/dev.md#sec-2.2.240)：条件 Z 漂移场的有限数学核心——反对称场平衡（`antisymmetric_field_zero_of_equal`）、stop-grad 损失值恒等（`stopgrad_loss_eq_norm_sq`）、有限样本核均值偏移/漂移场（`meanShift`/`driftField`）、同多重集零场（`finite_sample_drift_zero_of_same_samples`）、交换反对称（`driftField_antisymmetric`）、塌缩负样本零排斥（`meanShift_collapsed`/`collapsed_drift_zero`）、两点塌缩反例（`two_point_collapse_drift_eq`/`two_point_collapse_drift_ne_zero`）、满秩核 KDE 可辨识（`finite_sample_kde_identifiability`）与场矩阵可辨识充分条件（`finite_sample_field_identifiability`/`finite_sample_field_identifiability_of_det_ne_zero`）；不证核特征性/正定性、高维 KDE 方差、归一化场可辨识、学习几何、条件泛化、队列 staleness、优化收敛、覆盖或训练收益 |
 | `LeanMath/Reasoning/DiscreteOperator.lean` | §3.15 离散算子：$Z$ 空间算子是否支持离散变换——消歧三种「离散」（瓶颈 / 模式开关 / 软松弛）；形式化 Kind 1 有限像必非单射（量化=瓶颈，命题 1 算子内推广）、Kind 2 开关复合成 $\Omega$ 子幺半群且胞内单射（无瓶颈）、Kind 3 有限软混合保连续、Lipschitz⇒连续的逆否给硬开关非收缩边界 |
 | `LeanMath/Reasoning/TemporalHierarchy.lean` | §3.11–§3.14 时间分层与隐式时间轴：慢 / 快谱分离单调性、跨步幂加法性、跨步保收缩、不动点跨步不变性、序列输入注入递推闭式（$Z$ 隐式时间轴）、慢特征保护 / 快特征自反馈、ZHierarchy 逐维软门控（GPU 并行 + 保收缩 + 保谱夹层） |
-| `LeanMath/Reasoning/Curriculum.lean` | §3.4.2：固定非零系数下仿射最优解追踪与非 Cauchy（定理 1）、Ψ/Flow/ρ 的代数目标追踪；定理 5 仅为相邻阶段在等距追踪下的抽象，Ψ 单阶段推论为 `psi_change_noncauchy_under_target_drift`。完整 S1→S2→S3→S4 链未证；原 ρ 收敛 `True` 占位已删除 |
-| `LeanMath/Reasoning/CurriculumGating.lean` | §3.4.2 loss U 型回升：单项/两项门控加权的代数分解，以及“分量非增、贡献上升 ⇒ 门控必上升”的限定条件；不是对真实训练因果的完整识别 |
-| `LeanMath/Reasoning/CurriculumDynamicGating.lean` | §3.4.2 指标动态门控的安全性质：把 S1→S3 推进判据 `advance_S3 ⟺ drift_t<ε ∨ t≥t_max` 形式化——不误推进（非平稳 ⟹ 不进 S3，`no_advance_when_nonstationary`）、前进性（到回退上界强制推进，`eventually_advances`）、充要刻画（`not_advance_iff_nonstationary_and_before_max`）；门控**规则**的安全性质已证，阈值 ε / 滑窗 w / t_max **取值**仍为设计断言。同文件新增**合成门控**：把 M̄ 方差尺度漂移 Δ=σ_fast−σ_slow 的平稳性（|Δ|<δ，依据 DS-2）合取进判据，证明合成更严（`combined_stricter_than_base`：合成推进⟹基础推进，只延迟不误推进）、不误推进（`combined_no_advance_when_nonstationary`）、前进性（`combined_eventually_advances`）、Δ≡0 回退等价（`combined_reduces_to_base_when_delta_zero`）——兑现 M̄ 重构价值；δ 取值仍为设计断言 |
+| `LeanMath/Reasoning/Curriculum.lean` | 归档 §3.4.2（2026-12-25 旧课程已移除）：固定非零系数下仿射最优解追踪与非 Cauchy（定理 1）、Ψ/Flow/ρ 的代数目标追踪；定理 5 仅为相邻阶段在等距追踪下的抽象，Ψ 单阶段推论为 `psi_change_noncauchy_under_target_drift`。完整 S1→S2→S3→S4 链未证；原 ρ 收敛 `True` 占位已删除 |
+| `LeanMath/Reasoning/CurriculumGating.lean` | 归档 §3.4.2（2026-12-25 旧课程已移除）loss U 型回升：单项/两项门控加权的代数分解，以及“分量非增、贡献上升 ⇒ 门控必上升”的限定条件；不是对真实训练因果的完整识别 |
+| `LeanMath/Reasoning/CurriculumDynamicGating.lean` | 归档 §3.4.2（2026-12-25 旧课程已移除）指标动态门控的安全性质：把 S1→S3 推进判据 `advance_S3 ⟺ drift_t<ε ∨ t≥t_max` 形式化——不误推进（非平稳 ⟹ 不进 S3，`no_advance_when_nonstationary`）、前进性（到回退上界强制推进，`eventually_advances`）、充要刻画（`not_advance_iff_nonstationary_and_before_max`）；门控**规则**的安全性质已证，阈值 ε / 滑窗 w / t_max **取值**仍为设计断言。同文件新增**合成门控**：把 M̄ 方差尺度漂移 Δ=σ_fast−σ_slow 的平稳性（|Δ|<δ，依据 DS-2）合取进判据，证明合成更严（`combined_stricter_than_base`：合成推进⟹基础推进，只延迟不误推进）、不误推进（`combined_no_advance_when_nonstationary`）、前进性（`combined_eventually_advances`）、Δ≡0 回退等价（`combined_reduces_to_base_when_delta_zero`）——兑现 M̄ 重构价值；δ 取值仍为设计断言 |
 | `LeanMath/Reasoning/UnifiedReconGen.lean` | [DEV §2.2.75](../math/dev.md#sec-2.2.75) 统一重建–生成课程（URGC）的代数边界：U1 权重为 0 时统一目标退化为同模态项（`unified_zero_extra` / `unified_additive_in_gen`）；U2 退化目标下零生成损失的解集恰为无源解（`degenerate_target_prefers_source_free`）；U3 源依赖门 + 回退上界的推进判据（`gen_no_advance_when_gate_fails` / `gen_eventually_advances` / `gen_not_advance_iff`）；U4 商空间一致不蕴含逐点相等（`quotient_equality_not_pointwise` / `quotient_eq_of_pointwise`）；U5 正重建权重不排除常数塌缩最小点（`positive_recon_weight_does_not_exclude_collapse`）。不证训练收敛、语义对齐或生成质量 |
 | `LeanMath/Reasoning/StreamingFeedback.lean` | §3.6 / §5 流式反馈：标量仿射骨架中 $0\le a_n\le\rho<1$、$|b_n|\le B$ 时切换轨迹有界；状态与不动点均在 $M$ 球内且 $a\le\rho$ 时 dwell 残差 $\le\rho^N2M$；`exists_dwell` 要求 $0<\varepsilon<2M$，未组合成完整追踪定理，非线性/多维未证 |
 | `LeanMath/Reasoning/ActionFeedbackCore.lean` | [DEV §3.17](../math/dev.md#sec-3.17)：动作条件仿射 Z-Core 的两步复合、标量/向量不动点唯一性与几何误差、标量/向量动作敏感性和 dwell-time、有限时域/决策 witness、标量/向量切换与扰动有界、内部零创新 vs 外部比例校正、Lipschitz 解码与二元 margin。未实现动作接口；不证一般矩阵/非线性 PSCO、现实动力学、多分类 margin、策略优化、安全或任务成功 |
@@ -569,9 +569,11 @@ $\mathbb R$ 内积空间补充 $\rho$ 的**几何**与**率失真优化 / 自适
 详见 math.md §2.6 新增小节「自适应码率控制：$\lambda$ 的拉格朗日对偶上升」。仍未形式化的部分
 （投影超梯度上升的收敛速率、$\eta$ 的选择、批内滑动均值的稳定性）见「问题 13」。
 
-### 12. §3.4.2 平稳性门控的多阶段课程：目标漂移 ⟹ 最优解不收敛 ⟹ 阶段适定性链
+### 12. §3.4.2 平稳性门控的多阶段课程（已归档）：目标漂移 ⟹ 最优解不收敛 ⟹ 阶段适定性链
 
-`LeanMath/Reasoning/Curriculum.lean`（命名空间 `Curriculum`）形式化了 math.md §3.4.2 重写后的多阶段训练课程的数学根基——一条统一的初等引理「回归目标漂移 ⟹ 最优解漂移 ⟹ 不收敛」，并实例化到当前架构里三个依赖上游表征平稳的目标（$\Psi$ 改端、Flow、$\rho$ 记忆），给出阶段排序的适定性链。在实数域上机械化（`lake build` 通过、无 `sorry` / 无新增公理；import Mathlib 用 abs / Cauchy，不依赖测度论）：
+> **2026-12-25**：旧多阶段课程与 PAC 已从代码移除并归档到 [archive §3.4.2](../math/archive.md#sec-3.4.2)；以下证明与边界记录保留作历史参考，旧门控规则/配置字段不再是现行契约。
+
+`LeanMath/Reasoning/Curriculum.lean`（命名空间 `Curriculum`）形式化了归档 §3.4.2 的多阶段训练课程的数学根基——一条统一的初等引理「回归目标漂移 ⟹ 最优解漂移 ⟹ 不收敛」，并实例化到当前架构里三个依赖上游表征平稳的目标（$\Psi$ 改端、Flow、$\rho$ 记忆），给出阶段排序的适定性链。在实数域上机械化（`lake build` 通过、无 `sorry` / 无新增公理；import Mathlib 用 abs / Cauchy，不依赖测度论）：
 
 | 断言 | 定理 | math.md |
 |------|------|---------|
@@ -1267,17 +1269,19 @@ $H(T)=I(T;Y)+H(T\mid Y)$——指向以下效率方向：
 形式化与未形式化的边界在 math.md §2.6 新增小节中如实标注（固定 $\lambda$ 是已实现的退化情形，
 自适应 $\lambda$ 是本轮仅固化数学契约、后续可选实现），不把设计断言伪装成定理。
 
-### 问题 14（§3.4.2 平稳性门控课程：$\varepsilon$ 阈值 / 阶段比例 / 梯度方差 / 门控等价性为设计断言，未形式化）
+### 问题 14（归档 §3.4.2 平稳性门控课程：$\varepsilon$ 阈值 / 阶段比例 / 梯度方差 / 门控等价性为设计断言，未形式化）
+
+> **2026-12-25**：旧多阶段课程/PAC 已从代码移除并归档；以下历史断言仅作追溯，新课程模式须重新推导与验证。
 
 `LeanMath/Reasoning/Curriculum.lean` 机械化的是多阶段课程的**代数适定性根基**——目标漂移 ⟹ 最优解漂移 ⟹ 非 Cauchy（定理 1），及其对 $\Psi$ 改端 / Flow / $\rho$ 记忆的实例化和阶段链（定理 5），纯实代数，对任意漂移量 $\delta>0$ 成立。此外，`LeanMath/Reasoning/CurriculumDynamicGating.lean` 已把动态门控**规则**的安全性质（不误推进 / 前进性，见 math.md §3.4.2「指标动态门控（落地实现）」）形式化；下面未形式化的是门控的**阈值取值**与其它工程断言，而非规则本身。但以下断言**未在 Lean 中形式化**，属统计估计 / 优化动力学 / 工程实现，需实测：
 
 1. **$\varepsilon$ 平稳阈值与滑窗**：用 EMA 漂移量 $\|\text{EMA}(Z_{\text{tgt}},t)-\text{EMA}(Z_{\text{tgt}},t-w)\|<\varepsilon$ 判定「$Z_{\text{tgt}}$ 已平稳」，$\varepsilon$ 与 $w$ 是超参；统计估计误差与有限样本下方差未形式化。
-2. **阶段比例 / 回退上界最优值**：固定比例课程的 S1/S2/S3 步数比例是经验设定；动态门控下 S3 起点由 `drift_t<ε` 触发、最迟由回退上界 `t_max`（`curriculum_max_s1_frac`，默认 0.6）兜底，最优 `t_max` 依赖数据规模与收敛速度，未形式化。
+2. **阶段比例 / 回退上界最优值**：固定比例课程的 S1/S2/S3 步数比例是经验设定；动态门控下 S3 起点由 `drift_t<ε` 触发、最迟由回退上界 `t_max`（旧字段 `curriculum_max_s1_frac`，旧默认 0.6；已随旧课程移除）兜底，最优 `t_max` 依赖数据规模与收敛速度，未形式化。
 3. **梯度方差与收敛速率**：定理 1 只证「非平稳 ⟹ 不适定（不收敛）」的必要性，不给出平稳后门控目标的收敛速率或梯度方差界；同时训练 vs 分阶段训练的 sample complexity 对比未形式化。
 4. **损失权重门控与跳前向的梯度等价性**：实现上用 $p_{\text{anchor}}$ 缩放损失权重近似「单模态投喂」，与真正跳过某模态前向在梯度上的等价性未形式化（张量形状约束下的工程妥协）。
 5. **共享主干下的 lr 比例**：`share_trunk=True` 时「锚低 lr / 新薄接口高 lr」的最优比例依赖实验，未形式化。
 
-形式化与未形式化的边界在 math.md §3.4.2 与 §1.0 对照表中如实标注（定理 1–5、三实例化、以及动态门控规则的安全性质 `CurriculumDynamicGating` 是已证结论；阈值 / 比例 / 方差 / 等价性均标为〔设计断言〕），不把设计断言伪装成定理。
+形式化与未形式化的边界在归档 §3.4.2 与 §1.0 对照表中如实标注（定理 1–5、三实例化、以及动态门控规则的安全性质 `CurriculumDynamicGating` 是已证结论；阈值 / 比例 / 方差 / 等价性均标为〔设计断言〕），不把设计断言伪装成定理。
 
 ### 问题 15（§3.15 离散算子：算子族此前隐含「全连续」；胞内 Banach 已形式化补全）
 

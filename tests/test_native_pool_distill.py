@@ -76,7 +76,7 @@ class NativePoolMeanLifecycleTests(unittest.TestCase):
     def _model(self, **overrides):
         kwargs = dict(native_pool_distill_weight=0.05, native_pool_residual_weight=0.05, freeze_frontend_img=True, freeze_frontend_txt=True)
         kwargs.update(overrides)
-        cfg = build_config('tiny', image_size=32, patch_size=16, dim=16, hidden_dim=16, depth=1, heads=4, flow_heads=2, flow_depth=1, text_max_len=4, psi_enabled=False, anchor_frozen=True, cross_mask=False, flow_enabled=False, score_enabled=False, gram_anchor_weight=0.0, token_spectral_weight=0.0, escape_loss_weight=0.0, higher_order_weight=0.0, curriculum_enabled=False, pac_enabled=False, image_frontend='siglip2', freeze_vision=True, text_frontend='siglip2_text', freeze_text_tower=True, **kwargs)
+        cfg = build_config('tiny', image_size=32, patch_size=16, dim=16, hidden_dim=16, depth=1, heads=4, flow_heads=2, flow_depth=1, text_max_len=4, psi_enabled=False, anchor_frozen=True, cross_mask=False, flow_enabled=False, score_enabled=False, gram_anchor_weight=0.0, token_spectral_weight=0.0, escape_loss_weight=0.0, higher_order_weight=0.0, image_frontend='siglip2', freeze_vision=True, text_frontend='siglip2_text', freeze_text_tower=True, **kwargs)
         with patch('transformers.AutoConfig.from_pretrained', return_value=SimpleNamespace(model_type='siglip')), patch('transformers.SiglipVisionModel.from_pretrained', return_value=_DummyVision()), patch('transformers.AutoModel.from_pretrained', return_value=SimpleNamespace(text_model=_DummyText())):
             return MultimodalJEPA(cfg, 32)
     def test_g4_pending_commits_once_and_second_step_uses_history(self):

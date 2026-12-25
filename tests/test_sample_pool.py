@@ -70,7 +70,7 @@ class SampleCrossAttentionPoolTests(unittest.TestCase):
 
 
 def _cfg(**overrides):
-    base = dict(dim=16, hidden_dim=16, depth=1, heads=4, image_size=16, patch_size=8, text_max_len=6, flow_enabled=False, score_enabled=False, psi_enabled=False, pac_enabled=False, curriculum_enabled=False, token_spectral_weight=0.0, escape_loss_weight=0.0, higher_order_weight=0.0, gram_anchor_weight=0.0, sample_contrast_weight=0.1, sample_contrast_key_source='target', sample_contrast_shared=True, sample_contrast_head_kind='linear', sample_contrast_center=True, sample_contrast_anti_weight=0.1, sample_contrast_anti_min_count=2, sample_contrast_queue_size=8, sample_contrast_min_queue=2)
+    base = dict(dim=16, hidden_dim=16, depth=1, heads=4, image_size=16, patch_size=8, text_max_len=6, flow_enabled=False, score_enabled=False, psi_enabled=False, token_spectral_weight=0.0, escape_loss_weight=0.0, higher_order_weight=0.0, gram_anchor_weight=0.0, sample_contrast_weight=0.1, sample_contrast_key_source='target', sample_contrast_shared=True, sample_contrast_head_kind='linear', sample_contrast_center=True, sample_contrast_anti_weight=0.1, sample_contrast_anti_min_count=2, sample_contrast_queue_size=8, sample_contrast_min_queue=2)
     base.update(overrides); return build_config('tiny', **base)
 class SamplePoolModelTests(unittest.TestCase):
     def test_new_config_defaults_to_crossattn_and_old_ckpt_to_mean(self):
@@ -184,7 +184,6 @@ class SampleContrastDefaultMigrationTests(unittest.TestCase):
         self.assertFalse(cfg.sample_contrast_use_teacher_global)
         self.assertEqual(cfg.sample_contrast_queue_size, 1024)
         self.assertEqual(cfg.sample_contrast_min_queue, 32)
-        self.assertFalse(cfg.conditional_memory_enable)
 
     def test_legacy_cfg_without_fields_keeps_historical_disabled_route(self):
         cfg = config_from_checkpoint({'dim': 16})

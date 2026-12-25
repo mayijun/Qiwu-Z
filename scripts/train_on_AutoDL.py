@@ -738,8 +738,6 @@ def run_train(args, manifest_path, ckpt, logdir):
         argv += ["--score-sigma-max", str(args.score_sigma_max)]
     if args.score_anchor_sigma is not None:
         argv += ["--score-anchor-sigma", str(args.score_anchor_sigma)]
-    if args.score_anchor_start is not None:
-        argv += ["--score-anchor-start", str(args.score_anchor_start)]
     for _k, _v in [
         ("--escape-loss-weight", args.escape_loss_weight),
         ("--escape-loss-tau", args.escape_loss_tau),
@@ -765,8 +763,7 @@ def run_train(args, manifest_path, ckpt, logdir):
         ("--freeze-text-head", getattr(args, "freeze_text_head", None)),
         ("--text-head-polar-retract", getattr(args, "text_head_polar_retract", None)),
         ("--depth", args.depth),
-        ("--pac-new-lr-scale", getattr(args, "pac_new_lr_scale", None)),
-        ("--pac-z-lr-scale", getattr(args, "pac_z_lr_scale", None)),
+        ("--new-modality-lr-scale", getattr(args, "new_modality_lr_scale", None)),
         ("--recon-weight", getattr(args, "recon_weight", None)),
         ("--cross-mask-weight", getattr(args, "cross_mask_weight", None)),
         ("--cross-weight", getattr(args, "cross_weight", None)),
@@ -784,81 +781,24 @@ def run_train(args, manifest_path, ckpt, logdir):
         ("--cross-pred-row-weight", getattr(args, "cross_pred_row_weight", None)),
         ("--cross-pred-missing", getattr(args, "cross_pred_missing", None)),
         ("--cross-pred-pair-scale", getattr(args, "cross_pred_pair_scale", None)),
-        ("--cross-pred-target-weights", getattr(args, "cross_pred_target_weights", None)),
-        ("--stat-pred-weight", getattr(args, "stat_pred_weight", None)),
-        ("--stat-pred-img-weight", getattr(args, "stat_pred_img_weight", None)),
-        ("--stat-pred-rank", getattr(args, "stat_pred_rank", None)),
-        ("--stat-pred-hidden-ratio", getattr(args, "stat_pred_hidden_ratio", None)),
-        ("--stat-pred-seed", getattr(args, "stat_pred_seed", None)),
-        ("--stat-pred-hidden-dim", getattr(args, "stat_pred_hidden_dim", None)),
-        ("--cross-pred-center-weight", getattr(args, "cross_pred_center_weight", None)),
-        ("--cross-pred-center-eps", getattr(args, "cross_pred_center_eps", None)),
         ("--spectral-reg", args.spectral_reg),
-        ("--joint-window-spectral-correction",
-         getattr(args, "joint_window_spectral_correction", None)),
         ("--spectral-eps", getattr(args, "spectral_eps", None)),
-        ("--token-trace-norm-weight", getattr(args, "token_trace_norm_weight", None)),
-        ("--token-mpr-weight", getattr(args, "token_mpr_weight", None)),
-        ("--token-mpr-r-cap", getattr(args, "token_mpr_r_cap", None)),
-        ("--token-mpr-eps", getattr(args, "token_mpr_eps", None)),
-        ("--token-corr-weight", getattr(args, "token_corr_weight", None)),
-        ("--token-corr-var-eps", getattr(args, "token_corr_var_eps", None)),
         ("--token-anchor-weight", getattr(args, "token_anchor_weight", None)),
         ("--token-center-anchor-weight", getattr(args, "token_center_anchor_weight", None)),
         ("--token-center-anchor-min-energy", getattr(args, "token_center_anchor_min_energy", None)),
-        ("--token-center-pr-weight", getattr(args, "token_center_pr_weight", None)),
-        ("--token-center-pr-r-cap", getattr(args, "token_center_pr_r_cap", None)),
-        ("--token-center-pr-energy-low", getattr(args, "token_center_pr_energy_low", None)),
-        ("--token-center-pr-energy-high", getattr(args, "token_center_pr_energy_high", None)),
-        ("--token-center-pr-eps", getattr(args, "token_center_pr_eps", None)),
-        ("--token-c9-weight", getattr(args, "token_c9_weight", None)),
-        ("--token-c9-r-cap", getattr(args, "token_c9_r_cap", None)),
-        ("--token-c9-eta", getattr(args, "token_c9_eta", None)),
-        ("--token-c9-r99-fraction", getattr(args, "token_c9_r99_fraction", None)),
-        ("--token-c9-min-anchor-energy", getattr(args, "token_c9_min_anchor_energy", None)),
-        ("--token-c9-energy-low", getattr(args, "token_c9_energy_low", None)),
-        ("--token-c9-energy-high", getattr(args, "token_c9_energy_high", None)),
-        ("--token-c9-eps", getattr(args, "token_c9_eps", None)),
-        ("--token-c10-weight", getattr(args, "token_c10_weight", None)),
-        ("--token-c10-alpha", getattr(args, "token_c10_alpha", None)),
-        ("--token-c10-r-cap", getattr(args, "token_c10_r_cap", None)),
-        ("--token-c10-eps", getattr(args, "token_c10_eps", None)),
-        ("--token-mid-cos-weight", getattr(args, "token_mid_cos_weight", None)),
-        ("--token-mid-cos-block", getattr(args, "token_mid_cos_block", None)),
-        ("--token-direct-ctx-weight", getattr(args, "token_direct_ctx_weight", None)),
-        ("--token-ctx-recon-weight", getattr(args, "token_ctx_recon_weight", None)),
-        ("--token-center-cos-weight", getattr(args, "token_center_cos_weight", None)),
-        ("--token-center-cos-img-weight", getattr(args, "token_center_cos_img_weight", None)),
-        ("--token-frontend-center-cos-weight", getattr(args, "token_frontend_center_cos_weight", None)),
-        ("--token-frontend-center-cos-img-weight", getattr(args, "token_frontend_center_cos_img_weight", None)),
         ("--token-frontend-center-anchor-weight", getattr(args, "token_frontend_center_anchor_weight", None)),
-        ("--token-frontend-center-anchor-img-weight", getattr(args, "token_frontend_center_anchor_img_weight", None)),
-        ("--token-c17-weight", getattr(args, "token_c17_weight", None)),
-        ("--token-c17-img-weight", getattr(args, "token_c17_img_weight", None)),
-        ("--token-c17-rho", getattr(args, "token_c17_rho", None)),
-        ("--token-c17-r-cap", getattr(args, "token_c17_r_cap", None)),
-        ("--token-c17-eps", getattr(args, "token_c17_eps", None)),
         ("--ssm-token-center", getattr(args, "ssm_token_center", None)),
         ("--ssm-scan-residual-scale", getattr(args, "ssm_scan_residual_scale", None)),
         ("--ssm-readout", getattr(args, "ssm_readout", None)),
         ("--ssm-readout-init-std", getattr(args, "ssm_readout_init_std", None)),
         ("--ssm-readout-lr-scale", getattr(args, "ssm_readout_lr_scale", None)),
-        ("--text-embedding-init", getattr(args, "text_embedding_init", None)),
-        ("--text-embedding-init-path", getattr(args, "text_embedding_init_path", None)),
-        ("--text-embedding-projection", getattr(args, "text_embedding_projection", None)),
         ("--higher-order-weight", args.higher_order_weight),
-        ("--spectral-smallbatch-mode", getattr(args, "spectral_smallbatch_mode", None)),
         ("--higher-order-target-mode", getattr(args, "higher_order_target_mode", None)),
         ("--higher-order-joint-gate", getattr(args, "higher_order_joint_gate", None)),
         ("--train-native-connector-txt", getattr(args, "train_native_connector_txt", None)),
         ("--train-native-connector-img", getattr(args, "train_native_connector_img", None)),
         ("--native-text-no-mask", getattr(args, "native_text_no_mask", None)),
         ("--cross-text-all-mask-query", getattr(args, "cross_text_all_mask_query", None)),
-        ("--good-view-enabled", getattr(args, "good_view_enabled", None)),
-        ("--good-view-data", getattr(args, "good_view_data", None)),
-        ("--good-view-target", getattr(args, "good_view_target", None)),
-        ("--good-view-crop", getattr(args, "good_view_crop", None)),
-        ("--good-view-random-caption", getattr(args, "good_view_random_caption", None)),
         ("--cross-text-dense-ce", getattr(args, "cross_text_dense_ce", None)),
         ("--cross-text-content-only-ce", getattr(args, "cross_text_content_only_ce", None)),
         ("--cross-text-decoder-valid", getattr(args, "cross_text_decoder_valid", None)),
@@ -868,42 +808,11 @@ def run_train(args, manifest_path, ckpt, logdir):
         ("--image-recon-reduction", getattr(args, "image_recon_reduction", None)),
         ("--rgb-normalization", getattr(args, "rgb_normalization", None)),
         ("--rgb-stats-file", getattr(args, "rgb_stats_file", None)),
-        ("--cross-cf-weight", getattr(args, "cross_cf_weight", None)),
-        ("--cross-cf-margin", getattr(args, "cross_cf_margin", None)),
-        ("--cross-cf-other-detach", getattr(args, "cross_cf_other_detach", None)),
-        ("--cross-target-logit-weight", getattr(args, "cross_target_logit_weight", None)),
-        ("--cross-ms-weight", getattr(args, "cross_ms_weight", None)),
-        ("--cross-ms-max-sources", getattr(args, "cross_ms_max_sources", None)),
-        ("--cross-ms-other-detach", getattr(args, "cross_ms_other_detach", None)),
-        ("--cross-zero-util-weight", getattr(args, "cross_zero_util_weight", None)),
-        ("--cross-zero-util-margin", getattr(args, "cross_zero_util_margin", None)),
-        ("--minimal-pair-enable", getattr(args, "minimal_pair_enable", None)),
-        ("--minimal-pair-weight", getattr(args, "minimal_pair_weight", None)),
-        ("--minimal-pair-margin", getattr(args, "minimal_pair_margin", None)),
-        ("--minimal-pair-lexicon", getattr(args, "minimal_pair_lexicon", None)),
-        ("--minimal-pair-require-scene-filter",
-         getattr(args, "minimal_pair_require_scene_filter", None)),
-        ("--minimal-pair-delta-reference",
-         getattr(args, "minimal_pair_delta_reference", None)),
-        ("--content-word-head-enable", getattr(args, "content_word_head_enable", None)),
-        ("--content-word-head-weight", getattr(args, "content_word_head_weight", None)),
-        ("--content-word-head-ids", getattr(args, "content_word_head_ids", None)),
-        ("--snc-enable", getattr(args, "snc_enable", None)),
-        ("--snc-weight", getattr(args, "snc_weight", None)),
-        ("--snc-tau", getattr(args, "snc_tau", None)),
-        ("--snc-eps", getattr(args, "snc_eps", None)),
-        ("--snc-answer-ids", getattr(args, "snc_answer_ids", None)),
-        ("--snc-donor-capacity", getattr(args, "snc_donor_capacity", None)),
-        ("--snc-donor-ce-weight", getattr(args, "snc_donor_ce_weight", None)),
         ("--relation-norm-position", getattr(args, "relation_norm_position", None)),
         ("--modality-update-mode", getattr(args, "modality_update_mode", None)),
         ("--modality-update-pattern", getattr(args, "modality_update_pattern", None)),
         ("--modality-update-schedule", getattr(args, "modality_update_schedule", None)),
         ("--cross-txt-reader", getattr(args, "cross_txt_reader", None)),
-        ("--relation-field-k", getattr(args, "relation_field_k", None)),
-        ("--relation-field-rank", getattr(args, "relation_field_rank", None)),
-        ("--relation-field-lambda", getattr(args, "relation_field_lambda", None)),
-        ("--relation-field-eta", getattr(args, "relation_field_eta", None)),
         ("--cross-txt-q-adapter", getattr(args, "cross_txt_q_adapter", None)),
         ("--cross-txt-q-adapter-ratio", getattr(args, "cross_txt_q_adapter_ratio", None)),
         ("--cross-txt-q-adapter-beta", getattr(args, "cross_txt_q_adapter_beta", None)),
@@ -917,22 +826,6 @@ def run_train(args, manifest_path, ckpt, logdir):
         ("--pooled-protect-mode", getattr(args, "pooled_protect_mode", None)),
         ("--freeze-protected-head", getattr(args, "freeze_protected_head", None)),
         ("--subspace-protected-head", getattr(args, "subspace_protected_head", None)),
-        ("--adaptive-frame", getattr(args, "adaptive_frame", None)),
-        ("--adaptive-frame-k", getattr(args, "adaptive_frame_k", None)),
-        ("--adaptive-frame-center", getattr(args, "adaptive_frame_center", None)),
-        ("--adaptive-frame-momentum", getattr(args, "adaptive_frame_momentum", None)),
-        ("--adaptive-frame-lam", getattr(args, "adaptive_frame_lam", None)),
-        ("--adaptive-frame-decay", getattr(args, "adaptive_frame_decay", None)),
-        ("--adaptive-frame-refresh", getattr(args, "adaptive_frame_refresh", None)),
-        ("--adaptive-frame-min-rows", getattr(args, "adaptive_frame_min_rows", None)),
-        ("--adaptive-frame-tau", getattr(args, "adaptive_frame_tau", None)),
-        ("--adaptive-frame-var-weight", getattr(args, "adaptive_frame_var_weight", None)),
-        ("--adaptive-frame-queue-size", getattr(args, "adaptive_frame_queue_size", None)),
-        ("--adaptive-frame-dual-eps", getattr(args, "adaptive_frame_dual_eps", None)),
-        ("--adaptive-frame-dual-eta", getattr(args, "adaptive_frame_dual_eta", None)),
-        ("--adaptive-frame-dual-lambda0", getattr(args, "adaptive_frame_dual_lambda0", None)),
-        ("--adaptive-frame-dual-lambda-max", getattr(args, "adaptive_frame_dual_lambda_max", None)),
-        ("--adaptive-frame-sync-readout", getattr(args, "adaptive_frame_sync_readout", None)),
         ("--cross-txt-q-adapter-gamma", getattr(args, "cross_txt_q_adapter_gamma", None)),
         ("--native-pool-distill-weight", getattr(args, "native_pool_distill_weight", None)),
         ("--native-pool-text-last-nomask", getattr(args, "native_pool_text_last_nomask", None)),
@@ -940,36 +833,10 @@ def run_train(args, manifest_path, ckpt, logdir):
         ("--native-pool-residual-weight", getattr(args, "native_pool_residual_weight", None)),
         ("--native-pool-residual-alpha", getattr(args, "native_pool_residual_alpha", None)),
         ("--native-token-distill-weight", getattr(args, "native_token_distill_weight", None)),
-        ("--token-pos-spectral-weight", getattr(args, "token_pos_spectral_weight", None)),
         ("--pooled-mean-pr-weight", getattr(args, "pooled_mean_pr_weight", None)),
         ("--pooled-mean-pr-eps", getattr(args, "pooled_mean_pr_eps", None)),
         ("--pooled-mean-pr-memory-capacity", getattr(args, "pooled_mean_pr_memory_capacity", None)),
         ("--pooled-mean-pr-memory-max-age", getattr(args, "pooled_mean_pr_memory_max_age", None)),
-        ("--paired-hsic-weight", getattr(args, "paired_hsic_weight", None)),
-        ("--paired-hsic-sigma", getattr(args, "paired_hsic_sigma", None)),
-        ("--paired-hsic-min-pairs", getattr(args, "paired_hsic_min_pairs", None)),
-        ("--paired-contrast-weight", getattr(args, "paired_contrast_weight", None)),
-        ("--caption-bow-weight", getattr(args, "caption_bow_weight", None)),
-        ("--shared-concept-weight", getattr(args, "shared_concept_weight", None)),
-        ("--shared-concept-lexicon", getattr(args, "shared_concept_lexicon", None)),
-        ("--shared-concept-anchor-ckpt", getattr(args, "shared_concept_anchor_ckpt", None)),
-        ("--shared-concept-tau", getattr(args, "shared_concept_tau", None)),
-        ("--shared-concept-image-weight", getattr(args, "shared_concept_image_weight", None)),
-        ("--shared-concept-text-weight", getattr(args, "shared_concept_text_weight", None)),
-        ("--shared-concept-min-rows", getattr(args, "shared_concept_min_rows", None)),
-        ("--paired-contrast-temperature", getattr(args, "paired_contrast_temperature", None)),
-        ("--paired-contrast-warmup-steps", getattr(args, "paired_contrast_warmup_steps", None)),
-        ("--paired-contrast-source", getattr(args, "paired_contrast_source", None)),
-        ("--teacher-cross-gram-weight", getattr(args, "teacher_cross_gram_weight", None)),
-        ("--teacher-cross-gram-min-pairs", getattr(args, "teacher_cross_gram_min_pairs", None)),
-        ("--teacher-cross-gram-eps", getattr(args, "teacher_cross_gram_eps", None)),
-        ("--cross-pool-distill-weight", getattr(args, "cross_pool_distill_weight", None)),
-        ("--cross-pool-distill-eps", getattr(args, "cross_pool_distill_eps", None)),
-        ("--teacher-memory-distill-weight", getattr(args, "teacher_memory_distill_weight", None)),
-        ("--teacher-memory-capacity", getattr(args, "teacher_memory_capacity", None)),
-        ("--teacher-memory-min-size", getattr(args, "teacher_memory_min_size", None)),
-        ("--teacher-memory-min-energy", getattr(args, "teacher_memory_min_energy", None)),
-        ("--teacher-memory-eps", getattr(args, "teacher_memory_eps", None)),
         ("--sample-contrast-weight", getattr(args, "sample_contrast_weight", None)),
         ("--sample-contrast-loss", getattr(args, "sample_contrast_loss", None)),
         ("--sample-contrast-proj-dim", getattr(args, "sample_contrast_proj_dim", None)),
@@ -980,35 +847,11 @@ def run_train(args, manifest_path, ckpt, logdir):
         ("--sample-pool-num-queries", getattr(args, "sample_pool_num_queries", None)),
         ("--sample-pool-heads", getattr(args, "sample_pool_heads", None)),
         ("--sample-pool-cond-rank", getattr(args, "sample_pool_cond_rank", None)),
-        ("--sample-pool-slot-weight", getattr(args, "sample_pool_slot_weight", None)),
-        ("--sample-pool-slot-queue", getattr(args, "sample_pool_slot_queue", None)),
-        ("--sample-pool-slot-min-queue", getattr(args, "sample_pool_slot_min_queue", None)),
-        ("--sample-pool-slot-temperature", getattr(args, "sample_pool_slot_temperature", None)),
-        ("--sample-pool-slot-center", getattr(args, "sample_pool_slot_center", None)),
-        ("--sample-pool-slot-var-weight", getattr(args, "sample_pool_slot_var_weight", None)),
-        ("--asv-verifier-weight", getattr(args, "asv_verifier_weight", None)),
-        ("--asv-verifier-margin", getattr(args, "asv_verifier_margin", None)),
-        ("--asv-verifier-eps", getattr(args, "asv_verifier_eps", None)),
         ("--sample-contrast-key-source", getattr(args, "sample_contrast_key_source", None)),
         ("--sample-contrast-queue-size", getattr(args, "sample_contrast_queue_size", None)),
         ("--sample-contrast-min-queue", getattr(args, "sample_contrast_min_queue", None)),
         ("--sample-contrast-temperature", getattr(args, "sample_contrast_temperature", None)),
         ("--sample-contrast-bias", getattr(args, "sample_contrast_bias", None)),
-        ("--sample-anticollapse-weight", getattr(args, "sample_anticollapse_weight", None)),
-        ("--sample-contrast-center", getattr(args, "sample_contrast_center", None)),
-        ("--sample-contrast-anti-weight", getattr(args, "sample_contrast_anti_weight", None)),
-        ("--sample-contrast-anti-gamma", getattr(args, "sample_contrast_anti_gamma", None)),
-        ("--sample-contrast-anti-cov-weight", getattr(
-            args, "sample_contrast_anti_cov_weight", None)),
-        ("--sample-contrast-anti-min-count", getattr(
-            args, "sample_contrast_anti_min_count", None)),
-        ("--sample-contrast-anti-eps", getattr(args, "sample_contrast_anti_eps", None)),
-        ("--sample-window-weight", getattr(args, "sample_window_weight", None)),
-        ("--sample-anticollapse-var-gamma", getattr(args, "sample_anticollapse_var_gamma", None)),
-        ("--sample-anticollapse-cov-weight", getattr(args, "sample_anticollapse_cov_weight", None)),
-        ("--sample-anticollapse-min-count", getattr(args, "sample_anticollapse_min_count", None)),
-        ("--sample-window-min-count", getattr(args, "sample_window_min_count", None)),
-        ("--sample-anticollapse-eps", getattr(args, "sample_anticollapse_eps", None)),
     ]:
         if _v is not None:
             argv += [_k, str(_v)]
@@ -1126,22 +969,6 @@ def parse_args():
                    help="DEV §2.2.200：每 step 恢复前 k 个物理 head 行/bias")
     p.add_argument("--subspace-protected-head", type=int, default=None,
                    help="DEV §2.2.207：投影梯度 + optimizer 后回缩，保持 QW/Qb")
-    p.add_argument("--adaptive-frame", choices=["off", "center", "ridge", "cca", "learnable", "dual"], default=None)
-    p.add_argument("--adaptive-frame-k", type=int, default=None)
-    p.add_argument("--adaptive-frame-center", type=int, default=None)
-    p.add_argument("--adaptive-frame-momentum", type=float, default=None)
-    p.add_argument("--adaptive-frame-lam", type=float, default=None)
-    p.add_argument("--adaptive-frame-decay", type=float, default=None)
-    p.add_argument("--adaptive-frame-refresh", type=int, default=None)
-    p.add_argument("--adaptive-frame-min-rows", type=int, default=None)
-    p.add_argument("--adaptive-frame-tau", type=float, default=None)
-    p.add_argument("--adaptive-frame-var-weight", type=float, default=None)
-    p.add_argument("--adaptive-frame-queue-size", type=int, default=None)
-    p.add_argument("--adaptive-frame-dual-eps", type=float, default=None)
-    p.add_argument("--adaptive-frame-dual-eta", type=float, default=None)
-    p.add_argument("--adaptive-frame-dual-lambda0", type=float, default=None)
-    p.add_argument("--adaptive-frame-dual-lambda-max", type=float, default=None)
-    p.add_argument("--adaptive-frame-sync-readout", type=int, default=None)
     p.add_argument("--steps", type=int, default=10000)
     p.add_argument("--schedule-steps", type=int, default=None,
                    help="课程/PAC/交叉掩码归一化分母（默认=steps）；短程复现长训练课程时设为原总步数")
@@ -1203,8 +1030,6 @@ def parse_args():
                    help="DSM 噪声尺度上界（不指定则用 config 默认 1.0）")
     p.add_argument("--score-anchor-sigma", type=float, default=None,
                    help="score 锚平滑评估尺度（不指定则用 config 默认 0.1）")
-    p.add_argument("--score-anchor-start", type=float, default=None,
-                   help="score_anchor 激活起点（归一化步数，不指定则用 config 默认 0.0=全程开启）")
     # align-ema 方差估计量已移除（§2.2.10.7 精简：3B 死路 + 被谱势等价替代）；二阶反塌缩统一由谱势承担
     # —— 反塌缩逃逸损失（math.md §2.2.8.3，Lean 已证 G'(0)≠0 + 健康点零贡献）——
     p.add_argument("--escape-loss-weight", type=float, default=None,
@@ -1216,8 +1041,7 @@ def parse_args():
     p.add_argument("--depth", type=int, default=None,
                    help="覆盖两个模态解码器的层数（默认 None→preset）；"
                         "前端深度/attention 分配与核心深度请在 model.config 中调整")
-    p.add_argument("--pac-new-lr-scale", type=float, default=None)
-    p.add_argument("--pac-z-lr-scale", type=float, default=None)
+    p.add_argument("--new-modality-lr-scale", type=float, default=None)
     p.add_argument("--recon-weight", type=float, default=None)
     p.add_argument("--cross-mask-weight", type=float, default=None)
     p.add_argument("--cross-weight", type=float, default=None)
@@ -1237,42 +1061,18 @@ def parse_args():
     p.add_argument("--cross-pred-row-weight", choices=["instance", "token"], default=None)
     p.add_argument("--cross-pred-missing", choices=["renormalize", "fixed_k", "legacy_target_only"], default=None)
     p.add_argument("--cross-pred-pair-scale", type=float, default=None)
-    p.add_argument("--cross-pred-target-weights", type=str, default=None)
-    p.add_argument("--stat-pred-weight", type=float, default=None)
-    p.add_argument("--stat-pred-img-weight", type=float, default=None)
-    p.add_argument("--stat-pred-rank", type=int, default=None)
-    p.add_argument("--stat-pred-hidden-ratio", type=float, default=None)
-    p.add_argument("--stat-pred-seed", type=int, default=None)
-    p.add_argument("--stat-pred-hidden-dim", type=int, default=None)
-    p.add_argument("--cross-pred-center-weight", type=float, default=None)
-    p.add_argument("--cross-pred-center-eps", type=float, default=None)
     p.add_argument("--spectral-reg", type=str, default=None,
                    choices=["none", "gauss", "bures", "lower", "logdet", "logsq"],
                    help="谱势反塌缩（默认 None→cfg 默认 gauss 开启；lower=单边低谱实验，DEV §2.2.11.8）")
-    p.add_argument("--joint-window-spectral-correction",
-                   type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
-                   help="C192 实验：步末补最终window与前缀gauss行梯度差；仅单卡/full gauss")
     p.add_argument("--spectral-eps", type=float, default=None,
                    help="bures/logdet/logsq 的特征值 clamp；None→cfg/旧 ckpt 默认 1e-6")
     # —— 方向 A 边际高阶矩（math.md §2.2.14.8，Lean a1–a4 无 sorry）：闭合二阶矩 M6 缺口 ——
     p.add_argument("--higher-order-weight", type=float, default=None,
                    help="M4 峰度残差反塌缩权重 w_higher（不传=config 默认 0.1；0=关）")
-    p.add_argument("--spectral-smallbatch-mode", choices=["full", "rank_adaptive"], default=None,
-                   help="full=完整谱目标；rank_adaptive=full gauss 的 r 重标定，不是子空间选择（R26.0）")
     p.add_argument("--higher-order-target-mode", choices=["plug_in", "gaussian_plug_in"], default=None)
     p.add_argument("--higher-order-joint-gate", type=lambda s: s.lower() in ("1", "true", "yes"), default=None)
     p.add_argument("--cross-text-all-mask-query", type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
                    help="文本→图像跨模态 CE 使用全 mask query（实验开关，默认不传）")
-    p.add_argument("--good-view-enabled", type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
-                   help="多 caption + 图像 crop 的 good-view 总开关（实验开关，默认不传）")
-    p.add_argument("--good-view-data", type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
-                   help="C234：源视图 crop + 随机 caption A；None=继承总开关")
-    p.add_argument("--good-view-target", type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
-                   help="C234：cross-pred target 完整图 + caption B；None=继承总开关")
-    p.add_argument("--good-view-crop", type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
-                   help="C234：源图 crop；None=继承 data")
-    p.add_argument("--good-view-random-caption", type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
-                   help="C234：随机源 caption A；False=首 caption；None=继承 data")
     p.add_argument("--cross-text-dense-ce", type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
                    help="跨模态文本 CE 监督全部有效位置；需同时开启全 mask query")
     p.add_argument("--cross-text-content-only-ce", type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
@@ -1289,45 +1089,7 @@ def parse_args():
     p.add_argument("--image-recon-reduction", choices=["pixel_mean", "patch_sum_mean"], default=None)
     p.add_argument("--rgb-normalization", choices=["none", "fixed"], default=None)
     p.add_argument("--rgb-stats-file", default=None)
-    p.add_argument("--cross-cf-weight", type=float, default=None)
-    p.add_argument("--cross-cf-margin", type=float, default=None)
-    p.add_argument("--cross-cf-other-detach",
-                   type=lambda s: s.lower() in ("1", "true", "yes"), default=None)
-    p.add_argument("--cross-target-logit-weight", type=float, default=None)
-    p.add_argument("--cross-ms-weight", type=float, default=None)
-    p.add_argument("--cross-ms-max-sources", type=int, default=None)
-    p.add_argument("--cross-ms-other-detach",
-                   type=lambda s: s.lower() in ("1", "true", "yes"), default=None)
-    p.add_argument("--cross-zero-util-weight", type=float, default=None)
-    p.add_argument("--cross-zero-util-margin", type=float, default=None)
-    p.add_argument("--minimal-pair-enable", type=int, choices=[0, 1], default=None,
-                   help="C407：target-side minimal pair（同图像源换目标词），默认关闭")
-    p.add_argument("--minimal-pair-weight", type=float, default=None)
-    p.add_argument("--minimal-pair-margin", type=float, default=None)
-    p.add_argument("--minimal-pair-lexicon", default=None,
-                   help="同类单 token 词对，形如 'cat:dog,red:blue'")
-    p.add_argument("--minimal-pair-require-scene-filter", type=int,
-                   choices=[0, 1], default=None)
-    p.add_argument("--minimal-pair-delta-reference", type=int,
-                   choices=[0, 1], default=None)
-    p.add_argument("--content-word-head-enable", type=int, choices=[0, 1],
-                   default=None,
-                   help="DEV §2.2.130 / C525：reader 输出上的内容词辅助头（默认关闭）")
-    p.add_argument("--content-word-head-weight", type=float, default=None)
-    p.add_argument("--content-word-head-ids", default=None,
-                   help="逗号分隔的内容词 token id（升序建头，或由 CW_IDS 文件拼入）")
-    p.add_argument("--snc-enable", type=int, choices=[0, 1], default=None)
-    p.add_argument("--snc-weight", type=float, default=None)
-    p.add_argument("--snc-tau", type=float, default=None)
-    p.add_argument("--snc-eps", type=float, default=None)
-    p.add_argument("--snc-answer-ids", default=None)
-    p.add_argument("--snc-donor-capacity", type=int, default=None)
-    p.add_argument("--snc-donor-ce-weight", type=float, default=None)
     p.add_argument("--cross-txt-reader", choices=["attention", "relation_field", "linear"], default=None)
-    p.add_argument("--relation-field-k", type=int, default=None)
-    p.add_argument("--relation-field-rank", type=int, default=None)
-    p.add_argument("--relation-field-lambda", type=float, default=None)
-    p.add_argument("--relation-field-eta", type=float, default=None)
     p.add_argument("--cross-txt-q-adapter", choices=["none", "lif", "gelu"], default=None)
     p.add_argument("--cross-txt-q-adapter-ratio", type=float, default=None)
     p.add_argument("--cross-txt-q-adapter-beta", type=float, default=None)
@@ -1341,89 +1103,19 @@ def parse_args():
     p.add_argument("--native-pool-residual-weight", type=float, default=None)
     p.add_argument("--native-pool-residual-alpha", type=float, default=None)
     p.add_argument("--native-token-distill-weight", type=float, default=None)
-    p.add_argument("--token-pos-spectral-weight", type=float, default=None)
     p.add_argument("--pooled-mean-pr-weight", type=float, default=None)
     p.add_argument("--pooled-mean-pr-eps", type=float, default=None)
     p.add_argument("--pooled-mean-pr-memory-capacity", type=int, default=None)
     p.add_argument("--pooled-mean-pr-memory-max-age", type=int, default=None)
-    p.add_argument("--token-trace-norm-weight", type=float, default=None)
-    p.add_argument("--token-mpr-weight", type=float, default=None)
-    p.add_argument("--token-mpr-r-cap", type=int, default=None)
-    p.add_argument("--token-mpr-eps", type=float, default=None)
-    p.add_argument("--token-corr-weight", type=float, default=None)
-    p.add_argument("--token-corr-var-eps", type=float, default=None)
     p.add_argument("--token-anchor-weight", type=float, default=None)
     p.add_argument("--token-center-anchor-weight", type=float, default=None)
     p.add_argument("--token-center-anchor-min-energy", type=float, default=None)
-    p.add_argument("--token-center-pr-weight", type=float, default=None)
-    p.add_argument("--token-center-pr-r-cap", type=int, default=None)
-    p.add_argument("--token-center-pr-energy-low", type=float, default=None)
-    p.add_argument("--token-center-pr-energy-high", type=float, default=None)
-    p.add_argument("--token-center-pr-eps", type=float, default=None)
-    p.add_argument("--token-c9-weight", type=float, default=None)
-    p.add_argument("--token-c9-r-cap", type=int, default=None)
-    p.add_argument("--token-c9-eta", type=float, default=None)
-    p.add_argument("--token-c9-r99-fraction", type=float, default=None)
-    p.add_argument("--token-c9-min-anchor-energy", type=float, default=None)
-    p.add_argument("--token-c9-energy-low", type=float, default=None)
-    p.add_argument("--token-c9-energy-high", type=float, default=None)
-    p.add_argument("--token-c9-eps", type=float, default=None)
-    p.add_argument("--token-c10-weight", type=float, default=None)
-    p.add_argument("--token-c10-alpha", type=float, default=None)
-    p.add_argument("--token-c10-r-cap", type=int, default=None)
-    p.add_argument("--token-c10-eps", type=float, default=None)
-    p.add_argument("--token-mid-cos-weight", type=float, default=None)
-    p.add_argument("--token-mid-cos-block", type=int, default=None)
-    p.add_argument("--token-direct-ctx-weight", type=float, default=None)
-    p.add_argument("--token-ctx-recon-weight", type=float, default=None)
-    p.add_argument("--token-center-cos-weight", type=float, default=None)
-    p.add_argument("--token-center-cos-img-weight", type=float, default=None)
-    p.add_argument("--token-frontend-center-cos-weight", type=float, default=None)
-    p.add_argument("--token-frontend-center-cos-img-weight", type=float, default=None)
     p.add_argument("--token-frontend-center-anchor-weight", type=float, default=None)
-    p.add_argument("--token-frontend-center-anchor-img-weight", type=float, default=None)
-    p.add_argument("--token-c17-weight", type=float, default=None)
-    p.add_argument("--token-c17-img-weight", type=float, default=None)
-    p.add_argument("--token-c17-rho", type=float, default=None)
-    p.add_argument("--token-c17-r-cap", type=int, default=None)
-    p.add_argument("--token-c17-eps", type=float, default=None)
     p.add_argument("--ssm-token-center", type=float, default=None)
     p.add_argument("--ssm-scan-residual-scale", type=float, default=None)
     p.add_argument("--ssm-readout", choices=["state", "cd_rms"], default=None)
     p.add_argument("--ssm-readout-init-std", type=float, default=None)
     p.add_argument("--ssm-readout-lr-scale", type=float, default=None)
-    p.add_argument("--text-embedding-init", choices=["random", "llada_pca"], default=None)
-    p.add_argument("--text-embedding-init-path", type=str, default=None)
-    p.add_argument("--text-embedding-projection", choices=["random_orthogonal", "prefix"], default=None)
-    p.add_argument("--paired-hsic-weight", type=float, default=None)
-    p.add_argument("--paired-hsic-sigma", type=float, default=None)
-    p.add_argument("--paired-hsic-min-pairs", type=int, default=None)
-    p.add_argument("--paired-contrast-weight", type=float, default=None)
-    p.add_argument("--caption-bow-weight", type=float, default=None)
-    p.add_argument("--shared-concept-weight", type=float, default=None)
-    p.add_argument("--shared-concept-lexicon", default=None)
-    p.add_argument("--shared-concept-anchor-ckpt", default=None)
-    p.add_argument("--shared-concept-tau", type=float, default=None)
-    p.add_argument("--shared-concept-image-weight", type=float, default=None)
-    p.add_argument("--shared-concept-text-weight", type=float, default=None)
-    p.add_argument("--shared-concept-min-rows", type=int, default=None)
-    p.add_argument("--paired-contrast-temperature", type=float, default=None)
-    p.add_argument("--paired-contrast-warmup-steps", type=int, default=None)
-    p.add_argument("--paired-contrast-source", choices=["final", "head"], default=None)
-    p.add_argument("--teacher-cross-gram-weight", type=float, default=None)
-    p.add_argument("--teacher-cross-gram-min-pairs", type=int, default=None)
-    p.add_argument("--teacher-cross-gram-eps", type=float, default=None)
-    p.add_argument("--cross-pool-distill-weight", type=float, default=None)
-    p.add_argument("--cross-pool-distill-eps", type=float, default=None)
-    p.add_argument("--teacher-memory-distill-weight", type=float, default=None)
-    p.add_argument("--teacher-memory-capacity", type=int, default=None)
-    p.add_argument("--teacher-memory-min-size", type=int, default=None)
-    p.add_argument("--teacher-memory-min-energy", type=float, default=None)
-    p.add_argument("--teacher-memory-eps", type=float, default=None)
-    p.add_argument("--asv-verifier-weight", type=float, default=None,
-                   help="ASV-D 最小 masked-view 验证器权重，默认 0")
-    p.add_argument("--asv-verifier-margin", type=float, default=None)
-    p.add_argument("--asv-verifier-eps", type=float, default=None)
     p.add_argument("--sample-contrast-weight", type=float, default=None)
     p.add_argument("--sample-contrast-loss", choices=["infonce", "siglip"], default=None)
     p.add_argument("--sample-contrast-proj-dim", type=int, default=None)
@@ -1434,31 +1126,12 @@ def parse_args():
     p.add_argument("--sample-pool-num-queries", type=int, default=None)
     p.add_argument("--sample-pool-heads", type=int, default=None)
     p.add_argument("--sample-pool-cond-rank", type=int, default=None)
-    p.add_argument("--sample-pool-slot-weight", type=float, default=None)
-    p.add_argument("--sample-pool-slot-queue", type=int, default=None)
-    p.add_argument("--sample-pool-slot-min-queue", type=int, default=None)
-    p.add_argument("--sample-pool-slot-temperature", type=float, default=None)
-    p.add_argument("--sample-pool-slot-center", type=int, choices=[0, 1], default=None)
-    p.add_argument("--sample-pool-slot-var-weight", type=float, default=None)
     p.add_argument("--sample-contrast-key-source", choices=["online", "target"],
                    default=None)
     p.add_argument("--sample-contrast-queue-size", type=int, default=None)
     p.add_argument("--sample-contrast-min-queue", type=int, default=None)
     p.add_argument("--sample-contrast-temperature", type=float, default=None)
     p.add_argument("--sample-contrast-bias", type=float, default=None)
-    p.add_argument("--sample-anticollapse-weight", type=float, default=None)
-    p.add_argument("--sample-contrast-center", type=int, choices=[0, 1], default=None)
-    p.add_argument("--sample-contrast-anti-weight", type=float, default=None)
-    p.add_argument("--sample-contrast-anti-gamma", type=float, default=None)
-    p.add_argument("--sample-contrast-anti-cov-weight", type=float, default=None)
-    p.add_argument("--sample-contrast-anti-min-count", type=int, default=None)
-    p.add_argument("--sample-contrast-anti-eps", type=float, default=None)
-    p.add_argument("--sample-window-weight", type=float, default=None)
-    p.add_argument("--sample-anticollapse-var-gamma", type=float, default=None)
-    p.add_argument("--sample-anticollapse-cov-weight", type=float, default=None)
-    p.add_argument("--sample-anticollapse-min-count", type=int, default=None)
-    p.add_argument("--sample-window-min-count", type=int, default=None)
-    p.add_argument("--sample-anticollapse-eps", type=float, default=None)
     return p.parse_args()
 
 

@@ -1,7 +1,7 @@
 import contextlib; import io; import unittest; import torch; from dataclasses import asdict; from unittest import mock
 from evaluation.metrics import evaluate; from model.config import build_config, config_from_checkpoint
 from model.flow import cached_projection, euler_sample, flow_loss, conditional_flow_loss, _flow_mse
-from model.jepa import MultimodalJEPA; from training.train import StationarityTracker, train_flow_stage
+from model.jepa import MultimodalJEPA; from training.train import train_flow_stage
 import model.flow as flow_mod
 class RecordingVelocity(torch.nn.Module):
     def __init__(self):
@@ -17,12 +17,48 @@ class FlowSamplerTests(unittest.TestCase):
                 self.assertIs(got, c)
     def test_unconditional_default_remains_none(self):
         velocity = RecordingVelocity(); euler_sample(velocity, torch.randn(1, 3, 4), 1); self.assertTrue(all((c is None for c in velocity.calls)))
-class StationarityTrackerTests(unittest.TestCase):
-    def test_tensor_and_numpy_paths_agree(self):
-        values = [torch.randn(8) for _ in range(6)]; tensor_tracker = StationarityTracker(4); numpy_tracker = StationarityTracker(4)
-        for value in values[:4]:
-            tensor_tracker.update(value); numpy_tracker.update(value.numpy())
-        self.assertAlmostEqual(tensor_tracker.drift(), numpy_tracker.drift(), places=6)
+class CurriculumStreamTests(unittest.TestCase):
+    def test_default_stream_recipe_gates_lr_and_schedule(self):
+        from training.curriculum import curriculum_cross_mask_ratio, curriculum_gates, curriculum_lr_scale, curriculum_schedule_steps
+        cfg = build_config('tiny')
+        self.assertEqual(cfg.curriculum_mode, 'stream')
+        self.assertEqual(cfg.curriculum_schedule_steps, 300)
+        self.assertEqual(cfg.curriculum_optin_mode, 'none')
+        self.assertEqual(curriculum_schedule_steps(cfg), 300)
+        gates = curriculum_gates(1, 300, cfg)
+        self.assertEqual(set(gates), {'image', 'text', 'psi_read', 'psi_reg', 'psi_change', 'flow', 'score_anchor'})
+        self.assertTrue(all(value == 1.0 for value in gates.values()))
+        self.assertEqual(curriculum_lr_scale(1, 300, cfg, 'shared'), 1.0)
+        self.assertEqual(curriculum_lr_scale(1, 300, cfg, 'new'), 1.0)
+        self.assertAlmostEqual(curriculum_cross_mask_ratio(1, 300, cfg), 0.2 + 0.6 / 300, places=6)
+        self.assertAlmostEqual(curriculum_cross_mask_ratio(150, 300, cfg), 0.5, places=6)
+        self.assertAlmostEqual(curriculum_cross_mask_ratio(300, 300, cfg), 0.8, places=6)
+    def test_none_mode_uses_steps_horizon(self):
+        from training.curriculum import curriculum_cross_mask_ratio, curriculum_gates, curriculum_schedule_steps
+        cfg = build_config('tiny', curriculum_mode='none')
+        self.assertIsNone(curriculum_schedule_steps(cfg))
+        self.assertTrue(all(value == 1.0 for value in curriculum_gates(1, 10, cfg).values()))
+        self.assertAlmostEqual(curriculum_cross_mask_ratio(5, 10, cfg), 0.5, places=6)
+    def test_unknown_modes_raise(self):
+        from training.curriculum import curriculum_gates, curriculum_lr_scale
+        for cfg in (build_config('tiny', curriculum_mode='not-a-mode'),
+                    build_config('tiny', curriculum_optin_mode='not-an-optin-mode')):
+            with self.assertRaises(ValueError):
+                curriculum_gates(1, 10, cfg)
+            with self.assertRaises(ValueError):
+                curriculum_lr_scale(1, 10, cfg, 'shared')
+    def test_default_does_not_eager_import_optin_curriculum(self):
+        import sys; from unittest import mock
+        from training.curriculum import curriculum_gates
+        cfg = build_config('tiny')
+        with mock.patch.dict(sys.modules, {'training.optin.curriculum': None}):
+            gates = curriculum_gates(1, 10, cfg)
+        self.assertTrue(all(value == 1.0 for value in gates.values()))
+    def test_legacy_checkpoint_migrates_course_and_lr_field(self):
+        cfg = config_from_checkpoint({'dim': 8, 'pac_new_lr_scale': 1.5})
+        self.assertEqual(cfg.new_modality_lr_scale, 1.5)
+        self.assertEqual(cfg.curriculum_mode, 'none')
+        self.assertEqual(config_from_checkpoint({'dim': 8, 'curriculum_mode': 'stream'}).curriculum_mode, 'stream')
 class ProjectionCacheTests(unittest.TestCase):
     def test_full_rank_identity_is_cached_as_none(self):
         cache = {}; weight = torch.eye(4); self.assertIsNone(cached_projection(cache, 'decoder', weight)); self.assertIn('decoder', cache); weight.zero_()
