@@ -78,7 +78,11 @@ def modality_param_ids(raw, scope: str) -> set[int] | None:
     if scope == "joint":
         return None
     if scope == "text_decoder":
-        return _module_param_ids(getattr(raw, "text_decoder", None))
+        ids = _module_param_ids(getattr(raw, "text_decoder", None))
+        # DEV §4.1.16 MLSR 挂在顶层 raw.block_source_attn，但功能属于 decoder 源读取；
+        # 与 text_decoder.source_cross_attn 一样随 text_decoder 范围一起更新。
+        ids |= _module_param_ids(getattr(raw, "block_source_attn", None))
+        return ids
     if scope not in ("text", "image"):
         raise ValueError(f"unknown update scope: {scope}")
 
@@ -88,6 +92,7 @@ def modality_param_ids(raw, scope: str) -> set[int] | None:
     image_ids = {id(p) for p in raw.image_online.parameters()
                  if id(p) not in shared_ids}
     text_ids |= _module_param_ids(raw.text_decoder)
+    text_ids |= _module_param_ids(getattr(raw, "block_source_attn", None))
     image_ids |= _module_param_ids(raw.image_decoder)
     text_ids |= _module_param_ids(raw.txt_from_img)
     image_ids |= _module_param_ids(raw.img_from_txt)

@@ -7,12 +7,12 @@
 
 | 日期 | 实验 | 标题/简报 | 状态/裁决 | 其他方向 |
 |---|---|---|---|---|
-| 2026-12-17 | [C639](../../../experiments/2026-12-17_c639-c638-ema-natural-multiseed/README.md) | C639 EMA 共训 PR 守卫：自然 caption、seed42/43 配对验证 | 状态：COMPLETED | [反塌缩/几何][]、[训练/优化][] |
-| 2026-12-17 | [C630](../../../experiments/2026-12-17_c630-c625-cotrain-adaptive-fifo/README.md) | C630 共训 PR 守卫：充分统计量 FIFO 与 EMA 有效样本 | 状态：6 个 200 步臂全部 COMPLETE | [反塌缩/几何][] |
-| 2026-12-17 | [C609](../../../experiments/2026-12-17_c609-cloze-mean-pr/README.md) | C609 全 encoder 共训 + 窗口总协方差 PR 守卫 + 图像序列均值 FIFO PR… | 状态：COMPLETED | [反塌缩/几何][]、[Encoder/主干][] |
-| 2026-12-17 | [C608](../../../experiments/2026-12-17_c608-cloze-window-total-pr/README.md) | C608 全 encoder 共训 + 跨样本 FIFO 窗口总协方差 PR 守卫（C607 续） | 状态：COMPLETED | [反塌缩/几何][]、[Encoder/主干][] |
-| 2026-12-16 | [2026-12-16_g4-promotion-cost-v107](../../../experiments/2026-12-16_g4-promotion-cost-v107/README.md) | G4/v107：提升的读出迁移代价——陈旧读出、共享读出与重拟合 | — | [读出/探针][]、[多模态接入][] |
-| 2026-12-16 | [2026-12-16_g3-four-readout-sides-v129](../../../experiments/2026-12-16_g3-four-readout-sides-v129/README.md) | G3/v129：双侧漂移的帧识别——四读出判「哪一侧陈旧」 | — | [读出/探针][] |
+| 2026-12-17 | [C639](../../../experiments/2026-12-17_c639-c638-ema-natural-multiseed/README.md) | [E] C639 EMA 共训 PR 守卫：自然 caption、seed42/43 配对验证 | 状态：COMPLETED | [反塌缩/几何][]、[训练/优化][] |
+| 2026-12-17 | [C630](../../../experiments/2026-12-17_c630-c625-cotrain-adaptive-fifo/README.md) | [E] C630 共训 PR 守卫：充分统计量 FIFO 与 EMA 有效样本 | 状态：6 个 200 步臂全部 COMPLETE | [反塌缩/几何][] |
+| 2026-12-17 | [C609](../../../experiments/2026-12-17_c609-cloze-mean-pr/README.md) | [E] C609 全 encoder 共训 + 窗口总协方差 PR 守卫 + 图像序列均值 FIFO PR… | 状态：COMPLETED | [反塌缩/几何][]、[Encoder/主干][] |
+| 2026-12-17 | [C608](../../../experiments/2026-12-17_c608-cloze-window-total-pr/README.md) | [E] C608 全 encoder 共训 + 跨样本 FIFO 窗口总协方差 PR 守卫（C607 续） | 状态：COMPLETED | [反塌缩/几何][]、[Encoder/主干][] |
+| 2026-12-16 | [2026-12-16_g4-promotion-cost-v107](../../../experiments/2026-12-16_g4-promotion-cost-v107/README.md) | [P] G4/v107：提升的读出迁移代价——陈旧读出、共享读出与重拟合 | — | [读出/探针][]、[多模态接入][] |
+| 2026-12-16 | [2026-12-16_g3-four-readout-sides-v129](../../../experiments/2026-12-16_g3-four-readout-sides-v129/README.md) | [P] G3/v129：双侧漂移的帧识别——四读出判「哪一侧陈旧」 | — | [读出/探针][] |
 
 [语义对齐]: alignment-coordinate.md
 [Decoder 源消费]: decoder-source.md

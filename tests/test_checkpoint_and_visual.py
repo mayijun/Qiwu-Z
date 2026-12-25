@@ -1,4 +1,4 @@
-import dataclasses; import unittest; import torch; from model.config import build_config, config_from_checkpoint
+import dataclasses; import unittest; import torch; from model.config import MJEPAConfig, build_config, config_from_checkpoint
 from model.jepa import MultimodalJEPA, normalize_state_dict_keys; from model.representation import update_target
 from training.train import compile_for_training
 def tiny_cfg(**overrides):
@@ -107,6 +107,8 @@ class CheckpointTests(unittest.TestCase):
         self.assertTrue(stream.semantic_pool_stopgrad_non_rta)
         self.assertEqual(stream.encoder_co_train_guard, 'on')
         self.assertTrue(cfg.decoder_source_cross_attn)
+        self.assertTrue(cfg.decoder_block_source_attn)
+        self.assertTrue(stream.decoder_block_source_attn)
         self.assertEqual(cfg.decoder_cross_attn_lr_scale, 25.0)
         self.assertFalse(cfg.decoder_cross_attn_gate_learnable)
         self.assertEqual(cfg.decoder_cross_attn_gate_value, 0.2041241452319315)
@@ -117,6 +119,33 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual(cfg.co_train_window_pr_weight, 100.0)
         self.assertEqual(cfg.co_train_window_pr_r, 32)
         self.assertEqual(cfg.co_train_window_pr_samples, 32)
+
+    def test_shared_trunk_default_transformer_and_historical_exceptions(self):
+        # 2026-12-25：PSCO 不再必要，新配置/生产 preset 的共享主干默认 transformer。
+        self.assertEqual(MJEPAConfig().trunk_backbone, "transformer")
+        self.assertEqual(build_config("tiny").trunk_backbone, "transformer")
+        for preset in ("0.3b", "1b", "3b", "7b"):
+            cfg = build_config(preset)
+            self.assertTrue(cfg.share_trunk, preset)
+            self.assertEqual(cfg.trunk_backbone, "transformer", preset)
+        stream = build_config("0.3b_stream")
+        self.assertEqual(stream.trunk_backbone, "transformer")
+        self.assertEqual(stream.core_norm_kind, "layernorm")
+        # 历史 pin 与显式覆盖保留：0.3b_real 仍 hybrid，显式 --trunk-backbone 仍生效。
+        real = build_config("0.3b_real", head_frame_init="frame.pt",
+                            pooled_protect_basis="protect.npz")
+        self.assertEqual(real.trunk_backbone, "hybrid")
+        self.assertFalse(real.decoder_block_source_attn)
+        self.assertEqual(build_config("0.3b", trunk_backbone="hybrid").trunk_backbone,
+                         "hybrid")
+        # 旧 ckpt 已保存的 hybrid 不被新默认覆盖；缺字段迁移保持历史行为。
+        old = dataclasses.asdict(build_config("0.3b"))
+        old["trunk_backbone"] = "hybrid"
+        self.assertEqual(config_from_checkpoint(old).trunk_backbone, "hybrid")
+        old_missing = dataclasses.asdict(build_config("tiny"))
+        old_missing.pop("trunk_backbone", None)
+        old_missing["backbone"] = "hybrid"
+        self.assertEqual(config_from_checkpoint(old_missing).trunk_backbone, "")
 
     def test_per_dim_rms_norm_opt_in(self):
         import torch
@@ -145,7 +174,8 @@ class CheckpointTests(unittest.TestCase):
         self.assertEqual(cfg.co_train_mean_pr_r, 16)
         self.assertEqual(cfg.co_train_mean_pr_samples, 32)
         old = dataclasses.asdict(cfg)
-        for key in ('decoder_source_cross_attn', 'decoder_cross_attn_lr_scale',
+        for key in ('decoder_source_cross_attn', 'decoder_block_source_attn',
+                    'decoder_cross_attn_lr_scale',
                     'decoder_cross_attn_gate_learnable', 'decoder_source_skip',
                     'decoder_cross_attn_gate_value', 'decoder_cross_attn_qk_norm',
                     'decoder_cross_attn_bound_out_unit',

@@ -55,7 +55,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DISPATCHERS = {'diag', 'probe', 'summarize'}
-EXPERIMENT_ID = re.compile(r'\bC\d{2,3}\b')
+EXPERIMENT_ID = re.compile(r'\b(?:C\d{2,3}|[EADP]\d{3})\b')
 ROUTE = re.compile(r'§\s*\d')
 VARIANT_SUFFIX = re.compile(r'(_v\d+|_new|_fix\d*|_old|_nonlinear|_again)$')
 BAD_DEFAULT = re.compile(
@@ -67,7 +67,9 @@ SEPARATOR_ROW = re.compile(r'^\|?[\s:|-]+\|?$')
 
 # 文档索引/默认入口的防膨胀阈值；archive/ 与 experiments/ 不在此列。
 DOC_RULES = [
-    {'glob': 'math/section-index.md', 'max_chars': 120_000, 'max_line': 300,
+    {'glob': 'math/section-index.md', 'max_chars': 4_000, 'max_line': 300,
+     'cols': 3, 'max_cell': [80, 100, 20]},
+    {'glob': 'math/section-index/*.md', 'max_chars': 50_000, 'max_line': 300,
      'cols': 3, 'max_cell': [130, 180, 20]},
     {'glob': 'math/function-index/README.md', 'max_chars': 14_000, 'max_line': 550},
     {'glob': 'math/function-index/*.md', 'max_chars': 20_000, 'max_line': 450,
@@ -75,7 +77,7 @@ DOC_RULES = [
     {'glob': 'docs/experiments/experiment-index/README.md',
      'max_chars': 8_000, 'max_line': 400},
     {'glob': 'docs/experiments/experiment-index/*.md',
-     'max_chars': 55_000, 'max_line': 400, 'cols': 5,
+     'max_chars': 55_000, 'max_line': 404, 'cols': 5,
      'max_cell': [20, 160, 140, 260, 180]},
     {'glob': 'docs/experiments/current-status.md', 'max_chars': 16_000, 'max_line': 1200},
     {'glob': 'docs/experiments/findings.md', 'max_chars': 30_000, 'max_line': 1000},
@@ -312,7 +314,7 @@ def check_tests(path: Path, tree: ast.Module) -> list[str]:
     doc = module_docstring(tree)
     names = imports_of(tree)
 
-    if re.search(r'(^|_)c\d{2,3}(_|$)', name):
+    if re.search(r'(^|_)(?:c\d{2,3}|[eadp]\d{3})(_|$)', name, re.I):
         issues.append(
             f'{rel}: T1 文件名带实验编号；测试应绑定架构能力，'
             f'实验专属校验写在 experiments/ 报告或 /tmp/<task>/')

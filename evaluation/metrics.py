@@ -108,9 +108,10 @@ def evaluate_real(model, gen, tokenizer, pad_id, device, num=16):
     imgs, ids = [], []
     for _ in range(max(0, num)):
         try:
-            im, tids = next(gen)
+            item = next(gen)
         except StopIteration:
             break
+        im, tids = item[0], item[1]
         imgs.append(im)
         ids.append(tids)
     if len(imgs) < 2:

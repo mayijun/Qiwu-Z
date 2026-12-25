@@ -429,6 +429,79 @@ class CrossModalLeakageTests(unittest.TestCase):
             with torch.no_grad():
                 losses_mod.forward_losses(model, img, ids, pad_id=7, mask_id=10, step=1, total_steps=10, diagnostics=False)
         self.assertEqual(len(captured), 3); self.assertEqual(captured[-1].tolist(), [[10, 10, 7, 7]])
+    def test_semantic_alignment_excludes_structural_special_targets(self):
+        from model.config import config_from_checkpoint
+        from training.losses import semantic_text_mask
+        ids = torch.tensor([[2, 5, 6, 1, 0]])
+        self.assertEqual(
+            semantic_text_mask(ids, ids != 0, [1, 2]).tolist(),
+            [[False, True, True, False, False]])
+        old = config_from_checkpoint({'dim': 16, 'text_special_token_ids': [1, 2]})
+        self.assertFalse(old.semantic_alignment_exclude_special_tokens)
+        with self.assertRaises(ValueError):
+            build_config('tiny', text_special_token_ids=(True,))
+        cfg = build_config(
+            'tiny', dim=16, hidden_dim=16, depth=1, heads=4,
+            image_size=8, patch_size=8, text_max_len=4, flow_heads=2,
+            flow_depth=1, psi_enabled=False, anchor_frozen=False,
+            cross_mask=False, flow_enabled=False, score_enabled=False,
+            token_spectral_weight=0.0, escape_loss_weight=0.0,
+            higher_order_weight=0.0, gram_anchor_weight=0.0,
+            curriculum_enabled=False, pac_enabled=False,
+            cross_text_all_mask_query=True, cross_text_dense_ce=True,
+            text_special_token_ids=(1, 2),
+            semantic_alignment_exclude_special_tokens=True)
+        model = MultimodalJEPA(cfg, 32); model.eval()
+        img = torch.randn(1, 3, 8, 8); txt = torch.tensor([[2, 5, 6, 1]])
+        captured = []
+        real_loss = losses_mod.text_reconstruction_loss
+        def capture(decoder, z, target_ids, pad_id, **kwargs):
+            result = real_loss(decoder, z, target_ids, pad_id, **kwargs)
+            if (kwargs.get('source_is_text') is False
+                    and kwargs.get('loss_valid') is not None):
+                captured.append(kwargs['loss_valid'].detach().clone())
+            return result
+        with mock.patch.object(losses_mod, 'text_reconstruction_loss',
+                               side_effect=capture):
+            with torch.no_grad():
+                _, _, stats = losses_mod.forward_losses(
+                    model, img, txt, pad_id=0, mask_id=10,
+                    step=1, total_steps=10, diagnostics=True)
+        self.assertEqual(len(captured), 1)
+        self.assertEqual(captured[0].tolist(), [[False, True, True, False]])
+        self.assertEqual(stats['semantic_text_tokens_last_microbatch'], 2)
+        self.assertEqual(stats['semantic_text_excluded_tokens_last_microbatch'], 2)
+        # dense=False（all-mask query）同样排除结构 token。
+        cfg2 = build_config(
+            'tiny', dim=16, hidden_dim=16, depth=1, heads=4,
+            image_size=8, patch_size=8, text_max_len=4, flow_heads=2,
+            flow_depth=1, psi_enabled=False, anchor_frozen=False,
+            cross_mask=False, flow_enabled=False, score_enabled=False,
+            token_spectral_weight=0.0, escape_loss_weight=0.0,
+            higher_order_weight=0.0, gram_anchor_weight=0.0,
+            curriculum_enabled=False, pac_enabled=False,
+            cross_text_all_mask_query=True, cross_text_dense_ce=False,
+            text_special_token_ids=(1, 2),
+            semantic_alignment_exclude_special_tokens=True)
+        model2 = MultimodalJEPA(cfg2, 32); model2.eval()
+        captured2 = []
+        def capture2(decoder, z, target_ids, pad_id, **kwargs):
+            result = real_loss(decoder, z, target_ids, pad_id, **kwargs)
+            if (kwargs.get('source_is_text') is False
+                    and kwargs.get('loss_valid') is not None):
+                captured2.append(kwargs['loss_valid'].detach().clone())
+            return result
+        all_masked = torch.full_like(txt, 10)
+        with mock.patch.object(losses_mod, 'mask_text', return_value=all_masked), \
+                mock.patch.object(losses_mod, 'text_reconstruction_loss',
+                                  side_effect=capture2):
+            with torch.no_grad():
+                losses_mod.forward_losses(
+                    model2, img, txt, pad_id=0, mask_id=10,
+                    step=1, total_steps=10, diagnostics=False)
+        self.assertEqual(len(captured2), 1)
+        self.assertEqual(captured2[0].tolist(), [[False, True, True, False]])
+
     def test_cross_pred_all_mask_query_keeps_masked_source(self):
         cfg = build_config('tiny', dim=16, hidden_dim=16, depth=1, heads=4, image_size=8, patch_size=8, text_max_len=4, flow_heads=2, flow_depth=1, psi_enabled=False, anchor_frozen=False, flow_enabled=False, score_enabled=False, token_spectral_weight=0.0, escape_loss_weight=0.0, higher_order_weight=0.0, gram_anchor_weight=0.0, curriculum_enabled=False, pac_enabled=False, cross_text_all_mask_query=True, cross_mask=True)
         model = MultimodalJEPA(cfg, 32); model.eval(); img = torch.randn(1, 3, 8, 8); ids = torch.tensor([[1, 2, 3, 7]])

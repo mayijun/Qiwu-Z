@@ -185,11 +185,13 @@ class TrainLoopScopeIntegrationTests(unittest.TestCase):
         from model import MultimodalJEPA, build_config; from training.train import train
         cfg = build_config('tiny', dim=16, hidden_dim=16, depth=1, heads=4, image_size=8, patch_size=8, text_max_len=4, flow_heads=2, flow_depth=1, psi_enabled=False, anchor_frozen=False, cross_mask=False, flow_enabled=False, score_enabled=False, token_spectral_weight=0.0, escape_loss_weight=0.0, higher_order_weight=0.0, gram_anchor_weight=0.0, curriculum_enabled=False, pac_enabled=False, share_trunk=True, modality_update_mode='text_decoder')
         model = MultimodalJEPA(cfg, 32)
-        before = {n: p.detach().clone() for n, p in model.named_parameters() if p.requires_grad and not n.startswith('text_decoder.')}
+        before = {n: p.detach().clone() for n, p in model.named_parameters() if p.requires_grad and not n.startswith('text_decoder.') and not n.startswith('block_source_attn.')}
         decoder_before = [p.detach().clone() for p in model.text_decoder.parameters()]
+        mlsr_before = [p.detach().clone() for p in model.block_source_attn.parameters() if p.requires_grad]
         batch = (torch.randn(1, 3, 8, 8), torch.tensor([[1, 2, 3, 4]]))
         train(model, lambda: batch, pad_id=0, mask_id=10, device=torch.device('cpu'), steps=1, lr=0.0001, optim='adamw', max_grad_norm=1.0, grad_accum=4, diag_every=1, schedule_steps=1)
         self.assertTrue(any(not torch.equal(p, b) for p, b in zip(model.text_decoder.parameters(), decoder_before)))
+        self.assertTrue(any(not torch.equal(p, b) for p, b in zip([p for p in model.block_source_attn.parameters() if p.requires_grad], mlsr_before)))
         named = dict(model.named_parameters())
         for n, v in before.items():
             self.assertTrue(torch.equal(named[n].detach(), v), n)

@@ -133,8 +133,8 @@ class DeterministicProbeStreamTests(unittest.TestCase):
 
 
 class ConcatCaptionTests(unittest.TestCase):
-    def test_concat_variable_caption_count_keeps_first_default(self):
-        from data_prepare.hf_datasets import _select_text
+    def test_concat_variable_caption_count_defaults_to_concat(self):
+        from data_prepare.hf_datasets import _select_text, normalize_caption_spec
         for k in (1, 2, 5, 8):
             caps = [f'cap{i}' for i in range(k)]
             joined = _select_text(caps, 'concat', caption_separator='|')
@@ -145,6 +145,18 @@ class ConcatCaptionTests(unittest.TestCase):
             'a|bb')
         self.assertEqual(_select_text([], 'concat'), '')
         self.assertEqual(_select_text('single', 'concat'), 'single')
+        # 全局默认已切换为 concat；first 仍可显式指定。
+        self.assertEqual(_select_text(['a', 'bb', 'ccc']), 'a bb ccc')
+        self.assertEqual(_select_text(['a', 'bb', 'ccc'], 'first'), 'a')
+        self.assertEqual(_select_text(['a', 'bb', 'ccc'], 'concat'), 'a bb ccc')
+        spec = normalize_caption_spec({'name': 'flickr30k-train'})
+        self.assertEqual(spec['text_selection'], 'concat')
+        self.assertEqual(spec['caption_separator'], ' ')
+        self.assertEqual(spec['chat_template']['align_roles'], ['assistant'])
+        explicit = normalize_caption_spec(
+            {'name': 'legacy', 'text_selection': 'first', 'chat_template': None})
+        self.assertEqual(explicit['text_selection'], 'first')
+        self.assertIsNone(explicit['chat_template'])
 
     def test_concat_stream_yields_each_image_once_with_all_captions(self):
         from PIL import Image
@@ -193,6 +205,61 @@ class ConcatCaptionTests(unittest.TestCase):
             encode_caption_concat(tok, ['a'], 'bos', 10, 0)
         with self.assertRaises(ValueError):
             encode_caption_concat(tok, ['a'], True, 10, 0)
+
+    def test_resolve_semantic_token_ids_generic(self):
+        from data_prepare.hf_datasets import resolve_semantic_token_ids
+        class Tok:
+            class _Inner:
+                all_special_ids = [0, 1, 2, 3, 4]
+                bos_token_id = 2
+                eos_token_id = 1
+                sep_token_id = None
+            tok = _Inner()
+        specs = [{'caption_prefix_token_id': 2, 'caption_suffix_token_id': 1,
+                  'caption_separator': 106}]
+        ids = resolve_semantic_token_ids(Tok(), manifest_specs=specs,
+                                         pad_id=0, mask_id=4,
+                                         explicit_special_ids=(7,))
+        self.assertEqual(ids, (0, 1, 2, 3, 4, 7, 106))
+        # include 可把普通 special 恢复为语义内容，但 pad/mask 始终受保护。
+        ids2 = resolve_semantic_token_ids(
+            Tok(), manifest_specs=specs, pad_id=0, mask_id=4,
+            explicit_special_ids=(7,), include_ids=(3, 4, 106))
+        self.assertEqual(ids2, (0, 1, 2, 4, 7))
+
+    def test_caption_wrap_prefix_suffix_for_first_and_concat(self):
+        from data_prepare.hf_datasets import encode_caption_wrapped, _make_stream
+        from PIL import Image
+        import numpy as np
+        class T:
+            pad_id = 0; mask_id = 4
+            def encode_unpadded(self, text, add_special_tokens=True):
+                ids = [ord(c) for c in text]
+                if add_special_tokens:
+                    ids.append(9)
+                return ids
+            def encode(self, text, length):
+                ids = self.encode_unpadded(text)[:length]
+                return ids + [0] * (length - len(ids))
+        tok = T()
+        self.assertEqual(
+            encode_caption_wrapped(tok, ['a', 'bb'], 2, 1, 'concat', 10, 0),
+            [2, 97, 1, 2, 98, 98, 1, 0, 0, 0])
+        self.assertEqual(
+            encode_caption_wrapped(tok, ['a', 'bb'], 2, 1, 'first', 10, 0),
+            [2, 97, 1, 0, 0, 0, 0, 0, 0, 0])
+        img = Image.fromarray(np.zeros((8, 8, 3), dtype='uint8'))
+        ds = [{'image': img, 'caption': ['a', 'bb']}]
+        item = next(_make_stream(ds, 'image', 'caption', tok, 0, 10, 8,
+                                 text_selection='concat', repeat=False,
+                                 caption_prefix_token_id=2,
+                                 caption_suffix_token_id=1))
+        self.assertEqual(item[1], [2, 97, 1, 2, 98, 98, 1, 0, 0, 0])
+        first = next(_make_stream(ds, 'image', 'caption', tok, 0, 10, 8,
+                                  text_selection='first', repeat=False,
+                                  caption_prefix_token_id=2,
+                                  caption_suffix_token_id=1))
+        self.assertEqual(first[1], [2, 97, 1, 0, 0, 0, 0, 0, 0, 0])
 
 
 class RobotDefaultTests(unittest.TestCase):

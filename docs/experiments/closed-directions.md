@@ -3,6 +3,8 @@
 > 本清单整合 2026-12-09 暂停清单与后续读数关闭项；除非出现新数学前提、不同统计单位或新证据，不要换名重试。逐项完整读数/边界见 [closed-directions-details.md](archive/closed-directions-details.md)；默认状态与下一步见 [current-status.md](current-status.md)。
 >
 > 注：§2.5、§2.7–§2.15、§2.17 已按当前 Architecture.md 不兼容口径移入 [archive/architecture-incompatible-2026-12-23.md](archive/architecture-incompatible-2026-12-23.md)；本页仅保留其余方向。
+>
+> 自动语义查重门禁：新实验/新预注册冻结前运行 `python3 scripts/repo_tool.py exp closed-check --experiment <id>` / `--prereg <json>` / `"提案文本"`；命中 closed/archived 条目默认阻断（非零退出），`--strict` 连 review 也失败，`--override-reason` 需显式记录新前提/证据。
 
 <a id="plan-2026-12-09"></a>
 ### 2.1 2026-12-09 方案调整（先区分更新失效与泛化失效）

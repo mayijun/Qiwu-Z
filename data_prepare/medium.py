@@ -23,8 +23,8 @@ import os
 from model.config import PRESETS, build_config
 
 # 中档默认图文对清单。字段名（image_key / text_key）以各数据集实际 schema 为准；
-# 训练前可用 `datasets.load_dataset(name, split="train").features` 核对。caption 为 list 的
-# 数据集（flickr30k / coco）由 hf_datasets._first_text 自动取首条。
+# 训练前可用 `datasets.load_dataset(name, split="train").features` 核对。默认协议为
+# chat_template + caption concat（caption 为 list 时拼接全部非空 caption）。
 #
 # 关键：这里只选「图片内嵌」的数据集（parquet 里直接存 PIL 图，开箱即用）。Recap-DataComp-1B /
 # COYO-700M / WIT 在 HF 上是「URL + caption」形式，图片需用 img2dataset 按 URL 另下载，
@@ -44,7 +44,7 @@ MEDIUM_TRAIN = [
     },
 ]
 
-# 中档 eval 图文对：标准图文检索留出集，caption 为 list（代码自动取首条）。
+# 中档 eval 图文对：标准图文检索留出集，caption 为 list 时默认拼接全部非空 caption。
 MEDIUM_EVAL = [
     {
         "name": "nlphuji/flickr30k",
@@ -74,6 +74,7 @@ QUICK_EVAL = QUICK_TRAIN
 
 def build_manifest(preset, quick=False):
     """按 preset 生成 manifest dict：形状参数（image_size / text_len）+ train/eval 清单。"""
+    from data_prepare.hf_datasets import normalize_caption_specs
     cfg = build_config(preset)
     return {
         "preset": preset,
@@ -81,8 +82,8 @@ def build_manifest(preset, quick=False):
         "text_len": cfg.text_len,
         "tokenizer": "llada",
         "llada_model": "GSAI-ML/LLaDA-8B-Instruct",
-        "train": QUICK_TRAIN if quick else MEDIUM_TRAIN,
-        "eval": QUICK_EVAL if quick else MEDIUM_EVAL,
+        "train": normalize_caption_specs(QUICK_TRAIN if quick else MEDIUM_TRAIN),
+        "eval": normalize_caption_specs(QUICK_EVAL if quick else MEDIUM_EVAL),
     }
 
 

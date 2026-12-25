@@ -33,6 +33,7 @@ from data_prepare.hf_datasets import (
     ensure_special_tokens,
     load_hf_tokenizer,
     mixture_iterator,
+    normalize_caption_specs,
     prefetch_iterator,
     real_batch_fn,
     real_batch_iterator,
@@ -446,6 +447,68 @@ def make_optimizer(model, lr, optim, weight_decay=0.01):
                  "lr": lr, "base_lr": lr},
             ]
     return build_optimizer(params, lr, optim, weight_decay=weight_decay)
+
+
+def load_optimizer_state_for_resume(optimizer, state_dict, new_param_ids=()):
+    """恢复 optimizer 状态；新 opt-in 模块（SPT）参数追加在组尾时保留旧参数动量。
+
+    ``Optimizer.load_state_dict`` 要求每个 param_group 的参数数量完全一致。
+    SPT 作为新 opt-in 模块注册在 ``model.parameters()`` 末尾，resume 旧 ckpt 时
+    其参数只出现在所属组的尾部，旧参数前缀与保存时严格对应（组数不变）。
+    这里把旧状态按组前缀重映射到当前 canonical 参数 id，新参数无状态（AdamW
+    首步从零动量开始），同时保留其余参数的全部动量与超参。
+    """
+    groups = optimizer.param_groups
+    saved_groups = state_dict.get("param_groups") or []
+    if len(groups) != len(saved_groups):
+        raise ValueError(
+            "resume optimizer state 参数组数 "
+            f"{len(saved_groups)} 与当前 {len(groups)} 不一致")
+    if all(len(g["params"]) == len(sg["params"])
+           for g, sg in zip(groups, saved_groups)):
+        optimizer.load_state_dict(state_dict)
+        return "exact"
+    if not new_param_ids:
+        raise ValueError("resume optimizer state 参数数量不一致且无新 opt-in 参数")
+    saved_state = state_dict.get("state") or {}
+    # 当前 optimizer canonical 参数 id（与 Optimizer.state_dict 的顺序一致）。
+    group_cur_ids = []
+    next_id = 0
+    for g in groups:
+        ids = list(range(next_id, next_id + len(g["params"])))
+        next_id += len(g["params"])
+        group_cur_ids.append(ids)
+    remapped_state = {}
+    patched_groups = []
+    all_old_ids = set()
+    new_count = 0
+    for g, sg, cur_ids in zip(groups, saved_groups, group_cur_ids):
+        cur_params = list(g["params"])
+        old_ids = list(sg["params"])
+        if len(old_ids) > len(cur_params):
+            raise ValueError(
+                "resume optimizer state 参数组过大："
+                f"保存 {len(old_ids)} > 当前 {len(cur_params)}")
+        extra_params = cur_params[len(old_ids):]
+        if any(id(p) not in new_param_ids for p in extra_params):
+            raise ValueError(
+                "resume optimizer state 参数数量不一致，但新增参数不是新 opt-in 参数")
+        new_count += len(extra_params)
+        for old_id, cur_id in zip(old_ids, cur_ids):
+            all_old_ids.add(old_id)
+            if old_id in saved_state:
+                remapped_state[cur_id] = saved_state[old_id]
+        ng = dict(sg)
+        ng["params"] = list(cur_ids)
+        if "param_names" in ng and len(ng["param_names"]) != len(cur_params):
+            ng.pop("param_names", None)
+        patched_groups.append(ng)
+    for k, v in saved_state.items():
+        if k not in all_old_ids:
+            remapped_state[k] = v
+    optimizer.load_state_dict(
+        {"state": remapped_state, "param_groups": patched_groups})
+    return f"prefix_preserved_new_params_random(new={new_count})"
 
 
 def _capture_rng():
@@ -1099,11 +1162,13 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
                 region_meta = None
                 image_paths = None
                 good_view = None
+                text_alignment_mask = None
             else:
                 sources = getattr(batch_fn, "last_sources", None)
                 region_meta = getattr(batch_fn, "last_regions", None)
                 image_paths = getattr(batch_fn, "last_image_paths", None)
                 good_view = getattr(batch_fn, "last_good_view", None)
+                text_alignment_mask = getattr(batch_fn, "last_alignment_mask", None)
             use_good_target = bool(getattr(raw.cfg, "good_view_target", False))
             if use_good_target and good_view is None:
                 raise RuntimeError(
@@ -1159,6 +1224,7 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
                     micro_index=micro_index,
                     grad_accum=grad_accum,
                     sbpt_loss_mask=sbpt_loss_mask,
+                    text_alignment_mask=text_alignment_mask,
                 )
             if writer is not None:
                 micro_loss, parts, stats, micro_contrib = micro_outputs
@@ -2321,6 +2387,12 @@ def main():
     parser.add_argument("--decoder-source-cross-attn",
                         type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
                         help="C612（DEV §2.2.198）：text_decoder 目标 hidden → 源 Z cross-attention 残差（默认关）")
+    parser.add_argument("--decoder-source-adaln",
+                        type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
+                        help="DEV §4.1.15：decoder 每层 pre-LN 源条件有界 AdaLN 调制（默认关，需 cross-attn 开）")
+    parser.add_argument("--decoder-block-source-attn",
+                        type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
+                        help="DEV §4.1.16：MLSR decoder 每 block 独立 token-level source cross-attn 残差（默认由配置开启；显式传 0 可关闭，需 decoder_source_cross_attn=1）")
     parser.add_argument("--decoder-query-center-tokens",
                         type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
                         help="DEV §2.2.269：decoder query/self 路径按有效 token 中心化，source 保留原始 Z（默认关）")
@@ -2468,6 +2540,13 @@ def main():
                         help="跨模态文本 CE 监督全部有效位置；必须同时开启全 mask query（默认关闭）")
     parser.add_argument("--cross-text-content-only-ce", type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
                         help="C52：dense 跨模态 CE 排除 tokenizer 特殊/句界 ID；默认关闭")
+    parser.add_argument("--semantic-alignment-exclude-special-tokens",
+                        type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
+                        help="语义对齐目标（cross CE/cross_pred 文本目标）默认排除结构/特殊 token（含 manifest wrap/separator id）；默认开启")
+    parser.add_argument("--semantic-text-include-token-ids",
+                        type=lambda s: tuple(int(x) for x in s.split(",") if x.strip()),
+                        default=None,
+                        help="逗号分隔 token id：显式把某些特殊 id 重新视为语义内容（pad/mask 不可恢复；默认空）")
     parser.add_argument("--cross-text-decoder-valid", type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
                         help="C47：跨模态文本 decoder 接收目标 valid（内容位置/pad 隔离）；默认关闭")
     parser.add_argument("--cross-text-source-access", choices=["off", "append"], default=None,
@@ -2922,6 +3001,11 @@ def main():
     if args.data_config:
         with open(args.data_config, encoding="utf-8") as f:
             data_cfg = json.load(f)
+        # 新训练默认统一走 chat_template + caption concat；manifest 显式字段优先。
+        if isinstance(data_cfg, dict):
+            for _split in ("train", "eval"):
+                if data_cfg.get(_split):
+                    data_cfg[_split] = normalize_caption_specs(data_cfg[_split])
 
     # —— resume：加载 checkpoint（cfg/词表/步数/优化器/rng 都从这里恢复）——
     resume_blob = None
@@ -3048,6 +3132,8 @@ def main():
         decoder=_decoder_arg,
         decoder_source_skip=args.decoder_source_skip,
         decoder_source_cross_attn=args.decoder_source_cross_attn,
+        decoder_source_adaln=args.decoder_source_adaln,
+        decoder_block_source_attn=args.decoder_block_source_attn,
         decoder_query_center_tokens=args.decoder_query_center_tokens,
         decoder_cross_attn_lr_scale=args.decoder_cross_attn_lr_scale,
         decoder_cross_attn_gate_learnable=args.decoder_cross_attn_gate_learnable,
@@ -3182,6 +3268,10 @@ def main():
         cross_text_source_view=args.cross_text_source_view,
         cross_text_dense_ce=args.cross_text_dense_ce,
         cross_text_content_only_ce=args.cross_text_content_only_ce,
+        semantic_alignment_exclude_special_tokens=getattr(
+            args, "semantic_alignment_exclude_special_tokens", None),
+        semantic_text_include_token_ids=getattr(
+            args, "semantic_text_include_token_ids", None),
         cross_text_decoder_valid=args.cross_text_decoder_valid,
         cross_text_decoder_grad_block=args.cross_text_decoder_grad_block,
         freeze_text_decoder=args.freeze_text_decoder,
@@ -3341,6 +3431,9 @@ def main():
         # 旧 ckpt 的未知字段过滤与 align_var_weight → escape_loss_weight 迁移
         # 统一由 config_from_checkpoint 完成，推理/诊断共用同一入口。
         cfg = config_from_checkpoint(resume_blob["cfg"])
+        # 旧 ckpt 从未启用 SPT 时其保存的 spt_input_mode 是历史休眠默认（query）；
+        # 本次启用 SPT 且未显式指定 mode 时，回退到新默认 auto（自动 z0 门控）。
+        _saved_spt_enabled = bool(getattr(cfg, "spt_enabled", False))
         # C785 §2.2.256：纯损失标量/目标投影（不改变权重形状）允许 resume 显式覆盖。
         # 未显式传参时保持 None，不改变旧 resume 行为。
         for _c785_field in (
@@ -3362,6 +3455,43 @@ def main():
             _sbpt_val = getattr(args, _sbpt_field, None)
             if _sbpt_val is not None:
                 setattr(cfg, _sbpt_field, _sbpt_val)
+        # DEV §2.2.305 Cloze-TC：跨模态文本 query 输入协议（只改输入构造/监督位置，
+        # 不改权重形状与损失权重）；仅在本轮 CLI 显式传入时覆盖 resume cfg。
+        if "cross_text_all_mask_query" in cli_explicit_dests:
+            cfg.cross_text_all_mask_query = bool(args.cross_text_all_mask_query)
+        # DEV §4.1.14 SPT：opt-in 无噪状态路径输运；结构和损失字段仅在本轮 CLI
+        # 显式传入时覆盖 resume cfg，使旧 ckpt 可 --resume 并新建 spt.* 模块。
+        for _spt_field in (
+                "spt_enabled", "spt_input_mode", "spt_depth", "spt_max_steps",
+                "spt_steps", "spt_mlp_ratio", "spt_step_min", "spt_step_max",
+                "spt_stop_threshold", "spt_gate_enabled", "spt_gate_temperature",
+                "spt_gate_init_bias", "spt_grad_checkpoint",
+                "spt_endpoint_weight", "spt_path_cost_weight",
+                "spt_path_energy_weight", "spt_intermediate_weight",
+                "spt_stop_weight", "spt_free_weight", "spt_gate_weight",
+                "spt_gate_residual_threshold", "spt_gate_margin",
+                "spt_id_weight"):
+            if _spt_field in cli_explicit_dests:
+                setattr(cfg, _spt_field, getattr(args, _spt_field))
+        if not _saved_spt_enabled:
+            if "spt_input_mode" not in cli_explicit_dests:
+                cfg.spt_input_mode = "auto"
+            if "spt_depth" not in cli_explicit_dests:
+                cfg.spt_depth = 4  # 新默认 loop 深度（旧 ckpt 休眠值 1 不应覆盖）
+        # DEV §4.1.15 源条件 AdaLN：opt-in 结构开关仅在本轮 CLI 显式传入时覆盖
+        # resume cfg，使旧 ckpt 可 --resume 并新建 source_adaln.* 参数（权重形状
+        # 由该模块固定 cap/hidden 决定，不随旧 ckpt 改变；optimizer 走前缀保留）。
+        if "decoder_source_adaln" in cli_explicit_dests:
+            cfg.decoder_source_adaln = bool(args.decoder_source_adaln)
+        # DEV §4.1.18：chat_template 默认协议需要显式启用特殊 token 排除；resume 旧 ckpt
+        # 时必须允许本轮 CLI 显式覆盖该字段，否则旧 ckpt 会静默保留 migration 的 False。
+        if "semantic_alignment_exclude_special_tokens" in cli_explicit_dests:
+            cfg.semantic_alignment_exclude_special_tokens = bool(
+                args.semantic_alignment_exclude_special_tokens)
+        # DEV §4.1.16 MLSR：同样仅在本轮 CLI 显式传入时覆盖 resume cfg，使旧 ckpt
+        # 可 --resume 并新建 block_source_attn.* 参数（固定 cap=0.5/内 gate=1/sqrt(24)）。
+        if "decoder_block_source_attn" in cli_explicit_dests:
+            cfg.decoder_block_source_attn = bool(args.decoder_block_source_attn)
         # §2.2.275 PGCT 纯损失标量/掩码参数只在本轮 CLI 显式传入时覆盖 resume cfg；
         # 结构/容量（mode/basis/capacity/min_fit）不在此处覆盖，避免权重/队列形状错配。
         for _pgct_field in (
@@ -3727,6 +3857,15 @@ def main():
             _resume_data_skip = (
                 int(_sbpt_resume_state.get("natural_micro_steps", 0))
                 * int(args.batch_size))
+        if _resume_data_skip_raw is not None and _sbpt_resume_state is not None:
+            _expected_skip = (
+                int(_sbpt_resume_state.get("natural_micro_steps", 0))
+                * int(args.batch_size))
+            if int(_resume_data_skip_raw) != _expected_skip:
+                raise ValueError(
+                    f"sbpt resume --resume-data-skip={_resume_data_skip_raw} 与 "
+                    f"checkpoint sbpt_state natural_micro_steps×batch_size="
+                    f"{_expected_skip} 不一致；SBPT 续训请省略该参数")
         if _resume_data_skip < 0:
             raise ValueError("--resume-data-skip 必须 >= 0")
         if _resume_data_skip > 0:
@@ -3770,15 +3909,24 @@ def main():
             tokenizer_meta = {"type": "char", "itos": getattr(tokenizer, "itos", None)}
         batch_fn = synthetic_batch_fn(images, caption_ids, args.batch_size, device)
 
-    if (getattr(cfg, "cross_text_content_only_ce", False)
+    if (bool(getattr(cfg, "semantic_alignment_exclude_special_tokens", True))
+            or getattr(cfg, "cross_text_content_only_ce", False)
             or float(getattr(cfg, "caption_bow_weight", 0.0) or 0.0) > 0.0
             or float(getattr(cfg, "icb_weight", 0.0) or 0.0) > 0.0):
-        # 特殊 ID 由实际 tokenizer 提供，避免在通用损失中硬编码 SigLIP 词表。
-        # pad/mask 也显式排除；checkpoint cfg 保存同一集合，供恢复和只读探针复核。
-        hf_tok = getattr(tokenizer, "tok", None)
-        special_ids = set(getattr(hf_tok, "all_special_ids", []) or [])
-        special_ids.update({int(pad_id), int(mask_id)})
-        cfg.text_special_token_ids = tuple(sorted(special_ids))
+        # 语义对齐排除集合由实际 tokenizer + data manifest 显式结构 token 共同提供，
+        # 不在通用损失中硬编码 SigLIP 词表；具体汇总规则见
+        # data_prepare.hf_datasets.resolve_semantic_token_ids。
+        from data_prepare.hf_datasets import resolve_semantic_token_ids
+        manifest_specs = []
+        for _split in ("train", "eval"):
+            manifest_specs.extend((data_cfg or {}).get(_split) or [])
+        cfg.text_special_token_ids = resolve_semantic_token_ids(
+            tokenizer, manifest_specs=manifest_specs,
+            pad_id=pad_id, mask_id=mask_id,
+            explicit_special_ids=getattr(cfg, "text_special_token_ids", ()) or (),
+            include_ids=getattr(cfg, "semantic_text_include_token_ids", ()) or ())
+        if bool(getattr(cfg, "semantic_alignment_exclude_special_tokens", True)):
+            print(f"语义对齐排除结构 token ids: {cfg.text_special_token_ids}")
     if float(getattr(cfg, "caption_bow_weight", 0.0) or 0.0) > 0.0:
         cfg.caption_bow_vocab_size = int(vocab_size)
     if _scon_ids:
@@ -3792,6 +3940,8 @@ def main():
     if (int(getattr(cfg, "sbpt_step_period", 0) or 0) > 0
             or int(getattr(cfg, "sbpt_step_paired", 0) or 0) > 0):
         from training.sbpt import SBPTRuntime, validate_sbpt_config
+        if int(world_size) != 1:
+            raise ValueError("sbpt Stage 1 只支持 world_size=1")
         validate_sbpt_config(cfg, batch_size=args.batch_size, grad_accum=args.grad_accum)
         if args.data != "real" or not (data_cfg and data_cfg.get("train")):
             raise ValueError("sbpt Stage 1 需要 --data real 且 manifest train 数据流")
@@ -4157,6 +4307,21 @@ def main():
         if getattr(raw, "_sigma_embed_migrated_from_time", False):
             print("[warn] 旧 checkpoint 缺少 velocity.sigma_embed：模型权重已迁移，"
                   "主优化器动量重新初始化，避免参数顺序/状态错位。")
+        elif (getattr(raw, "spt", None) is not None
+              or getattr(raw, "source_adaln", None) is not None
+              or getattr(raw, "block_source_attn", None) is not None):
+            _new_pids = set()
+            if getattr(raw, "spt", None) is not None:
+                _new_pids |= {id(p) for p in raw.spt.parameters() if p.requires_grad}
+            if getattr(raw, "source_adaln", None) is not None:
+                _new_pids |= {id(p) for p in raw.source_adaln.parameters()
+                              if p.requires_grad}
+            if getattr(raw, "block_source_attn", None) is not None:
+                _new_pids |= {id(p) for p in raw.block_source_attn.parameters()
+                              if p.requires_grad}
+            _opt_mode = load_optimizer_state_for_resume(optimizer, _opt, _new_pids)
+            if rank == 0:
+                print(f"[optin] resume optimizer state: {_opt_mode} (new={len(_new_pids)})")
         else:
             optimizer.load_state_dict(_opt)
 

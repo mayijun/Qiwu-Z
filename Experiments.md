@@ -32,6 +32,7 @@
 |---|---|
 | 先看当前最大问题、下一步与现行默认开关 | [current-status.md](docs/experiments/current-status.md) |
 | 判断某方向是否已关闭/不能重试 | [closed-directions.md](docs/experiments/closed-directions.md) |
+| 新实验/新预注册前自动查重已关闭方向 | `python3 scripts/repo_tool.py exp closed-check --experiment <id>` / `--prereg <json>` / `"提案文本"`（blocked 非零退出；`--strict` 连 review 也失败；`--override-reason` 记录显式新前提） |
 | 研究某类问题 / 查某个实验编号 / 历史目录 | [experiment-index/README.md](docs/experiments/experiment-index/README.md) → 对应方向页（也可 `rg -n "C652" docs/experiments/experiment-index/`） |
 | 多模态接入、路由、槽位（HOLD） | [hypotheses.md §4.6](docs/experiments/hypotheses.md#multimodal-extension-hypotheses) |
 | 对齐/表示/可消费性验收假设 | [hypotheses.md §4.1](docs/experiments/hypotheses.md#alignment-verification-hypotheses) |

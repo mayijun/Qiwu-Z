@@ -1,6 +1,6 @@
 # Z 内状态路径输运（SPT）与 PSCO：无噪路径、区域终点、系统层级与反馈校准
 
-> **文档定位**：从 [Architecture.md §2.3/§2.6/§2.8](../Architecture.md) 的目标边界展开的设计文档。本文说明为什么 Z 内的路径算子不能用主流加噪 Flow Matching 来理解、为什么命名为 **状态路径输运（State-Path Transport，SPT）**、条件区域与部分对齐下的目标应该怎么定义、system 0/1/2 与反馈/RL 各自改变什么。本文是设计边界与开放问题，不记录参数开关、实现状态或实验结论；文中的实现形态与控制方式（如 loop transformer、循环预算/步长控制、PSCO 取舍等）都是待验证候选，不构成架构层约束或实现承诺。数学目标与边界见 [math/dev.md §4.1.14](../math/dev.md#sec-4.1.14)。
+> **文档定位**：从 [Architecture.md §2.3/§2.6/§2.8](../Architecture.md) 的目标边界展开的设计文档。本文说明为什么 Z 内的路径算子不能用主流加噪 Flow Matching 来理解、为什么命名为 **状态路径输运（State-Path Transport，SPT）**、条件区域与部分对齐下的目标应该怎么定义、system 0/1/2 与反馈/RL 各自改变什么。本文是设计边界与开放问题，不记录参数开关、实现状态或实验结论；文中的实现形态与控制方式（如 loop transformer、循环预算/步长控制、PSCO 取舍等）都是待验证候选，不构成架构层约束或实现承诺。数学目标与边界见 [math/dev.md §4.1.14](../math/dev.md#sec-4.1.14)；T1–T35 的有限核心已形式化于 [ZStatePathTransport.lean](../lean-math/LeanMath/Reasoning/ZStatePathTransport.lean)，T36–T41 扩展（有限分布 KL-Pinsker、有限随机种子随机信道 DPI、任意高维 Hilbert 凸集投影/近端、连续路径长度/能量变分下界；T40 输运门控基础：闭合门控恒等、oracle 分支最小/超额代价、残差阈值区间外正确；T41 方向单位化几何步长界与不单位化反例）已形式化于 [ZStatePathTransportAdvanced.lean](../lean-math/LeanMath/Reasoning/ZStatePathTransportAdvanced.lean)（未设默认）。
 
 ## 1. 命名：SPT，而不是 Flow Matching
 
@@ -101,6 +101,35 @@ SPT/PSCO 不只是监督拟合的算子，也可以是可被反馈更新的策�
   3. 每单位算力/步数的任务成功率、中间态可验证性；
   4. 校准后旧区域是否保持、探索是否真的覆盖新区域、reward 是否被 hack；
   5. 与 decoder/下游读出协议的一致性。
+
+### 7.1 统一 Z 下的输出模态、SPT 激活与对话协议
+
+Z 是统一语义空间：同一个 Z 点可以由文本 decoder、图像 decoder（以及未来的动作/其他模态 decoder）读出。因此在本文架构中必须区分两个正交概念：
+
+- **`output_modality`（输出模态）**：末端用哪个 decoder 读出 $z_f$，如 `text`、`image`；它只决定读出通道。
+- **`spt_active`（状态输运激活）**：是否需要从起点 $z_0$ 沿 Z 内路径移动到目标点/区域 $R(c)$；它由任务与当前状态是否已满足目标决定，**不能由输出模态推导**。
+
+| 任务形态 | 起点 $z_0$ | 是否需要 SPT | 末端 decoder |
+|---|---|---|---|
+| 图像 → 描述性 caption | 图像 Z | 否（对齐/纯读出） | text |
+| 图像 + 编辑指令 → 新图 | 图像 Z | 是 | image |
+| 图像 + 指令 → 新文本描述/推理 | 图像 Z | 按任务（需要改变 Z 时是） | text |
+| 文本 → 改写/推理/生成新文本 | 文本 Z | 是（走向新的文本目标 Z） | text |
+| 文本 → 生成图像 | 文本 Z | 是 | image |
+| 指令已满足/恒等 | 任意 Z | 否或零位移 | 任意 |
+
+因此“文本输出样本一定不启用 SPT、图像输出样本一定启用 SPT”是错误的耦合：文本输入同样可以沿 SPT 到达新的文本目标 Z；图像输出也可能是对已对齐 Z 的直接读出。
+
+**对话协议。** 文本逻辑主链复用标准 chat template 的 role/content 结构（`system` / `user` / `assistant` / `tool`，content parts 支持 `text` / `image`），不新增 `align`/`edit` 这类任务专用 token。assistant 的 content 类型决定 `output_modality` 和最终 decoder；是否需要状态输运由任务/目标/门控决定。语义对齐只覆盖 assistant 的语义文本内容 token；role/control、图像槽位、system/user 固定提示、tool/action 结构化内容、pad/mask/BOS/EOS 等特殊 token 不进入对齐。
+
+**`spt_active` 可以省略。** 它不是 token，也不应成为对话协议必需字段；数据侧可选提供 `True/False/None`（`None` 表示未标注）。更一般地，可以由模型/门控自行判断是否输运：
+
+\[
+g_\theta(z_0,c)\in[0,1],\qquad
+\text{仅在 }z_0\text{ 尚未满足目标且需要改变状态时推动 SPT}.
+\]
+
+门控可由目标区域/目标的残差、现状与条件的匹配程度、停止头或路径代价共同学习：起点已满足约束时目标/路径代价鼓励零位移（对应 §4.1.14 T2），目标与起点不同（编辑、改写、生成）时终点/区域损失迫使移动。第一版可保留 `spt_active` 作为可选监督/消融诊断，而不是必须的数据标签；完全让模型自判需要训练数据同时包含已满足/恒等与需改变样本，并有目标区域或可靠残差信号，否则门控可能塌缩成恒等或总是移动。T40 已形式化闭合门控恒等、oracle 分支代价差与残差阈值门控的有限基础命题（不证学习收敛/校准/收益）；门控与路径损失候选实现已落在 `model/optin/spt.py` / `training/optin/spt_losses.py`，并已按 opt-in 方式接入 `model/jepa.py` 与 `training/losses.py`（默认 `spt_enabled=False`，不建参数、不改变旧前向/损失/state_dict）；尚未设默认；C974 100+200 步 screen 已完成（gate 关 reader 精修，path_cost 0.01 下路径收缩至近恒等、200 步无持久收益，`stop_record_200`；默认仍关闭）。
 
 ## 8. SPT 的实现形态：loop transformer 与可控循环/步长
 

@@ -8,7 +8,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from .encoder import build_backbone, content_position_ids
+from .encoder import _ckpt, build_backbone, content_position_ids
 
 
 def _center_valid_tokens(z, valid=None):
@@ -413,6 +413,11 @@ class TextDecoder(nn.Module):
         self.head = nn.Linear(dim, vocab_size)
         # DEV §2.2.194：可选 reader Z 残差直通（α=0 时逐位旧路径）。
         self.source_skip = float(source_skip)
+        # DEV §4.1.15：源条件 AdaLN 模块由 MJEPA 顶层注册（参数位于 model.parameters()
+        # 尾部，便于旧 ckpt resume 前缀保留）；此处只保存非 Module 引用列表。
+        self._source_adaln_ref = None
+        # DEV §4.1.16：MLSR 逐 block 源条件重读模块由 MJEPA 顶层注册；同样只存引用。
+        self._block_source_attn_ref = None
         # DEV §2.2.198 / M4：可选 decoder hidden → source Z cross-attention 残差。
         self.source_cross_attn = (
             SourceCrossAttention(dim, heads, msg_ratio_cap=source_msg_ratio_cap,
@@ -435,6 +440,37 @@ class TextDecoder(nn.Module):
         if self.source_skip == 0.0:
             return h
         return h + self.source_skip * z.to(dtype=h.dtype)
+
+    def _source_adaln_mods(self, source, source_valid):
+        ref = getattr(self, "_source_adaln_ref", None)
+        if ref is None or source is None:
+            return None
+        if source_valid is None:
+            summary = source.mean(dim=1)
+        else:
+            w = source_valid.to(dtype=source.dtype).unsqueeze(-1)
+            summary = (source * w).sum(dim=1) / w.sum(dim=1).clamp_min(1.0)
+        return ref[0](summary)
+
+    def _decoder_with_block_source(self, x, valid, mods, source, source_valid, ref):
+        """按 decoder 现有 block 顺序逐层执行，并在每层后施加 MLSR 残差。"""
+        reread = ref[0]
+        blocks = self.decoder.blocks
+        if len(blocks) != len(reread.block_sca):
+            raise ValueError(
+                f"MLSR block 数 {len(reread.block_sca)} 与 decoder blocks "
+                f"{len(blocks)} 不一致")
+        for i, block in enumerate(blocks):
+            if mods is not None and i < len(mods):
+                u = _ckpt(block, x, valid, mods[i],
+                          enabled=self.decoder.grad_checkpoint,
+                          training=self.training)
+            else:
+                u = _ckpt(block, x, valid,
+                          enabled=self.decoder.grad_checkpoint,
+                          training=self.training)
+            x = reread.apply_block(i, u, source, source_valid)
+        return self.decoder.norm(x)
 
     def forward(self, z, return_logits=True, valid=None, position_ids=None,
                 source=None, source_valid=None, source_position_id=None):
@@ -468,7 +504,15 @@ class TextDecoder(nn.Module):
             h = self._apply_source_skip(h, zq)
             return self.head(h) if return_logits else h
         if self.source_cross_attn is not None:
-            h = self.decoder(zq + pos, valid=valid)
+            mods = self._source_adaln_mods(source, source_valid)
+            reread_ref = getattr(self, "_block_source_attn_ref", None)
+            if reread_ref is not None:
+                h = self._decoder_with_block_source(
+                    zq + pos, valid, mods, source, source_valid, reread_ref)
+            elif mods is None:
+                h = self.decoder(zq + pos, valid=valid)
+            else:
+                h = self.decoder(zq + pos, valid=valid, mods=mods)
             h = self.source_cross_attn(h, source, source_valid)
             h = self._apply_source_skip(h, zq)
             return self.head(h) if return_logits else h

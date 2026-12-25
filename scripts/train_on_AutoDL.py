@@ -583,10 +583,16 @@ def build_manifest(train_dir, val_dir, classes_file, holdout, manifest_path,
     """构建中档 manifest：ImageNet-1K（类名模板）+ Flickr30k + COCO（真实图文对）加权混合。
 
     Flickr30k / COCO 的 parquet 列：image（HF Image 懒加载）/ caption（Flickr 为 list[str]
-    取第 0 条、COCO 为 str）；二者提供真实自然语言描述，是 run#1（仅 ImageNet 类名模板）
-    缺失的跨模态对齐信号来源。
+    默认 concat 全部 caption，COCO 为 str）；二者按默认 chat_template + caption concat
+    提供真实自然语言描述，是 run#1（仅 ImageNet 类名模板）缺失的跨模态对齐信号来源。
     """
     train_specs, eval_specs = [], []
+    from data_prepare.hf_datasets import DEFAULT_CHAT_TEMPLATE
+    caption_protocol = {
+        "text_selection": "concat",
+        "caption_separator": " ",
+        "chat_template": dict(DEFAULT_CHAT_TEMPLATE),
+    }
     if train_dir:
         train_specs.append({
             "type": "imagefolder", "name": "autodl-imagenet1k-train",
@@ -609,11 +615,13 @@ def build_manifest(train_dir, val_dir, classes_file, holdout, manifest_path,
             "data_files": [str(flickr_root / "flickr30k_train.parquet")],
             "image_key": "image", "text_key": "caption", "split": "train",
             "weight": float(flickr_weight),
+            **caption_protocol,
         })
         eval_specs.append({
             "name": "flickr30k-val",
             "data_files": [str(flickr_root / "flickr30k_val.parquet")],
             "image_key": "image", "text_key": "caption", "weight": float(flickr_weight),
+            **caption_protocol,
         })
     if coco_root:
         coco_files = select_coco_train_files(coco_root)
@@ -623,6 +631,7 @@ def build_manifest(train_dir, val_dir, classes_file, holdout, manifest_path,
                 "data_files": coco_files,
                 "image_key": "image", "text_key": "caption", "split": "train",
                 "weight": float(coco_weight),
+                **caption_protocol,
             })
         else:
             print(f"[COCO] {coco_root} 未找到 train-*.parquet，跳过训练集（validation/test 不混入）")

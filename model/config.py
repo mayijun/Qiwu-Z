@@ -49,13 +49,12 @@ class _TrunkConfig:
     # （""=沿用 encoder），decoder=图像/文本解码器。
     encoder: str = "transformer"   # 编码器前端主干：transformer / mamba / hybrid
     # DEV §2.2.119 (10r)：共享主干（core）独立选主干与归一化。
-    # 2026-12-24 默认化：C637 的 hybrid+scalar_rms 仅为单 seed42 暂定，后续
-    # C833/C834（TGC-RTA 默认化）、C887（确定性配置）与 C935–C955 默认 fresh-stream
-    # 0.3B 真实配方全部使用 hybrid+layernorm；scalar_rms 的第二 seed 复核仍未完成。
-    # 因此新配置默认回到 hybrid+layernorm；数学/Lean 边界不变（两者均连续、无量化瓶颈；
-    # scalar_rms 与正交帧交换见 Lean ScalarFrameTrunk，仅作候选/显式覆盖保留）。
+    # 2026-12-25 新理论裁决：PSCO 不再必要，共享主干新配置/生产 preset 默认改为
+    # transformer（旧 ckpt 已保存的 trunk_backbone 与 config_from_checkpoint 缺字段
+    # 迁移保持历史值；0.3b_real 历史 pin 仍保留 hybrid+scalar_rms；显式覆盖保留用于
+    # 历史复现/消融）。core_norm_kind 仍默认 layernorm，不因本次主干默认切换而改变。
     # ""=沿用 encoder。
-    trunk_backbone: str = "hybrid"  # transformer | mamba | hybrid | ""（沿用 encoder）
+    trunk_backbone: str = "transformer"  # transformer | mamba | hybrid | ""（沿用 encoder）
     # DEV §2.2.302：rms = 主流逐维 gain RMSNorm（无中心化/无 bias，opt-in，非默认）。
     core_norm_kind: str = "layernorm"  # layernorm | scalar_rms | rms
     # C645 / DEV §2.2.119.10：attention 块在 softmax 前对 Q/K 做逐头 RMS（Lean QkRmsStability）。
@@ -67,6 +66,14 @@ class _TrunkConfig:
     # DEV §2.2.198 / M4：text_decoder 目标 query → 源 Z token 的 cross-attention 残差。
     # 2026-12-17 起作为默认配置（C614/C616–C621：自然 caption 源消费正结果）。
     decoder_source_cross_attn: bool = True
+    # DEV §4.1.15：decoder 每层 pre-LN 的源条件 AdaLN 有界仿射调制（末层零初始化 ⇒
+    # 初始逐位恢复 baseline；默认 False 不建参数/旧路径逐位不变；需要 source_cross_attn=True）。
+    decoder_source_adaln: bool = False
+    # DEV §4.1.16：MLSR 多层逐块 token-level 源条件重读（decoder 每 block 独立
+    # SourceCrossAttention 残差 + 零初始化有界 outer gate 0.5*tanh(v_l)，原 final SCA
+    # 保留；2026-12-25 用户指示改为默认开启以保证未来远程实验统一使用；显式设为
+    # False 可关闭且不建参数/旧路径逐位不变；开启需要 decoder_source_cross_attn=True）。
+    decoder_block_source_attn: bool = True
     # DEV §2.2.269：decoder query/self 路径先按有效 token 中心化（去掉共同平移），
     # source cross-attention 仍消费原始 Z；使 per-token 损失对语义均值通道 m 的
     # query 路径梯度为零，同时保留 decoder→source 对 m 的消费梯度。默认 False=旧路径。
@@ -251,6 +258,15 @@ class _TrunkConfig:
     # 默认 False；True 时要求 dense+all-mask，并由训练入口写入非空显式 ID 集合。
     cross_text_content_only_ce: bool = False
     text_special_token_ids: tuple[int, ...] = ()
+    # 通用语义对齐 mask（2026-12-24）：跨模态语义对齐目标（cross CE / cross_pred
+    # 文本目标）默认排除结构/特殊 token（BOS/EOS/pad/mask/sep/词表 special 及
+    # manifest wrapper/separator token id）；它们仍可留在 Z 中作为结构控制 token，
+    # 但不作为语义对齐目标加权。ids 由训练入口按实际 tokenizer + data manifest
+    # 自动汇总到 text_special_token_ids；旧 ckpt 缺字段时迁移为 False 保持历史轨迹。
+    semantic_alignment_exclude_special_tokens: bool = True
+    # 显式把某些特殊 id 重新视为语义内容（例如需要参与对齐的特殊词）；
+    # pad/mask 始终受保护，不会因 include 重新进入语义目标。
+    semantic_text_include_token_ids: tuple[int, ...] = ()
     # C47：跨模态文本 decoder 是否接收目标 valid（内容位置/pad 隔离）。
     # 默认 False 保持历史训练路径；不改变 CE 目标集合，只改变 decoder 表示。
     cross_text_decoder_valid: bool = False
@@ -672,22 +688,22 @@ PRESETS = {
     # 不能再用旧的 depth=24/32 推断主干层数。--attn-layers 只覆盖前端，核心由 core_attn_layers 控制。
     # 基类 attn_layers 默认 2 留给 tiny/small/base 冒烟档（保留 SSM 路径覆盖）；build_backbone 会钳位到前端深度。
     "0.3b": dict(image_size=256, patch_size=8, hidden_dim=1024, dim=256, depth=24, heads=16, share_trunk=True,
-                encoder="hybrid", trunk_backbone="hybrid", decoder="hybrid", core_norm_kind="layernorm",
+                encoder="hybrid", trunk_backbone="transformer", decoder="hybrid", core_norm_kind="layernorm",
                 text_head_lowrank_rank=16,
                 text_max_len=1024, frontend_depth=8, core_depth=6, core_attn_layers=2, attn_layers=6,
                 embed_factor=128, flow_depth=12, flow_adaln=True, flow_steps=20, grad_checkpoint=True),
     "1b": dict(image_size=256, patch_size=8, hidden_dim=2048, dim=512, depth=24, heads=16, share_trunk=True,
-                encoder="hybrid", trunk_backbone="hybrid", decoder="hybrid", core_norm_kind="layernorm",
+                encoder="hybrid", trunk_backbone="transformer", decoder="hybrid", core_norm_kind="layernorm",
                text_head_lowrank_rank=16,
                text_max_len=1024, frontend_depth=8, core_depth=6, core_attn_layers=2, attn_layers=6,
                embed_factor=128, flow_depth=12, flow_adaln=True, flow_steps=20, grad_checkpoint=True),
     "3b": dict(image_size=512, patch_size=8, hidden_dim=3072, dim=768, depth=32, heads=32, share_trunk=True,
-               encoder="hybrid", trunk_backbone="hybrid", decoder="hybrid", core_norm_kind="layernorm",
+               encoder="hybrid", trunk_backbone="transformer", decoder="hybrid", core_norm_kind="layernorm",
                text_head_lowrank_rank=16,
                text_max_len=4096, frontend_depth=10, core_depth=8, core_attn_layers=2, attn_layers=8,
                embed_factor=128, flow_depth=12, flow_adaln=True, flow_steps=20, grad_checkpoint=True),
     "7b": dict(image_size=512, patch_size=8, hidden_dim=4096, dim=1024, depth=32, heads=32, share_trunk=True,
-               encoder="hybrid", trunk_backbone="hybrid", decoder="hybrid", core_norm_kind="layernorm",
+               encoder="hybrid", trunk_backbone="transformer", decoder="hybrid", core_norm_kind="layernorm",
                text_head_lowrank_rank=16,
                text_max_len=4096, frontend_depth=14, core_depth=8, core_attn_layers=2, attn_layers=10,
                embed_factor=128, flow_depth=12, flow_adaln=True, flow_steps=20, grad_checkpoint=True),
@@ -704,6 +720,7 @@ PRESETS["0.3b_real"] = {
     "image_size": 256,
     "text_max_len": 64,
     "encoder": "hybrid",
+    # C585/C620/C622 历史 pin：共享主干保留旧 hybrid，不随 2026-12-25 新默认切换。
     "trunk_backbone": "hybrid",
     "decoder": "hybrid",
     # 历史事实配方（C585/C620/C622）显式 pin 旧结构（scalar_rms + 旧 SAP 三开关），
@@ -754,6 +771,7 @@ PRESETS["0.3b_real"] = {
     # 第 2 节：M4 decoder 源 cross-attn（显式写出，不依赖后续全局默认变更）
     "decoder_source_skip": 0.0,
     "decoder_source_cross_attn": True,
+    "decoder_block_source_attn": False,
     "decoder_cross_attn_lr_scale": 25.0,
     "decoder_cross_attn_gate_learnable": False,
     "decoder_cross_attn_gate_value": 1.0,
@@ -973,6 +991,13 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
     if _ca_cap > 0.0 and not bool(getattr(cfg, "decoder_source_cross_attn", False)):
         raise ValueError(
             "decoder_cross_attn_msg_ratio_cap>0 需要 decoder_source_cross_attn=True")
+    if bool(getattr(cfg, "decoder_source_adaln", False)) and not bool(
+            getattr(cfg, "decoder_source_cross_attn", False)):
+        raise ValueError("decoder_source_adaln 需要 decoder_source_cross_attn=True")
+    if bool(getattr(cfg, "decoder_block_source_attn", False)) and not bool(
+            getattr(cfg, "decoder_source_cross_attn", False)):
+        raise ValueError(
+            "decoder_block_source_attn 需要 decoder_source_cross_attn=True")
     if str(getattr(cfg, "decoder_cross_attn_msg_cap_mode", "hard")) not in (
             "hard", "soft"):
         raise ValueError("decoder_cross_attn_msg_cap_mode 只支持 hard|soft")
@@ -2741,6 +2766,11 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
             raise ValueError("cross_text_content_only_ce=True 要求 cross_text_dense_ce=True")
         if require_content_ids and not getattr(cfg, "text_special_token_ids", ()):
             raise ValueError("cross_text_content_only_ce=True 需要非空 text_special_token_ids")
+    for _id_field in ("text_special_token_ids", "semantic_text_include_token_ids"):
+        for _tid in (getattr(cfg, _id_field, ()) or ()):
+            if (not isinstance(_tid, int) or isinstance(_tid, bool) or _tid < 0):
+                raise ValueError(
+                    f"{_id_field} 只接受非负整型 token id，收到 {_tid!r}")
     _cg_mce_w = float(getattr(cfg, "cg_mce_weight", 0.0) or 0.0)
     if not math.isfinite(_cg_mce_w) or _cg_mce_w < 0.0:
         raise ValueError("cg_mce_weight 必须为有限非负数")
@@ -2845,6 +2875,12 @@ def config_from_checkpoint(raw_cfg):
     if "core_norm_kind" not in values:
         # 旧 ckpt 缺该字段时实际归一化为 LayerNorm；新配置默认也已回到 layernorm。
         values["core_norm_kind"] = "layernorm"
+    if "semantic_alignment_exclude_special_tokens" not in values:
+        # 旧 ckpt 没有该字段：历史实际路径是不过滤特殊 token 的语义 CE；
+        # 迁移为 False，避免加载旧 ckpt 时静默改变损失目标。
+        values["semantic_alignment_exclude_special_tokens"] = False
+    if "semantic_text_include_token_ids" not in values:
+        values["semantic_text_include_token_ids"] = ()
     # 2026-12-17 起新配置默认启用 M4 source cross-attn / 固定 gate / lr×25 与
     # encoder 共训 PR 守卫；旧 ckpt 缺字段时必须恢复历史行为（关闭/原默认）。
     if "decoder_source_skip" not in values:
@@ -2887,6 +2923,12 @@ def config_from_checkpoint(raw_cfg):
     if "co_train_pr_backend" not in values:
         # 旧 checkpoint 的实际状态是 raw-token/mean FIFO；不得因新默认改变其轨迹。
         values["co_train_pr_backend"] = "fifo"
+    if "decoder_block_source_attn" not in values:
+        # 2026-12-25 起 MLSR 默认开启：缺字段的旧 ckpt 若已启用
+        # decoder_source_cross_attn，则按新默认迁移为 True；若旧 ckpt 本身
+        # 未启用 source cross-attn，则保持 False 以满足依赖约束。
+        values["decoder_block_source_attn"] = bool(
+            values.get("decoder_source_cross_attn", False))
     if "co_train_pr_ema_beta" not in values:
         values["co_train_pr_ema_beta"] = 0.0
     if "require_head_frame_init" not in values:

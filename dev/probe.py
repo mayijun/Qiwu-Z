@@ -1006,6 +1006,76 @@ def _reconstruction_eval(argv=None):
     return 0
 _reconstruction_eval.__doc__ = '只读重建评测（A 单模态自重建保真 / B 受控 grounded 与矛盾/无依据率 / C 反事实源变化一致性），输出显式输入集合声明、边界与冻结 SHA；不改默认、不训练。'
 
+@command('tgc_rta_audit')
+def _tgc_rta_audit(argv=None):
+    ap = argparse.ArgumentParser(prog='dev/probe.py tgc_rta_audit')
+    ap.add_argument('--ckpt', default='', help='只读加载的 JEPA checkpoint')
+    ap.add_argument('--eval-set', default='', help='固定 eval 导出 .pt（images/text_ids/captions/meta）')
+    ap.add_argument('--batch-size', type=int, default=64)
+    ap.add_argument('--limit', type=int, default=0, help='0 表示全部样本')
+    ap.add_argument('--device', default='auto', help='auto|cpu|cuda')
+    ap.add_argument('--out', default='', help='可选 JSON 输出路径')
+    ap.add_argument('--self-test', action='store_true', help='纯函数 CPU 自检')
+    args = ap.parse_args(argv)
+    import json
+    from dev.common import alignment_audit as aa
+    if args.self_test:
+        result = aa.self_test(); text = json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False)
+        print(text)
+        if args.out:
+            p = Path(args.out); p.parent.mkdir(parents=True, exist_ok=True); p.write_text(text + '\n', encoding='utf-8')
+        return 0 if result.get('ok') else 1
+    if not args.ckpt or not args.eval_set:
+        ap.error('需要 --ckpt 与 --eval-set（或 --self-test）')
+    result = aa.run_tgc_audit(args.ckpt, args.eval_set, batch_size=args.batch_size, limit=args.limit, device=args.device)
+    text = json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False)
+    print(text)
+    if args.out:
+        p = Path(args.out); p.parent.mkdir(parents=True, exist_ok=True); p.write_text(text + '\n', encoding='utf-8')
+    return 0
+
+_tgc_rta_audit.__doc__ = ('只读 TGC-RTA 分解审计：在任意兼容 ckpt + 固定 eval 上分别对 image/text 计算 '
+    'raw vs target-center 的 cohort-mean（gauge）项与 centered 逐样本项、running-mean buffer 的范数/cos/lag、'
+    'student/teacher 范数与余弦；不更新参数、不改默认、不写训练状态。')
+
+@command('image_text_alignment_audit')
+def _image_text_alignment_audit(argv=None):
+    ap = argparse.ArgumentParser(prog='dev/probe.py image_text_alignment_audit')
+    ap.add_argument('--ckpt', default='', help='只读加载的 JEPA checkpoint')
+    ap.add_argument('--eval-set', default='', help='固定 eval 导出 .pt（images/text_ids/captions/meta）')
+    ap.add_argument('--batch-size', type=int, default=64)
+    ap.add_argument('--limit', type=int, default=0, help='0 表示全部样本')
+    ap.add_argument('--device', default='auto', help='auto|cpu|cuda')
+    ap.add_argument('--caption-groups', default='', help='可选 .pt：[G,K,L] text_ids 或 list[[K,L]]，审计多 caption 教师分散度')
+    ap.add_argument('--permutations', type=int, default=4, help='shuffled 对照置换次数；0 跳过')
+    ap.add_argument('--seed', type=int, default=0)
+    ap.add_argument('--out', default='', help='可选 JSON 输出路径')
+    ap.add_argument('--self-test', action='store_true', help='纯函数 CPU 自检')
+    args = ap.parse_args(argv)
+    import json
+    from dev.common import alignment_audit as aa
+    if args.self_test:
+        result = aa.self_test(); text = json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False)
+        print(text)
+        if args.out:
+            p = Path(args.out); p.parent.mkdir(parents=True, exist_ok=True); p.write_text(text + '\n', encoding='utf-8')
+        return 0 if result.get('ok') else 1
+    if not args.ckpt or not args.eval_set:
+        ap.error('需要 --ckpt 与 --eval-set（或 --self-test）')
+    result = aa.run_image_text_audit(
+        args.ckpt, args.eval_set, batch_size=args.batch_size, limit=args.limit, device=args.device,
+        caption_groups=(args.caption_groups or None), permutations=args.permutations, seed=args.seed,
+    )
+    text = json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False)
+    print(text)
+    if args.out:
+        p = Path(args.out); p.parent.mkdir(parents=True, exist_ok=True); p.write_text(text + '\n', encoding='utf-8')
+    return 0
+
+_image_text_alignment_audit.__doc__ = ('只读 image/text 几何审计：对 teacher JL-LN target、SAP 语义通道、'
+    'z-mean 残差通道分别计算 paired/offdiag cos、双向检索 top1/MRR、RSA、线性 CKA、正交 Procrustes 及 shuffle 对照；'
+    '输出通道能量/正交性、可选多 caption 教师分散度；不更新参数、不改默认、不写训练状态。')
+
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if not argv or argv[0] in ('-h', '--help'): print(__doc__); return 0 if argv else 2

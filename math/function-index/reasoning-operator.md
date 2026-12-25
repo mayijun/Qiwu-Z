@@ -5,14 +5,17 @@
 > **相关实验方向**：[动力学、Flow/Score、动作与轨迹](../../docs/experiments/experiment-index/dynamics-flow-action.md) · [训练、优化器、调度与恢复](../../docs/experiments/experiment-index/training-optimizer.md) · [Gauge、故障隔离与可靠性门控](../../docs/experiments/experiment-index/gauge-fault-isolation.md)
 > **相关功能页**：[编码器、前端、主干与池化](encoder-trunk-pooling.md) · [训练课程、优化器、数据与评测协议](training-protocol.md) · [Decoder、源消费、Flow Matching 与生成](decoder-flow.md) · [时间维反塌缩与 slow-feature collapse](anticollapse-temporal.md)
 > 返回 [功能索引](README.md) · [math.md](../../math.md) · [全量章节路由](../section-index.md) · [现行契约](../current-contract.md)
-> 共 **74** 条（现行 4 / DEV 65 / 归档 2 / 混合 3）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
+> 共 **75** 条（现行 4 / DEV 66 / 归档 2 / 混合 3）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
 
 | 章节 | 功能 / 主题（检索关键词） | 状态 | Lean 证明（lean-math） |
 |---|---|---|---|
 | [§2.2.138](../dev.md#sec-2.2.138) | Δz 逆动力学接口：共同平移消去、常数输出点仍可有端点梯度、状态依赖动作矩阵零空间使 Δ 单独不可辨识；B=1 需样本内合法帧对，禁止跨 episode/microbatch 拼接… | DEV | [LatentDeltaInterface.lean](../../lean-math/LeanMath/Encoder/LatentDeltaInterface.lean) |
 | [§2.2.177](../dev.md#sec-2.2.177) | O2LaF 式转移 IDM–FDM：连续 q、前向曝光控制、C-use/C-gain/A-read 分离 | DEV | [TransitionExposure.lean](../../lean-math/LeanMath/Encoder/TransitionExposure.lean) |
 | [§2.2.237](../dev.md#sec-2.2.237) | 区域不动点框架：文本区域投影/能量与固定点集、严格收缩单点负结果、中性方向示例、投影收缩与条件 PSCO、条件 Flow 端点区域；Lean `RegionConditionedTransport` | DEV | [RegionConditionedTransport.lean](../../lean-math/LeanMath/Reasoning/RegionConditionedTransport.lean) |
-| [§4.1.14](../dev.md#sec-4.1.14) | 无噪 Z 状态路径输运（SPT）与 PSCO 校准：定点→区域路径、部分对齐自由方向、区域终点选择不可唯一辨识、S0/S1/S2 与反馈/RL 覆盖/验证边界；loop transformer 的 K/Δ 控制与 SSM 扫描边界、PSCO 可选投影角色；仅数学推导 | DEV | — |
+| [§4.1.14](../dev.md#sec-4.1.14) | 无噪 Z 状态路径输运（SPT）与 PSCO 校准：路径/掩码/区域终点边界、loop 深度 K 与步长 Δ、SSM 扫描边界；Lean T1–T41；opt-in 已接入默认关，C974 100+200 步 stop_record_200 | DEV | [ZStatePathTransport.lean](../../lean-math/LeanMath/Reasoning/ZStatePathTransport.lean) · [ZStatePathTransportAdvanced.lean](../../lean-math/LeanMath/Reasoning/ZStatePathTransportAdvanced.lean) |
+| [§4.1.15](../dev.md#sec-4.1.15) | 源条件 AdaLN：decoder 每 block pre-LN 有界仿射调制 + 源 masked mean 摘要；零初始化恒等、有界、K 层复合界；opt-in 默认关，C977 100 步 screen stop_record | DEV | [SourceAdaLN.lean](../../lean-math/LeanMath/Reasoning/SourceAdaLN.lean) |
+| [§4.1.16](../dev.md#sec-4.1.16) | 多层逐块 token-level 源条件重读（MLSR）：decoder 每 block 独立零初始化源 cross-attn 残差、固定内 gate ρ、外层门 `0.5·tanh` 有界、原 final SCA 保留；Lean T1–T4/S1–S2；主树 opt-in/CPU 测试通过、2026-12-25 默认开，C984 未运行 | DEV | [SourceReRead.lean](../../lean-math/LeanMath/Reasoning/SourceReRead.lean) |
+| [§4.1.17](../dev.md#sec-4.1.17) | SPT 自动 z0 凸组合门控（Auto-z0 Blend）：逐样本 α=σ(MLP(pooled)) 凸组合 query/reader，初值 α=0.5、无 batch 统计；Lean T1–T8；C985 100 步 screen stop_record，opt-in 默认关 | DEV | [SptAutoZ0.lean](../../lean-math/LeanMath/Reasoning/SptAutoZ0.lean) |
 | [§2.2.238](../dev.md#sec-2.2.238) | Z 轨迹方向、输入角色与闭环修正：任务角色四轴、前向 rollout/中间反馈、条件满足零位移与方向不可辨识；Lean `TrajectoryDirection` | DEV | [TrajectoryDirection.lean](../../lean-math/LeanMath/Reasoning/TrajectoryDirection.lean) |
 | [§2.2.252](../dev.md#sec-2.2.252) | 条件化初始调制与逐步递归：全局条件调制初始 Z、逐步条件递归、零条件恒等、gauge 等变与候选塌缩边界 | DEV | [ConditionedDynamics.lean](../../lean-math/LeanMath/Encoder/ConditionedDynamics.lean) |
 | [§2.2.253](../dev.md#sec-2.2.253) | 条件 Flow 线性插值泄漏：目标速度由 `(z_t,t,z1)` 确定、条件冗余；C763 只读诊断 C744/C740 条件对比轨迹与 heldout OOD 边界 | DEV | [RegionConditionedTransport.lean](../../lean-math/LeanMath/Reasoning/RegionConditionedTransport.lean) |

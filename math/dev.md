@@ -24482,7 +24482,7 @@ C669 体系；G4 source512 ΔCE≥.01 CI 下界>0 + natural96 CE≤6.20/top1≥.
 设为默认；若 G1 仍失败或 RTA 学习不到目标，按失败归档并重新做机制归因。
 
 **C675 裁决（2026-12-18，`negative_or_mechanical_fail`）。** 完整报告见
-[`experiments/2026-12-18_c675-raw-teacher-anchor/README.md`](../../experiments/2026-12-18_c675-raw-teacher-anchor/README.md)。
+[`experiments/2026-12-18_c675-raw-teacher-anchor/README.md`](../experiments/2026-12-18_c675-raw-teacher-anchor/README.md)。
 - **G0 FAIL（icb 臂）**：ctrl logged late mean 8.301 / final 7.759 / TB late mean 8.544 /
   max 10.359 全过；icb logged late mean 14.369>12、TB late mean 12.509>12、max 33.996>16
   （尖峰@step54），但 icb 活性全过（valid=1、bank=64、donor_reencoded=2、
@@ -28899,9 +28899,9 @@ B(a)\otimes I_d\ (Qx_1,Qx_2)=(Q(B(a)x)_1,Q(B(a)x)_2)
 **Lean 证据。** `LeanMath/Encoder/ResidualHyperConnection2.lean` 已实现并编译通过：`mix2_mean`、`mix2_one`、`mix2_zero`、`mix2_comp`、`mix2_half_kills_difference`、`mix2_norm_le`（有限维代数/范数，不含 \(H^{pre/post}\)、Sinkhorn 收敛、梯度/优化或训练收益）。**当前状态：未实现、未预注册训练；只有数学特例和 Lean 代数边界；若未来推进，须先决定 \(n=2\) 完整更新式、初始化/checkpoint 协议、反流塌缩监控与 GPU 成本，再走独立预注册。**
 
 <a id="sec-4.1.14"></a>
-#### 4.1.14 无噪 Z 状态路径输运（SPT）与 PSCO 校准：目标、系统层级与反馈边界（DEV；仅数学推导与边界，未实现、未预注册、未新增 Lean）
+#### 4.1.14 无噪 Z 状态路径输运（SPT）与 PSCO 校准：目标、系统层级与反馈边界（DEV；数学推导 + Lean 核心命题 T1–T41；opt-in 骨架已接入默认关闭；C974 100+200 步 screen 完成：path_cost 0.01 正则下路径收缩至近恒等、200 步无持久收益，`stop_record_200`，默认不变）
 
-**问题与非目标。** 本文把此前在文档与代码中称为 Flow 的 \(Z\) 内路径算子统一改称**状态路径输运（State-Path Transport，SPT）**，以区别于主流从噪声分布出发的 Flow Matching / diffusion。SPT 处理的是：在连续 \(Z\) 中，给定条件或当前观测确定的**定点** \(z_0\)，条件 \(c\) 划出目标点或目标区域 \(R(c)\)，算子沿着一条 \(Z\) 内路径把状态送到 \(R(c)\)，并决定中间经过哪些状态、每步走多大、何时停、终点落在区域的哪里；反馈/验证可进一步修正路径策略与区域校准。本节只给出数学目标、可证伪的边界与系统层级（S0/S1/S2）的坐标，**不实现、不预注册训练、不改默认、不新增 Lean 文件**；不证明 SPT/PSCO 的学习收敛、语义正确性、真实 decoder 收益或 RL 全局收敛。
+**问题与非目标。** 本文把此前在文档与代码中称为 Flow 的 \(Z\) 内路径算子统一改称**状态路径输运（State-Path Transport，SPT）**，以区别于主流从噪声分布出发的 Flow Matching / diffusion。SPT 处理的是：在连续 \(Z\) 中，给定条件或当前观测确定的**定点** \(z_0\)，条件 \(c\) 划出目标点或目标区域 \(R(c)\)，算子沿着一条 \(Z\) 内路径把状态送到 \(R(c)\)，并决定中间经过哪些状态、每步走多大、何时停、终点落在区域的哪里；反馈/验证可进一步修正路径策略与区域校准。本节给出数学目标、可证伪的边界与系统层级（S0/S1/S2）的坐标；T1–T35 的有限代数/标量/有限集合核心已形式化于 `lean-math/LeanMath/Reasoning/ZStatePathTransport.lean`（无 `sorry`/`axiom`，编译通过），其中 T30–T35 补证了高维箱式投影/能量下界、算子乘积界、带漂移收缩、两点噪声与确定后处理 DPI、验证器误排反例；T36–T39 扩展已形式化于 `lean-math/LeanMath/Reasoning/ZStatePathTransportAdvanced.lean`（T36 一般有限分布 KL-Pinsker 及端点、T37 有限随机种子混合确定信道 DPI、T38 Hilbert 空间任意非空完备凸集投影/指示函数近端的存在唯一/变分不等式/非扩张/固定点集、T39 连续路径长度与能量泛函变分下界（FTC + 积分范数界 + 积分 Hölder/Cauchy–Schwarz）与直线最短/能量极小）。**仍未实现、未预注册训练、不改默认**；不证明 SPT/PSCO 的学习收敛、语义正确性、真实 decoder 收益或 RL 全局收敛。
 
 **与已有结论的分工。** §2.2.237 已证区域条件输运的标量区间路径/投影与严格收缩唯一不动点边界（Lean `RegionConditionedTransport`）；§2.2.238 给出 Z 轨迹方向与任务角色；§2.2.239 给出相对条件区域与幅度下界；§2.2.240 给出条件漂移场与 stop-grad 恒等式；§2.2.253 给出条件线性插值泄漏边界；§4.1.10–§4.1.12 给出几何/步数预算与回环深度；§4.1.13 把 system 0/1/2 拆成深度 \(K\)、每步偏差、度量与选择/验证不可互相替代的轴，并给出 T1–T7 与 V0–V10 协议。本节不重复这些证明，只补“无噪定点→区域路径”的联合目标、部分对齐掩码、终点不可辨识性与反馈/RL 边界。
 
@@ -28943,6 +28943,20 @@ B(a)\otimes I_d\ (Qx_1,Qx_2)=(Q(B(a)x)_1,Q(B(a)x)_2)
 **命题 T2（条件已满足时的恒等/零位移最优）。** 若 \(E_c(z_0)\le\epsilon_c\)（起点已在目标区域），且目标包含非负路径代价 \(\lambda_{\rm path}\mathcal L_{\rm path}\ge0\)、非负到达罚项，则恒等路径 \(z(t)\equiv z_0\) 的到达罚项为 0、路径代价为 0，达到总目标的下界；在没有强制改变/幅度下界的任务中，任何非零位移都不优于恒等路径。若条件含“必须改变”的相对幅度下界（如 §2.2.239 的相对条件：要求位移幅度 \(\ge m\) 或指定方向上的改变），则 \(z_0\) 不再是可行终点，非零运动是必要的；此时条件应含幅度/方向约束，不能只写“进入区域”。
 
 **T2 边界。** 实际训练中条件满足判定是近似/可学习的，且路径代价若包含速度网络正则或离散步数罚项，恒等路径未必严格达到数值下界；这里只证明理想目标下的下界与构造，不证明学习到的策略必然实现零位移。
+
+**统一 Z 输出模态与 SPT 激活的分离（T2 补充，DEV 说明，非新定理）。** 本架构的 Z 是统一语义空间：对任意 $z\in\mathcal Z$，各模态由读出/解码映射 $\mathrm{Dec}_m:\mathcal Z\to\mathcal Y_m$（文本、图像、未来动作等）翻译，故“最终输出模态 $m$”与“是否需要在 Z 内输运”是两个正交选择。SPT 激活记为 $a\in\{0,1\}$：$a=1$ 表示需从起点 $z_0$ 移动到目标点/区域 $R(c)$（目标可为文本 Z 或图像 Z，最终由所选 decoder 读出）；$a=0$ 表示描述性对齐/纯读出或恒等。不能由 $m=\text{text}$ 推出 $a=0$，也不能由 $m=\text{image}$ 推出 $a=1$。若数据给出目标/区域与路径/步长代价，理想目标（T2）在 $z_0\in R(c)$ 时已自然选恒等路径、在 $z_0\notin R(c)$ 时迫使非零输运，因此显式 $a$ 标签可作为可选监督/消融而非必需条件；让模型自判等价于学习一个状态/条件门控 $g_\theta(z_0,c)$ 或停止头（以 $R(c)$ 残差、现状匹配与路径代价为信号）。其边界：训练分布若缺少“已满足/恒等”与“需要改变”两类样本，或缺少目标区域/残差监督，门控可能塌缩为恒等或总是移动；学习门控的正确性、校准与收益不属于 T2 的已证结论，落默认前仍需独立推导、Lean 与预注册验证。
+
+**T40（可学习输运门控的基础边界与训练目标，DEV；Lean 形式化有限核心）。** 记门控二分支代价为 C0（不输运/恒等）与 C1（输运/路径）；oracle 门控 \(a^\star=\mathbf 1[C_1<C_0]\)（相等选 C0，最小干预）。则 (a) oracle 门控达到 \(\min(C_0,C_1)\)，任意门控相对 oracle 的额外代价满足
+\[
+\operatorname{Excess}(a)=\mathbf 1[a\ne a^\star]\,|C_1-C_0|;
+\]
+(b) 若门控初始 probability 为 0 且此后保持关闭，则离散轨迹恒等于 \(z_0\)（闭合门控恒等）；(c) 若残差估计 \(|\hat r-r|\le\varepsilon\)，则阈值门控 \(\mathbf 1[\hat r>\tau]\) 在 \(r>\tau+\varepsilon\) 必开、在 \(r<\tau-\varepsilon\) 必关，只有边界带 \([\tau-\varepsilon,\tau+\varepsilon]\) 内无保证。训练目标由区域/终点损失、decoder 损失、自由保持、路径能量/步长、停止、门控 BCE（可由目标/区域在 \(z_0\) 上的残差伪标签监督，省略显式 `spt_active`）与关闭门控恒等正则组成；训练顺序应先训通 readout（门控关）与输运分支（门控开），再联合训练门控，否则 \(C_1<C_0\) 不成立时门控会坍缩到“永不输运”。Lean `T40_*` 仅证明上述有限代数/阈值/恒等命题，不证明学习门控的校准、收敛、泛化或真实任务收益；候选实现与配置仍不得当作默认或预注册结论。
+
+**T41（方向与步长解耦：单位化方向的几何步长界，DEV；Lean 形式化有限核心）。** 将速度方向逐 token 单位化 \(u_k=v_\theta/\|v_\theta\|_2\)（非零）后，更新 \(z_{k+1}=z_k+\Delta_k u_k\) 的单 token 单步位移范数严格等于 \(\Delta_k\)（零方向保持 0）。对任意 \(K\)、\(\Delta_k\ge0\)、\(\|u_k\|\le1\)，离散位移满足
+\[
+\|z_K-z_0\|=\Big\|\sum_{k=0}^{K-1}\Delta_k u_k\Big\|\le\sum_{k=0}^{K-1}\Delta_k,
+\]
+因此 \(K\) 步总位移受 \(\sum_k\Delta_k\) 控制，与 T3/T17 中“步长 \(\Delta_k\) 位于 [Δ_min,Δ_max]、方向与步长解耦”的路径解释一致。**反向边界（反例）：若只约束标量 \(\Delta_k\) 而不约束或单位化方向，令速度 \(v=2e_1\)，则 \(\|\Delta_k v\|=2|\Delta_k|>|\Delta_k|\)；对任意大倍数同理。** 所以仅限制标量步长不能推出几何步长上界，T3/T17 的“步长有界”前提要求方向范数有界或单位化；网络全局 Lipschitz/速度常数仍不由本命题给出。Lean `T41_*` 仅证明上述范数界与不单位化反例，不证明学习出正确方向、路径收益或收敛。
 
 **命题 T3（离散步长误差与停止判据）。** 设真实连续路径 \(\gamma\) 分段 \(C^1\)、速度 \(v_\theta\) 在相关区域 Lipschitz 且 Euler 步长 \(\Delta_{\max}=\max_k\Delta_k\)，则局部截断误差 \(O(\Delta_k^2)\)，全局误差 \(E_K\le C_{\rm num}\Delta_{\max}\)（常数依赖路径二阶导/Lipschitz 上界）。若约束能量 \(E_c\) 为 \(L_c\)-Lipschitz，则任意离散点满足
 \[
@@ -29048,7 +29062,7 @@ z_{k+1}=z_k+\Delta_k(z_k,c,k)\,v_\theta(z_k,c,k)
 
 **小 batch、梯度、checkpoint 与三档代价边界。** 本章所有推导均为单样本/逐 token 代数，不依赖样本间方差或 batch 统计，因此 \(B=1,g=1\) 与 \(B=1,g=4\) 下定义不变；若后续区域能量/验证器引入跨样本统计或队列 \(M̄\)，必须另行声明可估计边界与旁路（§2.2.251 等），不能用有效 batch 掩盖。轨迹深度 \(K\)/候选数 \(M\) 的激活与串行成本按每个 microbatch 计，不能以有效 batch 摊销；若使用随机策略/候选 RNG，必须进入 checkpoint 恢复；若训练 \(K\)/步长/验证器阈值可配置，它们也需随 checkpoint/config 保存。三档上：tiny/CPU 验证恒等、区域投影、部分收缩与步长误差等有限 witness；中型/大型优先比较少步摊销/蒸馏/低秩读出等 GPU 友好路径，S2 搜索的验证器与候选成本必须计入等算力对照，不能用昂贵测地线/无限步数充当默认。
 
-**Lean 义务（待办，尚未完成）与边界。** 本节目前只有推导与边界，**没有新增 Lean 文件、没有实现、没有预注册**；若要把 SPT/PSCO/反馈训练接入实现，除补完整数学推导外，至少需形式化并证明/证伪以下核心命题（可复用已有文件）：
+**Lean 核心（已形式化）与边界。** T1–T35 的有限核心已形式化于 `lean-math/LeanMath/Reasoning/ZStatePathTransport.lean`（namespace `ZStatePathTransport`，定理名 `T1_*`–`T35_*`；无 `sorry`/`axiom`，`lake build` 通过），并复用了 `RegionConditionedTransport`、`TrajectoryBudget`、`Affine`、`InfoTheory/DataProcessing` 的既有定理；T36–T39 扩展已形式化于 `lean-math/LeanMath/Reasoning/ZStatePathTransportAdvanced.lean`（T36 一般有限分布 KL-Pinsker 与端点、T37 有限随机种子混合确定信道 DPI、T38 Hilbert 凸集投影/近端存在唯一/变分/非扩张/固定点集、T39 连续路径长度与能量下界/直线最短且能量极小）。T40 门控基础（闭合门控恒等、oracle 分支最小/超额代价、残差阈值区间外正确）与 T41 方向单位化几何步长界（含不单位化反例）也在同一 `ZStatePathTransportAdvanced.lean`（`T40_*`/`T41_*`；`lake build` 通过）。以下列出形式化清单与边界（高维箱式/算子界与 T36–T41 核心已补证；仍未证明：任意非凸/流形近端、一般随机矩阵信道的构造性混合分解、一般测度级变分、学习速度场全局性质、真实训练/语义收益）：
 
 1. 自由方向分解与点损失方差恒等式（T1；有限维正交分解/条件期望的代数形式，明确不证统计可辨识性）；
 2. 已满足条件时恒等路径最优及相对幅度下界反例（T2；复用 §2.2.239 相对区域）；
@@ -29065,6 +29079,334 @@ z_{k+1}=z_k+\Delta_k(z_k,c,k)\,v_\theta(z_k,c,k)
 13. PSCO 作为可选投影的角色边界与部分收缩/切向保持条件（T13；复用 T6/RegionConditionedTransport，不证消融收益）。
 
 **可证伪的下一步（只读/推导优先，非实现许可）。** 先在固定 ckpt、固定条件与相同候选预算上只读检验：(a) 跨模态条件下共享/受约束与私有/切向分量的统计可分离性，以及点 MSE 与区域/掩码目标在自由方向上的差异；(b) 条件已满足样本上恒等路径/更新幅度是否退化到零，条件必须改变样本是否出现非零位移；(c) 沿路径的中间有效性、步长误差与停止点是否随预算按 T3 缩放；(d) S2 候选覆盖率与验证器排序是否分离（优先复用 §4.1.13 V0–V10 口径）；(e) 对 loop 实现做 \(K\) 与步长上下界的二维扫描（含训练期可变深度 vs 固定深度对照），检验 T9–T11 的边界与任意时刻可用性。任何结果都需预注册与配对统计；若自由方向不可操作化、或候选覆盖为 0、或验证器无分离、或 K/步长扫描不改善准确率/算力前沿、或固定深度外推不可用，则不能声称 SPT/PSCO/反馈训练或可控深度/步长有效，也不得转入实现或改默认。
+
+**§4.1.14 续：变分目标、深度/步长、区域终点与反馈的正式边界（T14–T20）**
+
+以下继续把 SPT 的目标写成可检验的数学对象；所有结论均带前提，不把局部代数/一维见证夸大为学习收敛或语义正确性。
+
+##### A. 路径变分目标与无噪声的信息边界
+
+**T14（条件区域路径的变分形式与投影最优）。** 设状态空间带度量 \(G_t\succ0\)，条件 \(c\) 的允许区域为 \(R(c)\)，起点 \(\gamma(0)=z_0\) 固定，路径泛函
+\[
+\mathcal J[\gamma]=\int_0^T\Big[\frac12\dot\gamma(t)^\top G_t\dot\gamma(t)+V(\gamma(t),c,t)\Big]dt+\Phi(\gamma(T),c)
+\]
+满足 \(\gamma(T)\in R(c)\)、中间态满足合法性约束 \(g(\gamma(t),c)\le0\)，其中 \(V\) 为路径势/障碍，\(\Phi\) 为终端代价。则：
+
+1. 当 \(G_t=I,V=0,\Phi=0\)，且 \(R(c)\) 非空闭凸时，最短能量路径是直线
+   \[
+   \gamma^\star(t)=z_0+\frac{t}{T}\big(P_{R(c)}(z_0)-z_0\big),
+   \qquad \mathcal J^\star=\frac{1}{2T}\|z_0-P_{R(c)}(z_0)\|^2,
+   \]
+   其中 \(P_{R(c)}\) 为欧氏投影；当 \(z_0\in R(c)\) 时 \(P_{R(c)}(z_0)=z_0\)、\(\mathcal J^\star=0\)，恒等路径最优（与 T2 一致）。
+2. 当 \(R(c)\) 非凸时，最近点/最短路径可能不唯一；不同局部极小给出不同终点，路径代价相同或接近，仍不能决定"区域内选哪一点"（接 T5）。
+3. 当 \(G_t\) 非常数或状态依赖时，最优路径是相应度量下的测地线（Euler–Lagrange 方程），不再是直线；用网络直接回归直线会在没有度量定义时把"最短"偷换成某个隐含欧氏度量。
+4. 若终点在 \(R(c)\) 内自由移动且无终端势，自由边界横截条件要求在终点处 \(\dot\gamma(T)\) 与区域边界切空间正交（或 \(\dot\gamma(T)=0\) 的内部情形）；若同时有任务效用 \(U(z,c)\)，则终点必须满足带约束的驻点条件，不能只由路径长度决定。
+
+**T14 边界。** 上述是连续变分与凸区域结论；神经网络速度场不保证是某个能量泛函的梯度、不保证凸/全局最优；非凸、非闭、离散/带洞区域与 token 序列的笛卡尔结构需要另行处理。
+
+**T15（Z 内无噪声的信息边界）。** 设 \(Z_{\rm clean}\) 是可预测/推理内容变量，若向 Z 状态加入与内容独立的噪声 \(\varepsilon\)：\(Z_{\rm noisy}=Z_{\rm clean}+\varepsilon\)，\(\mathbb E[\varepsilon]=0,\operatorname{Cov}(\varepsilon)=\Sigma\succeq0\)，则对任何以 Z 为输入的下游任务变量 \(Y\)：
+
+1. 数据处理不等式给出 \(I(Z_{\rm noisy};Y)\le I(Z_{\rm clean};Y)\)（噪声不增加关于任务内容的信息）；在内容独立噪声下通常严格减小可辨识信息，且 \(\mathbb E\|Z_{\rm noisy}-Z_{\rm clean}\|^2=\operatorname{tr}\Sigma\)，噪声直接占用 Z 的扰动预算/可预测误差。
+2. 若 Z 的用途是条件路径的确定性状态（下一步预测、条件推理、终点判定），加性噪声会把路径的"当前状态"变成随机变量：同一条件/前序状态对应多个 Z 状态，步长/终点/停止条件不再由 \((z_k,c)\) 唯一确定；这不是 T1 意义上的自由区域，而是额外不可预测方差。
+3. 若噪声仅作为采样/探索随机性，它应出现在策略动作/候选分支或 decoder 先验中（作用于生成过程的外部随机源），而不写入 Z 状态；这样 Z 的条件熵/预测误差不被噪声项人为抬高。
+
+**T15 边界。** 该不等式只说明"把噪声加入 Z 不带来信息增益"；不否定随机生成模型、不否定 decoder 先验采样，也不声称所有随机性都必须消失；它给"Z 内无噪声"提供信息论边界，而不是对所有可能的非线性/非独立噪声的普适定理。
+
+##### B. 部分对齐掩码目标的精确分解
+
+**T16（掩码/区域损失与点损失的梯度/风险分解）。** 在线性正交分解 \(P+Q=I\)、\(P^\top=P\)、\(Q^\top=Q\) 的局部模型下，令受约束目标 \(y=Pz^\star\)，自由目标 \(u^\star=Qz^\star\) 在条件 \((z_0,c)\) 下随机。对端点 \(z_T\) 定义：
+\[
+\ell_{\rm point}(z_T)=\mathbb E\big[\|Pz_T-y\|^2+\|Qz_T-u^\star\|^2\big],
+\]
+\[
+\ell_{\rm mask}(z_T)=\mathbb E\big[\|Pz_T-y\|^2+\lambda_{\rm free}\|Q(z_T-z_0)\|^2\big].
+\]
+则：
+
+1. **点损失的极小点与不可约风险**：设 \(\bar u=\mathbb E[u^\star\mid z_0,c]\)，则
+   \[
+   \ell_{\rm point}(z_T)=\|Pz_T-\bar y\|^2+\|Qz_T-\bar u\|^2
+   +\operatorname{Var}(y)+\operatorname{Var}(u^\star),
+   \]
+   其中 \(\operatorname{Var}(u^\star)=\mathbb E\|u^\star-\bar u\|^2\) 是点损失无法消除的不可约项；梯度
+   \[
+   \nabla_{Qz_T}\ell_{\rm point}=2(Qz_T-\bar u)
+   \]
+   把自由方向拉向条件均值 \(\bar u\)，不是任意有效样本。若条件区域在自由方向呈多峰（如两个模式 \(\pm1\)），\(\bar u=0\) 可能不在区域/不在有效流形上；用单样本目标 \(\ell=\|z_T-(y,u^\star_{\rm sample})\|^2\) 更会直接拟合不可预测的模态噪声。
+2. **掩码损失的极小点**：\(\lambda_{\rm free}>0\) 时受约束方向最小化 \(\|Pz_T-\bar y\|^2\)，自由方向最小化 \(\|Q(z_T-z_0)\|^2\)，极小点为 \(Pz_T=\bar y,\;Qz_T=Qz_0\)（最小必要移动/保持切向）；若 \(\lambda_{\rm free}=0\)，自由分量任意，可保留区域/多假设，但下游必须能处理不唯一。
+3. **一般约束的局部形式**：对光滑约束映射 \(h(z,c)=0\)（或能量 \(E_c(z)=\epsilon\)），以切空间 \(T_zR(c)\) 和法空间 \(N_zR(c)\) 代替 \(Q,P\)，损失只沿法向约束、切向项由 \(\lambda_{\rm free}\) 保持或交由任务/验证器；分解随条件和状态变化，不是固定子空间。
+
+**T16 边界。** 上述是局部线性/正交分解与平方损失下的精确恒等式；非线性约束需黎曼梯度/隐函数定理与正则性假设；若"自由方向"实际上影响 decoder 可读性或任务目标，它应被提升为受约束/受惩罚方向，而不是继续自由；\(\lambda_{\rm free}\to0\) 的保留区域策略不能直接给出单点输出，需下游选择器或验证器。
+
+##### C. loop 离散化、步长与深度边界
+
+**T17（连续路径的 Euler 离散误差、步长分配与梯度稳定性）。** 将共享步进网络写成
+\[
+z_{k+1}=z_k+\Delta_k v_\theta(z_k,c,s_k),\qquad s_{k+1}=s_k+\Delta_k,
+\]
+它是对连续路径 ODE \(\frac{dz}{ds}=v_\theta(z,c,s)\) 的显式 Euler 离散。设 \(\|v_\theta\|\) 关于 \(z\) 为 \(L\)-Lipschitz、\(\|a\|:=\|\partial_s v_\theta+(D_zv_\theta)v_\theta\|\le M\)，则局部截断误差为 \(\tau_k=\frac12\Delta_k^2 a(z_k,c,s_k)+O(\Delta_k^3)\)，全局误差满足离散 Gronwall 界
+\[
+\|z_K-\gamma(S)\|\le \frac{M}{2}\Big(\sum_{k=0}^{K-1}\Delta_k^2\Big)e^{LS}+O\Big(\max_k\Delta_k^3\Big),
+\qquad S=\sum_k\Delta_k.
+\]
+因此在固定行程 \(S\)（或固定路径长度/速度水平）下减小步长、增加 \(K\) 会降低截断误差；但若固定 \(K\) 而把 \(\Delta_k\) 全部缩小，只减小实际行程/位移，不能到达远处区域。若 \(K\) 步且路径近似直线、速度上界为 \(V\)、到区域距离为 \(d\)，需要 \(S=\sum\Delta_k\ge d/V\)；仅用 \(K\) 不能补偿 \(\Delta\) 过小或过大的问题。
+
+**最优步长分配的变分结论。** 若每步截断误差系数为 \(c_k\)（反映局部曲率/加速度），在总行程约束 \(\sum_k\Delta_k\ge S\) 下极小化 \(\sum_k c_k\Delta_k^2\)，拉格朗日条件给出
+\[
+\Delta_k^\star=\frac{\lambda}{2c_k},\qquad c_k\text{ 越大步长越小};
+\]
+当 \(c_k\equiv c\) 时等步长最优，且 \(\sum\Delta_k^2=S^2/K\)，误差随 \(K\) 按 \(1/K\) 量级下降。这说明"步长头按残差/曲率自适应"在数学上有依据，但需要 \(c_k\) 已知/可估；网络未校准的步长预测不能自动达到该最优分配。
+
+**稳定性与反传。** 标量线性方向 \(v(z)=-\kappa z\)（\(\kappa>0\)）时，单步因子为 \(1-\kappa\Delta_k\)，要求 \(0<\Delta_k<2/\kappa\) 才稳定，\(\Delta_k>2/\kappa\) 时无论 \(K\) 多少都发散（T9）。多层共享权重的梯度含 Jacobian 乘积：
+\[
+\frac{\partial z_K}{\partial\theta}
+=\sum_{j=0}^{K-1}\Big(\prod_{l=j+1}^{K-1}(I+\Delta_l J_l)\Big)\Delta_j\frac{\partial v_\theta}{\partial\theta}(z_j,c,s_j),
+\]
+若 \(\|I+\Delta_lJ_l\|\le\rho<1\)，该级数被几何级数控制；若某步谱半径 \(>1\)，梯度随深度指数增长。于是深度/步长不仅影响前向截断，也影响反向稳定性；步长裁剪、Jacobian 控制和梯度裁剪是这一界的直接推论，不是实现偏好。
+
+**深度外推的非蕴含。** 固定深度 \(K_0\) 的单点监督只约束 \(z_{K_0}\)；对 \(K\ne K_0\) 没有由该目标推出的误差界（T10）。要让任意 \(K\) 可用，目标必须包含多个深度/可变深度或对已训练深度做蒸馏：
+\[
+\mathcal L_{\rm depth}=\sum_{K\in\mathcal K}w_K\,\mathbb E_{(z_0,c)}[\ell_{\rm reach}(z_K,R(c))]+\lambda_\Delta\sum_{k}c(\Delta_k)+\lambda_{\rm stop}\ell_{\rm stop},
+\]
+其中 \(\mathcal K\) 包含待覆盖的深度；权重/深度分布与停止规则须进入 checkpoint/config；用大 \(K\) 教师蒸馏到小 \(K\) 学生时，误差受教师路径误差与学生单步近似误差之和控制，不能超过教师质量。
+
+**T17 边界。** 误差界要求 \(v_\theta\) 在相关区域全局 Lipschitz/\(a\) 有界；非线性网络未必满足，局部界不等于全局保证；\(F\) 的收缩/扩张谱半径依赖权重与条件，不能用名义步长直接推出；动力学之外的偏差（错误目标、错误条件、错误验证器）不受 \(K\) 影响。
+
+##### D. 区域终点选择、候选覆盖与验证
+
+**T18（终点选择的效用/度量依赖与候选-验证界）。** 设条件允许区域 \(R(c)\) 与任务效用 \(U(z,c)\)（任务成功、可读性、成本负项等），终点选择问题为
+\[
+z^\star_{\rm end}\in\arg\max_{z\in R(c)} U(z,c)
+\quad\text{或}\quad
+\arg\min_{z\in R(c)} J_{\rm sel}(z;z_0,c).
+\]
+1. **度量改变终点**：取二维状态 \((y,u)\)、区域 \(R=\{y+u=1\}\)、起点 \((0,0)\)。若 \(J_{\rm sel}=\|z\|^2\)，投影终点为 \((1/2,1/2)\)；若加权度量 \(J_{\rm sel}=4y^2+u^2\)，极小点为 \((1/5,4/5)\)（拉格朗日 \(8y=\lambda,\;2u=\lambda,\;y+u=1\)）。二者都满足条件约束且在各自度量下最优，说明"区域内最近点"依赖度量，条件本身不选点。
+2. **效用/先验改变终点**：若区域内两点 \(p_1,p_2\) 任务效用 \(U(p_1)<U(p_2)\)，最小移动可能选 \(p_1\) 而任务效用选 \(p_2\)；若无任务效用，只能选最小干预/保留区域等归纳偏置，不能声称唯一正确终点。
+3. **候选-验证**：设候选集 \(C_M\) 中"好终点"集合 \(G\subset R(c)\) 的提议概率为 \(p=q_\theta(G\mid z_0,c)\)，各候选独立（仅作分析模型）；完美验证器能识别好点时，成功概率为
+   \[
+   P_{\rm succ}(M,p)=1-(1-p)^M,
+   \]
+   期望效用为 \(U_{\rm bad}+(U_{\rm good}-U_{\rm bad})P_{\rm succ}\)。若 \(p=0\)，任意 \(M\) 的成功概率为 0（候选覆盖为 0，T7 的覆盖边界）；若验证器排序与真实效用独立/无信息，选择最高分候选的期望效用不高于随机候选的基线 \(\mathbb E_{a\sim q}[U(a)]\)，增加候选数或验证调用都不能保证增益。若验证器有误报/漏报，选择结果可能低于基线；需要验证器校准/对照。
+4. **RL 策略更新的信任域界**：单步候选策略 \(a\sim\pi_\theta(\cdot\mid c)\)、奖励 \(r\in[0,R_{\max}]\) 时，得分函数梯度在正则条件下为
+   \[
+   \nabla_\theta J(\theta)=\mathbb E_{c,a\sim\pi_\theta}[r(a,c)\nabla_\theta\log\pi_\theta(a\mid c)] .
+   \]
+   对任意两策略 \(\pi',\pi\)，
+   \[
+   |J(\pi')-J(\pi)|\le R_{\max}\,\mathrm{TV}(\pi',\pi)
+   \le R_{\max}\sqrt{\tfrac12\mathrm{KL}(\pi'\|\pi)} ,
+   \]
+   因此 KL/信任域约束 \(\mathrm{KL}\le\delta\) 下，单次策略更新的期望收益提升不超过 \(R_{\max}\sqrt{\delta/2}\)；奖励范围、验证器偏差与策略支撑共同限制更新；若好动作在策略支撑外/概率为 0，策略梯度无信号，需要覆盖/探索机制（如熵、候选分支或外部探索数据），但这不是全局收敛保证。
+
+**T18 边界。** \(P_{\rm succ}=1-(1-p)^M\) 假设候选独立同分布且完美验证；真实策略候选相关、验证器有噪声且可能过严/过松，不能直接套用；多步轨迹的策略梯度还涉及状态占用分布，单步推导只是边界示意；任务效用 \(U\) 通常不可直接观测，需由验证器/下游结果估计，reward hacking 风险仍在。
+
+##### E. 反馈校准、系统层级预算与训练-推理一致性
+
+**T19（局部校准的收缩/遗忘边界）。** 反馈给出局部目标 \(y_f\)（修正后的 Z 状态或任务反馈诱导的修正方向），校准算子为一步更新 \(z'=z+\Delta_c u_\psi(z,c_f)\)，局部残差 \(e=z-y_f\)。若 \(u_\psi\) 使局部 Jacobian 满足 \(\|I-\Delta_c J_u\|\le\rho<1\)，则反复校准有 \(\|e_t\|\le\rho^t\|e_0\|\)；但该界只在反馈分布的局部/已记录区域成立，不保证未记录区域被修正（探索问题）或全局不遗忘。若参数更新使算子函数变化 \(\|\Delta F\|_\infty\le L_\theta\|\Delta\theta\|\)，对旧区域样本的扰动界为 \(L_\theta\|\Delta\theta\|\)，需用回放/信任域/正则约束控制；无这些约束时不能声称校准不会破坏共享对齐或旧区域。反馈可来自任务验证、机器人环境或自反馈，但其误差会进入残差；验证器系统性偏差时校准会收敛到错误目标（T18 边界）。
+
+**T20（系统层级预算与准确率-算力边界）。** 记系统层级/预算为 \(B=(K,M,q)\)（最大步数/候选数/验证器查询数），相应期望任务效用为 \(V(B)\)，总算力成本为 \(C(B)\)。在支持任意时刻输出/可忽略附加计算的模型下：
+\[
+V(K+1,M,q)\ge V(K,M,q),\quad
+V(K,M+1,q)\ge V(K,M,q)
+\]
+（前提是新候选/步数不被强迫使用且选择/停止可复用旧结果）；若验证器有信息且查询不改变候选分布，增加 \(q\) 只在验证器能区分好坏的范围内提高选择质量，超过验证器可分辨上限后收益递减。S0（\(K\le1,M=1\)）、S1（小 \(K,M=1\)）、S2（多步/多候选+验证）之间不存在普适优劣：R(c) 唯一且一步可达时 S0 已达最优；区域多解且需要任务选择时，只有 \(p=q_\theta(G)>0\) 且验证器有分离时 S2 才可能严格优于 S0；若验证器无信息或候选覆盖为 0，S2 与 S0 在效用上可能相同甚至更差（成本更高）。因此评价必须给出 $(C,V)$ 前沿，而不是只报单一层级或假设更多步/更多候选一定更好。
+
+**T20 边界。** 单调性依赖"可选忽略额外计算/ anytime 输出"与相同的选择器；如果模型不 anytime 或额外步数改变策略输出分布，单调性不成立。真实任务的效用可能非平稳/多目标，成本应包含验证器/tool/候选分支的实际开销（含 B=1 下的 microbatch/串行成本）；这里只给出预算偏序与反例，不证明某种层级支配其他层级。
+
+**T21（条件来源一致性与 stop-grad 的显式界）。** (a) 设训练条件 \(c^{\rm tr}=E_{\rm tr}(x)\) 与推理解码条件 \(c^{\rm inf}=E_{\rm inf}(x)\) 不同（例如 EMA 目标编码器训练、online 编码器推理），若学到的条件策略/路径映射 Lipschitz 常数为 \(L_f\)，则对同一输入
+\[
+\|f_\theta(c^{\rm tr})-f_\theta(c^{\rm inf})\|\le L_f\|c^{\rm tr}-c^{\rm inf}\|,
+\]
+且条件分布不同时策略拟合的是 \(p(\cdot\mid c^{\rm tr})\) 而非部署分布；训练损失小不能推出推理误差小。stop-grad 只保证 \(\nabla_\theta\) 不通过目标/条件回传（若目标被 detach，目标分支的梯度恒为 0），不消除分布差异。
+(b) 若 EMA 目标以系数 \(\alpha\) 更新、参数以学习率 \(\eta\) 跟踪，设目标漂移 \(\delta_t=m_{t+1}-m_t\)、优化器近似步长 \(\eta\)，则跟踪误差 \(e_t=\theta_t-m_t\) 的线性化递推为
+\[
+e_{t+1}=(1-\eta L_\theta)e_t-\delta_t+\text{高阶项},
+\]
+当 \(0<\eta L_\theta<2\) 时误差被每步漂移和优化噪声驱动，稳差量级受 \(\sup\|\delta_t\|/(\eta L_\theta)\) 限制；目标/数据不平稳且漂移无界时不能假定收敛，需平稳性门控与 held-out 目标残差监控（与 T8 一致）。
+
+**T21 边界。** 第一式只给映射 Lipschitz 下的局部差异界，不证明条件分布差异可由编码器距离完全刻画；第二式是线性化近似，不证明 SGD/Adam 全局收敛或 EMA 跟踪最优；stop-grad 的代数结论是精确的，但其统计效应仍需实验。
+
+**T14–T21 的 Lean 现状与边界。** 已形式化于 `ZStatePathTransport.lean`：T8/T21 的 EMA 仿射递推闭式（`T8_ema_iterate_formula`）、条件不匹配 Lipschitz 界与 detach 常数目标导数恒等式；T14 投影最短路径下界与恒等零位移；T15 的噪声扰动简化代数边界（`T15_*`）与 T34 的确定信道 DPI 别名（`T34_finite_deterministic_data_processing`，引用 `InfoTheory/DataProcessing.lean`）；T16 两模态方差恒等式与掩码自由方向最优；T17 Euler/离散 Gronwall 界、等步长 Cauchy-Schwarz 下界、标量步长稳定见证；T18 度量改变投影反例、候选覆盖公式/单调性、有限分布奖励-TV 界；T19 局部收缩与旧区域残差扰动界；T20 候选覆盖单调/边界（`T20_*`；S0/S1/S2 普适优劣反例为数学边界，不另造一般退化证明）；T21 见前。**T30–T35 扩展已形式化**：T30 高维箱式投影成员/固定点集/平方欧氏距离最小；T31 有界范数线性算子乘积界（高维几何衰减）；T32 带漂移收缩递推界（EMA 非线性收缩条件版）；T33 赋范空间有限步路径能量下界；T34 两点噪声方差/零均值与确定后处理 DPI；T35 验证器误排/无信息反例。**T36–T39 已形式化于 `ZStatePathTransportAdvanced.lean`**：T36 一般有限分布 KL-Pinsker（q 全支撑；二点端点 `binKL_one_endpoint`/`binKL_zero_endpoint` + 事件 Gibbs 降维 `finiteKL_event_lower`/`tvDistance_eq_posEvent` + `T36_finite_pinsker`）、T37 有限随机种子混合确定信道 DPI（`T37_random_channel_dpi`，独立种子不变性经乘积熵引理 `mutualInformation_attach_seed`）、T38 Hilbert 空间任意非空完备凸集的投影/指示函数近端（存在唯一 `T38_projection_exists_unique`、变分不等式 `T38_projection_variational`、非扩张 `T38_projection_nonexpansive`、固定点集=凸集 `T38_projection_fixed_iff`）、T39 连续路径长度/能量泛函变分下界与直线最短/能量极小（`T39_continuous_path_length_lower_bound`、`T39_straightLine_minimizes_length`、`T39_continuous_path_energy_lower_bound`、`T39_straightLine_minimizes_energy`，并定义 `pathLength`/`pathEnergy`；能量下界用 FTC + 积分范数界 + 积分 Hölder/Cauchy–Schwarz，需 `γ'` 在 `[0,1]` 连续）。**仍未形式化/不证**：一般随机矩阵信道的构造性有限种子混合分解与权重归一化、一般测度级变分（非路径积分的测度/分布变分）、任意非凸/流形近端、真实学习速度场的全局 Lipschitz 常数、神经网络实际梯度范数、验证器语义可靠性、真实 decoder 收益与 RL 全局收敛。仍不实现、不预注册、不改默认。
+
+**§4.1.14 续三：最优控制/停止、token 序列目标、投影校准与多模态/反馈边界（T22–T29）**
+
+以下把目标从"单步/单区间"推进到完整的有限时域决策、token 序列和集合/区域输出，并明确哪些是精确定理、哪些只是带假设的界或反例。
+
+##### A. SPT 的有限时域最优控制与停止（T22）
+
+把无噪 SPT 写成有限时域确定性决策过程：状态 \(z_k\in\mathcal Z\)，条件 \(c\)，动作 \(a_k=(u_k,\Delta_k)\in\mathcal A\)（方向/速度与步长，含约束 \(\Delta_{\min}\le\Delta_k\le\Delta_{\max}\)），转移
+\[
+z_{k+1}=z_k+\Delta_k u_k,\qquad k=0,\dots,K_{\max}-1,
+\]
+可选动作 \(a_k=\mathrm{stop}\)。定义终端代价
+\[
+g(z,c)=\ell_{\rm reach}(z,R(c);P_c)+\lambda_{\rm free}\ell_{\rm free}(Q_c(z-z_0)),
+\]
+单步代价
+\[
+c_k(z,a,c)=\lambda_{\rm step}+\lambda_{\rm path}\| \Delta_k u_k\|+\lambda_{\rm valid}\ell_{\rm valid}(z+\Delta_k u_k,c)+\lambda_N
+\]
+（后三项可省略/置 0，但必须非负）。值函数定义为
+\[
+V_{K_{\max}+1}(z,c)=g(z,c),\qquad
+V_k(z,c)=\min\Big\{g(z,c),\ \min_{a\in\mathcal A}\big[c_k(z,a,c)+V_{k+1}(z+\Delta_k u_k,c)\big]\Big\}.
+\]
+则：
+
+1. **停止规则的 Bellman 最优性**：有限时域有限动作/适当正则条件下，Bellman 方程给出精确最优值；在状态 \(z_k\) 选择停止当且仅当 \(g(z_k,c)\le \min_a[c_k+V_{k+1}]\)；继续的最小值严格小于停止值时继续。S0 近似为 \(K_{\max}=0/1\) 或固定一步；S1 为固定少步无/弱停止；S2 在此之上加入候选分支与验证观测（值函数/策略作用在候选与验证结果上）。
+2. **已满足条件时停止弱最优**：若 \(z_k\in R(c)\) 且自由项/路径代价非负、\(g(z_k,c)\le\ell_{\rm reach}+\lambda_{\rm free}\ell_{\rm free}\)，则继续只会增加非负单步代价并可能离开区域；在终端代价为零/最小的情形，立即停止达到下界。若存在强制改变/幅度下界（§2.2.239），该结论需让位于条件约束本身。
+3. **预算单调性（带前提）**：若模型支持 anytime 输出且"停止"总可选择，则剩余预算增加不会使最优值变差：\(V_k^{(K+1)}\le V_k^{(K)}\)；但学习到的策略/固定步数模型不具备该单调性，更多步数仍可能因目标偏差/错误停止/优化误差变差（T10、T17）。
+4. **停止/步长解耦**：\(\Delta_k\) 是动作的一部分，\(K\) 是时域长度；同一状态上 StepHeads 输出 \((\Delta_k,u_k,\text{stop})\)，但目标项分别约束单步代价、终端/区域代价与停止决策；这不是"更多 loop = 更大步长"。
+
+**T22 边界。** Bellman 最优性只在理想有限时域决策模型成立，不证明神经网络能求到全局最优或策略泛化；连续动作的最小值通常无闭式；真实任务效用/验证器不可观测时，\(g\) 是代理目标，代理与真实偏差按 T26 处理；停止头误判/校准误差未包含在理想 Bellman 中。
+
+##### B. token 级序列目标与掩码归一化（T23）
+
+令共同 Z 为 \(Z\in\mathbb R^{L\times d}\)，有效位掩码 \(m_\ell\in\{0,1\}\)；对模态/条件 \(c\)，每个有效位置可有受约束/共享掩码 \(m^\parallel_\ell\) 与自由/私有掩码 \(m^\perp_\ell\)（二者不要求固定正交，按条件/任务操作化）。token 级无噪步进
+\[
+z_{k+1,\ell}=z_{k,\ell}+\Delta_{k,\ell}\,v_{\theta,\ell}(Z_k,c,k),\qquad \ell\in[m],
+\]
+其中跨 token 耦合由 conditioned block 的 attention 完成，但损失与步长/停止可按位置掩码聚合。目标的基本形式：
+\[
+\mathcal L_{\rm seq}
+=\frac{1}{N_{\rm tgt}}\sum_{\ell} m_\ell\Big[
+m^\parallel_\ell\,\ell_{\rm reach,\ell}(z_{\tau,\ell},R_\ell(c);P_{c,\ell})
++\lambda_{\rm free}m^\perp_\ell\,\ell_{\rm free,\ell}(Q_{c,\ell}(z_{\tau,\ell}-z_{0,\ell}))
+\Big]
++\lambda_{\rm pad}\mathcal L_{\rm pad}+\lambda_{\rm struct}\mathcal L_{\rm struct},
+\]
+其中 \(N_{\rm tgt}=\sum_\ell m_\ell\)（或按模态/任务固定归一化，必须在训练/推理/评价一致），\(\mathcal L_{\rm struct}\) 约束序列级停止/有效位一致（如已停止 token 不应继续更新；序列级 stop 触发后全部停止；目标 query 长度与源长度独立）。
+
+1. **长度/掩码偏差**：若用全序列平均而未按 \(m_\ell\) 归一化，损失随 padding 比例改变，优化梯度偏向短/长序列；按有效位归一化后，在掩码独立于内容的理想条件下梯度是有效 token 梯度的条件均值（无偏估计），但若掩码与内容/难度相关（如遮蔽位置），需按掩码模型/任务加权或分组报告。
+2. **共享/私有可分性**：跨模态共享可预测位置只受 \(m^\parallel_\ell\) 约束；私有位置只受本模态任务/decoder 监督，不被跨模态目标或条件终点钉死；若把整条 Z 都用共享损失约束，等价于把私有自由度当成跨模态目标（T16 的序列版本）。
+3. **逐 token 步长/停止与序列一致性**：逐 token 步长允许同一路径中不同 token 走不同大小（只要跨 token 交互在 block 中），但逐 token 停止必须与有效位/decoder 读出兼容；若 token 独立提前停止而其他 token 继续，需定义"部分更新"的合法序列状态，否则应使用序列级停止或单调掩码约束。
+4. **可变长度/时间扩展**：源/目标长度不同不要求同一 token 对应；跨模态约束仅通过 token 级共享掩码/匹配关系传递，不引入固定长度对齐；时间序列的时序一致性属于额外结构约束项，需单独定义，不能用序列平均替代。
+
+**T23 边界。** 掩码归一化的无偏性只对给定掩码机制成立；token 间相关性会使有效样本量小于 \(N_{\rm tgt}\)（§2.2.251），不能用 token 数冒充独立样本数；共享/私有掩码是操作化定义，不是自动已知真值；解码器读出的中间态若含未更新/已停止 token，需要额外掩码语义。
+
+##### C. PSCO/投影作为近端算子与固定点集（T24）
+
+设条件约束能量 \(E_c:\mathcal Z\to\mathbb R_{\ge0}\)（\(R(c)=\{E_c\le\epsilon_c\}\)，硬约束时用指示函数 \(I_{R(c)}\)），度量矩阵 \(G\succ0\)。近端算子定义为
+\[
+\operatorname{prox}_{\eta E_c}^G(z)
+=\arg\min_{z'\in\mathcal Z}\Big\{\frac12\|z'-z\|_G^2+\eta E_c(z')\Big\}.
+\]
+则：
+
+1. **凸性/收缩与唯一性**：若 \(E_c\) 为闭凸函数，\(\operatorname{prox}\) 存在且唯一，并且 \(1\)-Lipschitz（非扩张）；若 \(E_c\) 为 \(\lambda\)-强凸，则 \(\operatorname{prox}_{\eta E_c}\) 为 \(1/(1+\eta\lambda)\)-Lipschitz 收缩。投影 \(P_{R(c)}=\operatorname{prox}_{\eta I_{R(c)}}\)（凸区域）非扩张。
+2. **纯投影与带锚点投影的固定点集**：取锚点 \(z_{\rm anchor}\)、\(\alpha\in[0,1]\)，定义
+   \[
+   T_{\alpha,\eta}(z)=\operatorname{prox}_{\eta E_c}\big(\alpha z+(1-\alpha)z_{\rm anchor}\big).
+   \]
+   对凸区域 \(R(c)\)（\(E_c=I_{R(c)}\)）且 \(z_{\rm anchor}\in R(c)\)：
+   - **\(\alpha=1\)（纯投影）**：\(T_{1,\eta}=P_{R(c)}\)，固定点集恰为整个区域 \(R(c)\)（任意 \(z\in R(c)\) 有 \(T(z)=z\)；固定点必在区域内，`clamp_fixed_set` / `T24_pure_projection_fixed_set`）。
+   - **\(0\le\alpha<1\)（带锚点收缩）**：若 \(T_{\alpha}(z)=z\)，则 \(z\in R(c)\)；由凸性 \(\alpha z+(1-\alpha)z_{\rm anchor}\in R(c)\)，故 \(T(z)=\alpha z+(1-\alpha)z_{\rm anchor}\)，于是 \((1-\alpha)(z-z_{\rm anchor})=0\)，即 \(z=z_{\rm anchor}\)；反之锚点 \(z_{\rm anchor}\) 是不动点。因此 **固定点集是单点 \(\{z_{\rm anchor}\}\)，不是整个区域**（`T24_anchoredClamp_fixed_set`）。带锚点收缩不保留区域内全部点；要保留区域固定点集必须用纯投影（\(\alpha=1\)）或只对法向做投影/收缩、切向中性（此时固定点集为 \(\{z_{\rm anchor,n}\}\times\mathcal Z_t\) 的子流形，不是整个法向区间）。若 \(z_{\rm anchor}\notin R(c)\)，固定点集一般收缩到区域可达边界子集，需另行分析。
+3. **正则化/严格收缩的极限**：若用 \(\lambda>0\) 的强凸代理 \(E_{c,\lambda}=E_{\rm base}+\lambda\|\cdot\|^2\)，\(\operatorname{prox}\) 为收缩、固定点唯一（一维二次代理见 `T24_quadProx_contractive`）；纯投影（指示函数/\(\lambda\to0\)）才给出区域固定点集。这解释了 PSCO 严格收缩只是"全域单点代表"的极端情形，不能代表区域目标；保留区域信息需 \(\lambda\to0\)/指示函数/切向中性/纯法向投影（对应 T6/T13）。
+4. **投影的多样性损失**：对凸区域 \(R\)，沿同一条法向射线的外部点可能投影到同一边界点。例：\(R=(-\infty,0]\) 上，\(z_1=1,z_2=2\) 均满足 \(P_R(z)=0\)，两个不同状态被压成同一代表；投影可降低约束残差但会合并外部样本，不能作为多模态生成器或唯一保留多样性的校准。
+5. **非凸/学习能量边界**：若 \(E_c\) 非凸或由网络学得，\(\operatorname{prox}\) 可能多解/不连续/非收缩；学到能量误差 \(\delta E\) 会使 \(R(c)\) 偏移，近端校准会收敛到错误区域。外层状态依赖 \(h(z,c)\) 的 PSCO 还需满足谱半径收缩条件，不能由内层固定 \(h\) 的收缩外推（§3.18 已有反例）。
+
+**T24 边界。** 近端算子无闭式时需要内迭代（步数/精度另计预算）；高维凸/强凸条件可能不满足；纯投影固定点集为区域，但 \(\alpha<1\) 的锚定收缩只会收敛到单点锚点（不保留区域多值性），切向中性部分收缩的固定点集是锚定法向坐标 × 自由切向（也不是整个法向区间）；任何投影/锚点都不保证选择任务最优终点（T18）；PSCO 作为可选校准器时必须验证不压缩私有/切向与共享对齐。
+
+##### D. 确定性单输出与多模态区域输出（T25）
+
+设条件给定后有效终点分布在互不相交的子区域 \(R_1,\dots,R_q\subset R(c)\) 上（多模态/多有效解）。若 SPT 输出是确定性单点 \(z_T=f_\theta(z_0,c)\)：
+
+1. **单点无法覆盖多个模态**：\(z_T\) 至多落入一个互不相交子区域；若评价是"覆盖到的模态数/召回率"，均匀先验下确定性输出的期望召回 \(\le 1/q\)，任何随机动作/候选选择策略（在 Z 外观测/动作/分支上采样，不向 Z 注入噪声）可达到更高期望覆盖（如按先验/效用采样）。
+2. **单样本线性效用下确定性足够**：若评价是期望效用 \(\mathbb E_{z\sim p(\cdot|c)}[U(z,c)]\) 且从候选/分布中只取一个点用于执行，则选择一个效用最大的单点至少不劣于任意随机混合（随机混合的期望是所选点效用的凸组合）；此时不确定性应保留为区域/集合或在执行前用验证器/下游任务选择，而不是强行求平均（T16 的均值边界）。
+3. **表示边界**：确定性策略可以用 set-valued 输出/区域表示/外部离散候选来表示多模态；若一定要输出单点又要求分布覆盖，必须引入策略动作随机性、外部 latent/query（仍在 Z 外）或候选树。不能靠向 Z 路径加噪来"表示多模态"（T15）。
+
+**T25 边界。** 覆盖/召回与单样本期望效用是不同评价；确定性 vs 随机性没有绝对优劣，取决于任务评价和是否允许执行前选择；随机动作分支不等于在 Z 上存储噪声；多模态区域表示本身如何学习/对齐仍开放（与 §2.2.237 区域不动点边界相连）。
+
+##### E. 反馈/RL 的覆盖、校准与代理误差界（T26）
+
+把验证/环境反馈写成"策略—观测—reward"循环：策略在条件 \(c\) 下提议路径/候选集合 \(C\)（可含多步中间态），环境/验证器给出代理奖励 \(\hat r\) 或观测，策略参数按 RL/偏好/校准目标更新。
+
+1. **代理误差界**：若对所有候选/路径有 \(|r_{\rm true}-\hat r|\le\varepsilon_r\)，则对任意策略 \(\pi\)：
+   \[
+   |J_{\rm true}(\pi)-J_{\hat r}(\pi)|\le\varepsilon_r.
+   \]
+   用代理奖励改进 \(\pi\to\pi'\) 时，
+   \[
+   J_{\rm true}(\pi')-J_{\rm true}(\pi)
+   \le \big(J_{\hat r}(\pi')-J_{\hat r}(\pi)\big)+2\varepsilon_r,
+   \]
+   因此验证器/奖励误差为 \(\varepsilon_r\) 时，真实收益提升最多只能被代理增益加 \(2\varepsilon_r\) 控制；若 \(\varepsilon_r\) 很大，代理上的提升不能转化为真实改进（reward hacking 的定量边界）。
+2. **覆盖/探索**：设 Z 中未覆盖区域的测度为 \(\mu_{\rm novel}\)，策略路径经过的状态集合为 \(S(\pi)\)。若提议策略在未覆盖区域上的支撑概率为 0（\(q_\theta(\mu_{\rm novel}\mid c)=0\)），任何候选数/验证/RL 更新都无法到达该区域（有限样本覆盖恒为 0；T7 的覆盖边界）；要绘制未覆盖区域必须有支撑覆盖/探索噪声/外部数据。RL/S2 只能把探索限制在候选可到达集合内，不能凭空创造表示外的状态。
+3. **覆盖与校准的权衡**：探索奖励 \(\lambda_{\rm cov}\ell_{\rm cov}\) 鼓励访问新区域/中间态，但会与当前任务效用/约束/校准冲突；若把探索采样与训练目标混合，需要约束对已对齐共享/私有区域的扰动（T19）并用回放/信任域；不存在"探索越多越好"的单调保证。
+4. **局部校准与遗忘**：在反馈覆盖的已记录区域 \(D_{\rm old}\) 上校准能按 T19 降残差；但对未覆盖区域或旧分布 \(D_{\rm old}\)，无回放覆盖时参数更新 \(\Delta\theta\) 引起的旧风险变化只能由 Lipschitz/函数变化界 \(L_\theta\|\Delta\theta\|\) 控制，不保证不遗忘；必须显式回放/约束并报告旧区域回归。文本 CoT/tool 反馈与机器人自反馈在此抽象下同构（状态-动作-验证/环境反馈），但观测延迟、噪声、安全性约束与验证器可靠性需各自建模，不能直接宣称等价。
+
+**T26 边界。** 代理误差界是期望层面恒等式/不等式；不证明 RL 能找到改进方向、不证明探索覆盖达到目标、不保证校准无遗忘；真实反馈可能非平稳、稀疏、延迟（机器人）或可被 hack（文本验证器）；覆盖度量/新颖性奖励可能被 hack 成访问无关区域。
+
+##### F. 计算/精度前沿与三档规模边界（T27）
+
+设单次 loop block 在长度 \(L\)、宽度 \(d\)、参数规模 \(P\) 下的计算为 \(C_{\rm blk}(L,d,P)\)，验证器/工具单次成本为 \(C_{\rm ver}\)，则系统层级预算 \(B=(K,M,q)\) 的单样本前向成本模型（忽略实现常数）为
+\[
+C(B)\approx K\,C_{\rm blk}+M\,K\,C_{\rm blk}+q\,C_{\rm ver}+\mathcal L_{\rm seq}\text{ 的读出/解码成本},
+\]
+反向/训练额外乘以常数并受 checkpointing 影响；B=1 单样本累积 \(g=4\) 的显存峰值按单个 microbatch 计，但梯度检查点/串行 \(K\) 仍影响激活缓存。由 T17，在平滑/Lipschitz 假设和固定行程下，等步长 Euler 误差满足
+\[
+e_{\rm trunc}(K)\lesssim \frac{M S^2}{2K}e^{LS}+\text{高阶项},
+\]
+故要把截断误差压到 \(\varepsilon\)，理想情形需 \(K=\Omega(1/\varepsilon)\)（估计常数随 \(e^{LS}\) 增大）；但目标偏差/分布偏差/验证器误差 \(\varepsilon_{\rm bias}\) 存在时，存在不可约底限：\(e\ge\varepsilon_{\rm bias}\) 不能用 \(K\) 消除（T10、T18）。S2 的候选覆盖（T18/T29）需 \(M=\Omega(\log(1/\delta)/p)\)（独立候选近似下，至少一个好候选概率 \(1-\delta\)），验证器查询 \(q\) 随候选数/精度增长；因此：
+- S0/S1 的成本低但受偏差/单路径覆盖限制；S2 改善覆盖/选择但成本随 \(M,q\) 上升，且验证器无信息时只是纯开销（T18/T20）；
+- 训练期若把 \(K,M,q\) 作为可配置预算，必须在 checkpoint/config 中保存其语义，并报告 $(C,V)$ 前沿而非单一数值；
+- GPU 友善边界：少量步长 \(K\) 的共享 block 前向/反向可用常规 Transformer 算子与 SDPA；S2 多候选可用候选维批处理但显存随 \(M\) 增；不能用无限步/昂贵测地线作为三档默认，也不能用大 batch 统计掩盖 \(B=1\) 的退化。
+
+**T27 边界。** 成本模型只计主导项，不包含实现常数/通信/验证器延迟/解码成本；误差-成本幂律来自理想化的 Lipschitz/等步长模型，不是神经网络学习的实际 scaling law；不为三档规模给出具体参数量/显存承诺，实际需按配置测量。
+
+##### G. S2 路径合法性与中间可验证性（T28）
+
+设中间态合法性/可解码/可验证谓词为 \(V_k(z_k,c)\in\{0,1\}\)（或连续分数 \(\nu_k\in[0,1]\)，如 decoder 可读性、条件匹配度、验证器置信度）。S2 的成功路径集合为
+\[
+\mathcal P_{\rm S2}=\Big\{\gamma:\gamma(0)=z_0,\ \gamma(T)\in R(c),\ V_k(z_k,c)=1\ \forall k<\tau,\ \text{停止/预算满足}\Big\}.
+\]
+若提议策略对 \(\mathcal P_{\rm S2}\) 的概率为 \(p_{\rm succ}=q_\theta(\mathcal P_{\rm S2}\mid z_0,c)\)，独立候选数为 \(M\) 时成功概率为 \(1-(1-p_{\rm succ})^M\)；若把中间可验证性写成各步独立近似，则 \(p_{\rm succ}\le\prod_k p_k\)（且通常远小于单步概率的乘积），只要某一步可验证概率为 0，整条路径成功率为 0。因此：
+
+1. **中间可验证性不是端点损失的推论**：端点落在 \(R(c)\) 不保证 \(V_k\) 成立；把"中间态可解码/可验证"加入训练或推理筛选需要显式的 \(V_k\)/验证器/过程数据，不能用端点 loss 替代（接 T4）。
+2. **搜索/验证的收益条件**：S2 提升需同时满足 \(p_{\rm succ}>0\)（包含合法/可验证中间路径的候选覆盖）和验证器能区分 \(\mathcal P_{\rm S2}\) 与非合法路径；若中间合法性概率为 0 或验证器对中间态无信息，则增加 \(M\)/步数无收益（T7/T18/T26）。
+3. **连续可验证分数的边界**：若 \(\nu_k\) 是学习到的分数（如 decoder 读出误差/能量），其校准误差同样受 T26 代理误差界控制；把 \(\nu_k\) 当作硬约束会引入阈值敏感性，需报告阈值/校准曲线，不声称单一阈值普适。
+
+**T28 边界。** \(\mathcal P_{\rm S2}\) 的定义依赖可验证谓词/验证器协议，若 \(V_k\) 本身由 decoder/模型定义，存在循环验证/分布偏移风险；乘积界需要独立性假设，真实路径各步高度相关，应作为边界而非精确概率模型。
+
+##### H. 汇总：SPT 的统一目标与边界矩阵（T29）
+
+将 T1–T28 合并为统一的候选目标（仅作为后续预注册/形式化的目标规范；所有项必须非负或显式可解释，权重/掩码/预算按任务配置）：
+
+\[
+\begin{aligned}
+\min_{\theta,\psi}\ \mathbb E_{(z_0,c)}\Big[
+&\underbrace{\ell_{\rm reach}(z_{\tau},R(c);P_c)}_{\text{仅约束/共享可预测部分}}
++\lambda_{\rm free}\,\ell_{\rm free}(Q_c(z_\tau-z_0))
++\lambda_{\rm path}\sum_{k<\tau} c_{\rm path}(z_k,a_k,c)\\
+&+\lambda_{\rm step}\tau+\lambda_{\rm valid}\sum_{k<\tau}\ell_{\rm valid}(z_k,c)
++\lambda_{\rm depth}\sum_{K\in\mathcal K}w_K\ell_{\rm reach}(z_K,R(c);P_c)\\
+&+\lambda_{\rm ver}\Big(-\mathbb E_{\pi_\theta,\sigma}[\hat r(\cdot)]
++\beta\,\mathrm{KL}(\pi_\theta\|\pi_{\rm ref})
++\lambda_{\rm cov}\ell_{\rm cov}
++\lambda_{\rm cal}\ell_{\rm cal}\Big)
+\Big],
+\end{aligned}
+\]
+约束为：\(z_0\) 为条件/当前观测给出的定点；路径/状态中不注入噪声；\(z_\tau\in R(c)\)；中间态合法；终点/选择规则按任务与验证条件定义；可选 PSCO 校准只以近端/部分收缩/锚点投影形式作用于终端或局部，不替代路径/终点选择；验证反馈项只在有可靠验证/反馈协议时启用，代理误差受 T26 约束。若需要集合/分布输出，目标应以区域/集合/覆盖度量评价（T25），不能强行用单点 MSE 代替。
+
+**边界矩阵（哪些已证/哪些只是边界）。**
+
+| 结论 | 已证/可形式化范围 | 必要假设 | 不保证/未证 |
+|---|---|---|---|
+| T1/T16 掩码与点损失分解 | 正交分解下精确代数恒等式；方差反例 | 局部正交/平方损失；固定 mask | 非线性约束全局、共享/私有真值 |
+| T2/T14 恒等路径与投影最短 | 凸区域欧氏投影/变分一阶条件 | 凸/闭区域、无强制变化下界 | 非凸/非光滑全局最优、学习策略实现 |
+| T3/T17 Euler/步长/梯度界 | Lipschitz/光滑下的有限步界；标量稳定见证；矩阵范数界 | \(v\) 局部 Lipschitz/有界、步长在域内 | 全局学习收敛、非光滑网络行为 |
+| T4/T28 路径/中间可验证性不可辨识 | 相同端点路径等价反例；集合概率界 | 端点-only 监督；独立候选近似 | 真实数据下过程监督可辨识性 |
+| T5/T18/T25 终点选择/度量/多模态 | 度量反例、覆盖公式、单点覆盖上界 | 凸/显式区域、理想效用/独立候选 | 真实任务效用、验证器可靠性、分布恢复 |
+| T6/T24 PSCO/投影固定点 | 收缩唯一不动点；纯投影(\(\alpha=1\))固定点集=凸区域；锚定投影(\(0\le\alpha<1\))唯一固定点=锚点；投影合并反例 | 凸/强凸/线性/固定 h | 高维非凸 prox、状态依赖 \(h\)、校准收益 |
+| T7/T18/T26 RL/验证/覆盖 | 候选 max 界、TV/KL 信任域界、代理误差界 | 有界奖励、验证器误差有界、独立候选近似 | 全局 RL 收敛、探索完备性、无遗忘 |
+| T8/T21 条件一致/EMA | stop-grad 梯度恒等；Lipschitz 分布差异界；线性化递推 | 映射 Lipschitz、线性化近似 | 非平稳目标收敛、真实 encoder 差异 |
+| T9–T13/T22–T27 预算/步长/成本 | 标量稳定性、Bellman 有限时域、误差-成本理想界 | 有限时域、光滑/等步长、动作可选 stop | 学习停止/步长头最优、真实 GPU/scaling |
+| T30–T35 扩展 | 箱式高维投影/能量下界、算子乘积范数界、带漂移收缩递推、两点噪声/确定 DPI、验证器误排反例 | 显式范数/收缩/漂移/箱式假设 | 非凸/流形近端、真实网络/验证器/decoder 收益 |
+| T36–T39 扩展 | 一般有限分布 KL-Pinsker（q 全支撑）；有限随机种子混合确定信道 DPI；Hilbert 任意非空完备凸集投影/指示函数近端存在唯一、变分、非扩张、固定点=凸集；连续路径长度与能量泛函下界/直线最短且能量极小 | 有限字母表/全支撑、有限随机种子、非空完备凸集、可微路径+可积导数+连续导数 | 一般随机矩阵信道的构造性混合分解、一般测度级变分、非凸/流形近端、真实网络/验证器/decoder 收益 |
+| T40/T41 门控与单位方向步长 | 闭合门控恒等/oracle 分支最小与超额代价/阈值区间外正确；逐 token 单位化方向下 ||ΣΔ_k u_k|| ≤ ΣΔ_k，且不单位化时标量步长不约束位移（反例 v=2） | 有限步、非负步长、||u||≤1；门控二分支与残差误差界 | 学习门控校准/收敛、全局速度 Lipschitz、路径收益、真实 decoder 收益 |
+
+**T22–T29 的 Lean 现状与边界。** 已形式化于 `ZStatePathTransport.lean`：T22 Bellman 停止选择值 ≤ 立即停止代价、非负代价下有限时域立即停止最优；T23 掩码常数平均归一化；T24 纯投影固定点集=凸区域、锚定投影 α<1 唯一不动点=锚点（修正了原推导中“锚点投影固定点集=区域”的错误）、凸组合成员、二次代理收缩与投影合并反例；T25 两模态确定性单点命中概率 ≤1/2、随机混合期望效用 ≤ 最优确定性点；T26 代理奖励逐点误差→期望误差界、策略改进 +2ε 界；T27 成本模型对候选数单调（等步长/Euler 截断界见 T17）；T28 路径合法性乘积为零众数与乘积 ≤ 任一因子界；T29 统一目标非负项求和与恒等路径零到达误差。**不证**上述之外的神经网络泛化、真实区域高维凸性、验证器正确性、RL 全局最优、灾难性遗忘消除、真实 K/M/q 成本常数或实际 decoder 收益。opt-in 骨架已落地（`model/optin/spt.py`、`training/optin/spt_losses.py`、`model/jepa.py` 与 `training/losses.py` 默认关闭接入、`tests/test_spt_state_path.py`）；仍不设默认、不预注册训练实验、不改默认路径。
 
 ---
 
@@ -29152,3 +29494,325 @@ SBPT 不是“新增 decoder 源损失”，而是与 §2.2.80 平衡候选 cloz
 **Stage 1（独立预注册小步实验，非默认许可）**：
 - 从冻结 base 做 100→300 步（按稳定性逐段加长）B=1/g=4，比较“自然流 vs 同预算配对/混合流”（一次只改一个变量；混合比例事前固定）；主监控：配对 CE 是否 \(<\log2\)（证书）与 held-out C960/C893/C958 的 source_decidable CE/top1、own−donor/own−query_only、number/color 子类；守卫：A text/image 单模态保真、nonfinite、梯度/反塌缩健康；若配对 CE 持续 ≥\(\log2\)、或 A/反塌缩退化、或子类继续退化，立即按预注册停止，不扫权重/不扩展/不设默认。
 - 只有配对 CE 降到 \(\log2\) 以下且 held-out 细节词源忠实性显著改善、单模态与反塌缩不退化时，才讨论扩大数据/下一步默认门；当前**无实现、无训练、默认不变**。
+
+---
+
+<a id="sec-2.2.305"></a>
+## §2.2.305 训练-评测查询协议一致性：全 mask query 的协议错位风险分解（Cloze-TC，DEV；数学推导 + Lean P1–P4；复用既有开关、不改代码；未预注册）
+
+**状态与动机。** 当前 active 0.3B 配方（`0.3b_stream`/`0.3b_real`）在跨模态文本 CE 上启用 `cross_text_all_mask_query=True`：跨模态 query 在编码前把所有有效文本位置替换为 `mask_id`，CE 目标仍是本次随机替换位置 \(Y\)，因此训练拟合的是仅条件于源与位置的 \(p_\theta(Y\mid Z,\text{pos})\)（文本 query 看不到可见上下文）。而 `source-faithfulness/v2` 评测（detail497）采用 cloze 协议：可见上下文 \(Q\) 保留，仅目标位置被 mask，模型接收 \((Q,Z)\) 并预测 \(Y\)。C958 深度分解表明 target positions 中 `source_decidable` 仅 497/9984（4.98%），s3700→s5300 期间全位置 own CE 与 A 单模态改善、`source_decidable` CE 却从 3.797 恶化到 3.993、exact top1 .217→.155、既非 allowed 也非 contra 预测 73.6%→81.7%；SBPT（§2.2.304）用同全 mask query 的配对分布把 pair CE 从 5.478 降到 4.039，但仍远高于 \(\log2\) 地板且 0/512 证书。需要把“训练/评测**条件输入协议**不一致”与“源未被利用”分开：若给定源 \(Z\) 后可见上下文 \(Q\) 对目标 \(Y\) 仍有信息，则任何只在训练期见过全 mask query 的仅源预测器，在评测分布上存在不可约的协议错位风险。
+
+**定义。** 记 \(Q\) 为可见上下文 query（token 位置与已给上下文）、\(Z\) 为源（图像 token/其条件 Z）、\(Y\) 为被监督目标 token。对有限全支撑正分布 \(P(q,z,y)>0\)，定义边际
+\[
+p_Z(z)=\sum_{q,y}P(q,z,y),\quad
+p_{QZ}(q,z)=\sum_y P(q,z,y),\quad
+p_{ZY}(z,y)=\sum_q P(q,z,y),
+\]
+与两个条件预测器
+\[
+g_{QZ}(y\mid q,z)=\frac{P(q,z,y)}{p_{QZ}(q,z)},\qquad
+g_Z(y\mid q,z)=\frac{p_{ZY}(z,y)}{p_Z(z)}.
+\]
+`g_{QZ}` 是评测协议下的最优条件预测器（同时用 \(Q,Z\)）；`g_Z` 是全 mask query 协议下最优仅源预测器提升到同一评测输入后的分布（在训练分布里 \(Q\) 被 mask 为常量，故其条件分布与 \(Q\) 无关）。评测风险为
+\[
+R_{\rm eval}(g)=-\sum_{q,z,y}P(q,z,y)\log g(y\mid q,z).
+\]
+
+**命题 P1（协议错位风险差恒等式；Lean `protocol_gap_eq`）。** 在全支撑正分布下，
+\[
+R_{\rm eval}(g_Z)-R_{\rm eval}(g_{QZ})
+=\sum_{q,z,y}P(q,z,y)\log\frac{P(q,z,y)\,p_Z(z)}
+{p_{QZ}(q,z)\,p_{ZY}(z,y)}
+=I(Y;Q\mid Z).
+\]
+逐项展开对数并用 \(\log P+\log p_Z-\log p_{QZ}-\log p_{ZY}\) 即得；LHS 是两个风险差，RHS 是条件互信息的有限离散定义。它说明：两者评测风险差**只由上下文在给定源后的额外信息决定**，不由源本身的信息量或词表先验决定。
+
+**命题 P2（协议错位风险非负；Lean `protocol_gap_nonneg`）。** 上式 \(\ge 0\)，等号当且仅当 \(Y\perp Q\mid Z\)。Lean 证明按 \(z\) 拆成归一化条件分布 \(A_z(q,y)=P(q,z,y)/p_Z(z)\)，逐项复用 `SourceNecessity.mutualInfo_nonneg`（有限 Gibbs 不等式），再乘回 \(p_Z(z)>0\) 求和（Lean 证非负；等号充分方向见 P3，逐项 Gibbs 等号的充要刻划为常规推论）。因此当可见上下文 \(Q\) 能决定“目标词属于哪个被查询属性/对象”时（正是真实 caption cloze 的常态），仅源训练的最优解在评测协议下必然留下至少 \(I(Y;Q\mid Z)>0\) 的不可约 excess risk。
+
+**命题 P3（条件独立时协议差为零；Lean `protocol_gap_zero_of_cond_indep`）。** 若对所有 \(q,z,y\)
+\[
+P(q,z,y)\,p_Z(z)=p_{QZ}(q,z)\,p_{ZY}(z,y)
+\]
+（即 \(Y\perp Q\mid Z\)），则 \(R_{\rm eval}(g_Z)-R_{\rm eval}(g_{QZ})=0\)：上下文对目标无额外信息时，全 mask 协议与 cloze 协议的最优风险重合，协议错位不构成瓶颈。
+
+**命题 P4（严格正协议差见证；Lean `witness_gap_eq_log_two`）。** 取 \(Q,Z,Y\in\{\text{false},\text{true}\}\)，\(P(q,z,y)=\tfrac14\mathbf 1[y=(q==z)]\)（\((q,z)\) 均匀，\(y\) 由 \(q,z\) 确定）。给定 \(z\) 时 \(q\mapsto(q==z)\) 是双射，故 \(Y\mid Z\) 均匀（1/2），仅源最优预测器风险为 \(\log2\)；给定 \((q,z)\) 时 \(Y\) 确定，全条件风险为 \(0\)。于是
+\[
+R_{\rm eval}(g_Z)-R_{\rm eval}(g_{QZ})=\log2>0.
+\]
+该见证对应“源含多个属性、可见上下文选择要报哪一个属性”的最小模型：全 mask query 训练得到的最优解在评测 cloze 协议下无法知道该报哪个属性，协议差达到最大可辨识量 \(\log2\)。
+
+**推论与候选协议 Cloze-TC（Cloze Training Consistency）。** 上述命题给出的是**不可约风险差**，不是实际训练收益的充分条件：
+1. 全 mask query 训练的目标只约束 \(p(y\mid z,\text{pos})\)（以及其它损失项），其最优解对应 \(g_Z\) 而非 \(g_{QZ}\)；即使评测时 decoder 物理上收到 \(q_z\)，训练未能约束其对该输入的响应，故不能把 C958 的 source_decidable 退化简单归因为前端无信息。
+2. 把跨模态文本 query 改回既有开关 `cross_text_all_mask_query=False`（随机 mask 位置作为 query，CE 仍只在被替换且语义有效位置 `replaced_txt & semantic_t` 上计算），训练条件输入分布即为“可见上下文 + 被 mask 目标 + 源”，与评测 cloze 协议同型，训练风险直接对准 \(H(Y\mid Q,Z)\)。在 cloze 协议下，逐 \(q\) 条件化源无关预测器与全条件预测器的风险差等于 \(I(Z;Y\mid Q)\)（`SourceNecessity.excess_risk_eq_mutualInfo` 逐 \(q\) 实例）；`source_decidable` 位置即 \(I(Z;Y\mid Q)>0\) 的位置。
+3. **泄漏边界**：`cross_text_all_mask_query=False` 下，非目标位置的可见 query 与目标可能相同（cloze 输入），但 CE 只在 `replaced_txt`（该位置在 query 中被替换为 `mask_id`）上计算，故被监督位置自身不把标签回灌进 query；其它位置的同序列文本不包含目标标签。须保持 `cross_text_dense_ce=False` 或另证 dense 下与 all-mask 的等价性，不得用 dense 模式绕过。
+4. **与 SBPT 的关系**：SBPT 的同 query 配对地板 \(\log2\) 依赖全 mask 下同长度同位置 query 完全相同（§2.2.304）；cloze 协议下不同样本可见上下文不同，C963 已证同可见上下文一 token 差配对供给为零，故 SBPT 地板不适用于 cloze。Cloze-TC 改训练条件输入协议、SBPT 改训练样本分布，是两个独立轴；不得用 Cloze-TC 的 detail497 读数当作 SBPT 证书，也不得把两者混合为“同一机制”。
+5. **不把协议差当作唯一解释**：真实模型中并存 JEPA/文本自重建/对齐等损失，文本自重建已让 `text_online` 见到部分 mask 上下文；训练分布的 query 也有 `mask_ratio` 个随机 mask 位置而非评测的单个 mask 位置。Cloze-TC 预测的是“训练条件输入与评测同型且目标位置被 mask 时，source_decidable 的源使用/条件似然应优于 all-mask 协议臂”；它不保证所有 source token 都依赖上下文，也不证明现行 decoder 架构能完全达到 \(H(Y\mid Q,Z)\)。
+
+**B=1、梯度、checkpoint、三档与连续性边界。** Cloze-TC 只改变 query 构造与监督位置集合：不新增参数/损失项/前向分支（`cross_text_all_mask_query=False` 时 `txt_cross_ctx = txt_ctx`，复用随机 mask 文本编码，省去一次全 mask `text_online` 前向）；无 batch 统计、无跨 microbatch 历史，严格 \(B=1,g=1\) 与 \(B=1,g=4\) 同构；checkpoint state_dict 不变（仅 cfg 标志差异，需在 ckpt cfg 记录 `cross_text_all_mask_query`）；三档（tiny/small CPU、0.3B–7B GPU、大规模）共享同一 query 构造；Z 保持连续、不引入量化/噪声，不破坏反塌缩约束。训练期每步被监督 token 数变为 `replaced_txt & semantic_t` 的期望数（比 all-mask 协议同一 `mask_ratio` 下目标集合相同，仅 query 可见性不同）；若 `text_mask_ratio` 保持 `-1` 则沿用 `mask_ratio`。
+
+**Lean 证据与不声称。** `lean-math/LeanMath/InfoTheory/ProtocolConditionalGap.lean` 已实现并通过 `lake build`（全项目 19058 jobs 成功）：`protocol_gap_eq`（P1）、`protocol_gap_nonneg`（P2）、`protocol_gap_zero_of_cond_indep`（P3）、`witness_gap_eq_log_two`（P4）。只证有限分布代数/条件互信息/显式见证；**不证**真实数据上 \(I(Y;Q\mid Z)\) 的数值、训练收益、优化可达、泛化、语义正确性或“所有 source token 都依赖上下文”；P3 只证充分方向；P4 的确定性分布是零支撑见证（用于展示严格正差可达 \(\log2\)），不是训练可达性证明。
+
+**可证伪预注册草案（C973，独立预注册后才运行）。** 从 active `ckpt_ctrl_s5300_fresh.pt` 做 100 步双臂 screen：`ctrl` 保持 `cross_text_all_mask_query=1`（与 C958/C964 配方逐字段相同），`cloze` 仅改 `--cross-text-all-mask-query 0`；B=1/g=4、seed42、fresh-stream `--resume-data-skip 21200`、`--schedule-steps 300`、`reconstruction_eval` 评测器 SHA `b817b373…0de3a7`（`source-faithfulness/v2`）。主屏读数：`source_decidable` CE（配对 bootstrap 95% CI 的 cloze−ctrl Δ 上界 <0）；协同读数：`source_decidable` exact top1、`own−query_only` support log-odds（源使用特异性）、`own−donor`；守卫：A text CE、A image MSE、nonfinite=0、ckpt audit pass；`query_context` CE 仅报告（可见位复制/重建，不作主证据）。单 seed 100 步 screen 通过后按 100→200→300 逐段扩展与独立多 seed 复现才讨论默认化；若主屏不改善/退化，按预注册否定“协议错位是首要瓶颈”的假设并保留 DEV，不扫 `mask_ratio`/不重试同臂。
+
+---
+
+<a id="sec-4.1.15"></a>
+#### 4.1.15 源条件 AdaLN（Source-conditioned AdaLN）：逐 block 有界仿射调制（DEV；数学推导 + Lean T1–T4 + 本地 CPU smoke 通过；C977 100 步双臂 screen FAIL/stop_record，opt-in 默认关闭不变）
+
+**状态与动机。** source usage（decoder 对图像源 Z 的针对性读取）仍是当前最大问题：C975 冻结属性探针显示 SigLIP2 tower 与 Z 的线性探针接近多数类基线、非线性 forced-choice 高基线主要来自 token 先验，单层观测不能证明前端供给或 decoder 读出哪一侧受限；C976 SF-DS 在 497 条 detail497 上的 capacity ladder 表明冻结特征的非线性可读性可达主读数量级（m1/m2 probe \(D\approx0.77\)–1.08，decoder \(D=0.766\,[0.58,0.95]\)），线性探针则因 115 类/398 样本过拟合失效（m0 仅作诊断，不据此判前端供给不足）。因此当前 active decoder 的源条件只经由 reader Z 残差与最终单层有界 cross-attention 进入，逐 block 的非线性源条件门控是尚未探索的结构轴；它属于用户允许的归一化层细节，不改变 `Architecture.md` 的 Z 连续/反塌缩/小 batch 契约，也不属于已关闭的 CE/margin 源损失族、C543 前端解冻、C53 connector 或 C925–C930 decoder 后验推理杠杆。
+
+**定义。** 设 decoder 深度 \(L\)，目标 hidden 序列 \(h\in\mathbb R^{T\times d}\)，源 Z token 序列 \(z_s\in\mathbb R^{N_s\times d}\) 及有效掩码 \(m_s\in\{0,1\}^{N_s}\)。逐样本源摘要取有效 token 的 masked mean（不依赖目标序列、无跨样本统计）：
+\[
+s=\frac{\sum_{j=1}^{N_s} m_{s,j} z_{s,j}}{\max(1,\sum_j m_{s,j})}\in\mathbb R^d .
+\]
+每个 block \(\ell\in\{1,\dots,L\}\) 有一个独立两层 MLP \(f_\ell:\mathbb R^d\to\mathbb R^{4d}\)（隐藏宽度 \(H=64\)，GELU；末层线性零初始化）：
+\[
+(\Delta\gamma_{1},\Delta\beta_{1},\Delta\gamma_{2},\Delta\beta_{2})
+=\operatorname{cap}\cdot\tanh\big(f_\ell(s)\big),\qquad \operatorname{cap}=0.5 .
+\]
+对 block 归一化后的注意力输入 \(u=\operatorname{LN}_1(h)\) 与 MLP/SSM 输入 \(v=\operatorname{LN}_2(h)\) 分别作逐坐标有界仿射调制：
+\[
+\tilde u=(1+\Delta\gamma_{1})\odot u+\Delta\beta_{1},\qquad
+\tilde v=(1+\Delta\gamma_{2})\odot v+\Delta\beta_{2}.
+\]
+调制量在序列维广播（同一源摘要施加到全部目标位置），不改变 token 间交互、残差连接与输出 head。默认关闭（`decoder_source_adaln=False`）时不创建模块、不改变参数与前向；开启要求 `decoder_source_cross_attn=True`（由现有跨模态校验强制）。`model/optin/source_adaln.py` 为唯一实现，`model/encoder.py` 的 TransformerBlock/SSMBlock/SelectiveSSMBlock 仅在传入非空 `mod` 时套用，保留 `mod=None` 原路径；`model/jepa.py` 在 `__init__` 末尾注册模块并把引用挂到 `text_decoder`，使新参数位于 `model.parameters()` 尾部，旧 ckpt resume 时 optimizer 前缀保留复用 C974 wiring。
+
+**命题 T1（零初始化恒等；Lean `T1_zero_modulation_identity`, `T1_zero_init_tanh_identity`）。** 若末层线性权重/偏置为零，则 \(f_\ell(s)=0\)，\(\Delta\gamma=\Delta\beta=0\)，于是 \(\tilde u=u\)、\(\tilde v=v\)，逐 block 与 baseline 前向逐位一致。故开启机制但不加载任何新参数更新时，模型与 C958 active ckpt 输出完全重合；这是 warm start 的实验可控性基础。
+
+**命题 T2（逐坐标调制有界；Lean `T2_cap_mul_tanh_abs_le`）。** 对任意 \(x\in\mathbb R\) 与 \(\operatorname{cap}\ge0\)，
+\[
+|\operatorname{cap}\cdot\tanh x|\le \operatorname{cap}.
+\]
+因此每个仿射系数满足 \(1+\Delta\gamma\in[1-\operatorname{cap},1+\operatorname{cap}]=[0.5,1.5]\)、\(|\Delta\beta|\le0.5\)，不会出现无界逐坐标放大或平移。
+
+**命题 T3（单步标量界；Lean `T3_single_step_bound`, `T3_tanh_single_step`）。** 对单坐标 \(h\)、调制量 \(|\Delta\gamma|\le\operatorname{cap}\)、\(|\Delta\beta|\le\operatorname{cap}\)，
+\[
+|h(1+\Delta\gamma)+\Delta\beta|\le |h|(1+\operatorname{cap})+\operatorname{cap}.
+\]
+它保证 cap 固定时单层调制对幅值最多线性放大 \(1+\operatorname{cap}\) 并叠加有界偏置；没有 batch 统计、跨样本耦合或 token 维混合，故 \(B=1\) 与 \(g=1\) 下定义与数值行为不变。
+
+**命题 T4（K 层复合显式界；Lean `T4_iterated_bound`）。** 若序列 \(h_0,\dots,h_K\) 每步满足 \(|h_{k+1}|\le(1+\operatorname{cap})|h_k|+\operatorname{cap}\) 且 \(\operatorname{cap}\ge0\)，则
+\[
+|h_K|\le (1+\operatorname{cap})^K(|h_0|+1)-1 .
+\]
+**边界声明：** 该界在 \(\operatorname{cap}=0.5,K=24\) 时约为 \(1.5^{24}(|h_0|+1)-1\approx1.7\times10^4(|h_0|+1)\)，**非常松**；它只给出有限深度不存在“无界爆炸”的定性/显式界，不是训练稳定性的充分条件，不能当作真实 activation 范数或梯度范数的预测。实际稳定性依赖 T1 零初始化恒等、T2 cap 约束与训练 health/audit 门控；若后续实验发现调制饱和或大幅漂移，应在预注册中报告并停止，而不是引用 T4 当作健康证明。
+
+**不声称（数学与代码边界）。** 上述命题只涉及前向代数恒等、逐坐标有界和无 batch 统计；**不证明**源使用/条件似然/表征可读性收益、优化收敛、梯度有界、跨模态对齐改善或泛化。源摘要使用全部源有效 token 的等权均值（语义池若已广播在 source 序列中则包含其统计），不引入额外可学习 query 或目标位置信息；若 `source_valid` 全零，masked mean 经 `clamp_min(1)` 取零向量再经 \(f_\ell\)，前向有限但语义为“无源摘要”，该极端情形在 detail497/当前训练中不出现，作为实现边界记录。T1 零初始化保证起点恒等，但训练后是否真正利用源完全由 C977 实证门禁决定；在门禁通过前不得默认化。
+
+**结构、成本与三档可扩展性。** 每 block 参数量为 \(dH+H+4Hd+4d\)（\(d=256,H=64\) 时每 block 83,008，24 层共 1,992,192 ≈1.99M）；前向对源摘要每个 block 只做一次 \([B,d]\to[B,4d]\) 的小 MLP（与目标 token 数 \(T\) 无关），调制是对 \([B,T,d]\) 的两次逐元素乘加（\(O(BTdL)\)），无新注意力、无跨 token 统计、无序列扫描依赖，CPU tiny 与 0.3B/7B GPU 共用同一实现；`torch.compile`/bf16 友好，不依赖专用 kernel。训练仅新增该模块参数，resume 旧 ckpt 时按尾部前缀保留旧优化器状态、对新参数随机初始化状态；checkpoint 需含 `source_adaln.*` 键，评测器与数据协议不变。小 batch（\(B=1,g=4\)）无统计依赖；\(B=1,g=1\) 同样良定义；增量续训无需保存额外统计。
+
+**C977 结果（2026-12-25，100 步双臂 screen；预注册 `experiments/2026-12-25_c977-source-adaln-s100/prereg.md`；报告同目录 `report.md`）。** 机制生效（96 keys / 1,992,192 params / 末层非零 finite；resume 前缀保留）；detail497 Δ(adaln−ctrl)：`source_decidable` CE **+0.0318**（95% CI `[+0.0192,+0.0443]`，显著恶化）、exact top1 **−0.0060**、own−donor **+0.0015** CI 跨 0、own−query_only **+0.0047** CI 跨 0；A text CE +0.0132、A image MSE −0.0002（守卫通过）；健康/审计全过、hard_stop=false，但主门 FAIL → **`stop_record`，不扩 200 步、不扫参、默认关闭不变**。边界：单 seed/100 步/B=1/detail497；T1–T4 不影响，本结果仅否定当前实现与配方下的源使用收益，不授权默认化，也不重开 C974/C973/CE 族等已关闭方向。**原预注册草案（已执行）如下：** 基座 active `ckpt_ctrl_s5300_fresh.pt`，100 步双臂 screen：`ctrl` 按 C958/C974 配方逐字段不变；`adaln` 仅加 `--decoder-source-adaln 1`；\(B=1,g=4,\text{seed}=42\)、fresh-stream `--resume-data-skip 21200`、evaluator SHA `b817b3734100c80f6bb13a42f4b28d6184b7eceb3b62116d96e98247470de3a7`。主门：health/audit PASS、机制生效（ckpt 含 `source_adaln.*` 且末层已离开零初始化、数值有限）、`source_decidable` CE 配对 bootstrap 95% CI 的 Δ(adaln−ctrl) 上界 \(<0\)、exact top1 不降、`own−query_only` support log-odds 不降、A 守卫（A text CE 增量 \(\le+0.05\)、A image MSE 增量 \(\le+0.005\)）。100 步 PASS 才扩展 200 步（s5400→s5600，自动 skip 21600）；不扫 cap/hidden/lr，不在未通过时改预注册门。若 100 步 FAIL，按预注册否定该结构轴的当前实现并保持默认关闭。
+
+<a id="sec-4.1.16"></a>
+#### 4.1.16 多层逐块 token-level 源条件重读（MLSR，Multi-Layer Source Re-read）：零初始化逐 block 源 cross-attn（DEV；数学推导 + Lean T1–T4/S1–S2；Stage 0 + 主树实现 + CPU 不变量测试已通过；独立预注册 C984 已写未运行；2026-12-25 用户指示默认开启）
+
+**0. 状态、范围与约束符合性门禁。** 本节按 [约束草案](../.trae/next-math-proposal-constraints-draft.md)（A1–D6，2026-12-23 修订）与 [评测协议草案](../.trae/decoder-reconstruction-eval-protocol-draft.md) 提交 MLSR 的 math/DEV 提案；**当前已完成数学推导、Lean 核心命题、Stage 0 CPU 最小核心（`stage0_report.md`）、主树实现（`model/optin/source_reread.py`；`decoder_block_source_attn` 默认 True，显式 False 保持旧路径）与 `tests/test_mlsr_source_reread.py` CPU 不变量测试（6 passed；全量 `tests/` 318 passed）；独立预注册 `experiments/2026-12-25_c984-mlsr-source-reread-s100/prereg.md` 已写但未运行；2026-12-25 用户指示将默认开关改为 True 以确保未来远程实验统一使用（不改 C984 预注册双臂显式 0/1），不改 `math/current-contract.md`、不 commit/push。** 后续 GPU 1-step smoke 与 100 步双臂 screen（C984）仍须按门禁执行，只在通过后决定是否扩展/停止。
+
+| 条目 | 状态 | 证据或缺口 |
+|---|---|---|
+| A1 精确恒等初值与旧参数梯度 | 已通过（前向/梯度不变量在 Stage 0 与主树 CPU 测试均验证） | T1 零初始化恒等 `T1_outerGate_zero`/`T1_zero_init_residual`/`T1_list_zero_init_residual`；旧路径导数恒等式 `T1_old_path_deriv_identity`；Stage 0 CPU 与主树 `tests/test_mlsr_source_reread.py` 均断言旧参数梯度=ctrl（旧路径逐位一致）、新消息参数梯度=0、外层 gate 梯度 finite 且至少一门非零 |
+| A2 旧路径隔离 | 已通过（主树显式 False 关闭/开启 init 测试通过） | 显式 `decoder_block_source_attn=False` 不建参数/不改前向；旧 final `source_cross_attn` 与全部旧路径保留；开启时 `v_l=0` 使逐 block 残差为 0；`tests/test_mlsr_source_reread.py` 验证显式 flag off 无 `block_source_attn.*` key/参数、开启 init 与 ctrl hidden/logits/loss 逐位一致 |
+| A3 输入集合匹配合法集与轨迹守卫 | 部分（预注册已列；实测待做） | 训练/评测保持既有单模态与 detail497 B/C 合法集，不要求多模态输入匹配单模态原样本；`sd CE` 仅作参考标注条件 NLL 诊断，不作为唯一语义主门；C984 同时看 `sd CE`、exact top1、`own−query_only`、`own−donor` 与 A text/image 守卫；轨迹守卫见 §5（每步 nonfinite、step50 中间评测硬停止、step100） |
+| A4 恒等初值之外的漂移处理 | 部分（有界门 + 硬停止；不把恒等当安全证明） | T2 给 `|γ|≤cap`、T4 给条件累加界 `|h_K−h_0|≤Kc`；不证消息本身有界/梯度有界；不主张恒等初值安全；训练 health/audit、梯度裁剪、step50/100 硬停止作为漂移守卫；越界即停不自动回滚在线权重 |
+| A5 可逆/回退 | 不适用（结构性 opt-in；无在线守卫） | 无在线门控/状态/可逆变换；关闭 flag 即回退到基线；训练内不可逆，不声称在线可逆；若失败按预注册停止并保持默认关闭 |
+| A6 禁止自由幅度因子而无可行方向 | 条件通过（Stage 0 校准批可行方向已 PASS；GPU/100 步实测待做） | 机制主体是逐 block 独立 token-level cross-attn，不是自由标量/均值平移；但外层零初始化标量门 `γ_l=cap·tanh(v_l)` 确为每 block 残差幅度开关。已在 §3 给出其一阶可行方向：`∂L/∂v_l=cap·⟨∂L/∂h_l, Δ_l⟩`，`Δv_l=-η∂L/∂v_l` 的一阶损失变化为 `-η cap² ⟨∂L/∂h_l, Δ_l⟩² ≤0`（内积非零时严格下降）；**Stage 0 已在固定校准批验证至少一个门内积非零且小参数步长（`max|Δv|≈9.7e-4`）沿负梯度使校准损失下降（`stage0_report.md`）；未过任何后续硬停仍按 A6/预注册否决**。不把 learned temperature 作为来源（C925 已关闭） |
+| B1 显式因果图 | 已列 | §2 给出 `Z_s → 每 block K/V → cosine attention → token 加权 V → out_proj(unit Frobenius) → 固定内 gate ρ → 外层零初始化 γ_l → block 输出残差 → 后续 block / final SCA → CE`；旧 final 路径与 reader 路径不变 |
+| B2 stop-grad/固定门审计 | 已列 | §2.3 列清：双塔/前端冻结、旧 final SCA 的 cosine qk/固定 gate ρ/`bound_out_unit`/25× lr 组不变；新模块固定内 gate ρ 不学习、不做温度/头归一化/后验注入；新增 stop-grad 为 0 |
+| B3 输入集合匹配下游量定义 | 部分（与 A3 同） | 目标/detail497 评测输入集合与现有 C958–C983 完全相同；主门不是单模态原样本匹配；报告 grounded/source-specificity 类配对对比（`own−query_only`/`own−donor`）；语义 grounded 标注维度不在 detail497 中，明确不作为本 screen 已验证结论 |
+| B4 解释既有失败并给可证伪预测 | 已列 | §1 区分 C977/C925/C926/C983 并解释 MLSR 不同；§4 给冻结预测；C977 FAIL 等既有边界不被重开 |
+| B5 不允许独立门/正则作主方案 | 满足（单一结构模块，无新 loss） | 只新增逐 block token-level source cross-attn 残差模块；不加稀疏/一致性/CE/margin 正则，不叠其他门；外层 gate 仅零初始化残差开关，无独立训练目标；SCSR 正则明确留作后续独立提案，不并入 C984 |
+| B6 单变更原则 | 满足 | 相对 ctrl 唯一结构变量为 `decoder_block_source_attn`（与对应 cap 默认）；训练目标、数据、查询协议、评测、旧 final SCA 与 lr 分组规则不变；不扫 cap/lr/depth/step |
+| C1 Stage 0 最小核心复现 | 已通过（CPU 最小核心 + 主树 CPU 不变量测试；GPU 1-step smoke/远程待做） | `stage0_report.md` 验证最小 decoder 核心的初始化恒等、旧参数梯度=ctrl、消息参数梯度=0、至少一门梯度非零且小步下降、B=1/g=4 与 g=1 finite；主树 `tests/test_mlsr_source_reread.py` 6 passed（含 resume/optimizer 分组/保存恢复/无 batch 统计），全量 `tests/` 318 passed；尚未运行 GPU 1-step smoke/C984 |
+| C2 代理可信边界 | 已列 | C983 注意力熵/覆盖只作机制诊断代理，不当端到端收益证据；主门用冻结 evaluator 的端到端 detail497；代理失效不阻止按门停止 |
+| C3 便宜但忠实预判门 | 降级声明 | 无法回放旧 C977/C882 臂（新模块不在旧 ckpt/轨迹中），故不声称有忠实预判门；采用 Stage 0 CPU 可行方向检查 + GPU 1-step smoke + step50 中间评测作为轨迹守卫（见 §5），并明确它不等于端到端预判保证 |
+| C4 旧栈约束自检 | 已列 | 不改旧 final SCA/旧 loss/数据协议；2026-12-25 用户指示默认开关改为 True（显式 False 可关闭旧路径）；最小对照即同一 ckpt 同协议显式 flag off ctrl；实现后自检 flag off 无新参数/逐位一致 |
+| C5 吞吐与成本透明 | 已列 | §4 给参数/公式与 0.3B 估算；实现后 GPU 1-step smoke 必须报告 step time、峰值显存、每 block 前后向 MFU 级开销；不满足 24GB 预算则不进入 100 步 |
+| D1 冻结评估器与结构化诊断 | 已列 | evaluator SHA `b817b3734100c80f6bb13a42f4b28d6184b7eceb3b62116d96e98247470de3a7`、manifest/detail497 冻结；预注册结构化诊断：每 block `v_l/|γ_l|`、消息范数、attention hnorm/C_eff/top1、sd CE/top1/own−query_only/own−donor、A 守卫；诊断不用于中途调参 |
+| D2 无适应回归/遗忘检查 | 已列 | 100 步与 ctrl 同起点/同配方/同评测；报告 A 单模态 text CE/image MSE 守卫（≤+0.05 / ≤+0.005）、旧 metric 不劣化硬停止；不测“适应后旧任务”新基准，边界记录 |
+| D3 轨迹型指标 | 已列 | 预注册每步 train loss/grad norm/nonfinite、step50 与 step100 detail497 差分、首次过门步数诊断（仅报告）；主门仍在 step100；step50 越界即停 |
+| D4 可迁移 playbook | 已列 | 失败签名→反证→处置写入 §8/报告：若失败保留 ML-S 槽位边界与 C984 数据，避免与 C973/C974/C977 混同；不把失败解释成“源不可用” |
+| D5 新独立预注册与新协议门 | 已列 | C984 独立预注册已冻结（见同目录 `prereg.md`/`raw/prereg_frozen.json`），不重判旧关闭实验、不调旧阈值；A text/image 守卫与 detail497 配对 bootstrap 2000 seed42 |
+| D6 控制噪声地板与轨迹可复现 | 已列 | 按 C887/C888：`CUBLAS_WORKSPACE_CONFIG=:4096:8`、禁用 flash/mem 改用 math SDPA、TF32 off、cudnn deterministic、`use_deterministic_algorithms(True, warn_only=True)`；同一 job 双臂顺序执行并配对评估，报告 ctrl/mlsr 步时/显存；不把不同模式/不同 run 绝对值当因果 |
+| E1 数学推导 | 已给 | 本节 §2–§3（前向定义、因果、有界与梯度公式、可行方向） |
+| E2 Lean 证明 | 通过（编译通过，无 sorry/admit/axiom） | `lean-math/LeanMath/Reasoning/SourceReRead.lean`（import 已注册 `LeanMath.lean`）：T1–T4、S1–S2 与梯度标量恒等式；见 §3 |
+| E3 边界声明 | 已给 | §3/§8 明确不证训练收益/收敛/语义正确性/梯度有界；T3 只证表示分离不证学到；T4 条件界；SCSR 不在本实验 |
+| E4 约束符合性表 | 已补 | 本表 |
+| E5 实现与实验阶段顺序 | 进行中（①–③已过；④ GPU smoke 待做） | §5/§6：Stage0 CPU 最小核心（已过）→ math/Lean（已过）→ 主树 opt-in 实现 + CPU 不变量测试（已过）→ GPU 1-step smoke（待做）→ C984 100 步两臂 screen（未运行）→ 仅过门才另写 200 步扩展预注册 |
+
+**1. 最大问题、C983 诊断与既有失败解释（B4）。** 当前最大问题仍是 source usage：C958 显示 s3700→s5300 默认续训期间全位置 own CE 与 A 单模态改善，但 `source_decidable`（497/9984 = 4.98%）CE 3.797→3.993 恶化、exact top1 .217→.155、own−query_only support 1.177→.981；C977 源条件 mean-AdaLN 100 步 FAIL（sd CE +0.0318 显著恶化、top1 −0.0060、own−query_only CI 跨 0，`stop_record`，默认关闭不变）。C983 在 s5300 底座（ckpt sha256 `6c6cc305632aaba53263010af8712c9da2cd1cda85314d21341fd90dbaad6e54`；detail497 manifest sha256 `7b4fd2a2bd15a037f5ee1b30fba65ca96a9f3cec49e29296f6d54021fbb317ff`，497 记录）只读诊断 `model.text_decoder.source_cross_attn`（唯一栈后单层 token-level 源 cross-attn）给出关键事实：
+
+- `source_decidable` 主分组（`sd_pos`）：H=5.4831 nats、归一化熵 hnorm=0.9888 [0.9885,0.9891]、有效 key 数 N_eff=240.69、有效覆盖 C_eff=0.9402 [0.9387,0.9416]、top1=0.00964（均匀 0.00391 的 2.47×）、top4=2.26×、top8=2.08×、top16=1.89×；达到 90% 累计质量需 214.28/256 个 token（83.7%，均匀为 231/256=90.2%）；`support@0.01` 仅 1.259 token（0.492%）。
+- 有效源 token 数恒 L=256；有效 query token 数均值 20.09；4 个 head 的 hnorm 为 0.9879/0.9904/0.9870/0.9899，C_eff 为 0.9357/0.9485/0.9309/0.9458，无专责稀疏检索头；85.3% 记录 top1≥2×均匀，跨记录 hnorm 0.9792–0.9961，无 hnorm<0.95，37.4% 记录 hnorm≥0.99。
+- `sd_pos` 与 `ctx_other` 几乎同分布：配对 Δhnorm +0.000253（i.i.d. CI [0.000107,0.000399]、variant cluster CI 跨 0），Δtop1 −0.000165；需要源的 query 位置并不更锐利。
+- donor routing（同 query 换源图）：`sd_pos` JSD 0.02571 [0.02514,0.02629]、KL(own‖donor) 0.1059 nats [0.1035,0.1084]；源内容对路由有可检测但幅度很小的依赖，整体仍是近均匀软平均。
+- 当前 cosine qk（无温度）下 logits∈[-1,1]、L=256 时单 token top1 结构上界约 `e/(e+255/e)=0.02816`，观测仅约其 34%；因此近均匀不是撞到 cosine 上界，而是当前实际学到的分布弱选择性（C925/C930 已在冻结 c753 上关闭 attention temperature/后验推理杠杆；本提案不使用任何温度缩放/乘性读出/头归一化）。
+
+**为什么 MLSR 与既有失败方向不同。**（i）C977 的 mean-AdaLN 使用 masked mean 源摘要，对源 token 置换不变（T3 `T3_pooled_any_function_invariant`），丢弃 token 身份；它逐 block 调制 pre-LN 特征，直接改变共享 decoder 内部激活尺度，100 步 FAIL 说明“有界全局仿射调制”没有解决 token-level 源绑定。（ii）C925 关闭的是冻结 c753 上的后验 temperature/读出杠杆；C926 关闭的是把**同一个已训练 final source_cross_attn** 的后验消息注入不同深度的做法，其 README 明确不能排除“从初始化起就在中层注入并联合训练”的效果；MLSR 正是从初始化起每 block 独立可训练 token-level source cross-attn + 零初始化外层残差门，不是注入旧 final 消息、不是重开 C926。（iii）C983/C925 说明当前唯一栈后 SCA 接近均匀均值读出；MLSR 给每层独立 Q/K/V/out 投影和 token-level 加权，允许不同深度学习不同源对齐，同时旧 final SCA 原样保留（不覆盖旧路径）。（iv）C977 的 MLP 只作用在源摘要上、与目标 token 数无关；MLSR 每个 block 的 cross-attn 直接读源 token 序列并与目标 hidden 交互。
+
+**诚实风险（不保证收益）。** 在 cosine qk、无温度几何下，每层新 attention 仍可能近均匀，MLSR 可能退化为“逐 block 的可学习源均值加性偏置”；outer gate 可能只学到很小的幅度；增加 6.33M 参数可能带来优化/共适应代价；C977 的失败也提示新增参数可能改变共享 decoder 轨迹。故本提案不宣称 MLSR 必然改善 source usage，只把“多层独立 token-level 源条件”作为待检验机制假设；C984 的硬停止/主门和 step50 守卫用于及时否定。
+
+**2. 机制定义、因果图与代码边界。**
+
+**2.1 定义。** 记 decoder 共 \(K\) 个 block（0.3B stream 为 \(K=24,d=256,H=4\)），源 token \(Z_s\in\mathbb R^{L\times d}\)（\(L=256\)）、有效 mask \(m_s\in\{0,1\}^L\)；目标序列 hidden \(h_{\ell-1}\in\mathbb R^{T\times d}\)（当前为文本 decoder query hidden，\(T\) 为文本序列长度；C983 有效 query 均值 20.09）。对 \(\ell=1,\dots,K\)：
+\[
+u_\ell=\operatorname{Blk}_\ell(h_{\ell-1}),\qquad
+h_\ell=u_\ell+\gamma_\ell\big(A_\ell(u_\ell,Z_s,m_s)-u_\ell\big),
+\]
+其中 \(\operatorname{Blk}_\ell\) 是既有 decoder block（不修改其内部结构/LN/self-attn/FFN/SSM）；\(A_\ell\) 是独立创建的 `SourceCrossAttention` 实例，配置与当前 final `source_cross_attn` 一致（`qk_norm=cosine`、固定内部门 \(\rho=1/\sqrt{24}=0.2041241452319315\)、`bound_out_unit=True`、`value_residual=key_residual=key_mix=cos_gate=orthogonal_frame=False`、`decoder_source_adaln=False`）；\(\gamma_\ell=\operatorname{cap}\cdot\tanh(v_\ell)\)，`cap=0.5`，\(v_\ell\in\mathbb R\) 为每 block 可学习外层门参数且初始化为 0。因为 \(A_\ell(u_\ell,Z_s,m_s)=u_\ell+\rho\,M_\ell(u_\ell,Z_s,m_s)\)，等价地
+\[
+h_\ell=u_\ell+\gamma_\ell\rho\,M_\ell(u_\ell,Z_s,m_s),\qquad \Delta_\ell:=\rho M_\ell=A_\ell-u_\ell .
+\]
+末尾既有 final `source_cross_attn`（栈后单层）保持不变：\(h_K\) 进入原 final SCA、原 final norm/LM head/CE，路径与 ctrl 完全一致。新模块不改变 source 输入定义、不新增外部 T5 特征、不引入非 Z 旁路、不增加 loss、不改训练数据/查询协议/评测器。
+
+**2.2 因果图（B1）。** `源 Z tokens (Z_s,m_s) → 每 block 新模块 kv_proj → K,V → cosine qk（logits∈[-1,1]）→ masked softmax 权重 → 加权 V → out_proj（unit Frobenius）→ 固定 ρ → block 输出残差 γ_l → 下一 block（及 final SCA）→ final norm/LM head → CE/loss`；同时 `源 Z → 旧 final source_cross_attn → h_K` 的旧边不变。新模块不读取目标标签/未来 token/其他样本统计；仅在当前样本内对源 token 加权，无跨样本 batch 统计。源 token 梯度沿用旧 final SCA 的现有 stop-grad/冻结语义（双塔/前端冻结，decoder 可训练；不额外 detach 源 Z，也不改变现有 detach）；新增模块自身参数（Q/K/V/out/LN/外层 gate）可训练，固定内 gate ρ 不可训练。
+
+**2.3 stop-grad、固定门与 lr 分组审计（B2）。** 既有审计（C977/C974 配方）：SigLIP2 双塔与文本/图像前端冻结（`--freeze-vision 1 --freeze-text-tower 1 --freeze-frontend-txt 1 --freeze-frontend-img 1`）；旧 final `source_cross_attn` 保持 `qk_norm=cosine`、固定 `gate=0.2041241452319315`（`--decoder-cross-attn-gate-learnable 0`）、`bound_out_unit=1`、`decoder_source_adaln=False`、`spt_enabled=False`、`cross_text_all_mask_query=True`、`cross_text_dense_ce=False`，并位于 `decoder_cross_attn_lr_scale=25` 专属组。MLSR 新模块挂在 `text_decoder.block_source_attn`（独立 `nn.ModuleList`，不放进 `source_cross_attn` 内部），因此不在 `make_optimizer` 的 `ca_mod` 25× 组中，自动走 base lr（1.0×），不新增 lr scale 配置；固定内 gate ρ 设 `requires_grad=False`（或优化器过滤），外层 `v_l` 走 base lr。新增模块不改变任何 stop-grad，不引入 EMA/队列/momentum encoder/跨步记忆。
+
+**3. 数学命题、Lean 形式化与梯度/stop-grad 恒等式。**
+
+**3.1 Lean 文件与编译。** 新文件 `lean-math/LeanMath/Reasoning/SourceReRead.lean`（namespace `SourceReRead`，`import Mathlib` + `LeanMath.Reasoning.SourceAdaLN`；已注册到 `lean-math/LeanMath.lean`），`lake build LeanMath.Reasoning.SourceReRead` 通过，无 `sorry`/`admit`/`axiom`。命题：
+
+- **T1 零初始化恒等（`T1_outerGate_zero`、`T1_zero_init_residual`、`T1_list_zero_init_residual`）**：\(\operatorname{outerGate}(cap,0)=cap\cdot\tanh 0=0\)，因此单 block `gatedResidual cap 0 h m = h`，任意长度列表折叠的零门残差和仍为 `h0`。对应到模型：所有外层 \(v_\ell=0\) 时 \(\gamma_\ell=0\)，逐 block 残差为 0，\(h_\ell=u_\ell\)；在有限数值下（无 NaN/Inf）开启 flag 且加载同一 ckpt 时，前向逐位等于 flag-off ctrl。**边界**：恒等只在初始化点成立；训练开始后 \(v_\ell\) 更新即不再恒等。
+- **T1 梯度恒等（标量形式；`T1_old_path_deriv_identity`、`T1_message_deriv_zero`）**：若旧 block/路径映射 \(T\) 在 \(x\) 可微、损失外层 \(L\) 在 \(T(x)\) 可微，则初始化外门为 0 时旧路径函数 \(y\mapsto L(T(y)+0\cdot m(y))\) 的导数仍为 \(L'(T(x))\cdot T'(x)\)，与新源消息 \(m\) 无关；而消息项系数 \(m\mapsto L(T(x)+0\cdot m)\) 的导数为 0。对应到网络：初始化点旧参数梯度等于 ctrl，新模块 q/kv/out/LN 参数一阶梯度为 0（被 \(\gamma_\ell=0\) 乘掉），只有外层 gate \(v_\ell\) 可能获得非零梯度（下一节给出），因此第一步通过 gate 开启源注入后新模块参数才开始获得梯度；**实现后仍需 CPU autograd 逐参数核对**（A1）。
+- **T2 外层门有界（`T2_outerGate_abs_le`，复用 `SourceAdaLN.T2_cap_mul_tanh_abs_le`）**：对任意 \(u\in\mathbb R\)、\(cap\ge0\)，\(|cap\cdot\tanh u|\le cap\)。故 \(\gamma_\ell\in[-0.5,0.5]\)，每个 block 的源残差幅度系数有界；该界只约束外层系数，不单独给出 \(M_\ell\) 的绝对范数上界；现有 `SourceCrossAttention` 的 cosine qk/固定 ρ/`bound_out_unit` 约束继续保持（参见 §2.2.214/§2.2.216 的既有界）。
+- **T3 pooled 与 token-level 的表示分离（`T3_pooled_permutation_invariant`、`T3_pooled_any_function_invariant`、`T3_firstWeight_lt`、`T3_witness_scores`、`T3_token_attention_separates`）**：两 token pooled 标量 `pooled2 z1 z2=(z1+z2)/2` 对换序不变，故任何只读 pooled 摘要的标量函数无法区分源 token 顺序；但对 query `q=(1,0)`、keys `k1=(1,0),k2=(0,1)`，cosine score 分别为 `1,0`，两 token softmax 第一分量权重 `firstWeight(0,1) < firstWeight(1,0)`（`T3_firstWeight_lt`），交换 key 顺序会改变 token-level attention 权重。**边界**：这是有限 witness，只证 token-level 路由在函数类上能表达 pooled 不能表达的顺序/身份区分；不证当前 cosine 几何会学到高选择性、不证真实数据上该区分带来 CE 收益。
+- **T4 残差累加界（`T4_residual_fold_bound`）**：若每个 block 的实际残差 \(r_i=h_i-u_i\) 满足 \(|r_i|\le c\)（\(c\ge0\)），则 `residualFold` 的累计位移满足 \(|h_K-h_0|\le K\cdot c\)。这是加性残差的条件界（不是从模块自动推出的 c 上界，也不是梯度/训练稳定性的充分条件）；与 C977 的指数复合界不同，MLSR 每 block 是加性残差而非对 \(h\) 的乘性仿射调制，因此在给定 c 下不出现 \((1+cap)^K\) 放大；但若训练后 c 很大仍可能大位移，必须由预注册硬停止/health 守卫监控。
+- **S1/S2（后续 SCSR 辅助，不并入 C984）**：`S1_rect_nonneg`（rectified cosine `max(c,0)≥0`）、`S1_sparse_sum_nonneg`（有限 token 的 L1 稀疏和为非负）、`S2_consistency_nonneg`、`S2_consistency_zero_iff`（两层一致性正则 `|o1−(o1+o2)/2|+|o2−(o1+o2)/2|=0` 当且仅当 `o1=o2`）。SCSR 的稀疏+跨层一致性正则需要另做数学/Lean/独立预注册；本 C984 主臂不添加任何新正则（B5/B6）。
+
+**3.2 梯度公式与 A6 可行方向。** 固定一个 block 与输入，记 \(\Delta_\ell=A_\ell(u_\ell,Z_s,m_s)-u_\ell\)，\(h_\ell=u_\ell+\gamma_\ell\Delta_\ell\)，\(\gamma_\ell=cap\tanh v_\ell\)，损失 \(\mathcal L\)（对 \(h_\ell\) 的偏导记 \(g_{h_\ell}\)）：
+\[
+\frac{\partial h_\ell}{\partial v_\ell}\Big|_{v_\ell=0}=cap\,\Delta_\ell,\qquad
+\frac{\partial\mathcal L}{\partial v_\ell}\Big|_{v_\ell=0}=cap\left\langle g_{h_\ell},\Delta_\ell\right\rangle .
+\]
+在初始化点 \(\gamma_\ell=0\)：
+\[
+\frac{\partial\mathcal L}{\partial\theta_{\rm old}}\Big|_{init}=\frac{\partial\mathcal L}{\partial h_\ell}\frac{\partial u_\ell}{\partial\theta_{\rm old}}\quad(\text{与 ctrl 相同}),\qquad
+\frac{\partial\mathcal L}{\partial\theta_{m,\ell}}\Big|_{init}=0,
+\]
+其中 \(\theta_{m,\ell}\) 是新模块 q/kv/out/LN 参数；旧参数梯度不含新模块项，新模块参数梯度被 \(\gamma_\ell=0\) 乘掉；外层 gate 梯度为 \(cap\langle g_{h_\ell},\Delta_\ell\rangle\)（若 \(\Delta_\ell\ne0\) 且与上游梯度内积非零则非零）。若按梯度下降更新 \(v_\ell\leftarrow v_\ell-\eta\,\partial\mathcal L/\partial v_\ell\)，在初始化点一阶损失变化为
+\[
+\delta\mathcal L = -\eta\,cap^2\left\langle g_{h_\ell},\Delta_\ell\right\rangle^2\le0,
+\]
+内积非零时对充分小 \(\eta\) 严格下降。这给出外层门沿 own CE 的一阶可行方向公式（A6），但**不是全局保证**：若校准批上所有门内积为 0/极小，或小步不下降，Stage 0 必须按 A6 否决，不进入 100 步。**stop-grad 恒等式**：本机制不插入任何新的 `detach`/stop-grad；源 token 的梯度路径与现有 final SCA 相同；新块只改变 decoder hidden 的加性残差，故旧 stop-grad 边界（冻结前端/旧 final SCA 路径/reader 路径/反塌缩统计 detached 边界等）逐项不变。需在实现后的 CPU 测试中核对：init 点对旧参数梯度 `allclose(ctrl)`、新 q/kv/out 参数梯度为 0、外层 gate 梯度 finite 且至少一个非零、`detach` 节点数量/位置不变。
+
+**4. 参数、成本与三档可扩展性（C5）。** 每 block 新参数（含固定内 gate 与新增外层 gate \(v_\ell\)）为 \(4d^2+6d+2\)：LayerNorm \(2d\) + q_proj \(d^2+d\) + kv_proj \(2d^2+2d\) + out_proj \(d^2+d\) + 固定内 gate 1 + 外层 gate 1；其中可训练参数为 \(4d^2+6d+1\)（固定内 gate 不更新）。前向近似 MAC/block 为 \(2Td^2+2Ld^2+2TLd\)（q/out 投影 \(2Td^2\)、kv 投影 \(2Ld^2\)、每头 QK+AV \(2TLd\)；不含归一化/逐元素小项）；无序列扫描、无专用 kernel 依赖，全部走现有 `F.scaled_dot_product_attention` / 线性层路径，bf16/AMP 与 `torch.compile` 友好；B=1（g=4 或 g=1）同构，无跨样本统计/窗口记忆，增量续训无需额外状态。
+
+| 档位/配置 | d | K | 每 block 参数 | 新增总参数（含固定 gate） | 可训练新增参数 | 备注/前向 MAC 量级 |
+|---|---|---|---|---|---|---|
+| tiny（CPU 冒烟） | 64 | 2 | 16,770 | 33,540 | 33,538 | CPU 秒级；Stage 0/CPU 测试用 |
+| small（CPU/小 GPU） | 128 | 4 | 66,306 | 265,224 | 265,220 | 仅参数可选路径，不做默认 |
+| 0.3b_stream（C984 screen） | 256 | 24 | 263,682 | 6,328,368 | 6,328,344 | ≈6.33M，约为 C977 AdaLN 1.99M 的 3.2×；T=64,L=256 时约 50.3M MAC/block、24 block 前向约 1.21G MAC/sample；若按有效 query T≈20.1 则约 38.8M MAC/block、约 0.93G MAC/sample；反向约 2× 前向量级，实际显存/步时以 GPU 1-step smoke 实测为准 |
+| 7b（scaling 极限） | 1024 | 32 | 4,200,450 | 134,414,400 | 134,414,368 | ≈134.4M；T=64,L=256 时约 704.6M MAC/block、32 block 前向约 22.55G MAC/sample；仅配置扩展路径，不做本次实验 |
+
+三档共享同一 `SourceCrossAttention` 实现与同一配置开关，不按档位分叉逻辑；`model/config.py` 预设只改 `dim/depth/heads` 等既有超参，不改调用约定。0.3B 24 block 增加约 6.33M 参数与每 sample 约 0.93–1.21G 前向 MAC（B=1,g=4 累积 4 步；g=1 同构但每步独立）；峰值显存取决于是否保存每 block 激活（实现前可选 checkpoint 策略，但本实验不新增需调参的开关；如 24GB 不足则 smoke 硬停止，不改预注册）。新增模块在旧 ckpt resume 时位于参数尾部，需按现有 prefix-preserving wiring 保留旧 optimizer 前缀并新增新参数状态；checkpoint 预期包含 `block_source_attn.*` 键（每 block 4 个 `SourceCrossAttention` 子模块相关键 + 外层 gate）；具体 key 数与参数计数在实现后 CPU 断言并写入 C984 audit。
+
+**5. 独立预注册 C984 摘要（已写、未运行）。** 预注册文件 `experiments/2026-12-25_c984-mlsr-source-reread-s100/prereg.md`，冻结记录 `raw/prereg_frozen.json`。核心固定项：
+- 起点 `/root/autodl-tmp/jepa_active/ckpt_ctrl_s5300_fresh.pt`（只读；preflight 断言当前默认协议：`decoder_source_cross_attn=true`、`decoder_source_adaln=false`、`spt_enabled=false`、`cross_text_dense_ce=false`、`cross_text_all_mask_query=true`、`core_norm_kind=layernorm`）；协议与 C977/C974/C973/C958 相同（0.3B hybrid、B=1/g=4、seed42、s5300→s5400 100 步、`--resume-data-skip 21200`、`--schedule-steps 300`、deterministic C887 配置（`:4096:8`、math SDPA、TF32 off、cudnn deterministic）、compile0/prefetch0、save-dtype bf16，旧 final SCA 与其 25× lr/固定 gate/`bound_out_unit` 全部同 C977）。
+- 两臂同一 job 顺序执行：**ctrl** `--decoder-block-source-attn 0 --spt-enabled 0`（无 `block_source_attn.*` 键）；**mlsr** `--decoder-block-source-attn 1 --spt-enabled 0`（唯一差别；预期 `cap=0.5`，24 个 block 模块，`block_source_attn.*` 键与新增参数 6,328,368；旧 final SCA 键/行为不变）。如实现最终命名/键名不同，须在运行前把确切 key 计数与 audit 断言补入预注册执行记录，不得改主门/阈值。
+- 评测：`scripts/eval_arm.py`（detail497 B/C + A text/image，bootstrap 2000 seed42，source-faithfulness/v2；evaluator SHA `b817b3734100c80f6bb13a42f4b28d6184b7eceb3b62116d96e98247470de3a7`）+ `scripts/extract_scalars.py` + `scripts/audit_ckpt_remote.py`；基座 s5300 参照和 ctrl 同 C977/C982 口径；主读数配对 bootstrap 2000 seed42。
+- 硬停止门：nonfinite/OOM/audit/cfg/机制断言失败；相对 ctrl 的 `Δsd_ce > +0.20` 或 `Δtop1 < −0.08` 或 `ΔA_text_ce > +0.10` 或 `ΔA_image_mse > +0.010`；**step50 中间评测**（同 evaluator，ctrl/mlsr 各保存 step50 ckpt）若触发同一硬停止阈值则立即停，不等到 100；非有限/梯度异常即刻停。
+- 100 步主门：机制生效（键/参数/finite、至少一个 `|γ_l|≥1e-4` 且 gate 梯度非零记录、24 模块）；`Δsd_ce` 95% CI 上界 <0；`Δsd_top1 ≥0` 且 `Δown−query_only ≥0`；A 守卫 `ΔA_text_ce ≤ +0.05`、`ΔA_image_mse ≤ +0.005`。全过才可另行预注册 200 步扩展；单 seed 通过也不默认化；100 步 FAIL 则 `stop_record`，不扫 cap/lr/步数/不重试同臂，不改默认/契约。
+- 结构化诊断（非门）：每 block `v_l/|γ_l|`、消息范数、attention hnorm/C_eff/top1/support@0.01（可复用 C983 探针扩展）、own−donor、allowed/contradiction mass、训练 loss/grad norm 轨迹、step50/100 差分、步时/峰值显存。C983 的注意力熵只作机制诊断代理（C2），不作为成功主证据；C3 明确降级为 Stage0 可行方向 + GPU 1-step smoke + step50 守卫，不冒充忠实预判门。
+
+**6. 实现与实验阶段顺序（E5；当前未执行实现/训练）。**
+1. **Stage 0 最小核心（CPU，本地）**：先实现最小 decoder 核心（含 2 个 block + 新 per-block SCA + outer gate）与 ctrl 对照；检查：init 前向逐位一致；init 旧参数梯度与 ctrl 一致；新 q/kv/out 参数梯度为 0；至少一个 outer gate 梯度非零且 nonzero 校准批内积；单步小 \(\eta\) 沿负梯度使校准损失下降（A6）；B=1/g=4 与 g=1 前向/反向有限；若 Stage0 任一失败，停，不进入代码主树实现/远程。
+2. **数学/Lean（已完成）**：本节 + `SourceReRead.lean` 编译通过、无 sorry/admit/axiom；若后续修改机制需同步更新 Lean 与本表。
+3. **CPU 不变量测试（`tests/`，tiny CPU 秒级）**：flag off 不建参数/旧模型逐位一致；开启 init 前向与 ctrl 逐位一致；旧参数梯度 init 相等；新消息参数 init 梯度为 0；outer gate 梯度 finite 且至少一门非零；B=1/g=4 和 g=1 前向/反向/一步更新/保存恢复 finite；resume 旧 ckpt 前缀保留；optimizer 分组中旧 final SCA 仍 25×、新模块 base lr；无跨样本统计；checkpoint key 数量/参数计数断言。只断言不变量，不写 run 曲线。
+4. **GPU 1-step smoke（仅在 Stage0 + CPU 测试通过后）**：0.3B stream s5300 ckpt，同一确定性配置，跑 1–2 step 测前向/反向/显存/步时/gate 梯度/旧 final SCA 行为；记录实测并核对 24GB 预算；若 OOM/不 finite/步时不可接受，停并报告，不进入 100 步。
+5. **C984 100 步两臂 screen**：按预注册顺序执行 ctrl/mlsr（同 job 单租约、双臂顺序、不抢占其他队列/租约），step50 中间评测 + step100 主评测；通过才另写 200 步扩展预注册；失败则 `stop_record` 并保持默认关闭。
+6. **默认化**：原预注册约定多 seed、多步及额外预注册通过前默认 False；**2026-12-25 用户指示先行将 `decoder_block_source_attn` 改为默认 True 以确保未来远程实验统一使用**（`0.3b_real` 历史 pin 显式保留 False；C984 双臂仍显式 0/1），`math/current-contract.md` 暂不改。
+
+**当前进度（2026-12-25，本地 CPU）**：Stage 0 CPU 最小核心 PASS；主树实现（`model/optin/source_reread.py` + `TextDecoder`/`MultimodalJEPA`/config/CLI/optimizer resume/update_scope wiring；2026-12-25 用户指示 `decoder_block_source_attn` 默认 True，显式 False 仍走旧路径）；`tests/test_mlsr_source_reread.py` 6 passed（`tests/` 全量 318 passed）；C984 仍未运行，GPU 1-step smoke 已提交队列 Q0248 等待 host 空闲，下一步不得跳过。
+
+**7. 可证伪预测（B4；仅诊断假设，C984 门才是权威阈值）。**
+- **H1（机制假设，正向）**：若 MLSR 的逐层 token-level 条件确实补足当前单层近均匀源读出的不足，则 100 步后至少一个外层门离开 0（`|γ_l|≥1e-4` 且训练轨迹中持续非零）且 `Δsd_ce ≤ −0.01`（95% CI 上界 <0）、`Δsd_top1 ≥ 0`、`Δown−query_only ≥ 0`，A 守卫通过；每 block gate 分布在不同深度可异质。
+- **H2（退化/失败，可证伪）**：若新模块 attention 仍近均匀、各 block 消息退化为相似源均值或 gate 几乎不动，则 `sd CE` 不改善或恶化、top1 下降或 `own−query_only` 为负；若硬停止触发则立即停。特别地，若所有 `|γ_l|` 在 100 步末 <1e-6 或 gate 梯度全 0，判机制未生效/需检查实现或 A6 失败，不解读为“MLSR 方向被否定”之外的结论。
+- **H3（保留旧路径的意义）**：若 ctrl 与 mlsr 在 `sd_pos` 上 hnorm/C_eff 差异极小但 CE 改善，可能是 gate 学到的均值加性项在起作用（不证明 token-level 路由收益）；若 hnorm 明显下降（如 Δhnorm ≤ −0.01）且同时 CE 改善，才支持 token-level 选择性增强解释；两者均为诊断而非主门。预测冻结：C984 主门不因这些诊断读数事后改变或调阈值。
+
+**8. 边界、非声称与不重开方向。** 不声称 MLSR 必然改善 source usage/CE/top1/语义正确性；不声称 T1 恒等初值等于训练安全；T2 仅证外层系数有界，不证消息/激活/梯度整体有界；T4 是条件累加界，需要实际残差上界；T3 是有限维表示分离 witness，不证学到；A6 仅给一阶可行方向公式并要求 Stage0 数值验证，不保证全局下降；C984 是 0.3B/detail497/B=1/100 步单 seed screen，不外推到 7B/多 seed/多模态全任务。**不重开/不混同已关闭方向**：不使用/不合并 C925–C930 attention temperature 或后验推理杠杆；不重开 C926 的 final 消息后验注入（本提案是每 block 独立 trainable 模块、从初始化联合训练，不是注旧消息）；不重开 C977 mean-AdaLN、C973 Cloze-TC、C974 reader-SPT、C964 SBPT、C543/C53 全前端/connector 解冻、MT-LRA、CD-NRD/RTA/RTA-SP、CAG-SM/DSVR/DSKR/LARM-SCA、C864/C867 等已关闭方向；不在本实验捆绑 SCSR 稀疏/一致性正则或任何新损失。若 C984 FAIL，本提案按预注册停止，可在新证据/新独立预注册下再讨论下一候选，不调 cap/lr/步数重试同一定义。
+
+依赖实现细节以现有代码为准：`model/decoder.py` 的 `SourceCrossAttention`/`TextDecoder.forward`、`model/jepa.py` 的参数挂载与 resume prefix wiring、`training/train.py` 的 `make_optimizer` 的 `source_cross_attn` 25× 分组与 deterministic 配置、现有 C977/C982 的评测/审计脚本；本提案不修改这些文件。
+
+
+<a id="sec-4.1.17"></a>
+#### 4.1.17 SPT 自动 z0 凸组合门控（Auto‑z0 Blend）：逐样本 query/reader 状态自适应（DEV；数学推导 T1–T8 + Lean `SptAutoZ0.lean`；已实现 opt-in，默认 `spt_input_mode=auto` 与 `spt_enabled=False` 不变；`query/reader` 仅保留模型检测；C985 100 步 screen（auto + 默认 depth=4）整体 CE/top1 改善但 own−query_only −0.163、primary −0.038 显著退化→`stop_record`，不扩步/不扫参/不默认化）
+
+**1. 动机。** §4.1.14 的 SPT 起点 `z0` 此前由人工 `spt_input_mode` 二选一：`reader`（`z0=txt_cross_ctx` 经 reader 读出后的 `txt_cross_z`，SPT 只做残差精修；C974 100/200 步 `stop_record_200`）或 `query`（`z0=txt_cross_ctx` 原始 masked 文本 query，SPT 取代 reader 作主输运；C982 100 步 `stop_record`）。两者本质都是同一个连续 Z 空间中的合法起点，分叉只是实验对照，不应作为面向模型的永久人工配置。C974 的固定 reader 起点使 path_cost 正则把位移压近 0；C982 的固定 query 起点让 SPT 从随机初始化承担全部 reader 工作，100 步冷启动不足、绝对 CE/top1 退化。本方案让模型逐样本决定起点在两状态之间的凸组合比例，不需人工模式开关。
+
+**2. 定义（逐坐标）。** 记两候选起点为 query 态 $z_q=\text{txt\_cross\_ctx}\in\mathbb R^{L\times d}$ 与 reader 态 $z_r=\text{txt\_cross\_z}\in\mathbb R^{L\times d}$（均在共同 Z 空间）。对各自按有效 token 做 masked mean 池化：
+$$\bar z_q=\frac{\sum_\ell v_\ell z_{q,\ell}}{\max(\sum_\ell v_\ell,1)},\qquad \bar z_r=\frac{\sum_\ell v_\ell z_{r,\ell}}{\max(\sum_\ell v_\ell,1)}\in\mathbb R^d .$$
+逐样本门控（只读两 Z 状态，不读输出模态/目标 token/外部标签）：
+$$h_b=[\bar z_{q,b};\bar z_{r,b}]\in\mathbb R^{2d},\quad \logit_b=W_2\,\mathrm{SiLU}(W_1 h_b+b_1)+b_2,\quad \alpha_b=\sigma(\logit_b)\in(0,1),$$
+$$z_{0,b,\ell}=(1-\alpha_b)\,z_{q,b,\ell}+\alpha_b\,z_{r,b,\ell}\in\mathbb R^d .$$
+同一 $\alpha_b$ 广播到该样本所有 token；随后从 $z_0$ 执行与 §4.1.14 完全相同的 SPT loop（默认深度 4、K=max_steps；门控/路径损失不变），并送入既有 decoder 与 CE。实现取末层零初始化 $W_2=0,b_2=0$，故初始化 $\logit=0,\alpha=1/2$（对称起点；两端等权）；无 batch 统计（仅逐样本 masked mean + 逐样本 MLP），B=1 与任意 B 逐样本一致；无噪声、无量化、无 encoder 非 Z 旁路；不改变 SPT 循环算子/损失/默认 `spt_enabled=False`。
+
+**3. 命题与 Lean 对应（`lean-math/LeanMath/Reasoning/SptAutoZ0.lean`，T1–T8 均无 sorry/axiom；逐坐标标量层面）。** 对单坐标定义 $\mathrm{blend}(z_q,z_r,\alpha)=(1-\alpha)z_q+\alpha z_r$：
+- **T1**：$\sigma(x)=1/(1+e^{-x})\in(0,1)$（`T1_sigmoid_mem_Ioo`）。
+- **T2**：端点退化 `blend z_q z_r 0=z_q`、`blend z_q z_r 1=z_r`（`T2_zero_query_endpoint`、`T2_one_reader_endpoint`）；故显式诊断 `query/reader` 是自动门控的端点特例。
+- **T3**：两端相等时凸组合恒等 `blend z z α=z`（`T3_idempotent`）。
+- **T4**：当 $0\le\alpha\le1$ 时 $|\mathrm{blend}(z_q,z_r,\alpha)|\le\max(|z_q|,|z_r|)$（`T4_abs_blend_le_max`），即逐坐标凸包界；由范数凸性，坐标版凸包界可推出向量范数不超过两端范数的最大者（该范数推论为标准的凸性结论，本 Lean 文件只形式化逐坐标标量界）。
+- **T5**：相对 query 端位移 $|\mathrm{blend}(z_q,z_r,\alpha)-z_q|=\alpha|z_r-z_q|$（`T5_abs_blend_sub_query`），说明 α 是 query→reader 的线性插值比例。
+- **T6/T7**：取 $\alpha=\sigma(x)$ 时 T4 凸包界与 T3 恒等成立（`T6_sigmoid_blend_abs_le_max`、`T7_sigmoid_idempotent`）。
+- **T8**：任意有限 logit 下 $\alpha=\sigma(x)\in(0,1)$ 严格凸组合，初始化 $\alpha=1/2$ 不落端点（`T8_sigmoid_strict_convex`）。
+
+**4. 边界与非声称。** 上述命题只保证前向凸组合连续、逐坐标有界、端点/idempotent 与无 batch 统计；**不证明** α 会学成最优混合、不证明不会塌缩到 0.5 或某一端、不证明 source usage / CE / top1 / 收敛/语义收益；初始化 0.5 是对称先验而非“自动最优”。是否优于 ctrl、是否优于固定 query/reader 端点必须通过新的独立预注册 screen 检验；若 FAIL 则按预注册停止，不扫学习率/初始化/深度/步数重试同定义。总损失仍仅原 decoder CE + 既有 SPT 项；本机制不新增辅助监督、不依赖目标 token/输出模态、不使用 `active_mask` oracle；不重开 C974/C975/C976/C977/C981/C982/C984 等已停止方向（C984 MLSR 是独立机制，本机制不与其合并）。
+
+**5. 代码与默认语义。** `model/optin/spt.py` 的 `SPTStatePath(z0_blend=True)` 创建 `z0_gate`（`Linear(2d,d)‑SiLU‑Linear(d,1)`，末层零初始化），`forward(..., z0_alt=...)` 返回 `z0_eff` 与 `z0_alpha`；`model/optin/config.py` 的 `spt_input_mode` 默认 `"auto"`（人工模式默认关闭，`query/reader` 仅在显式传入时用于模型检测/对照，且不创建 `z0_gate` 键、保持历史固定模式参数布局）；`model/jepa.py` 仅 auto 分支构造 `z0_blend=True`；`training/losses.py` auto 分支同时读取 `txt_cross_ctx` 与 `txt_cross_z` 并将 `z0_alt` 传入，SPT loss/位移统计以返回的 `z0_eff` 为参考起点；显式 query/reader 模式路径与旧行为逐位一致。新参数位于 `model.parameters()` 末尾（`spt.z0_gate.*`），沿用 `training/train.py` 的 resume prefix 保留 wiring；`spt_enabled=False` 时仍完全不建模块、不改前向/state_dict/默认契约。默认设置尚未因本机制改变，需等预注册 screen/复现证据。
+
+**6. 规模代价（仅新增 `z0_gate` MLP）。**
+| 档位 | `d` | 新增 `z0_gate` 参数 | 备注 |
+|---|---:|---:|---|
+| tiny（CPU 冒烟） | 16 | 545 | `2d²+d + d+1`；秒级 |
+| small | 128 | 33,025 | 与 SPT block 参数相比很小 |
+| 0.3b_stream | 256 | 131,585 | 逐样本顺序 MLP + masked mean；B=1/g=4 同构、无 batch 统计 |
+| 7b（scaling 极限） | 1024 | 2,099,201 | 仅配置扩展路径，未验证 |
+
+本表不计 SPT 既有 loop 参数（默认深度已改 4，见 §4.1.14/`spt_depth`）；新增门控参数与 B 线性相关、与序列长度无关，峰值显存增量可忽略；测试/审计仍以 `spt_key_count`/`spt_param_count` 与 `spt.z0_gate.*` 键存在性检查机制生效。
+
+---
+
+<details>
+<summary><strong>§4.1.18 内容掩码文本目标：chat_template 下的语义损失、池化与教师目标（DEV，2026-12-25）</strong></summary>
+
+<a id="sec-4.1.18"></a>
+
+**0. 问题动机与非声称。** C981 把默认数据协议改为 `concat + chat_template` 后，训练日志 `recon_txt` 从 3.97 降至 3.86，但 `raw_teacher_mean_cos_text` 0.979→0.961、`native_pool` 0.707→0.515、`cross_txt` 5.78→6.20，且旧协议 evaluator 出现严重“假退化”。只读探针进一步发现：100 条样本上 chat 模板控制 token 平均 13.18 个（占 valid 的 20.6%），控制 token CE≈1.82，caption 内容 CE≈4.53；在原 20-token 文本序列上，`recon_txt` 等目标混淆了“模板/控制 token 易预测”和“caption 语义变好”。本节定义 content mask $m_{b,\ell}$，只把 assistant caption 内容 token 视为语义内容，控制/角色/prompt/`<image>` token 保留在 encoder/decoder 上下文中但不进入文本语义损失、统计、池化与教师目标。**不声称**该机制 Guarantee source usage、收敛或评测收益；这些必须由预注册 screen 验证。
+
+**1. 符号与掩码定义。** 对样本 $b$、位置 $\ell\in[1,L]$：
+- $v_{b,\ell}\in\{0,1\}$：encoder 的 valid token 位（显式 valid mask 或 `ids != pad_id`）；
+- $m_{b,\ell}\in\{0,1\}$：content mask，且 $m\le v$；chat 协议下 $m=1$ 当且仅当 token 属于 assistant 消息中的 caption 内容（`text_alignment_mask`，并排除结构/特殊 token）；旧无模板协议下 $m=v$；
+- 控制/模板位 $c=v-m$。
+
+**2. 内容掩码损失口径。**
+- **Masked CE**：
+$$
+\mathcal L_{\mathrm{CE}}^{m}(\theta)=\frac{\sum_{\ell}m_{b,\ell}\,\mathrm{CE}_\ell(\theta)}{\max(\sum_{\ell}m_{b,\ell},1)} .
+$$
+其中 $\mathrm{CE}_\ell$ 为位置 $\ell$ 的交叉熵。对 $m=1$ 位置，梯度权重为 $1/N_m$（$N_m=\sum m$），对控制位 $\partial\mathcal L_{\mathrm{CE}}^{m}/\partial z_\ell=0$；旧口径 $\mathcal L_{\mathrm{CE}}^{v}$ 在 $m=v$ 时逐位退化为原实现。
+- **Masked token statistics / covariance**：对任何逐 token 统计 $s(x_\ell)$（中心锚、二阶矩、谱势）替换为
+$$
+\mu_m=\frac{\sum_\ell m_\ell x_\ell}{\sum_\ell m_\ell},\qquad
+C_m=\sum_\ell m_\ell (x_\ell-\mu_m)(x_\ell-\mu_m)^\top,
+$$
+并对 $C_m/N_m$ 计算谱势；$N_m<2$ 时沿用现有小 batch 旁路返回零。该替换使固定模板 token 不再进入协方差几何，且 $m=v$ 时与旧实现逐位一致。
+- **Masked attention pooling**：对文本 `SemanticAttentionPool` 的单查询注意力，将打分只在 content 位置归一化：
+$$
+a_\ell=\frac{m_\ell\exp(q^\top h_\ell/\sqrt{D})}{\sum_j m_j\exp(q^\top h_j/\sqrt{D})},\qquad
+h_{\mathrm{pool}}=\sum_\ell a_\ell h_\ell .
+$$
+控制位权重恒为 0（等价于 logits 加 $-\infty$）；若某样本 $N_m=0$ 则回退到 valid mask，避免 0/0。该池化输出对追加任意控制 token 不变；GPU 只需在 $[B,L]$ 上做一次 `masked_fill`，显存/算力增量 $O(BL)$。
+- **Caption-only 教师目标**：在线 encoder 仍吃完整 chat 序列并保留控制 token 上下文，但冻结 SigLIP2 文本教师的输入改为按 $m$ gather 后的 caption-only token 序列（不足 $L$ pad）
+$$
+\tilde x_b^{\mathrm{teach}}=\mathrm{pad}\big(\{x_{b,\ell}:m_{b,\ell}=1\},L\big),
+$$
+教师 pooled/global 目标由 $\tilde x^{\mathrm{teach}}$ 计算，在线侧对应使用 masked pooled 文本 Z 计算蒸馏损失。教师目标因此与 chat 模板选择无关；旧协议 $m=v$ 时 $\tilde x^{\mathrm{teach}}=x$，逐位保持旧行为。
+
+**3. 命题与 Lean 验证（`lean-math/LeanMath/Reasoning/ContentMasked.lean`，T1–T4 均无 sorry/axiom）。** 把 token 抽象为 `(is_content, value)`：
+- **T1**：`contentValues`/`maskedMean`/任意 content-only readout 在追加 control token 后不变（`T1_append_control_contentValues`、`T1_maskedMean_invariant`、`T1_contentReadout_invariant`）；全 content 时严格退化为原序列（`T1_allContent_values`）。对应 masked CE/均值只由 content token 决定、旧口径是 $m=v$ 的特例。
+- **T2**：masked attention 加权读出对追加 control token 不变（`T2_maskedAttention_invariant`），对应模板 token 不改变 masked pooling 输出。
+- **T3**：masked second moment 与任意依赖 contentValues 的 masked spectral 统计对 control token 不变（`T3_maskedSecondMoment_invariant`、`T3_maskedSpectralStat_invariant`），对应 content-only 反塌缩统计。
+- **T4**：caption-only teacher gather 对追加 control token 不变（`T4_teacherGather_invariant`），对应教师输入不含模板 token。
+
+**4. 边界与验收。** 上述命题只证明语义 loss/池化/教师目标不受固定模板 token 的**数值稀释**，不证明梯度动态、源使用、收敛或跨模态表示一定改善；masked attention 若发生所有 content 位置权重退化仍需监控 attention 熵/有效秩，不能以模板移除替代 source usage 机制。实现必须满足：$m=0$ 的 control 位不进入任何文本 CE/统计/教师输入；$m=v$ 时旧路径逐位不变；训练日志同时记录 content 与 control 分项；B=1/g=4 单样本微批可前向/反传/更新，显存峰值不增加。后续预注册 screen 需同时检验 chat-protocol 下 content CE、source_decidable CE / own−donor log-odds / top1 及旧协议回归，不能仅以总 loss 下降判优。
+
+</details>

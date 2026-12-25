@@ -5,7 +5,7 @@
 > **相关实验方向**：[Decoder 源消费、reader 与源条件通路](../../docs/experiments/experiment-index/decoder-source.md) · [Decoder 文本输出、LM Head 与生成解码](../../docs/experiments/experiment-index/decoder-output-head.md) · [动力学、Flow/Score、动作与轨迹](../../docs/experiments/experiment-index/dynamics-flow-action.md)
 > **相关功能页**：[语义对齐、坐标帧与源接口](alignment-coordinate.md) · [读出、探针、检索与文本输出头](readout-probe.md) · [区域—短语 Grounding 与区域源选择性](region-grounding.md) · [损失目标、跨模态 CE、对比与蒸馏](loss-objective.md)
 > 返回 [功能索引](README.md) · [math.md](../../math.md) · [全量章节路由](../section-index.md) · [现行契约](../current-contract.md)
-> 共 **53** 条（现行 7 / DEV 42 / 归档 3 / 混合 1）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
+> 共 **54** 条（现行 7 / DEV 43 / 归档 3 / 混合 1）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
 
 | 章节 | 功能 / 主题（检索关键词） | 状态 | Lean 证明（lean-math） |
 |---|---|---|---|
@@ -49,7 +49,10 @@
 | [§4.1.11](../dev.md#sec-4.1.11) | 对齐给出的是商结构，不是度量（P3）：样本 Gram 下曲率不可辨识、纤维一致性判据、集合值文本的率分配；P3.9 备注给出对齐/反塌缩的几何读法（一条度量真信号 + 环境塑形… | DEV | [FiberTolerance.lean](../../lean-math/LeanMath/Decoder/FiberTolerance.lean) · [CapacityBudget.lean](../../lean-math/LeanMath/InfoTheory/CapacityBudget.lean) |
 | [§4.1.12](../dev.md#sec-4.1.12) | Looped Z-Flow：速度场深度回环、深度坐标 \(s\) 与 flow 时间 \(t\) 分离、逐步速度监督、不动点误差与 flow 积分误差分解 | DEV | [LoopedFlowDepth.lean](../../lean-math/LeanMath/Decoder/LoopedFlowDepth.lean) |
 | [§4.1.13](../dev.md#sec-4.1.13) | system 0/1/2 作为 z 轨迹预算：深度截断、目标偏差、度量排序/约束投影与候选选择不可互相替代；V0–V6 与 C575 首轮… | DEV | [TrajectoryBudget.lean](../../lean-math/LeanMath/Reasoning/TrajectoryBudget.lean) |
-| [§4.1.14](../dev.md#sec-4.1.14) | 无噪 Z 状态路径输运（SPT）与 PSCO 校准：定点→区域路径、无噪约束、部分对齐掩码/自由方向、区域终点不可辨识、S0/S1/S2 与反馈/RL 边界；loop transformer 循环深度 K/步长 Δ 两轴可控、SSM 扫描适用边界、PSCO 可选投影角色；仅数学推导，未实现/未新增 Lean | DEV | — |
+| [§4.1.14](../dev.md#sec-4.1.14) | 无噪 Z 状态路径输运（SPT）与 PSCO 校准：路径/掩码/区域终点边界、loop 深度 K 与步长 Δ、SSM 扫描边界；Lean T1–T41；opt-in 已接入默认关，C974 100+200 步 stop_record_200 | DEV | [ZStatePathTransport.lean](../../lean-math/LeanMath/Reasoning/ZStatePathTransport.lean) · [ZStatePathTransportAdvanced.lean](../../lean-math/LeanMath/Reasoning/ZStatePathTransportAdvanced.lean) |
+| [§4.1.15](../dev.md#sec-4.1.15) | 源条件 AdaLN：decoder 每 block pre-LN 有界仿射调制 + 源 masked mean 摘要；零初始化恒等、有界、K 层复合界；opt-in 默认关，C977 100 步 screen stop_record | DEV | [SourceAdaLN.lean](../../lean-math/LeanMath/Reasoning/SourceAdaLN.lean) |
+| [§4.1.16](../dev.md#sec-4.1.16) | 多层逐块 token-level 源条件重读（MLSR）：decoder 每 block 独立零初始化源 cross-attn 残差 + 外层有界 gate，保留旧 final SCA；Lean T1–T4/S1–S2；主树 opt-in/CPU 测试通过、2026-12-25 默认开，C984 未运行 | DEV | [SourceReRead.lean](../../lean-math/LeanMath/Reasoning/SourceReRead.lean) |
+| [§4.1.18](../dev.md#sec-4.1.18) | 内容掩码文本目标：chat_template 下 assistant caption content mask 统一文本 CE/统计/pooling/教师 gather；T1–T4；旧协议 m=v 退化 | DEV | [ContentMasked.lean](../../lean-math/LeanMath/Reasoning/ContentMasked.lean) |
 | [§2.2.237](../dev.md#sec-2.2.237) | 区域不动点框架：条件 Flow 从 $Z_1$ 到 $R(c)$ 的路径凸性/精确 Euler 端点，及条件 PSCO 投影与文本区域目标（与 §4.1/§3.7.3 衔接） | DEV | [RegionConditionedTransport.lean](../../lean-math/LeanMath/Reasoning/RegionConditionedTransport.lean) |
 | [§2.2.238](../dev.md#sec-2.2.238) | Z 轨迹方向与输入角色：前向时间 rollout、条件变换方向、视频/机器人输入组合与中间反馈修正（与 §2.2.237/§4.1 衔接） | DEV | [TrajectoryDirection.lean](../../lean-math/LeanMath/Reasoning/TrajectoryDirection.lean) |
 | [§2.2.239](../dev.md#sec-2.2.239) | 相对条件：相对位移区域 \(R(c;Z_1)=Z_1+D(c)\)、幅度控制/零位移特例、相对投影与相对条件 Flow 端点、方向互斥判据（与 §2.2.237/§2.2.238 衔接） | DEV | [RelativeRegion.lean](../../lean-math/LeanMath/Reasoning/RelativeRegion.lean) |

@@ -1211,7 +1211,6 @@ class MultimodalJEPA(nn.Module):
             from model.optin.image_flow import ImageFlowDecoder
             patch_dim = cfg.vision_patch ** 2 * cfg.image_channels
             self.image_flow = ImageFlowDecoder(self.image_decoder, cfg.dim, patch_dim)
-
         # —— PSCO 状态依赖收缩算子（§3.7.3）：共享 Z 上的自映射，防塌缩 ——
         self.psi_layer = (
             PsiLayer(cfg.dim, cfg.psi_transient_steps, cfg.psi_scan_steps,
@@ -1758,6 +1757,63 @@ class MultimodalJEPA(nn.Module):
                 capacity, cfg.dim, image_teacher_dim, text_teacher_dim)
         if getattr(cfg, "share_frontend_proj", False):
             self._tie_shared_frontend_projs()
+        # DEV §4.1.14 / SPT：opt-in 无噪 Z 内状态路径输运（默认关闭时不建参数，旧路径逐位不变）。
+        # 注册顺序放在 __init__ 末尾：新 opt-in 参数位于 model.parameters() 尾部，
+        # 使旧 ckpt resume 时 optimizer 参数组前缀严格对应历史参数（C974 wiring）。
+        self.spt = None
+        if bool(getattr(cfg, "spt_enabled", False)):
+            from model.optin.spt import SPTStatePath
+            _spt_mode = str(getattr(cfg, "spt_input_mode", "auto") or "auto")
+            if _spt_mode in ("", "none", "off"):
+                _spt_mode = "auto"
+            if _spt_mode not in ("auto", "query", "reader"):
+                raise ValueError(
+                    f"SPT spt_input_mode 只支持 auto|query|reader，收到 {_spt_mode}")
+            if str(getattr(cfg, "cross_text_gen_point", "reader") or "reader") != "reader":
+                raise ValueError("SPT 需要 cross_text_gen_point=reader")
+            if int(getattr(cfg, "cross_txt_extra_slots", 0) or 0) > 0:
+                raise ValueError("SPT 暂不支持 cross_txt_extra_slots>0")
+            _spt_steps = int(getattr(cfg, "spt_steps", 0) or 0)
+            _spt_max = int(getattr(cfg, "spt_max_steps", 4) or 4)
+            if _spt_steps < 0 or _spt_steps > _spt_max:
+                raise ValueError(f"SPT spt_steps={_spt_steps} 必须在 [0,{_spt_max}]")
+            self.spt = SPTStatePath(
+                cfg.dim,
+                depth=int(getattr(cfg, "spt_depth", 4) or 4),
+                heads=_decoder_heads(cfg.dim),
+                mlp_ratio=float(getattr(cfg, "spt_mlp_ratio", 4.0) or 4.0),
+                grad_checkpoint=bool(getattr(cfg, "spt_grad_checkpoint", False)),
+                max_steps=_spt_max,
+                step_min=float(getattr(cfg, "spt_step_min", 0.05)),
+                step_max=float(getattr(cfg, "spt_step_max", 1.0)),
+                stop_threshold=float(getattr(cfg, "spt_stop_threshold", 0.5)),
+                gate_enabled=bool(getattr(cfg, "spt_gate_enabled", True)),
+                gate_temperature=float(getattr(cfg, "spt_gate_temperature", 1.0)),
+                gate_init_bias=float(getattr(cfg, "spt_gate_init_bias", 0.0)),
+                z0_blend=(_spt_mode == "auto"),
+            )
+        # DEV §4.1.15：opt-in 源条件 AdaLN（默认关闭不建参数、旧路径逐位不变）。
+        # 同样注册在 __init__ 末尾：新参数位于 model.parameters() 尾部，resume 旧 ckpt
+        # 时 optimizer 按组前缀保留旧参数动量（C974 wiring 复用）。
+        self.source_adaln = None
+        if bool(getattr(cfg, "decoder_source_adaln", False)):
+            from model.optin.source_adaln import SourceAdaLN
+            self.source_adaln = SourceAdaLN(cfg.dim, int(cfg.depth))
+            self.text_decoder._source_adaln_ref = [self.source_adaln]
+        # DEV §4.1.16：opt-in MLSR 多层逐块源条件重读（默认关闭不建参数、旧路径逐位不变）。
+        # 新参数同样注册在 __init__ 末尾，便于旧 ckpt resume 时 optimizer 前缀保留。
+        self.block_source_attn = None
+        if bool(getattr(cfg, "decoder_block_source_attn", False)):
+            from model.optin.source_reread import SourceReRead
+            _td_blocks = getattr(getattr(self.text_decoder, "decoder", None), "blocks", None)
+            if _td_blocks is None or len(_td_blocks) != int(cfg.depth):
+                raise ValueError(
+                    "decoder_block_source_attn 需要 text_decoder blocks 数与 cfg.depth 一致"
+                    f"（blocks={None if _td_blocks is None else len(_td_blocks)}, "
+                    f"depth={int(cfg.depth)}）")
+            self.block_source_attn = SourceReRead(
+                cfg.dim, int(cfg.depth), _decoder_heads(cfg.dim))
+            self.text_decoder._block_source_attn_ref = [self.block_source_attn]
 
     def _apply_frontend_proj_kind(self, encoder, seed):
         """按 cfg.frontend_proj_kind 替换 SigLIP patch_embed.proj。
@@ -2309,7 +2365,8 @@ class MultimodalJEPA(nn.Module):
                 return_contrib=False, return_weighted=False, global_micro_step=None,
                 region_meta=None, joint_window_recorder=None,
                 good_view_img=None, good_view_txt=None, image_keys=None,
-                micro_index=None, grad_accum=None, sbpt_loss_mask=None):
+                micro_index=None, grad_accum=None, sbpt_loss_mask=None,
+                text_alignment_mask=None):
         """训练前向。mode="pretrain"：编码→对齐/推理→解码（§2-§5）；
         mode="flow"：只训速度场 v_ψ（§4.2(e)），冻结 E_ξ/E_θ，仅 velocity 产生梯度。
 
@@ -2335,6 +2392,7 @@ class MultimodalJEPA(nn.Module):
                               micro_index=micro_index,
                               grad_accum=grad_accum,
                               sbpt_loss_mask=sbpt_loss_mask,
+                              text_alignment_mask=text_alignment_mask,
                               source_gate=bool(getattr(self.cfg, "source_gate_value", False)))
 
     def _forward_flow(self, img, txt, pad_id=None):
@@ -3246,6 +3304,17 @@ class MultimodalJEPA(nn.Module):
             # the shared image_decoder weights still have to match exactly.
             allowed_missing += ("image_flow.patch_in.", "image_flow.time_mlp.",
                                 "image_flow.velocity_head.", "image_flow.time_embed.freqs")
+        if getattr(self, "spt", None) is not None:
+            # Opt-in SPT 是全新无噪路径模块；旧 ckpt resume 时按构造初始化缺失的 spt.*。
+            allowed_missing += ("spt.",)
+        if getattr(self, "source_adaln", None) is not None:
+            # DEV §4.1.15 opt-in 源条件 AdaLN；旧 ckpt resume 时按构造（末层零初始化）
+            # 初始化缺失的 source_adaln.*，逐位保持 baseline 起点。
+            allowed_missing += ("source_adaln.",)
+        if getattr(self, "block_source_attn", None) is not None:
+            # DEV §4.1.16 opt-in MLSR；旧 ckpt resume 时按构造（outer gate 零初始化）
+            # 初始化缺失的 block_source_attn.*，初始化点逐位保持 baseline 起点。
+            allowed_missing += ("block_source_attn.",)
         if int(getattr(self.cfg, "flow_loop_depth", 1)) > 1:
             # DEV §4.1.12：深度坐标嵌入是 opt-in 新参数；旧 ckpt 没有时保留零初始化。
             allowed_missing += ("velocity.depth_embed.",)

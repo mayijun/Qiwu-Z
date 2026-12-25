@@ -5,7 +5,7 @@
 > **相关实验方向**：[训练、优化器、调度与恢复](../../docs/experiments/experiment-index/training-optimizer.md) · [数据、评测与实验协议审计](../../docs/experiments/experiment-index/data-eval-protocol.md) · [损失目标、蒸馏与训练目标设计](../../docs/experiments/experiment-index/loss-objective.md)
 > **相关功能页**：[损失目标、跨模态 CE、对比与蒸馏](loss-objective.md) · [推理、算子谱系、时间轴与反馈](reasoning-operator.md) · [损失与跨模态诊断（§2.2.16 C 系列及证据）](loss-diagnostics.md) · [语义对齐、坐标帧与源接口](alignment-coordinate.md)
 > 返回 [功能索引](README.md) · [math.md](../../math.md) · [全量章节路由](../section-index.md) · [现行契约](../current-contract.md)
-> 共 **27** 条（现行 5 / DEV 21 / 归档 0 / 混合 1）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
+> 共 **28** 条（现行 5 / DEV 22 / 归档 0 / 混合 1）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
 
 | 章节 | 功能 / 主题（检索关键词） | 状态 | Lean 证明（lean-math） |
 |---|---|---|---|
@@ -37,3 +37,4 @@
 | [§2.2.234](../dev.md#sec-2.2.234) | 结构 S1 落地：pooled dense-token skip-readout（raw dense + official 2-epoch paired seeds 42/43；C688 预注册；含 residual_only 退化 `poolMean_residual`） | DEV | [DensePatchReadout.lean](../../lean-math/LeanMath/Encoder/DensePatchReadout.lean) |
 | <a id="sec-2.2.288"></a>[§2.2.288](../archive.md#sec-2.2.288) | 语义池化查询—头学习率解耦（QLR-SAP）：query 独立 lr 组，不改参数/前向/损失/Z；Lean 5；C874 100 步 G0/G1/G3 PASS，仅 G2 zeroattn 非劣 FAIL 停止 | ARCHIVE（C874 停；默认关） | [SemanticPoolQueryLR.lean](../../lean-math/LeanMath/Encoder/SemanticPoolQueryLR.lean)（5 条） |
 | [§2.2.304](../dev.md#sec-2.2.304) | 源平衡配对训练分布（SBPT）：只改训练数据分布（同 query 异源异目标配对），标准 CE 不变；源无关配对 CE≥log2、先验偏移不能破地板、配对 CE<log2 为源使用证书；Lean 9 条；未实现、未预注册、不改默认 | DEV | [SourceBalancedPairing.lean](../../lean-math/LeanMath/Encoder/SourceBalancedPairing.lean) |
+| [§2.2.305](../dev.md#sec-2.2.305) | 训练-评测查询协议一致性（Cloze-TC）：全 mask query 训练 p(y\|z) 与 cloze 评测 p(y\|q,z) 的协议错位风险差=I(Y;Q\|Z)≥0；条件独立为零；2×2×2 见证 gap=log2；复用 `cross_text_all_mask_query=False` 开关 + resume 显式覆盖；Lean P1–P4；未预注册前不改默认 | DEV | [ProtocolConditionalGap.lean](../../lean-math/LeanMath/InfoTheory/ProtocolConditionalGap.lean) |

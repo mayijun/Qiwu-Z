@@ -15,6 +15,7 @@ import LeanMath.InfoTheory.ReconInformationGap
 import LeanMath.InfoTheory.CapacityBudget
 import LeanMath.InfoTheory.DataRankCeiling
 import LeanMath.InfoTheory.ProtocolConsistency
+import LeanMath.InfoTheory.ProtocolConditionalGap
 import LeanMath.InfoTheory.PooledFrame
 import LeanMath.InfoTheory.StreamFrame
 import LeanMath.InfoTheory.PooledCone
@@ -392,6 +393,11 @@ import LeanMath.Reasoning.ConditionIsolation
 import LeanMath.Reasoning.RelativeConditioning
 import LeanMath.Reasoning.DriftingField
 import LeanMath.Reasoning.ContinuousConditionTransport
+import LeanMath.Reasoning.ZStatePathTransport
+import LeanMath.Reasoning.ZStatePathTransportAdvanced
+import LeanMath.Reasoning.SourceAdaLN
+import LeanMath.Reasoning.SourceReRead
+import LeanMath.Reasoning.SptAutoZ0
 
 -- 阶段三·解码 / 生成
 import LeanMath.Decoder.ImageReconReduction
@@ -425,3 +431,4 @@ import LeanMath.Encoder.DecoderSourceOrthogonalFrame
 import LeanMath.Encoder.ConnectorTokenAdapter
 import LeanMath.Encoder.GeometryAgnosticViewAlignment
 import LeanMath.Encoder.GeometryConditionedViewFusion
+import LeanMath.Reasoning.ContentMasked

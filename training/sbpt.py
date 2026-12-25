@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import io
 import json
-from pathlib import Path
 
 import torch
 import pyarrow.parquet as pq
@@ -135,6 +134,10 @@ class SBPTRuntime:
     def set_state(self, state: dict | None) -> None:
         if not state:
             return
+        if int(state.get("manifest_pairs", len(self.pairs))) != len(self.pairs):
+            raise ValueError(
+                f"sbpt resume state manifest_pairs={state.get('manifest_pairs')} "
+                f"!= 当前 manifest {len(self.pairs)}")
         self.pairs_consumed = int(state.get("pairs_consumed", 0))
         self.paired_micro_steps = int(state.get("paired_micro_steps", 0))
         self.natural_micro_steps = int(state.get("natural_micro_steps", 0))
@@ -204,5 +207,5 @@ class SBPTRuntime:
         if int(ids[pos]) != int(token_id):
             raise ValueError(
                 f"sbpt row {row} pos {pos} token id {ids[pos]} != manifest {token_id}；"
-                "manifest 必须使用训练相同的 encode_text(add_special_tokens=False) 构造")
+                "manifest 必须使用训练相同的 SigLIPTokenizer/encode_text 口径构造")
         return ids

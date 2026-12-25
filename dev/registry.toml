@@ -45,6 +45,16 @@ family = "metrics"
 why = "任意兼容 JEPA ckpt + manifest/固定 eval 的只读跨模态检索、语义 overlap 与 PR/dead-dim 几何审计；保护基可由外部 npz 或 ckpt 内 adaptive_frame.U 提供，样本数/seed/tap/输出均参数化，不绑定某个 run、维度或实验编号；特征级统一入口见 probe:semantic_alignment（合并 sample-level 与最小对反事实对齐）"
 
 [[tool]]
+name = "probe:tgc_rta_audit"
+family = "metrics"
+why = "任意兼容 JEPA ckpt + 固定 eval 的只读 TGC-RTA 分解审计：image/text 分别输出 raw 与 target-center 的 cohort-mean/gauge 项、centered 逐样本项、running target-mean buffer 范数/滞后/cos 与身份恒等误差；参数化 ckpt/eval/batch/limit/device/输出，不绑定 run、维度、数据集或实验编号；不修改模型/默认/训练状态"
+
+[[tool]]
+name = "probe:image_text_alignment_audit"
+family = "metrics"
+why = "任意兼容 JEPA ckpt + 固定 eval 的只读 image/text 几何审计：teacher、SAP 语义通道、token 残差通道的 paired/offdiag 余弦、双向检索、RSA、线性 CKA、正交 Procrustes 与 shuffle 对照，附通道能量及可选多 caption 教师分散度；参数化 ckpt/eval/limit/device/permutations/seed/输出，不绑定 run、维度、数据集或实验编号；Procrustes 仅诊断不作训练机制"
+
+[[tool]]
 name = "probe:semantic_alignment"
 family = "metrics"
 mandatory_for_ckpt = true

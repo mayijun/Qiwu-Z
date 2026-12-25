@@ -940,3 +940,31 @@ class OptInConfig:
     sbpt_step_paired: int = 0      # 每周期 p 个 paired step；要求 0<p≤q
     sbpt_manifest: str = ""        # 配对 manifest JSON（encode_text add_special_tokens=False 口径）
     sbpt_parquet: str = ""         # 源 image/caption parquet 路径（按 manifest row 取图）
+    # —— DEV §4.1.14 SPT：无噪 Z 内状态路径输运（默认关闭；不改默认路径/不建参数）——
+    # 开启后跨模态文本 Z 由 SPTStatePath 生成：z_{k+1}=z_k+Δ_k v(z_k,c,k)，c 为源 token；
+    # 默认 auto 使用自动 z0 门控（§4.1.17）：query/reader 两状态逐样本凸组合；
+    # spt_input_mode 人工模式默认关闭，query/reader 仅保留用于模型检测/对照。
+    # 默认 spt_enabled=False 时不创建模块、不解码/损失/state_dict 改动，旧路径逐位相同。
+    spt_enabled: bool = False
+    spt_input_mode: str = "auto"  # auto（默认自动 z0 门控）| query/reader（仅模型检测用显式覆盖）
+    spt_depth: int = 4               # LOOP 内每步串联的 TransformerBlock 层数（默认 4 层；仅 spt_enabled=True 生效）
+    spt_max_steps: int = 4
+    spt_steps: int = 0               # 0=用 max_steps；>0 固定 K（须 ≤max_steps）
+    spt_mlp_ratio: float = 4.0
+    spt_step_min: float = 0.05
+    spt_step_max: float = 1.0
+    spt_stop_threshold: float = 0.5
+    spt_gate_enabled: bool = True
+    spt_gate_temperature: float = 1.0
+    spt_gate_init_bias: float = 0.0
+    spt_grad_checkpoint: bool = False
+    spt_endpoint_weight: float = 0.0      # 仅提供 z_target/box 时生效（当前跨模态路径端点由 decoder CE 提供）
+    spt_path_cost_weight: float = 0.0     # 总步长/步数代价（Σ Δ_k）
+    spt_path_energy_weight: float = 0.0   # 离散路径能量（Σ 0.5·Δ_k·mean‖v_k‖²）
+    spt_intermediate_weight: float = 0.0  # 过程标签监督权重（需要 intermediate_targets）
+    spt_stop_weight: float = 0.0          # 停止头 BCE（需要 stop_target）
+    spt_free_weight: float = 0.0          # 自由方向保持（需要 free_mask）
+    spt_gate_weight: float = 0.0          # 门控 BCE（需要 gate_target 或 gate_residual_threshold）
+    spt_gate_residual_threshold: float | None = None  # None/≤0 表示未设置
+    spt_gate_margin: float = 0.0          # 残差伪标签阈值附近忽略带宽度（≥0）
+    spt_id_weight: float = 0.0            # 恒等/closed 样本零位移正则（需要 gate_target 或 active_mask）

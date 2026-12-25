@@ -5,7 +5,7 @@
 > **相关实验方向**：[数据、评测与实验协议审计](../../docs/experiments/experiment-index/data-eval-protocol.md) · [语义对齐、坐标帧与跨模态对应](../../docs/experiments/experiment-index/alignment-coordinate.md)
 > **相关功能页**：[语义对齐、坐标帧与源接口](alignment-coordinate.md) · [谱势反塌缩与谱健康](anticollapse-spectral.md) · [记忆系统、M̄ 与矩统计](memory-moments.md) · [Decoder、源消费、Flow Matching 与生成](decoder-flow.md)
 > 返回 [功能索引](README.md) · [math.md](../../math.md) · [全量章节路由](../section-index.md) · [现行契约](../current-contract.md)
-> 共 **32** 条（现行 0 / DEV 14 / 归档 18 / 混合 0）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
+> 共 **33** 条（现行 0 / DEV 15 / 归档 18 / 混合 0）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
 
 | 章节 | 功能 / 主题（检索关键词） | 状态 | Lean 证明（lean-math） |
 |---|---|---|---|
@@ -41,3 +41,4 @@
 | [§8.7](../archive.md#sec-8.7) | 规模缩减到底省在哪 | 归档 | — |
 | [§8.8](../archive.md#sec-8.8) | 前提核对（对照 math.md 既有契约） | 归档 | — |
 | [§2.2.281](../dev.md#sec-2.2.281) | 条件 dropout 嵌套残差分解与在线可预测性场 CD-NRD：嵌套投影、残差/增量能量、链式分解与交互项、条件 dropout 无偏测量；§9 Lean 清单 | DEV（阶段 1/2 PASS；默认关） | [PredictabilityDecomposedTarget.lean](../../lean-math/LeanMath/InfoTheory/PredictabilityDecomposedTarget.lean)（§2.2.281 共 13 条主定理） |
+| [§2.2.305](../dev.md#sec-2.2.305) | 训练-评测查询协议错位的条件风险分解（Cloze-TC）：仅源 p(y\|z) 与全条件 p(y\|q,z) 的评测风险差=I(Y;Q\|Z)≥0，条件独立为零，2×2×2 见证 gap=log2；Lean P1–P4；opt-in 开关已用、未默认 | DEV | [ProtocolConditionalGap.lean](../../lean-math/LeanMath/InfoTheory/ProtocolConditionalGap.lean) |

@@ -890,6 +890,38 @@ def add_optin_arguments(parser):
     parser.add_argument("--source-gate-value",
                         type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
                         help="读入 dev/eval_source_gate.py 的 decision.source_gate（只读评测结果，不参与反传；默认 False）")
+    # —— DEV §4.1.14 SPT：无噪 Z 内状态路径输运（opt-in，默认关闭/不改旧路径）——
+    parser.add_argument("--spt-enabled",
+                        type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
+                        help="开启 SPT 跨模态 Z 输运主干（默认 False：不建模块/不改前向与损失）")
+    parser.add_argument("--spt-input-mode", choices=["auto", "query", "reader"],
+                        default=None,
+                        help="SPT 起点 z0：默认 auto（自动门控凸组合 query/reader Z，人工模式关闭）；"
+                             "query/reader 仅保留用于模型检测/对照")
+    parser.add_argument("--spt-depth", type=int, default=None)
+    parser.add_argument("--spt-max-steps", type=int, default=None)
+    parser.add_argument("--spt-steps", type=int, default=None,
+                        help="固定 K；0 表示用 max_steps")
+    parser.add_argument("--spt-mlp-ratio", type=float, default=None)
+    parser.add_argument("--spt-step-min", type=float, default=None)
+    parser.add_argument("--spt-step-max", type=float, default=None)
+    parser.add_argument("--spt-stop-threshold", type=float, default=None)
+    parser.add_argument("--spt-gate-enabled",
+                        type=lambda s: s.lower() in ("1", "true", "yes"), default=None)
+    parser.add_argument("--spt-gate-temperature", type=float, default=None)
+    parser.add_argument("--spt-gate-init-bias", type=float, default=None)
+    parser.add_argument("--spt-grad-checkpoint",
+                        type=lambda s: s.lower() in ("1", "true", "yes"), default=None)
+    parser.add_argument("--spt-endpoint-weight", type=float, default=None)
+    parser.add_argument("--spt-path-cost-weight", type=float, default=None)
+    parser.add_argument("--spt-path-energy-weight", type=float, default=None)
+    parser.add_argument("--spt-intermediate-weight", type=float, default=None)
+    parser.add_argument("--spt-stop-weight", type=float, default=None)
+    parser.add_argument("--spt-free-weight", type=float, default=None)
+    parser.add_argument("--spt-gate-weight", type=float, default=None)
+    parser.add_argument("--spt-gate-residual-threshold", type=float, default=None)
+    parser.add_argument("--spt-gate-margin", type=float, default=None)
+    parser.add_argument("--spt-id-weight", type=float, default=None)
 
 
 def optin_config_kwargs(args, _scon_ids=(), _scon_prior=(), _scon_bias=(), _wp_holdout=()):
@@ -1469,4 +1501,31 @@ def optin_config_kwargs(args, _scon_ids=(), _scon_prior=(), _scon_bias=(), _wp_h
         gen_ramp_end=args.gen_ramp_end,
         source_gate_max_frac=args.source_gate_max_frac,
         source_gate_value=args.source_gate_value,
+        # DEV §4.1.14 SPT（默认关闭）
+        spt_enabled=(None if getattr(args, "spt_enabled", None) is None
+                     else bool(args.spt_enabled)),
+        spt_input_mode=getattr(args, "spt_input_mode", None),
+        spt_depth=getattr(args, "spt_depth", None),
+        spt_max_steps=getattr(args, "spt_max_steps", None),
+        spt_steps=getattr(args, "spt_steps", None),
+        spt_mlp_ratio=getattr(args, "spt_mlp_ratio", None),
+        spt_step_min=getattr(args, "spt_step_min", None),
+        spt_step_max=getattr(args, "spt_step_max", None),
+        spt_stop_threshold=getattr(args, "spt_stop_threshold", None),
+        spt_gate_enabled=(None if getattr(args, "spt_gate_enabled", None) is None
+                          else bool(args.spt_gate_enabled)),
+        spt_gate_temperature=getattr(args, "spt_gate_temperature", None),
+        spt_gate_init_bias=getattr(args, "spt_gate_init_bias", None),
+        spt_grad_checkpoint=(None if getattr(args, "spt_grad_checkpoint", None) is None
+                             else bool(args.spt_grad_checkpoint)),
+        spt_endpoint_weight=getattr(args, "spt_endpoint_weight", None),
+        spt_path_cost_weight=getattr(args, "spt_path_cost_weight", None),
+        spt_path_energy_weight=getattr(args, "spt_path_energy_weight", None),
+        spt_intermediate_weight=getattr(args, "spt_intermediate_weight", None),
+        spt_stop_weight=getattr(args, "spt_stop_weight", None),
+        spt_free_weight=getattr(args, "spt_free_weight", None),
+        spt_gate_weight=getattr(args, "spt_gate_weight", None),
+        spt_gate_residual_threshold=getattr(args, "spt_gate_residual_threshold", None),
+        spt_gate_margin=getattr(args, "spt_gate_margin", None),
+        spt_id_weight=getattr(args, "spt_id_weight", None),
     )

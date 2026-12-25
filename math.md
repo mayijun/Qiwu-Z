@@ -1,6 +1,6 @@
 # 数学文档索引
 
-> 本页只负责导航，不保存推导。**修改模型前默认阅读 [现行数学契约](math/current-contract.md)**；**按功能 / 机制检索先进入 [数学功能分类索引](math/function-index/README.md)**，按原 § 编号定位进入 [全量章节路由](math/section-index.md)。DEV 候选理论与已否定的 archive 理论分开管理，二者都不是当前代码依据。
+> 本页只负责导航，不保存推导。**修改模型前默认阅读 [现行数学契约](math/current-contract.md)**；**按功能 / 机制检索先进入 [数学功能分类索引](math/function-index/README.md)**，按原 § 编号定位进入 [全量章节路由（分片入口）](math/section-index.md)。DEV 候选理论与已否定的 archive 理论分开管理，二者都不是当前代码依据。
 
 ## 文档入口
 
@@ -13,7 +13,7 @@
 | [现行完整推导](math/active.md) | 修改具体机制时按 § 局部检索；包含仍在执行路径上的详细推导和诊断，不必通读 |
 | [DEV 数学分支](math/dev.md) | **仍有使用可能**：候选构造、未启用/暂时移除但未被证伪的方案、开放问题、待证或待实验理论；不是当前实现依据 |
 | [archive 数学理论](math/archive.md) | **无继续使用依据或已明确否定**：反例、硬约束禁止、已排除方向、被替代结论及纯历史实现记录 |
-| [全量章节路由](math/section-index.md) | 按原 § 编号查找章节及其现行 / DEV / archive 状态；需要精确定位时再读 |
+| [全量章节路由（分片入口）](math/section-index.md) | 按原 § 编号查找章节及其现行 / DEV / archive 状态；正文在 `math/section-index/*.md` 分片，需要精确定位时再读对应分片 |
 | [Lean 形式化说明](lean-math/README.md) | 定理清单、构建方式、证明范围与已知缺口；全量对照见 [§1.0](math/active.md#sec-1.0) |
 | [数学契约/假设登记表](math/claims.md) | 现行执行路径上机制的 code ↔ § ↔ Lean ↔ test 四向登记；由 `python scripts/repo_tool.py math check` 校验 |
 
@@ -63,9 +63,9 @@
 ## 细粒度定位
 
 - **按功能 / 机制检索**：进入 [math/function-index/README.md](math/function-index/README.md)，选择功能页后按行内 § 链接进入原文；多标签章节可从相关功能页进入。
-- **按原 § 编号定位**：进入 [math/section-index.md](math/section-index.md)；`§x.y` 是稳定定位符，代码注释与历史讨论均使用它。
+- **按原 § 编号定位**：进入 [math/section-index.md](math/section-index.md) 路由页，按前缀打开 `math/section-index/*.md` 对应分片（或用 `repo_tool.py math get <§>` 自动定位）；`§x.y` 是稳定定位符，代码注释与历史讨论均使用它。
 - **按 Lean 证明定位**：进入 [lean-math/README.md](lean-math/README.md) 或 [§1.0 Lean 对照](math/active.md#sec-1.0)；功能页的 Lean 列只作定位入口，证明范围以其文件与 [§1.0](math/active.md#sec-1.0) 为准。
-- **兼容旧链接**：`math-Lnnn` 锚点保留在 [section-index.md](math/section-index.md) 中，旧的 `math.md#Lnnn` 链接可定位到对应路由行。
+- **兼容旧链接**：`math-Lnnn` 锚点保留在 `math/section-index/*.md` 对应分片行中，旧的 `math.md#Lnnn` 链接可按原 § 路由定位到对应行。
 
 ## 维护约定
 
@@ -74,4 +74,4 @@
 - 只有被否定、违反硬约束、明确排除、被替代或仅保留历史价值的内容才迁入 `math/archive.md`。暂时默认关闭不等于无使用潜力，不得仅因此放入 archive。
 - 保留原 § 编号，同一推导只在一个主分册维护；父节或子节状态不同可以标为“混合”，但不要重复复制正文。章节迁入 `archive.md` 后，原分册保留 `<a id="sec-x.y">` 指针，不删除旧锚点。
 - 新链接直接使用 `math/active.md`、`math/dev.md` 或 `math/archive.md` 的 `#sec-x.y` 锚点；不要再使用易漂移的 `math.md#L行号`。
-- 新增或迁移章节后更新 [全量章节路由](math/section-index.md)，并在 [功能分类索引](math/function-index/README.md) 对应功能页补一行（跨功能章节按多标签挂到相关页）；常用任务变化时同步更新本页。索引只放定位摘要，不复制完整推导。
+- 新增或迁移章节后更新 `math/section-index/*.md` 对应前缀分片（入口 [全量章节路由](math/section-index.md)），并在 [功能分类索引](math/function-index/README.md) 对应功能页补一行（跨功能章节按多标签挂到相关页）；常用任务变化时同步更新本页。索引只放定位摘要，不复制完整推导。

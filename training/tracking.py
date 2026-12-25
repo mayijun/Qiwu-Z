@@ -81,6 +81,13 @@ TRUNK_GROUPS: tuple[TrackingGroup, ...] = (
         enabled=lambda c: int(getattr(c, "sbpt_step_period", 0) or 0) > 0,
     ),
     TrackingGroup(
+        "trunk_spt",
+        stats=("spt_*",),
+        parts=("spt",),
+        contrib=("spt",),
+        enabled=lambda c: bool(getattr(c, "spt_enabled", False)),
+    ),
+    TrackingGroup(
         "trunk_geometry_core",
         stats=(
             "z_std_img", "z_std_txt", "cross_cos_sim", "txt_acc",
@@ -94,6 +101,7 @@ TRUNK_GROUPS: tuple[TrackingGroup, ...] = (
             "token_within_top1_energy_image", "token_within_top1_energy_text",
             "token_between_g_image", "token_between_g_text",
             "token_pos_img_*", "token_pos_txt_*",
+            "semantic_text_tokens", "control_text_tokens", "valid_text_tokens",
             "update_scope_*", "update_active_*",
         ),
         parts=("token_window_*",),

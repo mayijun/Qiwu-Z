@@ -3,7 +3,7 @@
 > 本目录按**功能 / 机制**为 `math/` 的 § 章节建立检索入口：先按问题选择功能页，再用 § 链接进入原文核对公式、前提与边界。
 > **对应关系**：每个功能页顶部同时标注它对应的 `lean-math` 功能目录（按功能/组件组织）与 `docs/experiments/experiment-index/` 研究方向和 `math.md` 的 § 路由；Lean 文件列由章节正文、`active.md#sec-1.0` 与 `lean-math/README.md` 的引用提取，只是定位入口，不代表全部证明或实现。
 > **状态**：`现行` = `math/active.md`（当前执行路径/现行诊断）；`DEV` = `math/dev.md`（候选、未启用、待证/待实验）；`归档` = `math/archive.md`（已否定/禁止/被替代，不得作为实现依据）；`混合` 表示父节含跨分册子节。
-> **使用**：按问题进入功能页；按原 § 编号精确定位用 [全量章节路由](../section-index.md)；默认修改模型前先读 [现行数学契约](../current-contract.md)。
+> **使用**：按问题进入功能页；按原 § 编号精确定位用 [全量章节路由（分片入口）](../section-index.md)（正文在 `math/section-index/*.md`）；默认修改模型前先读 [现行数学契约](../current-contract.md)。
 > **维护**：新增/迁移 § 章节后在对应功能页补一行摘要；跨功能章节在各相关页挂接（多标签）；Lean 目录或文件变化时同步更新功能页顶部与行内 Lean 列；索引只放定位摘要，不复制完整推导。
 > 返回 [math.md](../../math.md) · [Lean 形式化说明](../../lean-math/README.md) · [实验方向索引](../../docs/experiments/experiment-index/README.md)
 
@@ -53,4 +53,4 @@
 | Lean 形式化对照（§1.0） | [active.md §1.0](../active.md#sec-1.0) · [lean-math/README.md](../../lean-math/README.md) |
 | 总体架构与四阶段流水线（§1） | [dev.md §1](../dev.md#sec-1) |
 | 现行数学契约（修改默认入口） | [current-contract.md](../current-contract.md) |
-| 全量 § 编号路由 | [section-index.md](../section-index.md) |
+| 全量 § 编号路由（分片入口） | [section-index.md](../section-index.md) |

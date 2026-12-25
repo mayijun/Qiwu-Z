@@ -339,21 +339,30 @@ class SemanticAttentionPool(nn.Module):
             nn.init.normal_(self.head.weight, mean=0.0, std=0.02)
             nn.init.zeros_(self.head.bias)
 
-    def _pool(self, feat, query):
+    def _pool(self, feat, query, mask=None):
         scores = torch.matmul(feat.float(), query.float()) / math.sqrt(self.tower_dim)
+        if mask is not None:
+            m = mask.to(device=feat.device, dtype=torch.bool)
+            if tuple(m.shape) != tuple(scores.shape):
+                raise ValueError(
+                    f"semantic_pool mask 形状 {tuple(m.shape)} 必须与 scores {tuple(scores.shape)} 一致")
+            # 空 content 行回退到全部位置，避免 0/0；非空行严格只在 mask=True 的 token 上归一化。
+            row_has = m.any(dim=1, keepdim=True)
+            m = torch.where(row_has, m, torch.ones_like(m))
+            scores = scores.masked_fill(~m, float("-inf"))
         attn = torch.softmax(scores, dim=1).to(dtype=feat.dtype)
         return torch.sum(attn.unsqueeze(-1) * feat, dim=1)
 
-    def forward(self, feat):
+    def forward(self, feat, mask=None):
         if feat.ndim != 3:
             raise ValueError(f"semantic_pool 需要 [B,L,D] hidden，实际 {tuple(feat.shape)}")
         if feat.shape[1] <= 0:
             raise ValueError("semantic_pool 需要非空 token 序列")
         if not self.block_split:
-            pooled = self._pool(feat, self.query)
+            pooled = self._pool(feat, self.query, mask)
             return self.head(pooled)
-        pooled_s = self._pool(feat, self.query_shared)
-        pooled_p = self._pool(feat, self.query_private)
+        pooled_s = self._pool(feat, self.query_shared, mask)
+        pooled_p = self._pool(feat, self.query_private, mask)
         y_s = self.head_shared(pooled_s)
         y_p = self.head_private(pooled_p)
         if self.private_shrink:
@@ -615,6 +624,15 @@ class SSMBranchReadout(nn.Module):
         return c * state + self.d * local_input + self.gamma * rms_state
 
 
+def _apply_source_adaln(h, mod, idx):
+    """DEV §4.1.15：pre-LN 后的有界源条件仿射调制；mod=None 时恒等。"""
+    if mod is None:
+        return h
+    scale = mod[idx].to(dtype=h.dtype)
+    shift = mod[idx + 1].to(dtype=h.dtype)
+    return h * (1.0 + scale) + shift
+
+
 class TransformerBlock(nn.Module):
     """注意力块；默认 Pre-LN，C169 可选残差相加后的 Post-LN。"""
 
@@ -633,13 +651,15 @@ class TransformerBlock(nn.Module):
         _rescale_residual(self.attn.out, residual_scale)
         _rescale_residual(self.mlp[-1], residual_scale)
 
-    def forward(self, x, valid=None):
+    def forward(self, x, valid=None, mod=None):
         if self.norm_position == "post":
+            if mod is not None:
+                raise ValueError("decoder_source_adaln 只支持 pre-norm block")
             x = self.norm1(x + self.attn(x, valid=valid))
             x = self.norm2(x + self.mlp(x))
         else:
-            x = x + self.attn(self.norm1(x), valid=valid)
-            x = x + self.mlp(self.norm2(x))
+            x = x + self.attn(_apply_source_adaln(self.norm1(x), mod, 0), valid=valid)
+            x = x + self.mlp(_apply_source_adaln(self.norm2(x), mod, 2))
         return x
 
 
@@ -659,9 +679,17 @@ class TransformerEncoder(nn.Module):
         self.norm = _make_norm(dim, norm_kind)
         self.grad_checkpoint = grad_checkpoint
 
-    def forward(self, x, valid=None):
-        for block in self.blocks:
-            x = _ckpt(block, x, valid, enabled=self.grad_checkpoint, training=self.training)
+    def forward(self, x, valid=None, mods=None):
+        if mods is None:
+            for block in self.blocks:
+                x = _ckpt(block, x, valid, enabled=self.grad_checkpoint, training=self.training)
+            return self.norm(x)
+        for i, block in enumerate(self.blocks):
+            if i < len(mods):
+                x = _ckpt(block, x, valid, mods[i], enabled=self.grad_checkpoint,
+                          training=self.training)
+            else:
+                x = _ckpt(block, x, valid, enabled=self.grad_checkpoint, training=self.training)
         return self.norm(x)
 
 
@@ -693,15 +721,15 @@ class SSMBlock(nn.Module):
         # B″-2：SSM 扫描分支的增益已由谱夹层 a∈(δ,1-γ) 控制（§3.7.3），只缩放 MLP 残差分支。
         _rescale_residual(self.mlp[-1], residual_scale)
 
-    def forward(self, x, valid=None):
+    def forward(self, x, valid=None, mod=None):
         h = center_ssm_norm_input(x, valid, self.token_center)
-        hn = self.norm1(h)
+        hn = _apply_source_adaln(self.norm1(h), mod, 0)
         need_local = self.readout.kind == "cd_rms"
         scanned = self._scan(hn, valid=valid, return_input=need_local)
         state, local_input = scanned if need_local else (scanned, None)
         y = self.readout(state, local_input, hn)
         x = x + self.scan_residual_scale * y
-        x = x + self.mlp(self.norm2(x))
+        x = x + self.mlp(_apply_source_adaln(self.norm2(x), mod, 2))
         return x
 
     def _scan(self, h, valid=None, return_input=False):
@@ -784,15 +812,15 @@ class SelectiveSSMBlock(nn.Module):
         self.spec_loss = None           # 每次 forward 填入 L_spec 标量（带梯度，供 losses 聚合）
         self._last_abar = None          # detach 后 Ā，供 dev 监控 min/max/mean（不参与反传）
 
-    def forward(self, x, valid=None):
+    def forward(self, x, valid=None, mod=None):
         h = center_ssm_norm_input(x, valid, self.token_center)
-        hn = self.norm1(h)
+        hn = _apply_source_adaln(self.norm1(h), mod, 0)
         need_local = self.readout.kind == "cd_rms"
         scanned = self._scan(hn, valid=valid, return_input=need_local)
         state, local_input = scanned if need_local else (scanned, None)
         y = self.readout(state, local_input, hn)
         x = x + self.scan_residual_scale * y
-        x = x + self.mlp(self.norm2(x))
+        x = x + self.mlp(_apply_source_adaln(self.norm2(x), mod, 2))
         return x
 
     def _scan(self, h, valid=None, return_input=False):
@@ -892,9 +920,17 @@ class MambaEncoder(nn.Module):
         self.norm = _make_norm(dim, norm_kind)
         self.grad_checkpoint = grad_checkpoint
 
-    def forward(self, x, valid=None):
-        for block in self.blocks:
-            x = _ckpt(block, x, valid, enabled=self.grad_checkpoint, training=self.training)
+    def forward(self, x, valid=None, mods=None):
+        if mods is None:
+            for block in self.blocks:
+                x = _ckpt(block, x, valid, enabled=self.grad_checkpoint, training=self.training)
+            return self.norm(x)
+        for i, block in enumerate(self.blocks):
+            if i < len(mods):
+                x = _ckpt(block, x, valid, mods[i], enabled=self.grad_checkpoint,
+                          training=self.training)
+            else:
+                x = _ckpt(block, x, valid, enabled=self.grad_checkpoint, training=self.training)
         return self.norm(x)
 
 
@@ -927,9 +963,17 @@ class HybridEncoder(nn.Module):
         self.norm = _make_norm(dim, norm_kind)
         self.grad_checkpoint = grad_checkpoint
 
-    def forward(self, x, valid=None):
-        for block in self.blocks:
-            x = _ckpt(block, x, valid, enabled=self.grad_checkpoint, training=self.training)
+    def forward(self, x, valid=None, mods=None):
+        if mods is None:
+            for block in self.blocks:
+                x = _ckpt(block, x, valid, enabled=self.grad_checkpoint, training=self.training)
+            return self.norm(x)
+        for i, block in enumerate(self.blocks):
+            if i < len(mods):
+                x = _ckpt(block, x, valid, mods[i], enabled=self.grad_checkpoint,
+                          training=self.training)
+            else:
+                x = _ckpt(block, x, valid, enabled=self.grad_checkpoint, training=self.training)
         return self.norm(x)
 
 
@@ -1666,8 +1710,12 @@ class TextEncoder(ZOutputCenterMixin, nn.Module):
                 nn.init.zeros_(self.semantic_core_residual.weight)
 
     def forward(self, ids, pad_id=None, valid=None, position_ids=None,
-                return_frontend_pool=False, update_frame_stats=False):
+                return_frontend_pool=False, update_frame_stats=False,
+                semantic_mask=None):
         """ids ``[B,L]``；``valid=True`` 表示真实内容（mask token 仍有效）。
+
+        ``semantic_mask`` 可选：只让 assistant caption content 进入 SemanticAttentionPool；
+        None 时保持旧的全位置注意力池化行为。``valid`` 仍用于前端/主干 mask。
 
         给 ``valid``/``pad_id`` 时启用 key mask、SSM pad 隔离。patch 前端默认
         使用内容序号 q；SigLIP 前端默认保留预训练塔的物理绝对位置。显式
@@ -1715,7 +1763,14 @@ class TextEncoder(ZOutputCenterMixin, nn.Module):
             if self.semantic_pool is not None:
                 # §2.2.227：文本按 valid token 取旧均值与残差；语义 token 来自
                 # no-mask 原始塔 hidden 的注意力池化；有效位置残差和为零。
-                _sem = self.semantic_pool(_tower_feat)
+                # DEV §4.1.18：chat 模板下 semantic_mask 只保留 assistant caption content。
+                _sem_mask = None
+                if semantic_mask is not None:
+                    _sem_mask = semantic_mask.to(device=ids.device, dtype=torch.bool)
+                    if tuple(_sem_mask.shape) != tuple(ids.shape):
+                        raise ValueError(
+                            f"semantic_mask 形状 {tuple(_sem_mask.shape)} 必须与 ids {tuple(ids.shape)} 一致")
+                _sem = self.semantic_pool(_tower_feat, mask=_sem_mask)
                 _vf = valid.to(dtype=z.dtype).unsqueeze(-1)
                 _mean_u = (z * _vf).sum(dim=1, keepdim=True) / _vf.sum(
                     dim=1, keepdim=True).clamp_min(1.0)
