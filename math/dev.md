@@ -29822,3 +29822,746 @@ $$
 **4. 边界与验收。** 上述命题只证明语义 loss/池化/教师目标不受固定模板 token 的**数值稀释**，不证明梯度动态、源使用、收敛或跨模态表示一定改善；masked attention 若发生所有 content 位置权重退化仍需监控 attention 熵/有效秩，不能以模板移除替代 source usage 机制。实现必须满足：$m=0$ 的 control 位不进入任何文本 CE/统计/教师输入；$m=v$ 时旧路径逐位不变；训练日志同时记录 content 与 control 分项；B=1/g=4 单样本微批可前向/反传/更新，显存峰值不增加。后续预注册 screen 需同时检验 chat-protocol 下 content CE、source_decidable CE / own−donor log-odds / top1 及旧协议回归，不能仅以总 loss 下降判优。
 
 </details>
+
+## <a id="sec-2.2.306"></a>§2.2.306 分辨率索引与条件集合分解（RICD，DEV；数学推导 + Lean 核心命题；未实现、未预注册、不改默认）
+
+**状态与边界（2026-12-26）**：本节是 DEV 候选数学推导，**不实现训练损失/结构、不改默认、不新增 tests、不运行训练、不做预注册 pilot**。它把 §2.2.281 的固定目标/两条件嵌套残差分解推广到：① 分辨率索引的目标单元（token→word→span→caption 等由模态接口声明的 coarsening 族）；② 任意有限条件集合链（多模态、时间/动作/任务，未来新模态作为链上新条件）。核心 Lean 命题在 `lean-math/LeanMath/InfoTheory/ResolutionIndexedPredictability.lean`（R0–R5、C1–C5 共 11 条主定理 + 2 条辅助引理，无 `sorry`/`admit`/新增 `axiom`；单文件与 `lake build` 通过）。本节只证明抽象正交投影代数与一个二维非嵌套反例，不证明条件期望构造/估计一致性、优化收敛、反坍缩、语义收益或 GPU 性能。
+
+**1. 对象与定义。** 设 \((\Omega,\mathcal F,\mathbb P)\) 为概率空间，\(Y\in L^2(\mathcal F;\mathcal H)\) 为 Hilbert 值目标（例如 token/区域 Z 或教师特征），中心化 \(Y_0=Y-\mathbb E Y\)。
+
+- **条件集合**：设 \(\mathcal C\) 为有限条件集合（例如模态集合、时间/动作/任务条件）。对 \(S\subseteq\mathcal C\) 有子 \(\sigma\)-代数 \(\mathcal A_S\)，满足 \(S\subseteq T\Rightarrow\mathcal A_S\subseteq\mathcal A_T\)；记正交投影 \(P_S Y=\mathbb E[Y\mid\mathcal A_S]\)，\(P_\emptyset\) 为平凡条件（常数均值）。两条件时 \(S\in\{\emptyset,\{o\},\{m\},\{o,m\}\}\)，简记 \(P_0,P_o,P_m,P_j\)；多模态/时间/动作/任务按链 \(S_0\subseteq S_1\subseteq\cdots\subseteq S_n\) 处理。
+- **分辨率族**：设 \((\Lambda,\preceq)\) 为目标粗化偏序，\(\lambda\preceq\mu\) 表示 \(\lambda\) 比 \(\mu\) 细（\(\mu\) 更粗）；对应目标子 \(\sigma\)-代数 \(\mathcal G_\lambda\) 满足 \(\mathcal G_\mu\subseteq\mathcal G_\lambda\)（\(\mu\) 更粗）。记 \(Q_\lambda Y=\mathbb E[Y\mid\mathcal G_\lambda]\) 与目标 \(Y_\lambda:=Q_\lambda Y_0\)。典型例子：\(\lambda=\) token、\(\mu=\) 连续 span 或整条 caption 行均值；\(\mathcal G_{\text{row}}\) 为按图像/行分组的行均值子空间。粗化族必须由模态接口/数据给出（如子词→词→span、patch→region、frame→segment），不预设固定语义本体。
+- **风险、总方差、归一化可预测性**：对固定 \(\lambda\) 与条件 \(S\)，
+\[
+r_S(\lambda):=\mathbb E\|Y_\lambda-P_S Y_\lambda\|^2,\qquad
+v(\lambda):=r_\emptyset(\lambda)=\mathbb E\|Y_\lambda\|^2,
+\]
+\[
+g_S(\lambda):=v(\lambda)-r_S(\lambda),\qquad
+\rho_S(\lambda):=\frac{g_S(\lambda)}{v(\lambda)}\quad(v(\lambda)>0),
+\]
+并对 \(S\subseteq T\) 定义增量
+\[
+g_{T\mid S}(\lambda):=r_S(\lambda)-r_T(\lambda).
+\]
+这里 \(Y_0\) 已中心化，故 \(P_\emptyset Y_\lambda=0\)、\(v(\lambda)=\mathbb E\|Y_\lambda\|^2\)。注意：当 \(\mathcal A_S\) 与 \(\mathcal G_\lambda\) 不可比时，\(P_S Y_\lambda\) 一般不属于 \(\mathcal G_\lambda\)，但它仍是同一 Hilbert 空间中从条件特征到粗化目标的最优线性预测；上式定义不要求条件与目标嵌套。
+
+**2. 逐分辨率切片恒等式（R0）。** 对任意固定 \(\lambda\)，把 §2.2.281 的嵌套投影代数应用于向量 \(Y_\lambda\)（条件投影 \(P_0\le P_o,P_m\le P_j\) 在完整 \(L^2\) 空间中嵌套，与 \(\mathcal G_\lambda\) 无关）即得
+\[
+r_0(\lambda)=g_o(\lambda)+g_{m\mid o}(\lambda)+r_j(\lambda)
+=g_m(\lambda)+g_{o\mid m}(\lambda)+r_j(\lambda),
+\]
+\[
+g^{\mathrm{tot}}(\lambda):=g_j(\lambda)=g_o(\lambda)+g_{m\mid o}(\lambda)
+=g_m(\lambda)+g_{o\mid m}(\lambda),
+\]
+\[
+\iota(\lambda):=g_{o\mid m}(\lambda)-g_o(\lambda)
+=g_{m\mid o}(\lambda)-g_m(\lambda)
+=r_m(\lambda)+r_o(\lambda)-v(\lambda)-r_j(\lambda).
+\]
+因此**每个分辨率切片**上，§2.2.281 的链式分解、顺序不变的总可预测能量与交互项恒等式逐点成立；但 \(g_S(\lambda)\)、\(r_S(\lambda)\)、\(\iota(\lambda)\) 随 \(\lambda\) 的变化不是自动单调的（见 §4–§5）。Lean：`resolution_pointwise_identities`。
+
+**3. 粗条件—细目标定理（R1–R4）。** 设条件 \(S\) 在目标族上足够粗：对所有相关 \(\lambda\) 有 \(\mathcal A_S\subseteq\mathcal G_\lambda\)（等价 \(P_S Q_\lambda=P_S\)）。直观上“条件只看得到行/粗块，目标却是更细的 token”。则：
+
+- **R1（绝对可预测能量不变）**：\(P_S Y_\lambda=P_S Y_0\)，且
+\[
+g_S(\lambda)=\mathbb E\|P_S Y_0\|^2
+\]
+与 \(\lambda\) 无关（证明：\(P_SY_0\in\operatorname{ran}Q_\lambda\) 且与 \(Y_\lambda-P_SY_0\) 正交，故 \(r_S(\lambda)=v(\lambda)-\mathbb E\|P_SY_0\|^2\)）。也就是说，目标从 token 粗化到 span/caption 时，条件 \(S\) 能解释的**绝对**能量不变；变化的只是目标总方差 \(v(\lambda)\)。Lean：`condition_sub_target_gain_invariant`。
+- **R2（归一化比例随粗化非降）**：若 \(\lambda\preceq\mu\)（\(\mu\) 更粗）且 \(v(\mu)>0\)，则 \(v(\mu)\le v(\lambda)\)，且
+\[
+\rho_S(\lambda)=\frac{\mathbb E\|P_S Y_0\|^2}{v(\lambda)}
+\le \frac{\mathbb E\|P_S Y_0\|^2}{v(\mu)}
+=\rho_S(\mu).
+\]
+因此“粗分辨率归一化可预测性更高”可以**纯粹由分母方差缩小**产生，不能据此推断粗分辨率包含更多绝对可预测信息。Lean：`condition_sub_target_ratio_monotone`、`nested_target_ratio_monotone`。
+- **R3（粗化残差不可见）**：粗化残差 \(Y_0-Y_\lambda=(I-Q_\lambda)Y_0\) 满足
+\[
+P_S(I-Q_\lambda)=0,
+\]
+故其绝对可预测能量 \(\mathbb E\|P_S(I-Q_\lambda)Y_0\|^2=0\)。也就是说，行级/粗块条件对行内残差没有任何线性可预测能量；行内残差只能由更细条件（如 token/区域级图像特征或带 token 访问的学习预测器）解释。Lean：`condition_sub_target_residual_unpredictable`。
+- **R4（嵌套目标粗化）**：若 \(\mathcal G_\mu\subseteq\mathcal G_\lambda\) 且 \(\mathcal A_S\subseteq\mathcal G_\mu\)，则 R2 给出 \(\rho_S(\mu)\ge\rho_S(\lambda)\)，R1 给出绝对增益不变。Lean：`nested_target_ratio_monotone`。
+
+**4. 非嵌套反例（R5）。** 若条件 \(\mathcal A_S\) 与目标 \(\mathcal G_\lambda\) **不可比**（既不包含也不被包含），R2 的单调性不再成立，归一化可预测性可以随目标粗化而**下降**。二维显式见证：取条件方向 \(P\) 为 \((3/5,4/5)\) 的单位秩一投影，目标粗化 \(Q\) 为到 \(e_0\) 的投影，\(x=(1,1)\)。则 \(P Q\ne P\)，且
+\[
+\rho_P(x)=\frac{\|P x\|^2}{\|x\|^2}=\frac{49}{50},\qquad
+\rho_P(Q x)=\frac{\|P Q x\|^2}{\|Q x\|^2}=\frac{9}{25},
+\]
+即 \(\rho_P(Qx)<\rho_P(x)\)。因此**不存在“分辨率越粗归一化可预测性必然越高”的普遍定理**；只有当条件空间包含于粗目标空间（R1–R4）时才成立。Lean：`resolution_nonnested_ratio_reversal_witness`。
+
+**5. 行均值推论与 A802 边界（关键）。** 取行 \(r\)（图像/caption 行），令 \(\mathcal G_{\mathrm{row}}=\sigma(\text{row id})\) 为行均值子空间，\(Q_{\mathrm{row}}\) 为到行均值的投影；若跨模态条件为池化图像特征 \(O\)（每行一个向量），则 \(\mathcal A_o\subseteq\mathcal G_{\mathrm{row}}\)。由 R1–R3 立即得到：
+
+- 在总体（真实条件期望）意义下，
+\[
+g_o^{\mathrm{pop}}(\text{token})=g_o^{\mathrm{pop}}(\text{row-mean})
+=\mathbb E\|P_o Y_0\|^2,
+\]
+即 token 级与行均值级的**绝对**跨模态可预测能量相同；行内残差 \((I-Q_{\mathrm{row}})Y_0\) 的 \(g_o^{\mathrm{pop}}\) 恒为 0。
+- token 级归一化比例与行均值级之比为 \(v(\text{row-mean})/v(\text{token})\le1\)；粗化使 \(\rho_o\) 上升只是分母变小。
+- 因此 A802 在旧包上观察到的 token→caption \(g_o\) 归一化梯度，不能读成“粗分辨率有更多绝对跨模态可预测信息”；它同时受有限样本/正则化/交叉验证与分母效应影响。E008 s4500 的复核（行均值方差占比从旧包 `.915–.917` 降到 full chat `.138` / 单句 `.288`，行内残差 \(g_o\approx0\)）正是 R1–R3 的方差分配证据：变化的是 token Z 中行均值 vs 行内残差的方差分配，而不是 caption 级对齐本身（E008 单句 caption \(g_o=.161\) 与旧包 `.154–.185` 同量级）。
+- **对 pilot 的直接边界**：若只把文本目标从 token 粗化到 span/caption，而跨模态条件仍是池化图像（行级），则总体绝对跨模态可预测能量不变；任何训练收益只能是目标方差/优化几何/归一化权重层面的收益，不能声称为“分辨率匹配增加了跨模态可预测信息”。要检验 token/span 级跨模态内容，条件必须细于行级（例如图像 token/区域特征、带 token 访问的学习预测器），或直接检验行内残差是否可被更细条件预测；否则应停止/改写该 pilot 的主张。本节不判断 pilot 是否值得做，只给出这个必要边界。
+
+**6. 任意有限条件链（C1–C5，面向未来新模态）。** 设有限链 \(S_0\subseteq S_1\subseteq\cdots\subseteq S_n\)，投影 \(P_i:=P_{S_i}\) 满足 `IsOrthProj` 与嵌套 \(P_iP_j=P_i\)（\(i\le j\)）。定义增量 \(D_i:=P_{i+1}-P_i\)。则对任意向量 \(x\)：
+
+- **C1（望远镜）**：\(\sum_{i=0}^{n-1}(P_{i+1}x-P_ix)=P_nx-P_0x\)。Lean：`chain_telescope`。
+- **C2（增量两两正交）**：\(i<j\Rightarrow\langle P_{i+1}x-P_ix,\ P_{j+1}x-P_jx\rangle=0\)。Lean：`chain_increment_orthogonal`。
+- **C3（链式能量分解）**：
+\[
+\|P_nx-P_0x\|^2=\sum_{i=0}^{n-1}\|P_{i+1}x-P_ix\|^2.
+\]
+Lean：`chain_energy_decomp`。
+- **C4（总增益=各步增量之和）**：
+\[
+r_{S_0}(x)-r_{S_n}(x)=\sum_{i=0}^{n-1}g_{S_{i+1}\mid S_i}(x),
+\]
+其中 \(g_{S_{i+1}\mid S_i}(x)=\|P_{i+1}x-P_ix\|^2\)。Lean：`chain_total_gain_eq_sum`。
+- **C5（非负与顺序）**：每步增量 \(\ge0\)，故总增益 \(\ge0\)；总增益只由端点 \(S_0,S_n\) 决定，沿链的插入顺序不改变总量，但每步归因依赖顺序。Lean：`chain_total_gain_nonneg`。
+
+这把 §2.2.281 的两条件链推广到任意有限条件集合：未来新模态、时间/动作/任务只需作为链上新条件 \(S_{i+1}=S_i\cup\{\text{new}\}\)，其边际可预测能量是残差差 \(r_{S_i}-r_{S_{i+1}}\)。若新条件与已有条件不可比（例如两个替代模态/分支），不能强行排成链；应使用两条件交互项 \(\iota\) 并同时报告两种顺序，\(\iota\) 的符号不可预设。链式定理只证明代数恒等与非负性，**不证明**新模态一定有非零增量、估计量一致或训练收益。
+
+**7. 分辨率索引的可预测性场与选择协议。** 把每个样本/区域/条件/分辨率的量记为
+\[
+\mathcal P(x;S,\lambda):\text{由因果历史与独立测量通道估计的 }(r_S(\lambda),g_{T\mid S}(\lambda),\rho_S(\lambda)).
+\]
+分辨率选择规则 \(\lambda^*(S)\) 是**协议映射**（从 held-out 估计到 \(\Lambda\)），不是数学定义；必须预注册并同时报告：
+
+1. 绝对增益 \(g_{T\mid S}(\lambda)\)（R1 下对粗条件不变）；
+2. 目标总方差 \(v(\lambda)\) 与归一化 \(\rho_S(\lambda)=g_S(\lambda)/v(\lambda)\)（R2 下随粗化上升，不能单独作为“更多信息”的证据）；
+3. 条件—目标嵌套关系（是否满足 \(\mathcal A_S\subseteq\mathcal G_\lambda\)；不满足时 R5 反例适用）；
+4. 估计器细节（ridge/KRR 正则与选择、交叉拟合/留出划分、图像打乱 null、置信区间；§2.2.281 的测量与加权分离、正下界仍适用）。
+
+特别地：**仅按归一化 \(\rho\) 选最粗分辨率会被 R2 的“分母缩小”效应系统性偏向粗分辨率**；仅按绝对 \(g\) 在行级条件下又对分辨率不变（R1），无法区分“粗化减少方差”与“条件更细带来新信息”。要检验后者，必须改变条件（更细的图像/区域/时间条件）或检验行内残差；这正是 A802 之后决定是否做 pilot 前必须先回答的问题。
+
+**8. 小 batch、实现与 GPU 边界（未实现）。** 本节未实现任何损失/结构，因此不报告实际显存/算力收益。若未来实现：条件 dropout 逐样本、无 batch 统计，严格 \(B=1,g=1\) 与 \(g>1\) 同定义；coarsening 由模态接口声明（确定性 pooling/merge，成本 \(O(L)\) 量级），不引入量化瓶颈/固定子空间；测量通道 stop-grad/EMA/cross-fit 与优化权重分离，EMA 状态需随 checkpoint 保存/恢复；多条件前向成本按预注册预算控制（每步随机一个条件 + 周期全条件诊断），不得把条件 dropout 的期望覆盖写成每步四条件都出现。GPU 友善路径优先确定性 pooling/merge 与共享主干，不引入额外自定义 kernel；具体三档代价需实现后实测。
+
+**9. 非声称与否定条件。** 不声称：条件期望投影的存在/构造或有限样本估计一致性；OOF/ridge 增益非负或单调；粗分辨率总是更优；新模态在无可辨识条件关系时能自动对齐；训练/反坍缩/语义/decoder/GPU 收益；A802 的有限样本梯度就是总体效应。否定/停止条件：若在行级池化图像条件下 population 绝对 \(g_o\) 不变且行内残差 \(g_o\approx0\)（R1–R3），则只粗化文本目标、条件不变的 pilot 不能声称增加跨模态可预测信息；若 pilot 只报告归一化 \(\rho\) 上升，应停止并改写主张；若条件与目标不可比（R5），不得假设分辨率单调性，必须先测绝对 \(g\) 与行内残差，或改用更细条件。下一步（若决定推进）应是：先做更细条件的只读可预测性 census（例如图像 token/区域特征或学习到的 token 访问预测器），再评估是否需要预注册 pilot；在此之前不改默认、不做训练。
+
+**10. Lean 形式化清单（`lean-math/LeanMath/InfoTheory/ResolutionIndexedPredictability.lean`，2026-12-26）**：单文件 `lake env lean` 与 `lake build`（19068 jobs）通过，无 `sorry`/`admit`/新增 `axiom`。范围严格限定为抽象内积空间上的正交投影代数 + 二维显式见证：
+
+- 辅助：`isOrthProj_zero`、`gain_zero_left_of_orth`（把 `predictabilityGain 0 P x` 对齐到 `‖P x‖²`）。
+- R0：`resolution_pointwise_identities`（逐分辨率切片的两条链式恒等与交互项恒等）。
+- R1：`condition_sub_target_gain_invariant`（粗条件—细目标绝对增益不变）。
+- R2：`condition_sub_target_ratio_monotone`、`nested_target_ratio_monotone`（归一化比例随目标粗化非降）。
+- R3：`condition_sub_target_residual_unpredictable`（粗化残差在粗条件下为零、可预测能量为零）。
+- R4：`nested_target_ratio_monotone`（嵌套目标粗化）。
+- R5：`resolution_nonnested_ratio_reversal_witness`（非嵌套二维反例：\(\rho_P(Qx)=9/25<49/50=\rho_P(x)\)）。
+- C1–C5：`chain_telescope`、`chain_increment_orthogonal`、`chain_energy_decomp`、`chain_total_gain_eq_sum`、`chain_total_gain_nonneg`（任意有限条件链）。
+- 不覆盖：条件期望测度构造、条件 dropout 估计量一致性/方差、ridge/KRR 正则与交叉拟合偏差、优化动力学、反坍缩/语义/decoder/GPU 性能。
+
+## <a id="sec-2.2.307"></a>§2.2.307 可预测性门控光斑对齐与噪声参考软收缩（PGSA-NRS，DEV；数学推导 + Lean 核心命题；未实现、未预注册、不改默认）
+
+**状态与动机（2026-12-26）。** 本节把 A802/A804/A806 的只读扫描结论组织成一个可学习、可渐进增强的候选结构：**可预测性门控光斑对齐 + 噪声参考软收缩**（Predictability-Gated Spot Alignment with Nuisance-Reference Shrinkage，PGSA-NRS）。它只做 DEV 数学推导与 Lean 核心命题，**不实现训练损失/结构、不改默认、不新增 tests、不运行训练、不做预注册 pilot**。
+
+扫描给出的关键约束：
+
+1. **anchor 与 token residual 是两个不同旋钮。** E008 `semantic_pool_token=True` 时 pooled semantic anchor 来自 frozen tower 的 attention pool，`text_online.head` 只控制 token residual（A804）。因此 anchor 对齐与 residual 去噪必须分分辨率、分通道控制，不能用同一套 head 几何或全局白化。
+2. **半可预测性远小于 1，且随分辨率变化。** A806：image anchor 线性可预测 text global anchor 的 \(g=0.2254\)（95% CI `[.2046,.2439]`，null `-.0082`）；caption anchor 仅 \(g=0.0160\)；A802：token residual 图像特异可预测增量约 \(3.6\%\text{–}13.3\%\)，其余是位置基线或不可预测残差。**不可预测不等于噪声**：私有语义与结构化噪声都可表现为低秩、各向异性、低 PR；仅凭光斑形状不能区分（A806）。
+3. **强几何聚焦/白化会伤对齐。** A804：`whiten_control` 把 pre-core Rayleigh 提到 `1.034`，但 post-core residual 能量 `+35.6%`；`spectral_p4` 把 seq PR 压到 `2.7`、Rayleigh `.709`；`rank16` `.828`；`l2norm` 作用在 head 输出会把 post residual 压到 control 的 `1.9%`。A806：`whiten_shared`/`spectral` 使 global top1 从 `.699` 崩到 `.008–.301`；唯一简单改善 caption Rayleigh（`.664→.739`）且不伤 cosine/top1 的是 **anchor readout 的 `l2norm`**。因此候选结构应使用**软门控 + 噪声参考软收缩**，而不是全局白化、强聚焦、硬秩截断或对 head 输出做 L2 归一化。
+
+### 1. 对象、三通道分解与噪声参考
+
+对每个语义对象/分辨率 \(r\in\{\text{global anchor},\text{caption anchor},\text{token residual}\}\)，记进入该层的光斑向量为 \(Z_r\in E\)（实现中为有限维欧氏空间；Lean 在抽象实内积空间上形式化）。设：
+
+- \(P_r\)：跨模态**共享可预测**子空间的正交投影（由跨模态条件估计）；
+- \(Q_r\)：共享 + 同模态**私有可预测**子空间的正交投影，满足嵌套 \(P_rQ_r=P_r\)；
+- \(T_r\)：由 repeat / augmentation / nuisance 成对视图估计出的**噪声参考**正交投影；要求它正交于语义可预测联合子空间：
+\[
+T_rQ_r=0.
+\]
+（若估计出的噪声方向与 \(Q_r\) 有重叠，应先做去语义投影/收缩，而不是直接把 \(T_r\) 当作噪声删除。）
+
+由 \(P_rQ_r=P_r\) 与 \(T_rQ_r=0\) 可得 \(T_rP_r=0\)、\(Q_rT_r=0\)、\(T_r\) 杀死私有增量方向 \(Q_r-P_r\)。记
+\[
+s_r=P_rZ_r,\qquad p_r=Q_rZ_r-P_rZ_r,\qquad n_r=Z_r-Q_rZ_r,
+\]
+则三分量两两正交且
+\[
+\|Z_r\|^2=\|s_r\|^2+\|p_r\|^2+\|n_r\|^2.
+\]
+其中 \(s_r\) 是跨模态共享语义（应强对齐），\(p_r\) 是私有/半可预测语义（不应被跨模态对齐强行拉扯，也不应被盲删），\(n_r\) 是不可预测残差（其中只有噪声参考 \(T_r\) 覆盖的部分才允许被软收缩）。Lean：`orthogonal_T_rangeQ`、`nested_Q_fixes_P`、`orthogonal_T_kills_semantic`；三分量 Pythagoras 复用 §2.2.281 `norm_sq_decomp_three` 与本节 `diff_norm_sq_decomp_three`。
+
+### 2. 可预测性门控与渐进退火
+
+用留出/交叉拟合或 stop-grad EMA 测量通道估计每个分量的可预测比例 \(\hat g_r\in\mathbb R\)（§2.2.306 的 \(g_{T\mid S}=\|P_SY\|^2/\|Y\|^2\) 口径）。定义截断门
+\[
+w(c,g)=\operatorname{clip}_{[0,1]}\!\left(\frac{g}{c}\right)
+=\max\!\left(0,\min\!\left(1,\frac{g}{c}\right)\right),\qquad c>0,
+\]
+以及退火门
+\[
+w_\eta(\eta,c,g)=\eta\,w(c,g),\qquad \eta\in[0,1].
+\]
+性质（Lean：`gate_nonneg`、`gate_le_one`、`gate_eq_zero_of_nonpos`、`gate_eq_one_of_ge`、`gate_monotone`、`annealedGate_nonneg`、`annealedGate_le_one`、`annealedGate_monotone_eta`、`annealedGate_zero_warmup`、`annealedGate_full`）：
+
+- \(0\le w(c,g)\le1\)；\(g\le0\Rightarrow w=0\)；\(g\ge c\Rightarrow w=1\)；固定 \(c>0\) 时 \(w\) 对 \(g\) 单调非降；
+- \(0\le\eta\le1\Rightarrow 0\le w_\eta\le1\)；\(w_\eta\) 对 \(\eta\) 单调非降；\(\eta=0\) 是纯保留起点（权重 0），\(\eta=1\) 是完整门控。
+
+“渐进增强”即训练中令 \(\eta_t\) 从 0 缓升到 1（例如按测量置信度/步数），并可选把 \(g\) 换成置信下界 \(\hat g_t-\kappa\,\mathrm{se}_t\) 后再截断；这样在估计噪声大时不会过早施加对齐压力。有限样本置信区间、交叉拟合偏差和 \(\eta_t\) 的具体日程属于协议选择，不在 Lean 中形式化。
+
+### 3. 门控对齐损失：对齐共享，保护私有，不对齐不可预测
+
+对一对跨模态光斑 \((x,y)\)（可来自 anchor 对或残差对），定义三分量门控对齐损失
+\[
+\mathcal L_{\text{align}}(x,y)=
+w_{\text{sh}}\|P(x-y)\|^2
++w_{\text{pr}}\|(Q-P)(x-y)\|^2
++w_{\text{n}}\|(I-Q)(x-y)\|^2.
+\]
+建议默认门控取
+\[
+w_{\text{sh}}=w_\eta(\eta_t,c_{\text{sh}},\hat g_{\text{sh}}),\qquad
+w_{\text{pr}}=w_\eta(\eta_t,c_{\text{pr}},\hat g_{\text{pr}}),\qquad
+w_{\text{n}}=0,
+\]
+即：共享分量按可预测性逐渐增强对齐；私有分量只在有证据时给弱权重；不可预测分量**永不做跨模态对齐**。按扫描结果，global anchor 可给中等 \(w_{\text{sh}}\)（\(g\approx0.225\)），caption anchor 与 token residual 的 \(w_{\text{pr}}\) 应很小或从 0 渐升（\(g\approx0.016\) / 3.6–13.3%），且 anchor 与 residual 使用各自的门。
+
+性质（Lean：`gatedAlign_nonneg`、`gatedAlign_le_total`、`gatedAlign_eq_total_of_ones`、`gatedAlign_mono_weights`、`gatedAlign_unpredictable_neutral`、`gatedAlign_private_neutral`）：
+
+1. \(w_{\text{sh}},w_{\text{pr}},w_{\text{n}}\ge0\) 时 \(\mathcal L_{\text{align}}\ge0\)；权重全在 \([0,1]\) 时 \(\mathcal L_{\text{align}}\le\|x-y\|^2\)；权重全 1 时等于全量对齐损失。
+2. 提高任一非负权重不降低对齐压力（单调性）。
+3. **不可预测扰动中立**：若 \(w_{\text{n}}=0\) 且 \(P\delta=Q\delta=0\)，则 \(\mathcal L_{\text{align}}(x+\delta,y)=\mathcal L_{\text{align}}(x,y)\)。不可预测残差不对齐损失产生一阶/有限扰动。
+4. **私有语义中立**：若 \(w_{\text{pr}}=0\) 且 \(P\delta=0\)、\(Q\delta=\delta\)，则 \(\mathcal L_{\text{align}}(x+\delta,y)=\mathcal L_{\text{align}}(x,y)\)。私有可预测分量不被跨模态对齐拉扯。
+
+注意这并不表示“不可预测残差全部保留”：残差中可由噪声参考 \(T\) 识别的部分由下一节软收缩处理；也不表示“私有语义永远不对齐”：当 \(g_{\text{pr}}>0\) 且证据充分时可给弱 \(w_{\text{pr}}\)，但必须与噪声收缩分开记账。
+
+### 4. 噪声参考软收缩：保留语义、只缩可识别噪声、避免坍缩
+
+定义沿噪声参考投影 \(T\) 的软收缩算子（标量强度 \(\lambda\in[0,1]\)；实现中可为逐方向 \(\Lambda=\operatorname{diag}(\lambda_j)\)）：
+\[
+\operatorname{shrink}_{T,\lambda}(Z)=Z-\lambda TZ=(I-\lambda T)Z.
+\]
+核心恒等式与边界（Lean：`shrink_norm_sq`、`shrink_energy_reduction`、`shrink_energy_le`、`shrink_preserves_semantic`、`shrink_noise_lives_in_residual`、`shrink_injective_of_lam_lt_one`、`shrink_one_eq_zero_iff`、`blind_cross_unpredictable_shrink_kills_private`）：
+
+1. **平方范数分解**：因 \(T\) 正交投影，
+\[
+\|\operatorname{shrink}_{T,\lambda}(Z)\|^2
+=\|Z-TZ\|^2+(1-\lambda)^2\|TZ\|^2.
+\]
+故
+\[
+\|Z\|^2-\|\operatorname{shrink}_{T,\lambda}(Z)\|^2
+=(2\lambda-\lambda^2)\|TZ\|^2.
+\]
+\(\lambda\in[0,1]\) 时 \(2\lambda-\lambda^2\ge0\)，软收缩能量非增；\(\lambda=0\) 恒等，\(\lambda=1\) 精确投影掉 \(T\) 方向。
+2. **语义保留**：若 \(TQ=0\)，则
+\[
+P(\operatorname{shrink}_{T,\lambda}(Z))=PZ,\qquad
+Q(\operatorname{shrink}_{T,\lambda}(Z))=QZ,
+\]
+且 \(TZ=T(Z-QZ)\)、\(Q(TZ)=0\)。即共享语义 \(s\) 与私有可预测语义 \(p\) 原样保留，能量下降只来自不可预测残差中的 \(T\) 分量。
+3. **非坍缩**：\(\lambda<1\) 时 \(I-\lambda T\) 单射（`shrink_injective_of_lam_lt_one`）：若收缩后为 0，则 \(Z=0\)。因此软收缩不会把非零 \(Z\) 压成零，也不引入量化瓶颈；\(\lambda=1\) 时核恰为 \(\operatorname{range}T\)（`shrink_one_eq_zero_iff`），这是硬删除的边界，只应在确认 \(T\) 为纯噪声时使用。实现上建议默认 \(\lambda\le\lambda_{\max}<1\) 或只对高置信噪声方向逼近 1。
+4. **盲删反例（关键边界）**：若错误地把“所有跨模态不可预测方向”当作噪声，即取 \(T=I-P\)、\(\lambda=1\)，则
+\[
+\operatorname{shrink}_{I-P,1}(Z)=PZ,
+\]
+能量损失为
+\[
+\|Z\|^2-\|PZ\|^2=\|QZ-PZ\|^2+\|Z-QZ\|^2,
+\]
+会把私有可预测语义 \(p=QZ-PZ\) 连同不可预测残差一起删除。这给出“**不可预测 ≠ 噪声**”的严格代数边界：噪声参考必须来自独立重复/扰动参照，并满足/逼近 \(TQ=0\)，不能由“低可预测性”直接定义。
+
+### 5. 三通道梯度正交：共享对齐、私有保留、噪声收缩可分离优化
+
+对二次损失 \(\|P(x-y)\|^2\)、\(\|(Q-P)x\|^2\)、\(\|Tx\|^2\)，其（Hilbert/Riesz 意义下）梯度方向分别为
+\[
+g_{\text{align}}=P(x-y),\qquad
+g_{\text{priv}}=(Q-P)x,\qquad
+g_{\text{noise}}=Tx
+\]
+（差常数因子 2）。若 \(P\le Q\) 且 \(TQ=0\)，则 Lean `three_channel_gradients_orthogonal` 证明
+\[
+\langle g_{\text{align}},g_{\text{priv}}\rangle=0,\qquad
+\langle g_{\text{align}},g_{\text{noise}}\rangle=0,\qquad
+\langle g_{\text{priv}},g_{\text{noise}}\rangle=0.
+\]
+因此在一个组合目标中（示意）
+\[
+\mathcal L=\mathcal L_{\text{align}}^{\text{gated}}
++\frac{\beta}{2}\|TZ\|^2
++\mathcal L_{\text{keep}}(QZ-PZ)
++\mathcal L_{\text{anti-collapse}},
+\]
+共享对齐梯度、噪声收缩梯度与私有保留方向在一阶上互不抵消；各通道可用独立学习率/权重，不会出现“对齐把噪声拉进共享”或“去噪把私有语义删掉”的一阶冲突。注意这只是**一阶代数正交**，不证明全局收敛、不证明 \(P,Q,T\) 估计准确，也不证明 \(\mathcal L_{\text{keep}}\) 的具体形式最优。
+
+### 6. 噪声参考如何从 repeat / augmentation 视图估计（Wiener 软强度）
+
+噪声参考 \(T\) 不能仅由“不可预测”得到，必须来自独立参照。对同一内容 \(i\) 取两个 nuisances 视图 \(X_i^{(1)},X_i^{(2)}\)（如不同 augmentation / dropout 视图；若真实系统有重复编码噪声则用同输入重复）。在交换性/加性独立噪声假设下，逐方向（或标量坐标）有
+\[
+e_j^2=\frac12\mathbb E\!\left[(X_{i,j}^{(1)}-X_{i,j}^{(2)})^2\right],\qquad
+v_j=\mathbb E[(X_{i,j}-\mu_j)^2],\qquad
+s_j^2=\max(0,v_j-e_j^2).
+\]
+定义噪声份额与 Wiener 收缩系数
+\[
+\lambda_j=\frac{e_j^2}{s_j^2+e_j^2}\in[0,1],\qquad
+\alpha_j=1-\lambda_j=\frac{s_j^2}{s_j^2+e_j^2}.
+\]
+性质（Lean：`wiener_gate_bounds`、`wiener_mse_identity`、`wiener_gate_monotone`）：
+
+- \(\lambda_j\in[0,1]\)；固定 \(s_j^2>0\) 时 \(\lambda_j\) 随 \(e_j^2\) 单调非降；干净方向 \(e_j^2=0\Rightarrow\lambda_j=0\)（不收缩）；纯噪声方向 \(s_j^2=0\Rightarrow\lambda_j=1\)。
+- 收缩估计 \(\alpha_j X_j\) 的均方误差满足
+\[
+\mathbb E[(\alpha_j X_j - \text{signal}_j)^2]
+=\lambda_j s_j^2=(1-\lambda_j)e_j^2.
+\]
+这把“逐渐去噪”变成**由噪声地板估计驱动的连续软强度**：成对视图差异越大，\(\lambda_j\) 越大；没有噪声证据时 \(\lambda_j=0\) 自动退回不收缩；不会出现凭低可预测性硬删私有语义。
+
+实现上可取 \(T\) 为噪声协方差主方向/低秩子空间投影，\(\lambda_j\) 为逐方向 Wiener 份额（并投影掉与 \(Q\) 的重叠）；也可直接用 \(\Lambda=\operatorname{diag}(\lambda_j)\) 的软收缩 \(Z\mapsto(I-\Lambda)Z\)。需注意：成对视图若混入语义变化会把语义方差计入 \(e_j^2\)，因此必须保证“同内容”配对；有限样本 \(e_j^2,s_j^2\) 估计、主方向选择、\(\lambda_j\) 置信收缩与跨折拟合不在 Lean 中形式化。
+
+### 7. 读出几何：L2 归一化只作为 anchor readout 候选
+
+A806 显示 anchor readout 的 `l2norm` 把 caption Rayleigh `.664→.739` 且不伤 global/caption cosine 与 top1；A804 显示对 head 输出做 `l2norm` 会把 post-core residual 压到 `1.9%`、破坏 residual 方向，不推荐。代数上，对任意 \(a,b>0\) 与 \(u,v\neq0\)，
+\[
+\frac{\langle au,bv\rangle}{\|au\|\,\|bv\|}
+=\frac{\langle u,v\rangle}{\|u\|\,\|v\|}.
+\]
+Lean：`positive_scaling_preserves_cos`、`l2norm_norm`、`l2norm_preserves_cos`。因此若采用 L2 归一化，应只作为 **semantic anchor 的 readout 归一化**（且需下游验证），不得作为 token residual head 的去噪手段，也不得用全局 whitening/spectral flattening 替代门控与噪声参考。
+
+### 8. 候选训练流程、渐进日程与 B=1/GPU 边界（未实现）
+
+建议的候选结构（仅 DEV 设计，未写代码）：
+
+1. **测量通道（stop-grad / EMA / 交叉拟合）**：对每个分辨率 \(r\) 估计共享可预测 \(g_r\)、私有可预测 \(g_{\text{pr},r}\)（复用 §2.2.306 的留出/交叉拟合口径）与噪声地板 \(e_{r,j}^2,s_{r,j}^2\)；测量通道与优化权重分离，EMA 状态随 checkpoint 保存/恢复。
+2. **Phase 0（冷启动，不施加新压力）**：\(\eta_t=0\)、\(\lambda=0\)，只收集成对视图与可预测性统计；不改变原有损失行为。
+3. **Phase 1（渐进增强）**：令 \(\eta_t\) 从 0 单调升到 1（可按置信度/步数），按 \(w_{\text{sh}}=w_\eta(\eta_t,c_{\text{sh}},\hat g_{\text{sh}})\)、\(w_{\text{pr}}=w_\eta(\eta_t,c_{\text{pr}},\hat g_{\text{pr}})\)、\(w_{\text{n}}=0\) 施加门控对齐；anchor 与 residual 分别取门与权重；private residual 以保留项/方差地板保护。
+4. **Phase 2（噪声软收缩）**：在成对噪声地板统计稳定后，按 \(\lambda_{t,j}=\eta_t\lambda_j\) 施加软收缩；默认 \(\lambda_{t,j}<1\)（或仅对高置信纯噪声方向允许接近 1），并把 \(T\) 投影到与 \(Q\) 近似正交；不要做全局 whitening、强聚焦、硬 rank 截断或对 head 输出 L2 归一化。
+5. **分辨率分层**：global anchor（半可预测约 22.5%）可给中等 \(w_{\text{sh}}\)；caption anchor（约 1.6%）与 token residual（3.6–13.3%）主要保留 private/半可预测，只给弱门控，且 caption 内多光斑不强行压成一个点。
+6. **B=1 与 GPU 边界**：门控与 Wiener 强度逐样本/逐方向计算，不依赖 batch 统计；严格支持 \(B=1,g=1\) 与梯度累积 \(g>1\) 同一公式；测量通道 stop-grad/EMA 不引入额外反传；\(T\) 若为低秩/对角投影，成本为 \(O(d)\) 或 \(O(dr)\) 的逐样本矩阵乘，优先复用成熟算子，不引入自定义 kernel；具体三档参数量/显存/算力需实现后实测，本节不报告未实现收益。
+
+### 9. 非声称、否定条件与下一步
+
+**不声称**：条件期望投影 \(P,Q\) 或噪声参考 \(T\) 的存在性/估计一致性；成对视图交换性与“同内容”配对假设；有限样本置信区间/交叉拟合偏差；门控退火与软收缩的优化收敛/反坍缩/语义/检索/decoder/任务收益；GPU 三档收益；Wiener 标量结论直接等价于高维任意噪声协方差的最优滤波。
+
+**否定/停止条件**：
+- 若噪声参考 \(T\) 与语义子空间重叠且未去语义投影（\(TQ\ne0\)），软收缩会伤私有/共享语义；必须先修正 \(T\) 或停止该方向。
+- 若试图用“不可预测”直接定义噪声（\(T=I-P\) 或等价硬删），由 `blind_cross_unpredictable_shrink_kills_private` 会删除私有可预测语义；不得以此声称“去噪”。
+- 若只报告 anchor 光斑 Rayleigh/PR 改善而不报告跨模态 cosine/top1/下游任务与噪声地板，不得声称对齐或去噪收益（A804/A806 已显示强几何变换可使 top1 崩到 `.008–.301`）。
+- 若成对视图不满足同内容条件、或没有 repeat/augmentation/nuisance 参照，不得把不可预测残差判为噪声并删除；应先补只读噪声地板测量。
+- 本节未实现、未预注册；任何实现前需先按仓库门禁完成前提审查、数学推导更新、Lean 命题与必要小 batch/GPU 验证，并明确新默认关闭。
+
+### 10. Lean 形式化清单（`lean-math/LeanMath/InfoTheory/PredictabilityGatedSpotAlignment.lean`，2026-12-26）
+
+单文件 `lake env lean` 与全量 `lake build` 通过，无 `sorry`/`admit`/新增 `axiom`；范围严格限定为抽象实内积空间上的正交投影代数 + 标量 Wiener 代数 + 余弦缩放不变性：
+
+- 门控与退火：`gate_nonneg`、`gate_le_one`、`gate_eq_zero_of_nonpos`、`gate_eq_one_of_ge`、`gate_monotone`、`annealedGate_nonneg`、`annealedGate_le_one`、`annealedGate_monotone_eta`、`annealedGate_zero_warmup`、`annealedGate_full`。
+- 门控对齐损失：`gatedAlign_nonneg`、`diff_norm_sq_decomp_three`、`gatedAlign_le_total`、`gatedAlign_eq_total_of_ones`、`gatedAlign_mono_weights`、`gatedAlign_unpredictable_neutral`、`gatedAlign_private_neutral`。
+- 噪声参考软收缩：`shrink_norm_sq`、`shrink_energy_reduction`、`shrink_energy_le`、`orthogonal_T_rangeQ`、`nested_Q_fixes_P`、`orthogonal_T_kills_semantic`、`shrink_preserves_semantic`、`shrink_noise_lives_in_residual`、`shrink_injective_of_lam_lt_one`、`shrink_one_eq_zero_iff`、`blind_cross_unpredictable_shrink_kills_private`。
+- 梯度正交、Wiener 与读出：`three_channel_gradients_orthogonal`、`wiener_gate_bounds`、`wiener_mse_identity`、`wiener_gate_monotone`、`positive_scaling_preserves_cos`、`l2norm_norm`、`l2norm_preserves_cos`。
+- 不覆盖：条件期望/噪声算子存在与估计一致性、成对视图统计、主方向/低秩选择、有限样本与交叉拟合、优化动力学/收敛、反坍缩/语义/decoder/任务收益、GPU 性能与三档缩放。
+
+## <a id="sec-2.2.308"></a>§2.2.308 PGSA-NRS II：门控估计误差、语义重叠损伤、渐缩复合与多方向软收缩（DEV；数学推导 + Lean；未实现、未预注册、不改默认）
+
+**状态与动机（2026-12-26）。** §2.2.307 给出了 PGSA-NRS 的静态代数骨架，但留下五类实际落地必须回答的问题：① 在线估计的可预测性 \(\hat g\) 有误差时门控与损失会偏多少；② 噪声参考 \(T\) 若与语义子空间 \(Q\) 有重叠，软收缩会伤多少语义；③ “逐渐增强/逐步去噪”多次软收缩复合后是否仍安全；④ 逐方向 Wiener 强度（不同噪声方向不同 \(\lambda_j\)）是否可分离处理；⑤ 成对视图若混入语义差会怎样偏置噪声地板。本节补充这五组推导与 Lean 命题，仍属 DEV，**不实现模型/损失、不改默认、不新增 tests、不做预注册 pilot**。核心 Lean 文件：`lean-math/LeanMath/InfoTheory/PredictabilityGatedSpotAlignmentRefinements.lean`（25 条公开引理/定理 + 1 条私有辅助，无 `sorry`/`admit`/新增 `axiom`）。
+
+### 1. 门控估计误差与对齐损失敏感度
+
+设截断门 \(w(c,g)=\operatorname{clip}_{[0,1]}(g/c)\)，\(c>0\)。由于 \(\operatorname{clip}_{[0,1]}\) 是 1-Lipschitz 的，且除以 \(c\) 缩放 \(1/c\)，有
+\[
+|w(c,g_1)-w(c,g_2)|\le \frac{|g_1-g_2|}{c}.
+\]
+若测量通道给出的可预测性估计误差满足 \(|\hat g-g|\le\varepsilon\)，则门权重误差满足
+\[
+|w(c,\hat g)-w(c,g)|\le \frac{\varepsilon}{c}.
+\]
+退火门 \(w_\eta=\eta w(c,g)\) 在 \(\eta\ge0\) 时满足
+\[
+|w_\eta(\eta,c,g_1)-w_\eta(\eta,c,g_2)|\le \eta\frac{|g_1-g_2|}{c}.
+\]
+Lean：`gate_lipschitz`、`gate_error_bound`、`annealedGate_lipschitz`。
+
+进一步，若三个分量的权重误差均不超过 \(\varepsilon\)，则门控对齐损失的变化满足
+\[
+\left|\mathcal L_{\text{align}}(w')-\mathcal L_{\text{align}}(w)\right|
+\le \varepsilon\|x-y\|^2.
+\]
+证明用三分量 Pythagoras \(\|x-y\|^2=\|Pd\|^2+\|(Q-P)d\|^2+\|(I-Q)d\|^2\) 与三角不等式；Lean：`gatedAlign_weight_perturb_bound`。这把有限样本 \(\hat g\) 的误差显式转化为损失扰动界：\(c\) 越大门越平缓、误差敏感度越低，但到达满权重所需 \(g\) 越高；\(c\) 的选择仍是协议 trade-off，不由 Lean 决定。
+
+### 2. 语义重叠损伤：\(T\) 不完全正交于 \(Q\) 时的精确界
+
+§2.2.307 假设 \(TQ=0\) 以保语义。实际估计的噪声参考可能不完全正交于 \(Q\)。对任意正交投影 \(S\)（取 \(P\) 或 \(Q\)）与任意线性噪声算子 \(T\)，
+\[
+S(\operatorname{shrink}_{T,\lambda}Z)-SZ
+=S(Z-\lambda TZ)-SZ
+=-\lambda\,S(TZ).
+\]
+因此平方损伤精确为
+\[
+\|S(\operatorname{shrink}_{T,\lambda}Z)-SZ\|^2
+=\lambda^2\|S(TZ)\|^2
+\le \lambda^2\|TZ\|^2,
+\]
+最后一步用正交投影的收缩性 \(\|S(TZ)\|\le\|TZ\|\)。当 \(TQ=0\) 时 \(P(TZ)=Q(TZ)=0\)，损伤精确为零，回到 §2.2.307 的语义保留。Lean：`shrink_proj_damage_exact`、`shrink_proj_damage_norm_sq`、`shrink_proj_damage_le`、`shrink_semantic_damage_zero_of_TQ`。
+
+实现含义：若估计出的噪声方向与语义预测子空间有不可忽略的重叠 \(\|Q(TZ)\|\)，软收缩会按 \(\lambda^2\|Q(TZ)\|^2\) 伤害语义；应先对 \(T\) 做去语义投影/收缩，或把 \(\lambda\) 限制在使 \(\lambda^2\|Q(TZ)\|^2\) 低于预注册预算的范围内。该界是逐样本代数界，不证明估计出的 \(Q\) 正确。
+
+### 3. 完整语义—残差能量分解与 \(\lambda\) 边界
+
+当 \(TQ=0\) 时，除 §2.2.307 的 \(P,Q\) 分量保持外，可写出完整的平方范数分解：
+\[
+\|\operatorname{shrink}_{T,\lambda}Z\|^2
+=\|PZ\|^2+\|QZ-PZ\|^2
++\|\operatorname{shrink}_{T,\lambda}(Z-QZ)\|^2,
+\]
+其中最后一项由 §2.2.307 的 `shrink_norm_sq` 展开为
+\[
+\|(Z-QZ)-T(Z-QZ)\|^2+(1-\lambda)^2\|T(Z-QZ)\|^2.
+\]
+等价地，能量下降完全来自不可预测残差的 \(T\) 分量：
+\[
+\|Z\|^2-\|\operatorname{shrink}_{T,\lambda}Z\|^2
+=(2\lambda-\lambda^2)\|T(Z-QZ)\|^2.
+\]
+Lean：`shrink_energy_decomp_semantic`、`shrink_energy_reduction_residual`。
+
+关于强度边界：
+
+- **\(\lambda=1\) 是平方范数最小点**：由 `shrink_norm_sq`，对任意 \(\eta\in\mathbb R\)，
+\[
+\|\operatorname{shrink}_{T,1}Z\|^2
+=\|Z-TZ\|^2\le \|Z-TZ\|^2+(1-\eta)^2\|TZ\|^2
+=\|\operatorname{shrink}_{T,\eta}Z\|^2.
+\]
+Lean：`shrink_minimized_at_one`。这说明若 \(T\) 确实是纯噪声方向，\(\lambda=1\) 精确删除它最优；若 \(T\) 有语义重叠，则由上一节会伤语义。
+- **\(\lambda\in[0,2]\) 时能量不增**：\(2\lambda-\lambda^2=\lambda(2-\lambda)\ge0\)，故 `shrink_energy_le_of_mem_two`。\(\lambda\in[0,1]\) 是其子区间；\(\lambda>1\) 虽仍可能降能，但会过缩并反转 \(T\) 方向符号，不作为默认候选。
+
+### 4. 渐缩复合：重复软收缩等价于一次有效强度软收缩
+
+若每次使用同一噪声投影 \(T\) 与强度 \(\lambda_1,\lambda_2\)，由 \(T^2=T\) 有
+\[
+\operatorname{shrink}_{T,\lambda_2}\circ\operatorname{shrink}_{T,\lambda_1}
+=\operatorname{shrink}_{T,\,1-(1-\lambda_1)(1-\lambda_2)}.
+\]
+Lean：`shrink_comp_same`。记有效强度 \(\lambda_{\text{eff}}=1-(1-\lambda_1)(1-\lambda_2)\)：
+
+- **有界性**：若 \(\lambda_1,\lambda_2\in[0,1]\)，则 \(\lambda_{\text{eff}}\in[0,1]\)（`shrink_comp_effective_bounds`）。
+- **非坍缩保持**：若 \(\lambda_1,\lambda_2<1\)，则 \(\lambda_{\text{eff}}<1\)，复合仍单射（`shrink_comp_injective`）。
+- **\(n\) 次迭代**：定义 `shrinkIter T λ n` 为重复 \(n\) 次，则
+\[
+\operatorname{shrinkIter}_{T,\lambda,n}(Z)
+=\operatorname{shrink}_{T,\,1-(1-\lambda)^n}(Z).
+\]
+Lean：`shrinkIter_eq`。若 \(\lambda\in[0,1]\)，则 \(1-(1-\lambda)^n\in[0,1]\)（`shrinkIter_bounds`），且每一步/复合均保持 \(P,Q\) 语义分量（`shrinkIter_preserves_semantic`）；若 \(\lambda<1\)，则任意有限 \(n\) 的迭代仍单射（`shrinkIter_injective`）。
+
+这把“逐渐增强去噪”严格化为：多步小 \(\lambda\) 的复合仍是一次同形式软收缩，有效强度单调累积但不超过 1；只要每步 \(\lambda<1\)，有限步复合不会坍缩 \(Z\)；不会出现“多步后有效强度超过 1 反而翻转符号”的问题。但注意：若每步的 \(T\) 或 \(\lambda\) 随时间变化（在线估计），上述复合恒等式不再直接适用，需按实际算子重新推导；本节只形式化固定 \(T\) 的渐缩复合。
+
+### 5. 多方向正交软收缩与配对视图偏差
+
+实际噪声地板是逐方向的，不同方向可有不同 Wiener 强度。设 \(T_1,T_2\) 为两个正交噪声投影（\(T_2T_1=0\)），定义双方向软收缩
+\[
+\operatorname{shrinkTwo}_{T_1,T_2,\lambda_1,\lambda_2}(Z)
+=Z-\lambda_1T_1Z-\lambda_2T_2Z.
+\]
+若 \(T_2T_1=0\)，则先缩 \(T_1\) 再缩 \(T_2\) 等于双方向软收缩（`shrink_comp_orthogonal_eq_two`），且能量下降为两方向之和：
+\[
+\|Z\|^2-\|\operatorname{shrinkTwo}(Z)\|^2
+=(2\lambda_1-\lambda_1^2)\|T_1Z\|^2
++(2\lambda_2-\lambda_2^2)\|T_2Z\|^2.
+\]
+Lean：`shrinkTwo_energy_reduction`。若 \(T_1Q=T_2Q=0\)，则 \(P,Q\) 语义分量仍精确保留（`shrinkTwo_preserves_semantic`）。这给出逐方向 Wiener \(\lambda_j\) 的可分离代数骨架；任意有限个两两正交噪声投影可按归纳扩展，但本节只形式化双方向，不形式化主方向选择或正交化误差。
+
+**配对视图偏差**：设真实噪声方差为 \(e^2\)，但配对视图 \(X^{(1)},X^{(2)}\) 混入语义差 \(\delta\)（同内容配对不严格）。若加性独立噪声，则观测噪声地板为
+\[
+e_{\text{obs}}^2=\frac12\mathbb E[(X^{(1)}-X^{(2)})^2]
+=e^2+\frac{\delta^2}{2}.
+\]
+Wiener 噪声份额 \(e^2/(s^2+e^2)\) 对 \(e^2\) 单调（§2.2.307 `wiener_gate_monotone`），故
+\[
+\frac{e^2}{s^2+e^2}
+\le
+\frac{e^2+\delta^2/2}{s^2+e^2+\delta^2/2}.
+\]
+Lean：`paired_view_noise_bias`。特别地，即使真实噪声为零（\(e^2=0\)），只要 \(\delta^2>0\)，也会产生正收缩强度
+\[
+\frac{\delta^2/2}{s^2+\delta^2/2}>0,
+\]
+即“非同内容配对会制造假噪声并导致过缩”（`paired_view_mismatch_creates_shrinkage`）。因此成对视图必须保证同内容；否则应把语义差从噪声地板中扣除或降低 \(\lambda\)。
+
+### 6. Lean 形式化清单（`lean-math/LeanMath/InfoTheory/PredictabilityGatedSpotAlignmentRefinements.lean`，2026-12-26）
+
+单文件 `lake env lean` 与全量 `lake build` 通过，无 `sorry`/`admit`/新增 `axiom`；范围严格限定为抽象实内积空间上的正交投影代数 + 标量 Wiener 单调性：
+
+- 门控误差：`gate_lipschitz`、`gate_error_bound`、`annealedGate_lipschitz`、`gatedAlign_weight_perturb_bound`（另有私有辅助 `abs_min_one_sub_le`）。
+- 重叠损伤：`shrink_proj_damage_exact`、`shrink_proj_damage_norm_sq`、`shrink_proj_damage_le`、`shrink_semantic_damage_zero_of_TQ`。
+- 能量分解与 \(\lambda\) 边界：`shrink_energy_decomp_semantic`、`shrink_energy_reduction_residual`、`shrink_minimized_at_one`、`shrink_energy_le_of_mem_two`。
+- 渐缩复合：`shrink_sub`、`shrink_comp_same`、`shrink_comp_effective_bounds`、`shrink_comp_injective`、`shrinkIter_eq`、`shrinkIter_bounds`、`shrinkIter_preserves_semantic`、`shrinkIter_injective`。
+- 多方向与配对偏差：`shrink_comp_orthogonal_eq_two`、`shrinkTwo_energy_reduction`、`shrinkTwo_preserves_semantic`、`paired_view_noise_bias`、`paired_view_mismatch_creates_shrinkage`。
+- 不覆盖：噪声算子/主方向估计一致性、有限样本置信区间与交叉拟合、变 \(T_t\)/变 \(\lambda_t\) 的在线复合、优化收敛、反坍缩/语义/decoder 收益、GPU 性能与三档缩放。
+
+### 7. 非声称与后续边界
+
+不声称：门控误差界能保证估计量无偏或损失下降；\(TQ=0\) 或重叠界能被在线估计满足；固定 \(T\) 的复合恒等式适用于时变 \(T_t\)；双方向能量分解适用于非正交/非交换噪声投影；Wiener 标量偏差公式直接给出高维协方差最优滤波；任何训练收益、收敛或反坍缩结论。
+
+后续若推进到实现前，仍需：在只读/离线数据上测成对视图同内容性与 \(e_{\text{obs}}^2\) 偏差、估计 \(T\) 与 \(Q\) 的重叠 \(\|Q(TZ)\|\)、验证多步渐缩的数值稳定性，并重新做数学前提审查与预注册；在此之前不改默认、不训练。
+
+## <a id="sec-2.2.309"></a>§2.2.309 PGSA-NRS III：小有效样本门控校正、归一化噪声尺度与相对退火起点（DEV；数学推导 + Lean；D002 opt-in 已落地、默认关闭；E017 单 seed/100 步 pilot pass）
+
+**状态与动机（2026-12-26）。** E015 GPU pilot（E008 `s5700→s5800` 配对 100 步）按预注册判据 `pilot_fail_stop`：G0 健康与 G1 结构门通过，但 G2 非劣失败（teacher `cos_img −0.368`、`cos_txt −0.198`、chat `sd_ce +0.262`、`primary −0.162`、`own−query_only −0.118`、`token_spectral 5.78→2.09`）。失败伴随三个可直接定位的估计/尺度问题：① `anneal_steps` 按绝对 step 计算，从 `s5700` resume 时 \(\eta=1\) 全程，预注册 ramp 未发生；② 门控 EMA 有效样本约 \(20\)、隐维 \(256\)，岭惩罚 `ridge=1e-2×mean diag` 过小，样本内岭回归 \(R^2\) 过拟合到 `g_ema≈0.98`（P003 在 `s4500` 的只读 screen 为 `.225`）；③ 噪声项用未归一化 `mean‖Tr‖²`（首步约 `5.26`），`noise_w=0.1` 下首步 shrink loss 已约 `0.86`，与 `g≈1, η=1` 叠加造成强收缩。本节对这三项做 DEV 数学修正与 Lean 形式化；**不实现代码、不改默认、不新增 tests、不预注册、不训练**。核心 Lean 文件：`lean-math/LeanMath/InfoTheory/PredictabilityGatedSpotAlignmentScaleCorrections.lean`（32 条公开定理 + 1 条私有辅助，无 `sorry`/`admit`/新增 `axiom`）。
+
+### 1. EMA 权重、有效样本量与样本单位
+
+设每步（一个 microbatch 或一个 optimizer step，按调用点定义）新增 \(n_t\) 个独立 anchor 对，EMA 权重总和递推为
+\[
+w_0=0,\qquad w_{t+1}=\beta w_t+n_t,\qquad 0\le\beta<1,\ n_t\ge0.
+\]
+当 \(n_t=n\) 为常数时，闭式为
+\[
+w_t=n\,\frac{1-\beta^t}{1-\beta}\le\frac{n}{1-\beta}.
+\]
+（Lean：`emaWeightN_eq`、`emaWeightN_nonneg`、`emaWeightN_le`。）
+
+若把每个历史样本的权重记为 \(w_k=\beta^k\)（\(k=0,\dots,t-1\)），归一化权重 \(p_k=w_k/\sum_j w_j\) 的 Kish 有效样本量为
+\[
+n_{\mathrm{eff}}^{\mathrm{Kish}}(t)
+=\frac{\left(\sum_{k=0}^{t-1}\beta^k\right)^2}{\sum_{k=0}^{t-1}\beta^{2k}}
+=\frac{1+\beta}{1-\beta}\cdot\frac{1-\beta^t}{1+\beta^t}
+\le\frac{1+\beta}{1-\beta}.
+\]
+（Lean：`kishEffective_eq`、`kishEffective_le`；有限和为 `Finset.range t`，\(t\ge1\)。）
+
+**边界与口径。** 样本单位是 anchor 对（一个图像-文本样本一个 anchor 行），不是 token 行；B=1、`grad_accum=4` 时每个 microbatch 调一次 loss，故 \(t\) 是 microbatch 更新次数，不是 optimizer step 数；\(n_t=1\) 时 \(w_t\to1/(1-\beta)=20\)（\(\beta=.95\)），Kish 极限为 \(39\)，两者都远小于隐维 \(d=256\)。实现里 `w_anchor` 是未归一化权重和，因此用 \(n_{\mathrm{eff}}=w_{\mathrm{anchor}}\) 作为**保守**有效样本量是合理的（它不大于 Kish 极限）。EMA 状态若跨 resume 持久化，其旧权重仍计入 \(w_t\)；下一轮需明确 resume 时是否重置/衰减 \(w_t\)，不能把旧统计当成新 run 的独立样本。
+
+### 2. 岭回归门控的乐观偏差、自由度校正与 held-out 备选
+
+把去均值后的 anchor 对记为 \(X\in\mathbb R^{n\times d}\)、\(Y\in\mathbb R^{n\times d_y}\)（样本单位同上，\(n\) 取保守有效样本量 \(n_{\mathrm{eff}}\)）。令
+\[
+C_{xx}=\frac1nX^\top X,\qquad C_{xy}=\frac1nX^\top Y,\qquad C_{yy}=\frac1nY^\top Y,
+\]
+岭回归解 \(W_\lambda=(C_{xx}+\lambda I)^{-1}C_{xy}\)，样本内可预测比例（门控原始读数）为
+\[
+R^2_{\mathrm{in}}(\lambda)
+=\frac{\operatorname{tr}\!\left(C_{xy}^\top(C_{xx}+\lambda I)^{-1}C_{xy}\right)}
+{\operatorname{tr}(C_{yy})}.
+\]
+记 \(C_{xx}\) 的特征值为 \(\sigma_1,\dots,\sigma_d\ge0\)，则岭回归有效自由度为
+\[
+\mathrm{df}(\lambda)
+=\operatorname{tr}\!\left(C_{xx}(C_{xx}+\lambda I)^{-1}\right)
+=\sum_{j=1}^d\frac{\sigma_j}{\sigma_j+\lambda}.
+\]
+
+**命题 R1（岭惩罚与有效自由度上界）。**
+1. \(\mathrm{df}(\lambda)\ge0\)，且 \(\mathrm{df}(\lambda)\le \operatorname{tr}(C_{xx})/\lambda\)（\(\lambda>0\)）；
+2. 若 \(\operatorname{tr}(C_{xx})=0\) 则 \(\mathrm{df}(\lambda)=0\)；
+3. 取 \(\lambda=\gamma\operatorname{tr}(C_{xx})/n_{\mathrm{eff}}\)（\(\gamma>0\)）时
+\[
+\mathrm{df}(\lambda)\le\frac{n_{\mathrm{eff}}}{\gamma}.
+\]
+（Lean：`ridgeDf_nonneg`、`ridgeDf_le_sum_div`、`ridgeDf_eq_zero_of_sum_zero`、`ridgeDf_le_of_scale`。）
+
+**解释。** E015 的旧设置 `ridge=1e-2×mean diag` 等于 \(\lambda\approx0.01\,\operatorname{tr}(C_{xx})/256\)；当 \(n_{\mathrm{eff}}\approx20\) 时它比 \(\gamma=4\) 的 \(\lambda=4\operatorname{tr}(C_{xx})/20=0.2\operatorname{tr}(C_{xx})\) 小约 5000 倍，几乎不控制自由度，样本内 \(R^2\) 可把 256 维噪声拟合到接近 1。取 \(\gamma\ge4\) 时 \(\mathrm{df}\le n_{\mathrm{eff}}/4\)；当 \(n_{\mathrm{eff}}\ge4\) 时 \(n_{\mathrm{eff}}-\mathrm{df}-1\ge 3n_{\mathrm{eff}}/4-1>0\)，下面的校正才定义良好。**注意：** 增大 \(\lambda\) 会改变 \(R^2_{\mathrm{in}}(\lambda)\) 本身；不能用旧 \(\lambda\) 下的 `.98` 只套公式，必须在新的 \(\lambda\) 上重算 \(R^2_{\mathrm{in}}\)。
+
+**命题 R2（自由度校正 R² 的保守性）。** 对 \(n>\mathrm{df}+1\)、\(\mathrm{df}\ge0\)、\(0\le R^2\le1\)，定义
+\[
+R^2_{\mathrm{adj}}
+=\max\!\left(0,\ 1-(1-R^2)\frac{n-1}{n-\mathrm{df}-1}\right).
+\]
+则：
+\[
+0\le R^2_{\mathrm{adj}}\le 1,\qquad
+R^2_{\mathrm{adj}}\le R^2,\qquad
+R^2-R^2_{\mathrm{adj}}\le \frac{\mathrm{df}}{n-\mathrm{df}-1},
+\]
+且 \(R^2_{\mathrm{adj}}\) 对 \(R^2\) 单调非降；因此用 \(R^2_{\mathrm{adj}}\) 计算的门控
+\[
+w_{\mathrm{adj}}=w(c,R^2_{\mathrm{adj}})
+\]
+满足 \(w_{\mathrm{adj}}\le w(c,R^2)\)、\(0\le w_{\mathrm{adj}}\le1\)。
+（Lean：`adjR2_nonneg`、`adjR2_le_one`、`adjR2_le_self`、`adjR2_mono`、`adjR2_optimism_le`、`correctedGate_le_gate`、`correctedGate_bounds`。）
+
+**held-out / 交叉拟合备选。** 也可维护两个不重叠的 EMA 累计器 A/B：在 A 上拟合 \(W\) 与 \(R^2_{\mathrm{train}}\)，在 B 上以固定 \(W\) 计算 \(R^2_{\mathrm{val}}\)，取
+\[
+w_{\mathrm{hold}}=\min\!\left(w(c,R^2_{\mathrm{train}}),w(c,R^2_{\mathrm{val}})\right)\le w(c,R^2_{\mathrm{train}})
+\]
+（Lean：`heldoutMinGate_le_train`，仅确定性上界）。该方案避免用同一批样本既拟合又评估，但**无偏性/置信区间需要独立性、平稳性或交换性假设**，本节不在 Lean 中形式化概率期望；若采用，必须在预注册中写明 split 规则、窗口和 B 侧样本量。自由度校正版本是本节的主推确定性上界。
+
+**边界。** 上述是有限样本确定性不等式，不是泛化误差定理：它不保证 \(R^2_{\mathrm{adj}}\) 无偏，也不保证校正后门控一定匹配真实跨模态可预测性；它只保证校正门不大于原始门、乐观量有可计算上界。\(C_{xx},C_{yy}\) 的加权协方差与去均值细节、多输出 \(Y\) 的联合自由度、以及 \(B=1\) 小样本下 \(R^2_{\mathrm{in}}\) 的数值稳定性仍需离线冻结特征验证。
+
+### 3. 归一化噪声能量与权重尺度
+
+原始噪声能量 \(E_T(r)=\|Tr\|^2\) 带 \(z\) 空间尺度：对 \(c\ne0\)，
+\[
+\|T(cr)\|^2=c^2\|Tr\|^2
+\]
+（Lean：`noiseEnergy_smul`）。因此固定 `noise_w` 时，收缩损失会随表征范数平方漂移；E015 首步 `mean‖Tr‖²≈5.26` 就是这种未归一化尺度。定义无量纲噪声份额（实现建议带 \(\varepsilon>0\) 防除零）
+\[
+e_T(r)=\frac{\|Tr\|^2}{\|r\|^2+\varepsilon},\qquad \varepsilon>0,
+\]
+以及（\(\varepsilon=0\) 的精确缩放不变版本）\(\tilde e_T(r)=\|Tr\|^2/\|r\|^2\)（\(r\ne0\)）。对正交投影 \(T\)（`IsOrthProj T`）有
+\[
+0\le e_T(r)\le1,\qquad
+\tilde e_T(cr)=\tilde e_T(r)\ (c\ne0),
+\]
+即归一化噪声份额对非零全局缩放不变（Lean：`noiseShare_nonneg`、`noiseShare_smul`、`noiseShare_le_one`、`noiseShareEps_nonneg`、`noiseShareEps_le_one`）。令收缩增益
+\[
+g(\lambda)=2\lambda-\lambda^2,\qquad 0\le\lambda\le1,
+\]
+则 \(0\le g(\lambda)\le1\)（Lean：`shrinkGain_bounds`）。归一化收缩损失
+\[
+\mathcal L_{\mathrm{noise}}
+=w_n\,g(\lambda)\,e_T(r)
+\]
+满足上界
+\[
+0\le \mathcal L_{\mathrm{noise}}\le w_n
+\]
+（Lean：`normalizedShrinkLoss_le`）。相对地，对齐项为
+\[
+\mathcal L_{\mathrm{align}}=w_a\,w_\eta\,(1-\cos)\le 2w_a
+\]
+（因 \(w_\eta\le1\)、\(1-\cos\le2\)），所以单步 PGSA 总贡献满足
+\[
+\mathcal L_{\mathrm{align}}+\mathcal L_{\mathrm{noise}}\le 2w_a+w_n.
+\]
+这把权重从“随 \(\|z\|^2\) 漂移的绝对能量系数”变成有界无量纲系数；若基线损失尺度为 \(L_0\)，可用 \(2w_a+w_n\le\rho L_0\) 作为权重预算的粗略上限（标量核算，不在 Lean 中证明优化稳定性）。实现时 \(e_T\) 的分母应视为 stop-grad 尺度（或至少 detach），避免分母梯度产生额外通路；该梯度细节不在本节 Lean 范围。
+
+### 4. 相对起点退火
+
+设一次续训从绝对步 \(s_0\) 开始，退火长度为 \(T>0\)。定义相对起点退火
+\[
+\eta_{\mathrm{rel}}(s_0,s,T)
+=\operatorname{clip}_{[0,1]}\!\left(\frac{s-s_0}{T}\right)
+=\max\!\left(0,\min\!\left(1,\frac{s-s_0}{T}\right)\right),
+\]
+并保留旧的绝对退火 \(\eta_{\mathrm{abs}}(s,T)=\operatorname{clip}_{[0,1]}(s/T)\)。性质（Lean：`relAnneal_bounds`、`relAnneal_zero_at_start`、`relAnneal_one_of_ge`、`relAnneal_monotone_step`、`relAnneal_translation_invariant`、`relAnneal_microbatch_invariant`）：
+
+1. \(0\le\eta_{\mathrm{rel}}\le1\)；
+2. \(\eta_{\mathrm{rel}}(s_0,s_0,T)=0\)，\(s\ge s_0+T\Rightarrow\eta_{\mathrm{rel}}=1\)；
+3. 固定 \(s_0,T\) 时对 \(s\) 单调非降；
+4. 平移不变：\(\eta_{\mathrm{rel}}(s_0+a,s+a,T)=\eta_{\mathrm{rel}}(s_0,s,T)\)；
+5. 微批/优化器步一致：\(g>0\) 时 \(\eta_{\mathrm{rel}}(g s_0,g s,g T)=\eta_{\mathrm{rel}}(s_0,s,T)\)，因此 `B=1, grad_accum=4` 下用 microbatch 索引或 optimizer step 索引只要同步缩放起点/长度即可一致。
+
+**resume 饱和反例。** 若 \(0<T\le s_0\)，则
+\[
+\eta_{\mathrm{abs}}(s_0,T)=1,\qquad \eta_{\mathrm{rel}}(s_0,s_0,T)=0
+\]
+（Lean：`absAnneal_resume_saturated`）。E015 从 `s0=5700` resume、`T=50`，旧绝对公式在第一步即 \(\eta=1\)；相对公式应在 `s=5700..5750` 从 0 线性升到 1。实现上必须在训练入口把本轮起点 `start_step`（或首次调用记录）传入 loss；若 resume 后想延续旧日程，应显式保存剩余步数/起点，而不是复用绝对 `step`。在 `grad_accum` 下还需明确 \(T\) 是 optimizer step 还是 microbatch 计数；两者可由上述缩放定理互相换算，但必须与预注册一致。
+
+### 5. 与 E015 的对应关系与下一轮门禁
+
+| E015 观察 | 对应修正 | 仍需验证 |
+|---|---|---|
+| `pgsa_nrs_eta=1` 全程、预注册 ramp 未发生 | 改用 \(\eta_{\mathrm{rel}}\) 并传入 resume `start_step` | resume 起点/微批语义写入预注册与 D002 测试 |
+| `g_ema≈0.98` 过拟合饱和（\(n_{\mathrm{eff}}\approx20,d=256\)） | \(n_{\mathrm{eff}}=w_{\mathrm{anchor}}\)；\(\lambda=\gamma\operatorname{tr}(C_{xx})/n_{\mathrm{eff}}\)（建议 \(\gamma\ge4\)）；用 \(R^2_{\mathrm{adj}}\) 门控或 held-out 双门取小 | 在冻结 E008 特征上离线重算 \(R^2_{\mathrm{in}}(\lambda)\) 与新门控分布，确认不再饱和且不过度归零 |
+| `noise_energy≈5.26`、首步 shrink loss≈0.86 | 用无量纲 \(e_T=\|Tr\|^2/(\|r\|^2+\varepsilon)\)，损失上界 \(\le w_n\) | 离线测 \(e_T\) 的分布/方差与分母 stop-grad 行为 |
+| teacher cos/谱显著下滑 | 先修正上述估计与尺度，再谈权重；不调旧配置重跑 | 下一轮需新预注册、新冻结快照与配对 pilot；不得从 E015 直接宣布机制否定或收益 |
+
+本节不修改 E015 结论：E015 仍是 `pilot_fail_stop`；修正后的机制已在 D002 opt-in 落地并通过 7/7 CPU 回归，E017（E008 s5700→s5800 配对 100 步）`pilot_pass_mechanism_and_noninferior`：Kish `n_eff=39.0`、df=11.57、`R²_adj=.035`、`g_ema=.036`、η `.02→1`、noise share `.076`，cos_img −.001/sd_ce +.001/primary +.005；仅单 seed/100 步 pilot，默认仍关闭，不宣称训练收益。E020 从零启用 PGSA-NRS 长训至 s4900（同 E008 冻结配方/起点/seed42/B=1/g=4；v2 窗口门禁 11 stage 全 PASS，`g_ema .117→.009`、`noise_share .194→.073`、η `.02→1`）：对比 E008 s4900，A text CE −.123、A image MSE +.0008、sd CE −.210、primary +.016、qc CE −.020、cos 持平，但 `own−q` −.216（超预注册 0.05 容差，主要来自 q_lo +.214）、own top1 −.012 → 记 `long_run_completed_with_regression`；仍仅 DEV opt-in、默认关闭，不宣称训练收益（`experiments/2026-12-26_e020-pgsa-nrs-from0-long/README.md`）。
+
+### 6. Lean 形式化清单（`lean-math/LeanMath/InfoTheory/PredictabilityGatedSpotAlignmentScaleCorrections.lean`，2026-12-26）
+
+单文件 `lake env lean` 与全量 `lake build` 通过，无 `sorry`/`admit`/新增 `axiom`；32 条公开定理 + 1 条私有辅助：
+
+- EMA 与有效样本量：`emaWeightN_eq`、`emaWeightN_nonneg`、`emaWeightN_le`、`kishEffective_eq`、`kishEffective_le`（私有辅助 `sum_sq_pow_eq`）。
+- 岭自由度与校正 R²：`ridgeDf_nonneg`、`ridgeDf_le_sum_div`、`ridgeDf_eq_zero_of_sum_zero`、`ridgeDf_le_of_scale`、`adjR2_nonneg`、`adjR2_le_one`、`adjR2_le_self`、`adjR2_mono`、`adjR2_optimism_le`、`correctedGate_le_gate`、`correctedGate_bounds`、`heldoutMinGate_le_train`。
+- 归一化噪声尺度：`noiseShare_nonneg`、`noiseShare_smul`、`noiseShare_le_one`、`noiseShareEps_nonneg`、`noiseShareEps_le_one`、`shrinkGain_bounds`、`noiseEnergy_smul`、`normalizedShrinkLoss_le`。
+- 相对退火：`relAnneal_bounds`、`relAnneal_zero_at_start`、`relAnneal_one_of_ge`、`relAnneal_monotone_step`、`relAnneal_translation_invariant`、`relAnneal_microbatch_invariant`、`absAnneal_resume_saturated`。
+- 不覆盖：概率期望/泛化界、held-out 无偏性、加权协方差估计一致性、主方向/噪声基在线收敛、归一化损失梯度、优化稳定性、语义/decoder 收益、GPU 性能与三档缩放。
+
+### 7. 非声称与后续边界
+
+不声称：\(R^2_{\mathrm{adj}}\) 无偏或校正后门控等于真实可预测性；\(\gamma\ge4\) 的选择是唯一最优或已在 E008 特征上验证；归一化噪声份额一定对应纯噪声；相对退火修正后 pilot 一定改善；任何训练收益、收敛、反坍缩或语义收益。
+
+后续顺序：① 在 P003/E008 冻结特征上离线重算 \(n_{\mathrm{eff}}\)、不同 \(\gamma\) 下的 \(R^2_{\mathrm{in}}\)、\(R^2_{\mathrm{adj}}\)、held-out 双门与 \(e_T\) 分布（已完成，见 P003/gate-calibration）；② opt-in 实现 + D002 回归测试（已完成；门控选择 Kish `n_eff` + df 校正、默认 \(\gamma=2\)，未采用 held-out 双门；含相对退火起点与归一化噪声份额边界）；③ E017 预注册 GPU pilot（已完成，`pilot_pass_mechanism_and_noninferior`；单 seed/100 步，不改默认、不宣称训练收益）。
+
+---
+
+## <a id="sec-4.1.19"></a>§4.1.19 编码器条件段与 Z token 槽协议：模板隔离、条件保持 query 掩码与响应掩码 CE（DEV；数学推导 + Lean `ConditionSegmentProtocol.lean`；已实现 opt-in 数据/掩码协议，默认关闭条件保持 query 掩码；未预注册、未训练）
+
+**0. 问题与目标。** 用户架构方向：decoder 必须**学会**输出格式（JSON、`tool_use`、CoT），而不是由外部 formatter 固定格式；因此格式指令 / 工具 schema 必须作为**语义条件段**由 encoder 写入共同 $Z$ 的 **token 级槽位**，再由只读 $Z$ 的 decoder 读出对应格式。固定 chat 模板（role 标记、分隔符）属于传输封装，不应占据语义条件槽位、也不应因模板长度变化而移动内容槽位（E009 已观测到 prompt 截断导致 `prompt yes` 的 own top1 `.022` vs `no-prompt` `.155`）。本节把「语义条件 / 响应内容 / 固定模板」三分的协议、掩码与截断口径固定下来，并给出响应掩码 CE 与条件反事实的边界命题。
+
+**1. token 槽与三类语义。** 渲染后的序列记为槽列表 $x=((k_\ell,v_\ell))_{\ell=1}^{L}$，其中 $v_\ell$ 是 token id（或图像槽占位），类别
+$$
+k_\ell\in\{\text{control},\ \text{condition},\ \text{content},\ \text{other}\}.
+$$
+- `condition`：`semantic_prompt`（用户/系统语义指令）、`format_instruction`（输出格式要求）、`tool_schema`（工具声明）、`tool_result`（工具返回观察）等；它们进入 $Z$ 的**逐 token 槽位** $z_\ell$（不池化成单向量），由 decoder 通过共同 $Z$ 注意力读取；**不是** CE 目标，也不进入跨模态内容对齐目标 $m$（§4.1.18）。
+- `content`：assistant 响应 token（含响应中的格式符号与 `tool_call` 结构），是响应掩码 CE 的唯一目标，与 §4.1.18 的 $m$ 一致。
+- `control`：固定模板控制符（`im_start`/`im_end`/role 文本/换行）；保留在 encoder 输入序列作为传输封装，但不属于语义/条件槽位，不进入 CE、语义池化、教师 gather 与内容对齐。
+- `other`：其他非语义槽（当前未启用，保留类别）。
+
+记 $\mathcal S(x)=\{x_\ell:k_\ell\in\{\text{condition},\text{content}\}\}$ 为语义/条件槽序列。**模板不变性**要求 $Z$ 的语义/条件槽、decoder 输入语义位置与 CE 目标只依赖 $\mathcal S(x)$，不依赖 control 槽的数量或取值。
+
+**2. 掩码与损失口径。** 设 $v_\ell$ 为 encoder valid 位，$m_\ell=\mathbf 1[k_\ell=\text{content}]$（响应掩码，满足 $m\le v$），$c_\ell=\mathbf 1[k_\ell=\text{condition}]$（条件掩码），$t_\ell=\mathbf 1[k_\ell=\text{control}]$。三者两两互斥（Lean T5）。响应掩码 CE：
+$$
+\mathcal L_{\mathrm{CE}}^{m}(\theta)=\frac{\sum_{\ell}m_\ell\,\mathrm{CE}_\ell(\theta)}{\max(\sum_\ell m_\ell,1)} .
+$$
+$m_\ell=0$ 的 condition/control 位置梯度为 $0$（对 CE 项），$m=v$ 时退化为普通均值（Lean T3）。条件槽 $c_\ell$ 仍经 encoder 写入 $z_\ell$，decoder 的非因果注意力可读取 $z_\ell$ 作为生成条件；它们不进入 §4.1.18 的 masked pooling / masked 二阶统计 / caption-only 教师 gather。
+
+**3. 条件保持的跨模态 query 掩码。** 跨模态文本生成（图像源 $\to$ 文本）把内容位置替换为 mask 以阻止答案泄漏；若同时把所有有效位都 mask（`cross_text_all_mask_query` 旧口径），格式指令/schema 也会被抹掉，decoder 无法按条件改变输出格式。定义条件保持掩码
+$$
+\tilde x_\ell=\begin{cases}x_\ell, & c_\ell=1,\\ \mathrm{mask}, & v_\ell=1\land c_\ell=0,\\ \mathrm{pad}, & v_\ell=0,\end{cases}
+$$
+即只 mask 非 condition 的有效位；随机 partial mask 同样在 condition 位置恢复原 token。对应 `cross_text_mask_preserve_condition=True`（opt-in，默认 `False` 保持旧路径逐位不变）。条件槽因此保持为 $Z$ 中可见的 token 级条件，decoder 只通过 $Z$ 读取它们（T6：同 $Z$ 必同输出；输出不同必 $Z$ 不同），不存在 encoder 旁路。
+
+**4. 条件优先截断。** 当 `text_len` 不足时，旧实现先裁非对齐文本（含 prompt），导致 E009 的 prompt 分布漂移。新口径按预算 $B$ 截断 content 尾部：
+$$
+\mathrm{trunc}_B(x)=\text{保留全部非 content 槽}+\text{原序前 }B\text{ 个 content 槽},
+$$
+即 condition/control 永不被截断，content 子序列为原序列前缀（Lean T4a/T4b）。若非 content 槽本身超过 `text_len`，显式报错而不是静默裁剪条件。
+
+**5. 命题与 Lean 对应（`lean-math/LeanMath/Reasoning/ConditionSegmentProtocol.lean`，全部无 `sorry`/`admit`/新增 `axiom`，仅标准公理）。**
+- **T1** `T1_template_invariant`：任意位置插入 $n$ 个 control 槽不改变 $\mathcal S(x)$（`T1_control_filter` 给出 control 槽过滤为空）；对应模板控制符不污染语义/条件槽序列。
+- **T2** `T2_condition_subseq_preserved` / `T2_condition_slot_fixed`：条件保持掩码 `maskContent` 在 condition 槽上恒等，condition 子序列逐位不变；对应条件保持 query 掩码保留条件 token。
+- **T3** `T3_zero_weight_slot_invariant`：零权重槽的 CE 取值不改变响应掩码 CE；`T3_all_content_reduction`：全 content 权重为 1 时退化为 `sum/length` 均值口径。
+- **T4** `T4_truncate_noncontent_preserved`、`T4_truncate_content_prefix`：条件优先截断保持非 content 槽逐位不变，且保留的 content 子序列是原序列前 $B$ 个。
+- **T5** `T5_masks_disjoint`：condition 掩码与 content 掩码逐位互斥（同一 token 不会既是条件又是 CE 目标）。
+- **T6** `T6_same_z_same_output`、`T6_output_diff_implies_z_diff`：任何只读 $Z$ 的 decoder 在同 $Z$ 下输出相同；输出不同蕴含 $Z$ 不同（无 encoder 旁路的必要条件，与 `DecoderSourceUse.lean` 一致）。
+- **T7** `T7_condition_swap_changes_masked_input`：条件槽取值不同时，条件保持掩码后的输入序列仍不同（有限 witness）；因此条件反事实若产生不同输出，必先经 $Z$ 的条件槽差异，而不是模板或旁路。
+
+**6. 数据与实现映射（opt-in，不改变旧协议默认行为）。**
+- `data_prepare/hf_datasets.py::render_chat_template` 为每个 token 输出 `segment_kind_ids`（`pad=0, control=1, semantic_prompt=2, format_instruction=3, tool_schema=4, content=5, tool_call=6, image=7, tool_result=8`）、`condition_mask`、`control_mask`，并保持 `alignment_mask` 语义为 content 目标；支持 message/part 级 `format_instruction` / `tool_schema` / `tool_result` 与 `chat_template["tools"]`、`align_tool_calls`。截断改为条件优先（保留全部 condition/control，仅裁 content 尾部）。
+- `data_prepare/hf_datasets.py::real_batch_fn` 通过副作用属性 `last_condition_mask` / `last_segment_kind_ids` 传给训练循环，保持 `(img, txt)` 二元 batch 契约。
+- `training/losses.py::forward_losses` 接受 `text_condition_mask`，校验与 `text_alignment_mask` 互斥；`cross_text_mask_preserve_condition=True` 时 all-mask/partial query 保留 condition 位置原 token；响应掩码 CE 仍由 `semantic_t`（content 与特殊 token 取交）给出，条件位置不进 CE。
+- `data_prepare/format_pairs.py` 从 caption 行确定性生成配对格式样本（同图同 caption、不同格式条件与对应响应：`plain` / `json` / `tool_use`），用于条件反事实与格式跟随验证。
+- `dev/probe.py format_condition` 为只读条件反事实评测入口：同一图像下交换 condition 段，比较目标格式 CE 与结构 token 命中，检验“encoder 条件改变 $\to$ decoder 输出格式改变”。
+
+**7. 规模与 B=1/GPU 代价。** 数据层只增加 `[B,L]` bool/int 掩码与一次 token 级切片/恢复，显存 $O(BL)$，无新模型参数；条件保持 query 掩码仅把 `masked_fill` 的 mask 从 `valid_t` 改为 `valid_t & ~condition_mask`，GPU 上仍是一次 elementwise 操作；截断在 CPU 数据流上完成。B=1/g=4 与 g=1 均同构，无 batch 统计；不引入新 kernel 或同步。条件槽作为普通 token 槽进入既有 encoder/decoder，沿既有 SDPA/bf16/梯度检查点路径。
+
+**8. 非声称与下一步。** 本节只证明数据协议与掩码代数（模板隔离、条件保持、响应掩码 CE、截断优先、掩码互斥、无旁路必要条件），**不证明**：条件槽的格式信号会被训练学到、decoder 会泛化到未见格式、条件反事实 CE 一定下降、SPT 步数/门控会按 tool_use/CoT 需要调整、或总损失/语义指标改善。下一步按预注册：① 配对格式数据上的 CPU tiny 冒烟（B=1/g=4 与 g=1）与单步条件反事实诊断；② 若信号存在再预注册 GPU screen（条件交换 CE 差、结构 token 命中、内容 CE 不退化）；③ 与 SPT gate/steps 联合训练（system0 直答 vs system2 多步）另立预注册与判据。在通过预注册门之前不改默认 `cross_text_mask_preserve_condition=False`、不把格式数据接入主线。
+
+---
+
+## <a id="sec-4.1.20"></a>§4.1.20 冻结 SigLIP2 文本塔的分段编码与长文本条件槽（DEV；数学推导 + Lean `LongTextSegment.lean`；opt-in `text_tower_segment`，默认关；未预注册、未训练）
+
+**0. 问题与目标。** §4.1.19 的条件段协议需要同时容纳语义 prompt、format instruction / tool schema 与响应；生产 `0.3b_stream` 使用冻结 SigLIP2 文本塔（`max_position_embeddings=64`），`text_max_len=64` 放不下完整条件段 + 工具 schema + 响应（实测 char 级 schema+模板即可超过 64）。本节给出冻结塔的长文本分段编码：保持塔权重与 E008 s6500 兼容（前 64 位逐位不变），把 `text_max_len` 扩展到 128/256/512，同时保持 Z 连续、无量化瓶颈、B=1/g=4 与 GPU 友好。
+
+**1. 位置切分。** 设塔位置上限 $W=\text{max\_position\_embeddings}$（SigLIP2 为 64），序列长度 $L$，全局位置 $p\in[0,L)$。定义
+$$
+c(p)=\left\lfloor \frac{p}{W}\right\rfloor,\qquad r(p)=p\bmod W .
+$$
+第 $c$ 段覆盖 $[cW,\min((c+1)W,L))$，段长 $\le W$；段内把该段 token 以局部位置 $r=0,\dots,\ell_c-1$ 送入冻结塔（不填充到 $W$，避免无 mask 路径引入伪 pad 注意力）：
+$$
+h_p = \mathrm{Tower}\big(x_{[cW,\min((c+1)W,L))}\big)_{r(p)},\qquad p\in[cW,\min((c+1)W,L)).
+$$
+由 Lean T1，$r(p)<W$，塔位置嵌入不越界；T2 给出 $c(p)W+r(p)=p$，分段无遗漏/错位；T3 给出分解唯一；T4 给出 $L\le W$ 时 $c(p)=0,r(p)=p$，单段路径与旧实现同构（逐位不变）。空段（该 chunk 无 valid token）跳过，段数上界为 $\lfloor L/W\rfloor+1$（T5）。
+
+**2. 全局位置控制与单段不变性。** 段内塔位置重复（每 $W$ 位重新从 0 开始），因此对 $p\ge W$ 在投影后叠加固定正弦全局位置信号（非内容控制，不新增参数、无噪声）：
+$$
+\tilde x_p = P_\phi(h_p) + \mathbf 1[p\ge W]\cdot \alpha\, s(p),\qquad
+s(p)_{2i}=\sin\!\left(\frac{p}{10000^{2i/d_h}}\right),\quad
+s(p)_{2i+1}=\cos\!\left(\frac{p}{10000^{2i/d_h}}\right),
+$$
+$\alpha=0.1$ 为固定尺度，$d_h$ 为 `hidden_dim`。由 T6，$p<W$ 时门为 0：**前 $W$ 位的塔特征与 `text_max_len=64` 时逐位相同**，因此从 E008 s6500 延续、或把 `text_max_len` 从 64 扩到 128/256 时，旧位置不引入新输入信号；$p\ge W$ 的门为 1，提供跨段全局位置信息。注意后续可训练前端/核心是全注意力，会跨段混合，因此该不变性只保证**塔特征前缀**（不是完整 Z 前缀）；完整 Z 仍按 §4.1.19 的语义/条件槽协议由前端/核心在 valid 掩码内计算。
+
+**3. 掩码与条件槽。** valid 掩码按原索引透传（T7）；`condition_mask` / `alignment_mask` / `segment_kind_ids` 与 §4.1.19 完全一致，分段只改变塔前向的切分方式，不改变 Z 的 token 槽布局、decoder 输入或 CE 目标。`semantic_pool_token=True` 时 `SemanticAttentionPool` 仍作用在拼接后的塔特征 $[B,L,H_t]$ 与 content `semantic_mask` 上。
+
+**4. 命题与 Lean 对应（`lean-math/LeanMath/Reasoning/LongTextSegment.lean`，无 `sorry`/`admit`/新增 `axiom`）。**
+- **T1** `T1_local_pos_lt_window`：$r(p)<W$（塔位置不越界）。
+- **T2** `T2_position_reconstruction`：$c(p)W+r(p)=p$（分段覆盖精确重建）。
+- **T3** `T3_chunk_local_unique`：满足 $cW+r=p,r<W$ 的 $(c,r)$ 唯一。
+- **T4** `T4_single_chunk_identity`：$p<L\le W\Rightarrow c(p)=0,r(p)=p$（单段同构旧路径）。
+- **T5** `T5_chunk_index_in_range`：$p<L\Rightarrow c(p)<\lfloor L/W\rfloor+1$（段数上界）。
+- **T6** `T6a_global_gate_zero_before_window` / `T6b_global_gate_one_from_window`：全局位置门在 $p<W$ 为 0、$p\ge W$ 为 1（前缀不变性 + 长文本位置控制）。
+- **T7** `T7_valid_mask_identity`：位置切分不改变 valid 掩码。
+
+**5. 实现映射（opt-in）。**
+- `model/config.py`：新增 `text_tower_segment: bool = False`；新增 `0.3b_stream_text128/256/512` preset（继承 `0.3b_stream`，仅改 `text_max_len` 与 `text_tower_segment=True`）；校验 `text_tower_segment` 需要 `text_frontend="siglip2_text"`。
+- `model/encoder.py::SigLIPTextFrontend`：新增 `segment` 参数与 `_segmented_tower`；`forward` 在 $L>W$ 且 `segment=True` 时分段（每段只对含 valid 的行调用塔，局部位置 `arange(seg_len)`），投影后对 $p\ge W$ 叠加固定正弦信号；`segment=False` 保持旧行为显式报错。`TextEncoder` 透传 `text_tower_segment`。
+- `model/jepa.py`：`text_online` / `text_target` 传入 `text_tower_segment`。
+- `training/train.py`：`--text-tower-segment` CLI 与 build_config 接线；原 `text_len > tower_limit` 报错改为：未开启 `text_tower_segment` 时报错并提示 `--text-tower-segment`，开启时允许长文本。
+- 解码器 `pos_embed` 长度由 `max_len=cfg.text_len` 自动扩展（`TextDecoder(max_len)`），无需额外结构改动；B=1/g=4/g=1 与既有梯度累积路径同构。
+- 长文本初始化与辅助教师池化兼容（E019，2026-12-26/27）：`training/train.py` 新增 `--init-resize-text-pos-embed`（仅 `--init-from` 新 run，禁止与 `--resume` 同用），把旧 ckpt 的 `text_decoder.pos_embed` 前缀复制到目标长度，新增位置以原最后一行填充；`SigLIPTextFrontend.native_pooler` 对 `L≤W` 保持原 HF pooler 逐位一致，对 `L>W` 用分段塔 hidden 后经同一 `head` 池化（no-mask 取最后物理位置，masked-valid 取最后有效 token），无新增参数/损失项。该扩展只保证单段前缀逐位不变；长文本教师池化不等价原生长上下文塔。E019 预注册 screen（s6500 初始化、text_len=128、A/B 100 步）结果为 `screen_fail_stop_record`：格式 own CE 下降但条件识别率仍随机、plain 内容 CE 与 source usage 守卫回退，默认 `text_tower_segment=False` 与 `0.3b_stream` 不变（见 `experiments/2026-12-26_e019-balanced-format-longtext-s100/`）。
+
+**6. 规模与代价。** 设段数 $C=\lceil L/W\rceil$，每段塔前向 $O(B_c W^2 d_t)$、投影 $O(B_c W d_t d_h)$；总塔注意力 $O(B L W d_t)$，相对假设的 $O(BL^2d_t)$ 长上下文塔更省；显存额外只有塔特征 $[B,L,d_t]$ 与逐段临时激活（每段 $\le W$），不新增跨样本统计或参数。GPU 上每段一次批量塔调用（按含 valid 行做布尔索引），$L=128$ 时最多 2 段、$L=256$ 时 4 段，仍走 HF/SDPA 冻结塔前向；无自定义 kernel。小 batch：B=1 与 g=4/g=1 均无 batch 统计依赖。
+
+**7. 非声称与下一步。** 本节不证明：分段塔特征等价于原生 64k 长上下文塔（跨段语义只由可训练前端/核心混合）；长文本训练会改善格式跟随、内容 CE 或 source usage；正弦位置信号尺度 $\alpha=0.1$ 最优。下一步：用 `0.3b_stream_text128`（或 `text256`）从 E008 s6500 只读初始化，先在配对格式数据上跑 CPU tiny / 单步条件反事实诊断，再按预注册做 GPU screen（条件交换 CE 差、结构 token 命中、内容 CE 不退化、source usage 守卫）；默认 `text_tower_segment=False`、默认 `0.3b_stream` 不变。

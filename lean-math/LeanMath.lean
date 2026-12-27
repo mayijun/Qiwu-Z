@@ -30,6 +30,10 @@ import LeanMath.InfoTheory.FiberConditionalLikelihood
 import LeanMath.InfoTheory.ContextConditionalFiber
 import LeanMath.InfoTheory.MaskedTokenConditionalCE
 import LeanMath.InfoTheory.PredictabilityDecomposedTarget
+import LeanMath.InfoTheory.ResolutionIndexedPredictability
+import LeanMath.InfoTheory.PredictabilityGatedSpotAlignment
+import LeanMath.InfoTheory.PredictabilityGatedSpotAlignmentRefinements
+import LeanMath.InfoTheory.PredictabilityGatedSpotAlignmentScaleCorrections
 import LeanMath.InfoTheory.NormalizedMeanResidual
 import LeanMath.InfoTheory.CenteredDecoderSourceDecoupling
 import LeanMath.InfoTheory.TargetGaugeCentering
@@ -432,3 +436,5 @@ import LeanMath.Encoder.ConnectorTokenAdapter
 import LeanMath.Encoder.GeometryAgnosticViewAlignment
 import LeanMath.Encoder.GeometryConditionedViewFusion
 import LeanMath.Reasoning.ContentMasked
+import LeanMath.Reasoning.ConditionSegmentProtocol
+import LeanMath.Reasoning.LongTextSegment

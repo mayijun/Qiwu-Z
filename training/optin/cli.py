@@ -89,6 +89,28 @@ def add_optin_arguments(parser):
     parser.add_argument("--spt-gate-margin", type=float, default=None)
     parser.add_argument("--spt-id-weight", type=float, default=None)
 
+    # —— DEV §2.2.307/§2.2.308/§2.2.309 PGSA-NRS（opt-in，默认关闭/不改旧路径）——
+    parser.add_argument("--pgsa-nrs-enabled",
+                        type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
+                        help="开启 PGSA-NRS 可预测性门控对齐 + 噪声参考软收缩（默认 False）")
+    parser.add_argument("--pgsa-nrs-align-weight", type=float, default=None,
+                        help="PGSA-NRS gated anchor alignment 权重（默认 0）")
+    parser.add_argument("--pgsa-nrs-noise-weight", type=float, default=None,
+                        help="PGSA-NRS residual noise shrink 权重（默认 0）")
+    parser.add_argument("--pgsa-nrs-gate-c", type=float, default=None,
+                        help="可预测性门满权重尺度 c（默认 1.0）")
+    parser.add_argument("--pgsa-nrs-lambda", type=float, default=None,
+                        help="软收缩强度 λ∈[0,1]（默认 0）")
+    parser.add_argument("--pgsa-nrs-anneal-steps", type=int, default=None,
+                        help="相对本轮 start_step 的线性退火步数；0=不启用退火（默认 0）")
+    parser.add_argument("--pgsa-nrs-ema-decay", type=float, default=None)
+    parser.add_argument("--pgsa-nrs-gamma", type=float, default=None,
+                        help="Kish 校正岭门控 γ：λ=γ·tr(C_ii)/n_eff（默认 2.0）")
+    parser.add_argument("--pgsa-nrs-gate-ema-beta", type=float, default=None)
+    parser.add_argument("--pgsa-nrs-semantic-rank", type=int, default=None)
+    parser.add_argument("--pgsa-nrs-noise-rank", type=int, default=None)
+    parser.add_argument("--pgsa-nrs-update-every", type=int, default=None)
+
 
 def optin_config_kwargs(args, _scon_ids=(), _scon_prior=(), _scon_bias=(), _wp_holdout=()):
     """返回保留的 opt-in MJEPAConfig 字段关键字参数。"""
@@ -146,4 +168,18 @@ def optin_config_kwargs(args, _scon_ids=(), _scon_prior=(), _scon_bias=(), _wp_h
         spt_gate_residual_threshold=getattr(args, "spt_gate_residual_threshold", None),
         spt_gate_margin=getattr(args, "spt_gate_margin", None),
         spt_id_weight=getattr(args, "spt_id_weight", None),
+        # DEV §2.2.307/§2.2.308/§2.2.309 PGSA-NRS（默认关闭）
+        pgsa_nrs_enabled=(None if getattr(args, "pgsa_nrs_enabled", None) is None
+                          else bool(args.pgsa_nrs_enabled)),
+        pgsa_nrs_align_weight=getattr(args, "pgsa_nrs_align_weight", None),
+        pgsa_nrs_noise_weight=getattr(args, "pgsa_nrs_noise_weight", None),
+        pgsa_nrs_gate_c=getattr(args, "pgsa_nrs_gate_c", None),
+        pgsa_nrs_lambda=getattr(args, "pgsa_nrs_lambda", None),
+        pgsa_nrs_anneal_steps=getattr(args, "pgsa_nrs_anneal_steps", None),
+        pgsa_nrs_ema_decay=getattr(args, "pgsa_nrs_ema_decay", None),
+        pgsa_nrs_gamma=getattr(args, "pgsa_nrs_gamma", None),
+        pgsa_nrs_gate_ema_beta=getattr(args, "pgsa_nrs_gate_ema_beta", None),
+        pgsa_nrs_semantic_rank=getattr(args, "pgsa_nrs_semantic_rank", None),
+        pgsa_nrs_noise_rank=getattr(args, "pgsa_nrs_noise_rank", None),
+        pgsa_nrs_update_every=getattr(args, "pgsa_nrs_update_every", None),
     )

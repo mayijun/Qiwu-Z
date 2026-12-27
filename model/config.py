@@ -111,6 +111,12 @@ class _TrunkConfig:
     embed_factor: int = 0       # 文本词嵌入低秩分解维 F（0=关闭）。
     text_max_len: int = 16      # 文本独立最大长度，不再由图像 patch 数推导。
     text_frontend: str = "patch"  # patch|siglip2_text；后者需 SigLIP tokenizer 与独立 vocab。
+    # DEV §4.1.20：冻结 SigLIP2 文本塔长文本分段编码（塔位置上限 W 分段，前 W 位
+    # 与单段路径逐位一致；仅 text_frontend=siglip2_text 有效；默认关，超限显式报错）。
+    text_tower_segment: bool = False
+    # DEV §4.1.20：冻结 SigLIP2 文本塔长文本分段编码（塔位置上限 W 分段，前 W 位
+    # 与单段路径逐位一致；仅 text_frontend=siglip2_text 有效；默认关，超限显式报错）。
+    text_tower_segment: bool = False
     siglip2_text_model: str = "google/siglip2-base-patch16-224"
     freeze_text_tower: bool = True  # text_frontend=siglip2_text 时冻结预训练文本塔。
     # C195：文本 head 几何（默认 linear，等价旧行为）。
@@ -248,6 +254,23 @@ class _TrunkConfig:
     # True=跨模态文本 CE 监督全部有效位置，而非仅随机替换位置。
     # 必须与 cross_text_all_mask_query=True 同时使用，否则未替换标签会经 query 回灌。
     cross_text_dense_ce: bool = False
+    # 条件泛化（2026-12-26）：跨模态文本 query 的 mask 密度随机化。
+    # 空=旧行为（由 cross_text_all_mask_query 决定）；非空时按权重逐样本选择：
+    # all=全 mask query（CE 监督 50% 随机替换语义位）；partial=50% mask query
+    # （CE 监督同一批被替换语义位，无泄漏）；single=仅 mask 1 个语义 token
+    # （CE 监督该位，对齐评测 1-mask 条件）。可重复值表示权重。
+    # 要求 cross_text_dense_ce=False 且 cross_text_gen_point=reader。
+    cross_text_query_mask_choices: tuple[str, ...] = ()
+    # 条件段协议（DEV §4.1.19，opt-in）：跨模态 query mask 保留 condition 槽位
+    # （semantic prompt / format instruction / tool schema）原 token，只 mask
+    # 非 condition 有效位；默认 False 保持旧路径逐位不变。需要数据侧提供
+    # text_condition_mask（render_chat_template 的 condition_mask）。
+    cross_text_mask_preserve_condition: bool = False
+    # 条件泛化（2026-12-26）：跨模态重建（CE 路径）的源模态 dropout 概率。
+    # 0=旧行为；>0 时逐样本对源侧置零：一半保留 valid（对齐评测 zero 分支），
+    # 一半清 valid（对齐 query_only 分支）。只作用于跨模态重建源（T→I 的文本源、
+    # I→T 的图像源及其 decoder cross-attn/SPT 源），不改 cross_pred 与自重建。
+    modality_dropout_prob: float = 0.0
     # C52：dense CE 进一步排除 text_special_token_ids（BOS/EOS/句界等）。
     # 默认 False；True 时要求 dense+all-mask，并由训练入口写入非空显式 ID 集合。
     cross_text_content_only_ce: bool = False
@@ -779,6 +802,29 @@ PRESETS["0.3b_stream"] = {
     "sample_contrast_weight": 0.0,
 }
 
+# 0.3B fresh-stream 长文本阶梯：继承 0.3b_stream 全部配方（冻结 SigLIP2 文本塔、
+# semantic_pool_token 等），仅把 text_max_len 扩到 128/256/512 并开启冻结塔分段
+# 编码（DEV §4.1.20）。前 64 位塔特征与单段路径逐位一致，用于条件段 + 格式/schema
+# + 响应的长文本实验；仍需显式提供真实数据 manifest / 初始化 ckpt。
+PRESETS["0.3b_stream_text128"] = {
+    **PRESETS["0.3b_stream"],
+    "text_max_len": 128,
+    "text_tower_segment": True,
+    "cross_text_mask_preserve_condition": True,
+}
+PRESETS["0.3b_stream_text256"] = {
+    **PRESETS["0.3b_stream"],
+    "text_max_len": 256,
+    "text_tower_segment": True,
+    "cross_text_mask_preserve_condition": True,
+}
+PRESETS["0.3b_stream_text512"] = {
+    **PRESETS["0.3b_stream"],
+    "text_max_len": 512,
+    "text_tower_segment": True,
+    "cross_text_mask_preserve_condition": True,
+}
+
 # 0.3B 文本长度阶梯（text_max_len=128/256/512）：基于 0.3b 完整架构，
 # 使用默认 patch 文本前端（可训练文本嵌入 + 位置表，配 LLaDA 等词表），
 # 用于多 caption 拼接 / 纯文本冒烟 / 图+文本指令的逐级文本长度实验。
@@ -1018,6 +1064,30 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
     if (getattr(cfg, "cross_text_dense_ce", False)
             and not getattr(cfg, "cross_text_all_mask_query", False)):
         raise ValueError("cross_text_dense_ce=True 要求 cross_text_all_mask_query=True")
+    _qmask_choices = tuple(getattr(cfg, "cross_text_query_mask_choices", ()) or ())
+    if _qmask_choices:
+        if any(str(x) not in ("all", "partial", "single") for x in _qmask_choices):
+            raise ValueError("cross_text_query_mask_choices 只支持 all|partial|single")
+        if getattr(cfg, "cross_text_dense_ce", False):
+            raise ValueError("cross_text_query_mask_choices 不支持 cross_text_dense_ce=True")
+        if str(getattr(cfg, "cross_text_gen_point", "reader")) != "reader":
+            raise ValueError("cross_text_query_mask_choices 要求 cross_text_gen_point=reader")
+    if bool(getattr(cfg, "text_tower_segment", False)) and str(
+            getattr(cfg, "text_frontend", "patch")) != "siglip2_text":
+        raise ValueError(
+            "text_tower_segment=True 仅支持 text_frontend=siglip2_text")
+    if bool(getattr(cfg, "text_tower_segment", False)) and str(
+            getattr(cfg, "text_frontend", "patch")) != "siglip2_text":
+        raise ValueError(
+            "text_tower_segment=True 仅支持 text_frontend=siglip2_text")
+    if bool(getattr(cfg, "cross_text_mask_preserve_condition", False)) and not (
+            bool(getattr(cfg, "cross_text_all_mask_query", False)) or _qmask_choices):
+        raise ValueError(
+            "cross_text_mask_preserve_condition=True 需要 cross_text_all_mask_query=True "
+            "或非空 cross_text_query_mask_choices")
+    _mdrop = float(getattr(cfg, "modality_dropout_prob", 0.0) or 0.0)
+    if not 0.0 <= _mdrop <= 1.0:
+        raise ValueError(f"modality_dropout_prob 必须在 [0,1]，收到 {_mdrop}")
     _gen_point = str(getattr(cfg, "cross_text_gen_point", "reader"))
     if _gen_point not in ("reader", "predictor"):
         raise ValueError("cross_text_gen_point 只支持 reader|predictor")
@@ -1263,6 +1333,55 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
         raise ValueError("semantic_pool_lr_scale 必须为有限正数")
     if bool(getattr(cfg, "semantic_pool_stopgrad_non_rta", False)) and not _sem_pool:
         raise ValueError("semantic_pool_stopgrad_non_rta 需要 semantic_pool_token=True")
+    # DEV §2.2.307/§2.2.308/§2.2.309 PGSA-NRS opt-in 校验；默认关闭，不改旧路径。
+    _pgsa_on = bool(getattr(cfg, "pgsa_nrs_enabled", False))
+    def _pgsa_get(name, default):
+        v = getattr(cfg, name, default)
+        return default if v is None else v
+    _pgsa_align_w = float(_pgsa_get("pgsa_nrs_align_weight", 0.0))
+    _pgsa_noise_w = float(_pgsa_get("pgsa_nrs_noise_weight", 0.0))
+    _pgsa_gate_c = float(_pgsa_get("pgsa_nrs_gate_c", 1.0))
+    _pgsa_lambda = float(_pgsa_get("pgsa_nrs_lambda", 0.0))
+    _pgsa_anneal = int(_pgsa_get("pgsa_nrs_anneal_steps", 0))
+    _pgsa_decay = float(_pgsa_get("pgsa_nrs_ema_decay", 0.95))
+    _pgsa_gamma = float(_pgsa_get("pgsa_nrs_gamma", 2.0))
+    _pgsa_beta = float(_pgsa_get("pgsa_nrs_gate_ema_beta", 0.9))
+    _pgsa_sr = int(_pgsa_get("pgsa_nrs_semantic_rank", 16))
+    _pgsa_nr = int(_pgsa_get("pgsa_nrs_noise_rank", 8))
+    _pgsa_every = int(_pgsa_get("pgsa_nrs_update_every", 10))
+    for _pgsa_name, _pgsa_val in (
+            ("pgsa_nrs_align_weight", _pgsa_align_w),
+            ("pgsa_nrs_noise_weight", _pgsa_noise_w),
+            ("pgsa_nrs_gate_c", _pgsa_gate_c),
+            ("pgsa_nrs_lambda", _pgsa_lambda),
+            ("pgsa_nrs_ema_decay", _pgsa_decay),
+            ("pgsa_nrs_gamma", _pgsa_gamma),
+            ("pgsa_nrs_gate_ema_beta", _pgsa_beta)):
+        if not math.isfinite(_pgsa_val):
+            raise ValueError(f"{_pgsa_name} 必须为有限数")
+    if _pgsa_align_w < 0.0 or _pgsa_noise_w < 0.0:
+        raise ValueError("pgsa_nrs_align_weight/noise_weight 必须 >=0")
+    if _pgsa_gate_c <= 0.0:
+        raise ValueError("pgsa_nrs_gate_c 必须 >0")
+    if not (0.0 <= _pgsa_lambda <= 1.0):
+        raise ValueError("pgsa_nrs_lambda 必须在 [0,1]")
+    if _pgsa_anneal < 0:
+        raise ValueError("pgsa_nrs_anneal_steps 必须 >=0")
+    if not (0.0 < _pgsa_decay <= 1.0):
+        raise ValueError("pgsa_nrs_ema_decay 必须在 (0,1]")
+    if _pgsa_gamma <= 0.0:
+        raise ValueError("pgsa_nrs_gamma 必须 >0")
+    if not (0.0 <= _pgsa_beta < 1.0):
+        raise ValueError("pgsa_nrs_gate_ema_beta 必须在 [0,1)")
+    if _pgsa_every < 1:
+        raise ValueError("pgsa_nrs_update_every 必须 >=1")
+    if _pgsa_on and (
+            _pgsa_sr < 1 or _pgsa_nr < 1
+            or _pgsa_sr > int(cfg.dim) or _pgsa_nr > int(cfg.dim)):
+        raise ValueError(f"pgsa_nrs ranks 必须在 [1,{int(cfg.dim)}]")
+    if _pgsa_on and _pgsa_align_w == 0.0 and _pgsa_noise_w == 0.0:
+        # 允许开启仅做测量（state 更新）；显式合法，不报错。
+        pass
     if _sem_pool:
         if (str(getattr(cfg, "image_frontend", "")) != "siglip2"
                 or str(getattr(cfg, "text_frontend", "")) != "siglip2_text"):

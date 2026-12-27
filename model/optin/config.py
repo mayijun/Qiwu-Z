@@ -40,6 +40,21 @@ class OptInConfig:
     # 反传到 semantic_pool；默认关。
     semantic_pool_stopgrad_non_rta: bool = False
 
+    # —— DEV §2.2.307/§2.2.308/§2.2.309 PGSA-NRS：可预测性门控光斑对齐 + 噪声参考软收缩 ——
+    # 默认关闭；开启后只增加 EMA 统计 buffer（无新参数、无量化瓶颈），按 B=1 可更新。
+    pgsa_nrs_enabled: bool = False
+    pgsa_nrs_align_weight: float = 0.0
+    pgsa_nrs_noise_weight: float = 0.0
+    pgsa_nrs_gate_c: float = 1.0
+    pgsa_nrs_lambda: float = 0.0
+    pgsa_nrs_anneal_steps: int = 0
+    pgsa_nrs_ema_decay: float = 0.95
+    pgsa_nrs_gamma: float = 2.0
+    pgsa_nrs_gate_ema_beta: float = 0.9
+    pgsa_nrs_semantic_rank: int = 16
+    pgsa_nrs_noise_rank: int = 8
+    pgsa_nrs_update_every: int = 10
+
     # —— C103/DEV §2.2.16-c103：等权 masked sequence mean 的前缀窗口 PR 铰链 ——
     pooled_mean_pr_weight: float = 0.0
     pooled_mean_pr_eps: float = 1e-12

@@ -139,6 +139,35 @@ def mask_text(ids, mask_id, ratio, device, pad_id=None):
     return out
 
 
+def modality_dropout_source(src_tokens, src_valid, prob, device):
+    """跨模态重建的源模态 dropout（逐样本）：置零源 token，并随机保留/清空 valid。
+
+    返回 ``(tokens, valid, drop_frac, zero_frac, query_only_frac)``。
+    ``prob<=0`` 时逐位返回原张量（旧行为）。命中样本中一半保留 valid（zero 分支：
+    源 token 全零但占位仍有效），一半清空 valid（query_only 分支：无源）。
+    """
+    p = float(prob or 0.0)
+    if p <= 0.0:
+        zero = torch.zeros((), device=device)
+        return src_tokens, src_valid, zero, zero, zero
+    batch = src_tokens.shape[0]
+    u = torch.rand(batch, device=device)
+    drop = u < p
+    if not bool(drop.any()):
+        zero = torch.zeros((), device=device)
+        return src_tokens, src_valid, zero, zero, zero
+    keep = (~drop).to(dtype=src_tokens.dtype)[:, None, None]
+    out_tokens = src_tokens * keep
+    query_only = drop & (torch.rand(batch, device=device) < 0.5)
+    out_valid = src_valid.clone()
+    out_valid[query_only] = False
+    denom = float(batch)
+    return (out_tokens, out_valid,
+            drop.float().sum() / denom,
+            (drop & ~query_only).float().sum() / denom,
+            query_only.float().sum() / denom)
+
+
 def content_teacher_ids(ids, semantic_mask, pad_id):
     """把 chat 序列按 semantic_mask gather 成 caption-only 教师输入（右侧 pad）。
 
@@ -1821,7 +1850,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                    good_view_img=None, good_view_txt=None,
                    source_gate=False, _predictor_capture=None,
                    micro_index=None, grad_accum=None,
-                   text_alignment_mask=None):
+                   text_alignment_mask=None, text_condition_mask=None):
     """跑通「编码 → 对齐/推理 → 解码」；默认返回 (总损失, 原始分项, 诊断统计)。
 
     ``return_contrib=True`` 时第四项返回与总损失逐项对应的**实际加权贡献**，包括
@@ -1869,6 +1898,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     _semantic_pre = _sem_valid_pre
     if _sem_exclude_special and _sem_special_ids:
         _semantic_pre = semantic_text_mask(txt, _sem_valid_pre, _sem_special_ids)
+    _tam = None
     _content_mask_active = text_alignment_mask is not None
     if _content_mask_active:
         # 标准 chat template 的结构/角色/图像槽位/工具控制 token 由数据构建侧
@@ -1881,6 +1911,23 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                 "text_alignment_mask 形状必须与 valid_t 一致 "
                 f"{tuple(_semantic_pre.shape)}，收到 {tuple(_tam.shape)}")
         _semantic_pre = _semantic_pre & _tam
+    # DEV §4.1.19：条件段 mask（语义 prompt / format instruction / tool schema）。
+    # 条件槽位进入 Z 并由 decoder 读取，但不进入响应 CE/语义对齐目标；
+    # 与 text_alignment_mask（content 目标）必须互斥。
+    _tcm = None
+    if text_condition_mask is not None:
+        _tcm = (text_condition_mask if torch.is_tensor(text_condition_mask)
+                else torch.as_tensor(text_condition_mask))
+        _tcm = _tcm.to(device=_semantic_pre.device, dtype=torch.bool)
+        if tuple(_tcm.shape) != tuple(_semantic_pre.shape):
+            raise ValueError(
+                "text_condition_mask 形状必须与 valid_t 一致 "
+                f"{tuple(_semantic_pre.shape)}，收到 {tuple(_tcm.shape)}")
+        _tcm = _tcm & _sem_valid_pre
+        if _tam is not None and bool((_tcm & _tam).any()):
+            raise ValueError("text_condition_mask 与 text_alignment_mask 必须互斥")
+    _cond_preserve = bool(
+        getattr(cfg, "cross_text_mask_preserve_condition", False)) and _tcm is not None
     _enc_sem_mask = _semantic_pre if _content_mask_active else None
     if _need_front_capture:
         _canon = bool(getattr(model, "_canon_ready", False))
@@ -1918,6 +1965,8 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     # 通用语义内容 mask：保留 valid 序列/结构控制 token 在 Z 中，但把 BOS/EOS/pad/
     # mask/manifest 边界等结构 token 从跨模态语义对齐目标与统计中排除。
     semantic_t = _semantic_pre.to(device=valid_t.device, dtype=torch.bool) & valid_t
+    # 条件保持 query 的 mask 位置：只 mask 非 condition 的有效位（默认关闭时=valid_t）。
+    _all_mask_pos = ((valid_t & ~_tcm) if _cond_preserve else valid_t)
     teacher_txt = (content_teacher_ids(txt, semantic_t, pad_id)
                    if _content_mask_active else txt)
 
@@ -1982,9 +2031,24 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                 # 直接 pooler 余弦项；不覆盖 masked-valid text / text_tokens，
                 # 因而 JEPA target、C43 残差和 C46 token 教师不变。
                 text_frontend = model.text_target.patch_embed
-                last_text = text_frontend.text(
-                    input_ids=teacher_txt, attention_mask=None)
-                native_teachers["text_last_nomask"] = last_text.pooler_output.detach()
+                if hasattr(text_frontend, "native_pooler"):
+                    native_teachers["text_last_nomask"] = text_frontend.native_pooler(
+                        teacher_txt, no_mask=True)[0].detach()
+                else:
+                    last_text = text_frontend.text(
+                        input_ids=teacher_txt, attention_mask=None)
+                    native_teachers["text_last_nomask"] = last_text.pooler_output.detach()
+            text_fe = getattr(model.text_target, "patch_embed", None)
+            if (hasattr(text_fe, "native_pooler")
+                    and getattr(text_fe, "max_length", 0)
+                    and teacher_txt.size(1) > int(text_fe.max_length)):
+                # 长文本分段塔：hook 会被每段调用覆盖，这里按完整序列重新池化
+                # masked-valid 教师特征（单段路径不进入，保持原 hook 逐位一致）。
+                _pool_t, _hidden_t = text_fe.native_pooler(
+                    teacher_txt, valid=(teacher_txt != pad_id), no_mask=False)
+                native_teachers["text"] = _pool_t.detach()
+                if _nt_w > 0.0:
+                    native_teachers["text_tokens"] = _hidden_t.detach()
             model._native_pool_teachers = native_teachers
             if _tgt_w > 0.0:
                 # §2.2.30：g = LN(R t_pooler)，R 固定；确定性对齐锚点。
@@ -2002,13 +2066,18 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                     if _rtm_w > 0.0:
                         # §2.2.226：RTA 文本教师用 no-mask 协议，与 semantic probe
                         # 的 g_jl_ln 同口径；masked-valid pooler 已证语义退化。
-                        _rtm_text_fe = getattr(
-                            getattr(model.text_target, "patch_embed", None), "text", None)
-                        if _rtm_text_fe is None:
+                        _rtm_fe = getattr(
+                            model.text_target, "patch_embed", None)
+                        _rtm_text_fe = getattr(_rtm_fe, "text", None)
+                        if _rtm_fe is None or _rtm_text_fe is None:
                             raise RuntimeError(
                                 "raw_teacher_mean_weight>0 需要 SigLIP2 文本教师塔")
-                        _rtm_text = _rtm_text_fe(
-                            input_ids=teacher_txt, attention_mask=None).pooler_output.detach()
+                        if hasattr(_rtm_fe, "native_pooler"):
+                            _rtm_text = _rtm_fe.native_pooler(
+                                teacher_txt, no_mask=True)[0].detach()
+                        else:
+                            _rtm_text = _rtm_text_fe(
+                                input_ids=teacher_txt, attention_mask=None).pooler_output.detach()
                         raw_anchor_g_i = global_i
                         raw_anchor_g_t = F.layer_norm(
                             _rtm_text.float() @ _R.float().t(), (int(cfg.dim),))
@@ -2125,6 +2194,31 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         else:
             raw_teacher_mean = _rtm_zi.sum() * 0.0 + _rtm_zt.sum() * 0.0
 
+    # —— DEV §2.2.307/§2.2.308 PGSA-NRS：opt-in 可预测性门控对齐 + 噪声参考软收缩 ——
+    # 默认关闭：不导入/不建状态/不改变旧路径；开启时只更新 EMA buffer（无新参数）。
+    _pgsa_on = bool(getattr(cfg, "pgsa_nrs_enabled", False))
+    pgsa_nrs_val = None
+    pgsa_align_val = None
+    pgsa_noise_val = None
+    pgsa_stats = {}
+    if _pgsa_on:
+        _pgsa_state = getattr(model, "pgsa_nrs", None)
+        if _pgsa_state is None:
+            raise RuntimeError("pgsa_nrs_enabled=True 需要 model.pgsa_nrs")
+        from model.optin.pgsa_nrs import pgsa_nrs_loss
+        _pg_ai = (_sem_pool_i if _sem_pool_i is not None
+                  else masked_token_mean(img_tokens.float(), valid_i))
+        _pg_at = (_sem_pool_t if _sem_pool_t is not None
+                  else masked_token_mean(txt_tokens.float(), semantic_t))
+        _pg = pgsa_nrs_loss(
+            _pgsa_state, cfg, _pg_ai, _pg_at,
+            img_tokens, valid_i, txt_tokens, semantic_t,
+            step=step, training=bool(model.training))
+        pgsa_nrs_val = _pg["total"]
+        pgsa_align_val = _pg["align"]
+        pgsa_noise_val = _pg["noise"]
+        pgsa_stats = dict(_pg["info"])
+
     # —— good-view 目标（§3.18）：源视图为 crop/caption A，目标视图为
     # 完整图像/caption B；只服务 cross-pred，self-JEPA 与反塌缩仍用源视图。
     # 目标侧 no_grad；target encoder 与 self-JEPA 使用同一 EMA 参数。
@@ -2222,20 +2316,65 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     # mask_token 仍属于目标侧 Z 输入，不是干净图像答案。
     all_img_mask = torch.ones(
         img.shape[0], cfg.n_patches, dtype=torch.bool, device=device)
+    _mdrop_p = float(getattr(cfg, "modality_dropout_prob", 0.0) or 0.0)
     img_cross_q, _ = model.image_online(img, mask=all_img_mask)
+    _ti_src_t, _ti_src_t_valid, _mdrop_t_ti, _mdrop_t_ti_z, _mdrop_t_ti_q = (
+        modality_dropout_source(txt_tokens, valid_t, _mdrop_p, device))
     img_cross_z = model.img_from_txt(
-        img_cross_q, txt_tokens, q_valid=valid_i, source_valid=valid_t)
+        img_cross_q, _ti_src_t, q_valid=valid_i, source_valid=_ti_src_t_valid)
     img_cross = model.image_decoder(img_cross_z, valid=valid_i)
     recon_img_cross = image_reconstruction_mse(cfg, img_cross, img)
     # 文本：以文本位置为 q，读取图像 token；CE 仅监督原 token 确实被 mask 替换、
     # 且仍是非 pad 目标的位置，避免直接复制干净答案造成泄漏。
+    _qmask_choices = tuple(getattr(cfg, "cross_text_query_mask_choices", ()) or ())
+    _qmask_targets = None
     txt_cross_ctx = txt_ctx
-    if getattr(cfg, "cross_text_all_mask_query", False):
+    if _qmask_choices:
+        # 条件泛化（2026-12-26）：逐样本随机 query mask 密度，覆盖评测的单 token
+        # mask 与部分 mask 条件；CE 始终只监督 query 中被 mask 的语义内容位。
+        # - all：全 mask query，CE 监督 50% 随机替换语义位（旧 cross_text_all_mask_query）；
+        # - partial：50% mask query，CE 监督同一批被替换语义位（无答案泄漏）；
+        # - single：仅 mask 1 个语义 token，CE 监督该位（对齐 1-mask 评测条件）。
+        _B = txt.shape[0]
+        _counts = torch.tensor(
+            [sum(1 for x in _qmask_choices if str(x) == name)
+             for name in ("all", "partial", "single")],
+            dtype=torch.float32, device=device)
+        _pick = torch.multinomial(_counts / _counts.sum(), _B, replacement=True)
+        _mode_all = _pick == 0
+        _mode_partial = _pick == 1
+        _mode_single = _pick == 2
+        _has_sem = semantic_t.any(dim=1)
+        _mode_single = _mode_single & _has_sem
+        _mode_all = _mode_all | ~_has_sem
+        _all_q = txt.masked_fill(_all_mask_pos, mask_id)
+        _partial_q = (torch.where(_tcm, txt, txt_masked)
+                      if _cond_preserve else txt_masked)
+        _single_q = txt.clone()
+        _single_tgt = torch.zeros_like(valid_t)
+        if bool(_mode_single.any()):
+            _scores = torch.rand(txt.shape, device=device)
+            _scores = _scores.masked_fill(~semantic_t, -1.0)
+            _pos = _scores.argmax(dim=1)
+            _rows = torch.arange(_B, device=device)
+            _single_q[_rows[_mode_single], _pos[_mode_single]] = mask_id
+            _single_tgt[_rows[_mode_single], _pos[_mode_single]] = True
+        _query_ids = torch.where(
+            _mode_all[:, None], _all_q,
+            torch.where(_mode_partial[:, None], _partial_q, _single_q))
+        _all_tgt = replaced_txt & semantic_t
+        _qmask_targets = torch.where(
+            _mode_all[:, None], _all_tgt,
+            torch.where(_mode_partial[:, None], _all_tgt,
+                        _single_tgt & semantic_t))
+        txt_cross_ctx, _ = model.text_online(
+            _query_ids, pad_id=pad_id, semantic_mask=_enc_sem_mask)
+    elif getattr(cfg, "cross_text_all_mask_query", False):
         # 仅替换有效内容位置；pad 保持 pad。query 不再含可见文本答案，
         # 但位置、mask token 与图像源仍可进入 reader。该分支额外编码一次。
         # 必须保留原 pad id：不能用 valid*mask_id，否则非零 pad_id（LLaDA）
         # 会被写成 0 并被 text_online 重新判为有效内容。
-        all_txt_mask = txt.masked_fill(valid_t, mask_id)
+        all_txt_mask = txt.masked_fill(_all_mask_pos, mask_id)
         txt_cross_ctx, _ = model.text_online(
             all_txt_mask, pad_id=pad_id, semantic_mask=_enc_sem_mask)
     # C302：predictor 模式提前构造旧 cross-pred 的独立图像 mask 源，并让
@@ -2252,6 +2391,9 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         c302_src_i, c302_valid_i = model.image_online(
             img, mask=c302_cm_img_mask)
         _txt_cross_source_i, _txt_cross_source_valid = c302_src_i, c302_valid_i
+    _txt_cross_source_i, _txt_cross_source_valid, _mdrop_i_it, _mdrop_i_it_z, _mdrop_i_it_q = (
+        modality_dropout_source(
+            _txt_cross_source_i, _txt_cross_source_valid, _mdrop_p, device))
     _slot_h = None
     txt_cross_z = model.txt_from_img(
         txt_cross_ctx, _txt_cross_source_i,
@@ -2304,7 +2446,10 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     _dense_cross_ce = bool(getattr(cfg, "cross_text_dense_ce", False))
     # 跨模态语义对齐 CE 的目标先与 semantic_t 相交：默认排除结构/特殊 token；
     # 自重建、JEPA 与 decoder 的 query/source valid 仍保持完整序列语义。
-    cross_ce_targets = (valid_t if _dense_cross_ce else replaced_txt) & semantic_t
+    if _qmask_targets is not None:
+        cross_ce_targets = _qmask_targets
+    else:
+        cross_ce_targets = (valid_t if _dense_cross_ce else replaced_txt) & semantic_t
     if getattr(cfg, "cross_text_content_only_ce", False):
         special_ids = getattr(cfg, "text_special_token_ids", ()) or ()
         if not special_ids:
@@ -2398,8 +2543,26 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     # C103：每条有效序列只产生一个 masked mean。历史行在之前 microbatch
     # backward 前 detach；当前块保留梯度，并在计算后才加入历史。
     stats = {}
+    if _tcm is not None and full_diagnostics:
+        _cond_tokens = _tcm.sum()
+        _valid_tokens = _sem_valid_pre.sum().clamp_min(1)
+        stats["condition_tokens"] = float(_cond_tokens.detach().float())
+        stats["condition_mask_frac"] = float(
+            (_cond_tokens.to(dtype=torch.float32)
+             / _valid_tokens.to(dtype=torch.float32)).detach().float())
+        stats["cross_text_condition_preserved"] = int(bool(_cond_preserve))
+    if _mdrop_p > 0.0:
+        stats["modality_dropout_prob"] = _mdrop_p
+        stats["modality_drop_txt_src"] = _mdrop_t_ti
+        stats["modality_drop_txt_src_zero"] = _mdrop_t_ti_z
+        stats["modality_drop_txt_src_query_only"] = _mdrop_t_ti_q
+        stats["modality_drop_img_src"] = _mdrop_i_it
+        stats["modality_drop_img_src_zero"] = _mdrop_i_it_z
+        stats["modality_drop_img_src_query_only"] = _mdrop_i_it_q
     if spt_stats:
         stats.update(spt_stats)
+    if pgsa_stats:
+        stats.update(pgsa_stats)
     if _jepa_unc_diag:
         stats.update(_jepa_unc_diag)
     # §2.2.106：谱带地板的诊断（只在开启时由 ImageEncoder 写入；此处透传入 stats）。
@@ -2971,10 +3134,11 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                 # 与前面的图像 CE 全 mask query 完全相同，复用编码和计算图。
                 cm_q_i = img_cross_q
             if txt_drop_query:
-                if getattr(cfg, "cross_text_all_mask_query", False):
+                if (getattr(cfg, "cross_text_all_mask_query", False)
+                        and not _qmask_choices):
                     cm_q_t = txt_cross_ctx
                 else:
-                    all_txt_mask = txt.masked_fill(valid_t, mask_id)
+                    all_txt_mask = txt.masked_fill(_all_mask_pos, mask_id)
                     cm_q_t, _ = model.text_online(all_txt_mask, pad_id=pad_id)
         elif getattr(cfg, "cross_text_all_mask_query", False):
             # query 与 source 必须分开：只把目标侧 query 全 mask，源上下文
@@ -2983,7 +3147,14 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
             # 避免每个 microbatch 再跑一次图像/文本编码器；两个损失的梯度在同一
             # 图上累加，与两次确定性前向后分别反传等价（编码器无 dropout）。
             cm_q_i = img_cross_q
-            cm_q_t = txt_cross_ctx
+            if _qmask_choices:
+                # choices 开启时 txt_cross_ctx 是逐样本混合 query，cross_pred 仍
+                # 保持全 mask query，单独编码一次以隔离变量。
+                all_txt_mask = txt.masked_fill(_all_mask_pos, mask_id)
+                cm_q_t, _ = model.text_online(
+                    all_txt_mask, pad_id=pad_id, semantic_mask=_enc_sem_mask)
+            else:
+                cm_q_t = txt_cross_ctx
         # C49：reader 按“目标 query 模态→源模态”命名。预测图像 target 时
         # 必须用 img_from_txt(image_q, text_src)，文本 target 反之；不能因
         # 两个 reader 同构而互换，否则参数会学习相反的 query/source 角色。
@@ -3166,6 +3337,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                           if getattr(cfg, "cross_txt_weight", None) is not None
                           else cfg.cross_weight) * text_gate * recon_txt_cross),
         **({"spt": spt_aux_val} if spt_on else {}),
+        **({"pgsa_nrs": pgsa_nrs_val} if _pgsa_on else {}),
         "native_pool": _np_w * native_pool_loss,
         **({"raw_teacher_mean": _rtm_w * raw_teacher_mean}
            if _rtm_w > 0.0 else {}),
@@ -3287,6 +3459,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         + base["native_pool_residual"]
         + base.get("raw_teacher_mean", 0.0)
         + base.get("spt", 0.0)
+        + base.get("pgsa_nrs", 0.0)
         + base.get("z_mean_energy_barrier", 0.0)
         + base["native_token"]
         + base["sample_contrast"]
@@ -3314,6 +3487,9 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         "cross_img": recon_img_cross * _ladder["cross"],
         "cross_txt": recon_txt_cross * _ladder["cross"],
         **({"spt": spt_aux_val} if spt_on else {}),
+        **({"pgsa_nrs": pgsa_nrs_val,
+            "pgsa_nrs_align": pgsa_align_val,
+            "pgsa_nrs_noise": pgsa_noise_val} if _pgsa_on else {}),
         "native_pool": native_pool_loss,
         "native_pool_residual": native_pool_residual_loss,
         **({"raw_teacher_mean": raw_teacher_mean,
@@ -3748,6 +3924,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         gate_factor = {
             "jepa": 1.0, "recon": 1.0, "cross": 1.0,
             "spt": 1.0,
+            "pgsa_nrs": 1.0,
             "native_pool": 1.0,
             "native_pool_residual": 1.0,
             "raw_teacher_mean": 1.0,

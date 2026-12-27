@@ -1,0 +1,60 @@
+{
+  "_note": "复制到实验的 prereg/raw 门禁规格中并在训练前冻结阈值；baseline_mode 默认 prev，只有实验明确预注册时才改 prev2_avg。窗口不足、非有限值或缺少基线会 fail-closed。",
+  "schema": "jepa-stage-gate/v1",
+  "experiment": "E###",
+  "stage": "s###",
+  "gate_version": "window100_v1",
+  "window": 100,
+  "min_window": 50,
+  "baseline_mode": "prev",
+  "metrics": [
+    {
+      "name": "recon_txt",
+      "op": "le",
+      "aggregator": "both",
+      "tol": 0.25,
+      "required": true
+    },
+    {
+      "name": "cross_txt",
+      "op": "le",
+      "aggregator": "both",
+      "tol": 0.25,
+      "required": true
+    },
+    {
+      "name": "raw_teacher_mean_cos_image",
+      "op": "ge",
+      "aggregator": "mean",
+      "tol": 0.05,
+      "required": true
+    },
+    {
+      "name": "raw_teacher_mean_cos_text",
+      "op": "ge",
+      "aggregator": "mean",
+      "tol": 0.08,
+      "required": true
+    },
+    {
+      "name": "token_spectral",
+      "op": "ge_abs",
+      "aggregator": "mean",
+      "threshold": 0.5,
+      "required": true
+    },
+    {
+      "name": "escape_loss",
+      "op": "finite",
+      "aggregator": "mean",
+      "required": true
+    },
+    {
+      "name": "jepa",
+      "op": "ratio_le",
+      "aggregator": "mean",
+      "ratio": 1.5,
+      "required": true
+    }
+  ]
+}

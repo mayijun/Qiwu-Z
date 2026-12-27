@@ -103,6 +103,11 @@ family = "metrics"
 why = "任意 pre-pilot 筛选规格（jepa-pre-pilot-screen/v1）+ 诊断指标 JSON 的通用判据求值：按冻结 checks（四类 category、阈值/范围/绝对值/finite）输出 PASS/FAIL/INCOMPLETE 报告，支持从 preregistration.json 的 pre_pilot_screen 读取并校验 path/sha256；逻辑在 dev/common/pre_pilot_screen.py，不绑定实验编号、模型结构、ckpt 或数据集；PASS 仅必要非充分，不替代 Lean/CPU 单测/GPU smoke/G0-G3"
 
 [[tool]]
+name = "probe:eval_pair_bootstrap"
+family = "metrics"
+why = "任意两份同协议 eval_arm/source-faithfulness BC JSON 的配对对比：按记录 id 对齐，输出逐指标点估计、iid 与 variant/token_pair 等 cluster bootstrap CI 及设计效应；输入/指标/聚类键/reps/seed 参数化，不绑定 run、ckpt、数据集或实验编号；仅统计汇总，不改模型/默认"
+
+[[tool]]
 name = "probe:ce_triple"
 family = "metrics"
 why = "反例三元组 (A, θ_bad, M) CPU 冒烟推荐提前判别工具（advisory，非强制门禁；默认退出码 0，不阻断可能路线）：spec 驱动前提台账（grad_path/state_compat/tap_mask_consistency/manual）、通用退化见证（constant/mean/class_prior/common_mode/rank1/source_shuffle/source_constant/single_key）与门禁负见证；特征/ckpt/preset/eval 全部参数化，不绑定 run、维度或实验编号；逻辑在 dev/common/ce_triple.py 可被其他脚本直接 import"
@@ -142,3 +147,8 @@ name = "probe_core_gradient_drift"
 family = "metrics"
 why = "任意 ckpt + manifest 的只读损失组梯度分解：逐非零加权损失 autograd.grad，按 param-scope（core/text/text_all）汇总范数、能量占比、两两 cos、抵消项与 total-backward 对账；新增损失只要映射进 GROUP_BY_LOSS，--no-autocast/--no-modality-split 分别修正 fp32 与 detached parts 口径，不写死 run、ckpt、维度或实验编号"
 
+
+[[tool]]
+name = "probe:format_condition"
+family = "metrics"
+why = "任意兼容 JEPA ckpt + 配对格式数据的只读格式条件反事实评测：交换 encoder 条件段（format instruction / tool schema），用条件保持 query 比较 own/swap 响应 CE、top1、首 token 命中与条件识别率；数据/键名/pair 限制/device 全部参数化，不绑定 ckpt、run 或实验编号；逻辑在 dev/common/format_condition_eval.py，含纯函数自检（DEV §4.1.19）"

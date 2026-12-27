@@ -1197,6 +1197,22 @@ class ImageEncoder(ZOutputCenterMixin, nn.Module):
         return z, valid
 
 
+def segment_global_position_signal(positions, dim, dtype=torch.float32, device=None):
+    """固定正弦全局位置信号 [L, dim]（DEV §4.1.20；非内容控制，无参数）。"""
+    positions = positions.to(dtype=torch.float32)
+    dim = int(dim)
+    n = int(positions.numel())
+    out = torch.zeros(n, dim, device=positions.device, dtype=torch.float32)
+    half = dim // 2
+    if half > 0:
+        idx = torch.arange(half, device=positions.device, dtype=torch.float32)
+        freq = torch.exp(-math.log(10000.0) * idx / float(half))
+        angles = positions.reshape(-1, 1) * freq.unsqueeze(0)
+        out[:, 0:2 * half:2] = torch.sin(angles)
+        out[:, 1:2 * half:2] = torch.cos(angles)
+    return out.to(dtype=dtype, device=device)
+
+
 class SigLIPTextFrontend(nn.Module):
     """Frozen SigLIP text tower + trainable projection to hidden_dim.
 
@@ -1207,9 +1223,11 @@ class SigLIPTextFrontend(nn.Module):
     """
 
     def __init__(self, model_name, hidden_dim, freeze=True, shared_text=None,
-                 native_no_mask=False, adapter_rank=0, adapter_scale=1.0):
+                 native_no_mask=False, adapter_rank=0, adapter_scale=1.0,
+                 segment=False):
         super().__init__()
         self.native_no_mask = bool(native_no_mask)
+        self.segment = bool(segment)
         if shared_text is not None:
             self.text = shared_text
         else:
@@ -1245,13 +1263,112 @@ class SigLIPTextFrontend(nn.Module):
             self.text.eval()
         return self
 
-    def forward(self, ids, valid, position_ids=None, return_feat=False):
-        """返回 connector 输出；``return_feat=True`` 时一并返回塔原始 hidden。"""
-        if self.max_length and ids.size(1) > self.max_length:
+    def _tower_forward(self, ids, attention_mask, position_ids):
+        if self.freeze:
+            with torch.no_grad():
+                return self.text(
+                    input_ids=ids, attention_mask=attention_mask,
+                    position_ids=position_ids,
+                ).last_hidden_state
+        return self.text(
+            input_ids=ids, attention_mask=attention_mask,
+            position_ids=position_ids,
+        ).last_hidden_state
+
+    def _segmented_tower(self, ids, valid):
+        """按塔位置上限 W 分段前向（DEV §4.1.20）：每段 <= W，段内局部位置 0..len-1。"""
+        B, L = ids.shape
+        W = int(self.max_length)
+        device = ids.device
+        hidden = int(self.text.config.hidden_size)
+        valid_b = (valid.to(device=device, dtype=torch.bool)
+                   if valid is not None else torch.ones_like(ids, dtype=torch.bool))
+        try:
+            dtype = next(self.text.parameters()).dtype
+        except StopIteration:
+            dtype = torch.float32
+        chunks = []
+        for start in range(0, L, W):
+            end = min(L, start + W)
+            seg_len = end - start
+            chunk_valid = valid_b[:, start:end]
+            rows = torch.nonzero(chunk_valid.any(dim=1), as_tuple=False).flatten()
+            chunk_feat = torch.zeros(
+                B, seg_len, hidden, dtype=dtype, device=device)
+            if rows.numel() > 0:
+                chunk_ids = ids[rows, start:end]
+                local_pos = torch.arange(
+                    seg_len, device=device, dtype=torch.long).unsqueeze(0).expand(
+                        rows.numel(), -1)
+                attn = (None if self.native_no_mask
+                        else chunk_valid[rows].to(dtype=torch.long))
+                h = self._tower_forward(chunk_ids, attn, local_pos)
+                chunk_feat = chunk_feat.index_copy(0, rows, h.to(dtype=dtype))
+            chunks.append(chunk_feat)
+        if not chunks:
+            return torch.zeros(B, 0, hidden, dtype=dtype, device=device)
+        return torch.cat(chunks, dim=1)
+
+    def native_pooler(self, ids, valid=None, *, no_mask=False):
+        """辅助教师池化特征：单段路径与 HF 塔 pooler 逐位一致；L>W 时分段后用
+        最后一个有效 token 的塔 hidden 经同一 head 池化（无新增参数）。"""
+        L = int(ids.size(1))
+        if not (self.max_length and L > self.max_length):
+            attn = None if (no_mask or self.native_no_mask) else (
+                valid.to(dtype=torch.long) if valid is not None else None)
+            out = self.text(input_ids=ids, attention_mask=attn)
+            return out.pooler_output, out.last_hidden_state
+        if not self.segment:
             raise ValueError(
-                f"SigLIP 文本序列长度 {ids.size(1)} 超过塔位置上限 {self.max_length}；"
-                "请下调 --text-max-len，不能复用旧 LLaDA 预设的 1024。"
-            )
+                f"SigLIP 文本序列长度 {L} 超过塔位置上限 {self.max_length}；"
+                "请开启 --text-tower-segment 使用分段编码（DEV §4.1.20）。")
+        if no_mask or valid is None:
+            valid_b = torch.ones_like(ids, dtype=torch.bool)
+        else:
+            valid_b = valid.to(device=ids.device, dtype=torch.bool)
+        hidden = self._segmented_tower(ids, valid_b)
+        if no_mask:
+            pooled_in = hidden[:, -1, :]
+        else:
+            counts = valid_b.sum(dim=1)
+            idx = (counts - 1).clamp(min=0)
+            pooled_in = hidden[
+                torch.arange(ids.size(0), device=ids.device), idx]
+            pooled_in = torch.where(
+                (counts > 0).unsqueeze(-1), pooled_in, torch.zeros_like(pooled_in))
+        pooled = self.text.head(pooled_in)
+        return pooled, hidden
+
+    def forward(self, ids, valid, position_ids=None, return_feat=False):
+        """返回 connector 输出；``return_feat=True`` 时一并返回塔原始 hidden。
+
+        ``text_tower_segment=True`` 且序列超过塔位置上限时按 DEV §4.1.20 分段：
+        每段 <= W 个 token 以局部位置送入冻结塔，空段跳过；投影后对全局位置
+        ``p >= W`` 叠加固定正弦位置控制信号（非内容控制，无新增参数），
+        ``p < W`` 不叠加，因此前 W 位与单段路径逐位一致。
+        """
+        L = int(ids.size(1))
+        if self.max_length and L > self.max_length:
+            if not self.segment:
+                raise ValueError(
+                    f"SigLIP 文本序列长度 {L} 超过塔位置上限 {self.max_length}；"
+                    "请下调 --text-max-len，或开启 --text-tower-segment 使用分段编码"
+                    "（DEV §4.1.20）。"
+                )
+            feat = self._segmented_tower(ids, valid)
+            out = self.proj(feat)
+            if self.adapter_rank > 0:
+                out = out + self.adapter_scale * self.adapter_b(self.adapter_a(feat))
+            pos = torch.arange(L, device=ids.device, dtype=torch.float32)
+            gate = (pos >= float(self.max_length)).to(out.dtype).view(1, L, 1)
+            if valid is not None:
+                gate = gate * valid.to(
+                    device=ids.device, dtype=out.dtype).unsqueeze(-1)
+            if bool(gate.any()):
+                sig = segment_global_position_signal(
+                    pos, out.size(-1), out.dtype, out.device)
+                out = out + 0.1 * sig.unsqueeze(0) * gate
+            return (out, feat) if return_feat else out
         attention_mask = None if self.native_no_mask else valid.to(dtype=torch.long)
         # 默认保持 HF 塔的物理绝对位置；只有调用方显式提供时才覆盖。此处仅改
         # 位置编号，不提供 packing 所需的段间 attention mask 或 SSM 状态重置。
@@ -1288,6 +1405,7 @@ class TextEncoder(ZOutputCenterMixin, nn.Module):
                  ssm_readout_init_std=0.0, frontend_depth=None, core_depth=0, core_attn_layers=1,
                  text_frontend="patch", siglip2_text_model="google/siglip2-base-patch16-224",
                  freeze_text_tower=True, shared_text_tower=None,
+                 text_tower_segment=False,
                  native_text_no_mask=False, core_norm_position="pre",
                  core_backbone="", core_norm_kind="layernorm", core_ema_blocks=0,
                  core_qk_norm=False,
@@ -1310,7 +1428,8 @@ class TextEncoder(ZOutputCenterMixin, nn.Module):
                 siglip2_text_model, hidden_dim, freeze=freeze_text_tower,
                 shared_text=shared_text_tower, native_no_mask=native_text_no_mask,
                 adapter_rank=int(text_connector_adapter_rank),
-                adapter_scale=float(text_connector_adapter_scale))
+                adapter_scale=float(text_connector_adapter_scale),
+                segment=bool(text_tower_segment))
             self.embedding = None
             self.embed_proj = None
             self.pos_embed = None

@@ -3,10 +3,13 @@
 > **关注问题**：表示如何读出与测量：线性/岭回归/非线性探针、readout/head-only、检索（i2t/t2i/MRR/top1/候选 CE）、语义/属性/词义/颜色探针、CCA/身份可读性、探针协议与指标审计。
 > **相关方向**：[Decoder 源消费、reader 与源条件通路](decoder-source.md)、[Encoder、主干与池化/序列结构](encoder-trunk-pooling.md)、[语义对齐、坐标帧与跨模态对应](alignment-coordinate.md)、[数据、评测与实验协议审计](data-eval-protocol.md)
 > 返回 [方向索引](README.md) · [实验文档索引](../../../Experiments.md)
-> 共 **56** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
+> 共 **57** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
 
 | 日期 | 实验 | 标题/简报 | 状态/裁决 | 其他方向 |
 |---|---|---|---|---|
+| 2026-12-26 | [A802](../../../experiments/2026-12-26_a802-text-multires-predictability-census/README.md) | [A] A802 文本多分辨率可预测性普查（token→word→span→caption，条件 o/m/j，OOF ridge + 图像打乱 null） | 三包 g_o token `.08–.13`→caption `.15–.22`；E008 token `.004–.024`/caption `.161`，池化行内残差≈0；细条件(区域+位置bin)行内残差非零（full `.109–.114`/null `.073`，单句 `.289–.303`/null `.185`），区域8 +`.004–.015`；不改默认 | [损失目标][]、[语义对齐][] |
+| 2026-12-26 | [A804](../../../experiments/2026-12-26_a804-head-geometry-spot-scan/README.md) | [A] A804 投影头/光斑只读几何扫描（E008 s4500 val512） | text pre ray 1.003/top1 .303 vs image 1.362/.118；text head PR216/cond2.69 vs image 201/5.25；whiten ray1.034但post residual +36%，p4 .709/seqPR2.7，rank16 .828；semantic_pool 使 anchor 不受 head 控制；不改默认 | [损失目标][]、[语义对齐][] |
+| 2026-12-26 | [A806](../../../experiments/2026-12-26_a806-anchor-residual-spot-noise-scan/README.md) | [A] A806 anchor+residual 光斑/噪声扫描（E008 s4500 val512） | token residual text PR18.2/top1 .206/MP .684 vs image 132.7/.035/.577；anchor global cos .303/top1 .699/g .225；caption Rayleigh .664/g .016/top1 .191；l2norm caption Rayleigh .664→.739；whiten/spectral 使 top1 崩至 .008–.301；不改默认 | [损失目标][]、[语义对齐][] |
 | 2026-12-22 | [C857](../../../experiments/2026-12-22_c857-cdnrd-stage2-optin-smoke/README.md) | [D] §2.2.281 CD-NRD 阶段 2 opt-in 实现 + CPU 269 passed + GPU 1-step smoke（条件 dropout/donor swap/风险 EMA） | `smoke PASS 35/35`：默认 weight=0 旧路径不变；条件 `[j,empty,o,o]`、swap `2/2/0`、risk/donor/rta `4/4/4`、loss 3.54417、738 梯度张量有限、peak 6277 MB；初始 W_o=0 致 g_o=iota=0 非效果；远程清理/L0937 释放 | [损失目标](loss-objective.md) |
 | 2026-12-22 | [C855](../../../experiments/2026-12-22_c855-cdnrd-stage1-probe/README.md) | [P] §2.2.281 CD-NRD 条件投影 OOF ridge 探针（o/m/j、嵌套 l25/l50/l75、bootstrap 500） | `probe_pass_cdnrd_stage1`：G0–G3 61/61 PASS；l50 rho_m `.279/.142`、rho_j `.321/.214`、g_o `.238/.184`；交互 iota image `-.2168`/text `-.1119` 显著负；未实现/不改默认 | [损失目标](loss-objective.md)、[数据/评测](data-eval-protocol.md) |
 | 2026-12-21 | [C813](../../../experiments/2026-12-21_c813-pg-fiber-joint-probe/README.md) | [P] C813 冻结特征 PG-fiber 联合探针：KRR-q、CCA 残差、JS/FCL/DO 候选、图像簇 bootstrap 与 M1–M6 门 | `pg_fiber_all_candidates_negative`：margin 信号存在但泄漏/残差/稳健性门失败；仅 PG-DO M5 Frobenius 绑定通过 | [损失目标][]、[数据/评测][] |

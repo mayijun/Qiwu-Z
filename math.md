@@ -58,6 +58,10 @@
 | 解码器源消费与源残差（DEV） | [§2.2.187](math/dev.md#sec-2.2.187)、[§2.2.194](math/dev.md#sec-2.2.194)、[§2.2.198](math/dev.md#sec-2.2.198)、[§2.2.203](math/dev.md#sec-2.2.203) |
 | 实例内容对照绑定 ICB（归档） | [§2.2.215](math/archive.md#sec-2.2.215) |
 | Flow Matching 潜空间生成 | [§4.1.1](math/active.md#sec-4.1.1)–[§4.1.4](math/active.md#sec-4.1.4)、[§4.2](math/active.md#sec-4.2) |
+| 分辨率索引与条件集合分解（DEV） | [§2.2.306](math/dev.md#sec-2.2.306) |
+| 可预测性门控光斑对齐与噪声参考软收缩（DEV） | [§2.2.307](math/dev.md#sec-2.2.307) |
+| PGSA-NRS II：估计误差、重叠损伤、渐缩复合与多方向软收缩（DEV） | [§2.2.308](math/dev.md#sec-2.2.308) |
+| PGSA-NRS III：小有效样本门控校正、归一化噪声尺度与相对退火起点（DEV） | [§2.2.309](math/dev.md#sec-2.2.309) |
 | 实验主线与当前状态 | [docs/experiments/current-status.md](docs/experiments/current-status.md) · [docs/experiments/closed-directions.md](docs/experiments/closed-directions.md) |
 
 ## 细粒度定位

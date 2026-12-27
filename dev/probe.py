@@ -1076,6 +1076,76 @@ _image_text_alignment_audit.__doc__ = ('只读 image/text 几何审计：对 tea
     'z-mean 残差通道分别计算 paired/offdiag cos、双向检索 top1/MRR、RSA、线性 CKA、正交 Procrustes 及 shuffle 对照；'
     '输出通道能量/正交性、可选多 caption 教师分散度；不更新参数、不改默认、不写训练状态。')
 
+@command('format_condition')
+def _format_condition(argv=None):
+    ap = argparse.ArgumentParser(prog='dev/probe.py format_condition')
+    ap.add_argument('--ckpt', default='', help='只读加载的 JEPA checkpoint')
+    ap.add_argument('--data', default='', help='配对格式数据 parquet/jsonl（含 image、messages_json、pair_id、format_kind）')
+    ap.add_argument('--device', default='auto', help='auto|cpu|cuda')
+    ap.add_argument('--max-pairs', type=int, default=0, help='0 表示全部 pair')
+    ap.add_argument('--limit-rows', type=int, default=0, help='0 表示全部行')
+    ap.add_argument('--image-key', default='image')
+    ap.add_argument('--messages-key', default='messages_json')
+    ap.add_argument('--pair-key', default='pair_id')
+    ap.add_argument('--kind-key', default='format_kind')
+    ap.add_argument('--text-len', type=int, default=0, help='覆盖 ckpt text_max_len（0=用 ckpt）')
+    ap.add_argument('--text-tower-segment', action='store_true', help='覆盖开启冻结塔分段编码（长文本诊断）')
+    ap.add_argument('--no-resize-pos-embed', action='store_true', help='禁止只读诊断的 text_decoder.pos_embed 前缀扩展')
+    ap.add_argument('--out', default='', help='可选 JSON 输出路径')
+    ap.add_argument('--self-test', action='store_true', help='纯函数 CPU 自检')
+    args = ap.parse_args(argv)
+    import json
+    from dev.common import format_condition_eval as fce
+    if args.self_test:
+        result = fce.self_test()
+        text = json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False)
+        print(text)
+        if args.out:
+            p = Path(args.out); p.parent.mkdir(parents=True, exist_ok=True); p.write_text(text + '\n', encoding='utf-8')
+        return 0 if result.get('ok') else 1
+    if not args.ckpt or not args.data:
+        ap.error('需要 --ckpt 与 --data（或 --self-test）')
+    result = fce.run_eval(
+        args.ckpt, args.data, device=args.device, max_pairs=args.max_pairs,
+        limit_rows=args.limit_rows, image_key=args.image_key,
+        messages_key=args.messages_key, pair_key=args.pair_key, kind_key=args.kind_key,
+        text_len=(args.text_len or None),
+        text_tower_segment=(True if args.text_tower_segment else None),
+        resize_text_pos_embed=not bool(args.no_resize_pos_embed))
+    text = json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False)
+    print(text)
+    if args.out:
+        p = Path(args.out); p.parent.mkdir(parents=True, exist_ok=True); p.write_text(text + '\n', encoding='utf-8')
+    return 0
+
+_format_condition.__doc__ = ('只读格式条件反事实评测（DEV §4.1.19）：同图配对数据上交换 encoder 条件段，'
+    '比较 own/swap 响应 CE、top1、首 token 命中与条件识别率；不训练、不改默认。')
+
+@command('eval_pair_bootstrap')
+def _eval_pair_bootstrap(argv=None):
+    import json; from pathlib import Path
+    ap = argparse.ArgumentParser(prog='dev/probe.py eval_pair_bootstrap')
+    ap.add_argument('--a', required=True, help='对照 A 的 eval_arm BC JSON（同 C919/source-faithfulness 协议）')
+    ap.add_argument('--b', required=True, help='对照 B 的 eval_arm BC JSON')
+    ap.add_argument('--output', required=True, help='输出 JSON 路径')
+    ap.add_argument('--metrics', default='', help='逗号分隔指标；缺省用模块 DEFAULT_METRICS')
+    ap.add_argument('--cluster-keys', default='variant_id,token_pair', help='逗号分隔的 strata 聚类键')
+    ap.add_argument('--reps', type=int, default=2000, help='bootstrap 重复次数')
+    ap.add_argument('--seed', type=int, default=42, help='bootstrap 随机种子')
+    ap.add_argument('--primary-metric', default='', help='可选主端点指标名（标记 is_primary；仍同时输出 Holm/BH 校正）')
+    args = ap.parse_args(argv)
+    from dev.common.eval_pair_bootstrap import compare_eval_pair
+    metrics = tuple(x.strip() for x in args.metrics.split(',') if x.strip()) or None
+    keys = tuple(x.strip() for x in args.cluster_keys.split(',') if x.strip()) or None
+    report = compare_eval_pair(args.a, args.b, metrics=metrics, cluster_keys=keys, reps=args.reps, seed=args.seed, primary_metric=args.primary_metric or None)
+    out = Path(args.output); out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    print(json.dumps({'output': str(out), 'n_common_records': report['n_common_records'], 'metrics': list(report['metrics']), 'reps': report['reps'], 'seed': report['seed'], 'primary_metric': report.get('primary_metric')}, ensure_ascii=False))
+    return 0
+
+_eval_pair_bootstrap.__doc__ = ('两份同协议 eval_arm BC JSON 的配对对比：按 id 对齐，输出逐指标点估计、'
+    'iid 与 variant/token_pair 等 cluster bootstrap CI、p 值/Holm/BH 校正与 MDE80；仅统计汇总，不绑定 run/ckpt/数据集。')
+
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if not argv or argv[0] in ('-h', '--help'): print(__doc__); return 0 if argv else 2

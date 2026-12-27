@@ -614,6 +614,8 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
     model.train()
     raw = _unwrap(model)
     cfg = raw.cfg
+    if getattr(raw, "pgsa_nrs", None) is not None:
+        raw.pgsa_nrs.set_anneal_start(start_step)
     if schedule_steps is None:
         schedule_steps = curriculum_schedule_steps(cfg)
     schedule_total = int(steps if schedule_steps is None else schedule_steps)
@@ -743,6 +745,7 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
             region_meta = getattr(batch_fn, "last_regions", None)
             image_paths = getattr(batch_fn, "last_image_paths", None)
             text_alignment_mask = getattr(batch_fn, "last_alignment_mask", None)
+            text_condition_mask = getattr(batch_fn, "last_condition_mask", None)
             micro_sources.append(tuple(str(x) for x in sources) if sources else ())
             if sources:
                 for source in sources:
@@ -776,6 +779,7 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
                     micro_index=micro_index,
                     grad_accum=grad_accum,
                     text_alignment_mask=text_alignment_mask,
+                    text_condition_mask=text_condition_mask,
                 )
             if writer is not None:
                 micro_loss, parts, stats, micro_contrib = micro_outputs
@@ -1218,6 +1222,32 @@ def cast_optimizer_state_for_save(optimizer_state, dtype):
     }
 
 
+def resize_text_decoder_pos_embed_for_init(state, target_state):
+    """init-from 长文本初始化：把旧 ckpt 的 text_decoder.pos_embed 前缀复制到目标长度，
+    新增位置用原最后一行填充（与 E018 只读诊断口径一致）；仅用于新 run 初始化。"""
+    if not isinstance(state, dict):
+        return state
+    key = "text_decoder.pos_embed"
+    src = state.get(key)
+    tgt = target_state.get(key) if isinstance(target_state, dict) else None
+    if not torch.is_tensor(src) or not torch.is_tensor(tgt):
+        return state
+    if tuple(src.shape) == tuple(tgt.shape):
+        return state
+    if (src.ndim != 3 or tgt.ndim != 3 or src.shape[0] != tgt.shape[0]
+            or src.shape[2] != tgt.shape[2] or src.shape[1] > tgt.shape[1]):
+        raise ValueError(
+            f"init text_decoder.pos_embed 形状 {tuple(src.shape)} 无法扩展到 "
+            f"{tuple(tgt.shape)}（仅支持前缀扩展）")
+    out = dict(state)
+    new = torch.zeros_like(tgt)
+    new[:, :src.shape[1], :] = src.to(dtype=new.dtype)
+    if src.shape[1] > 0:
+        new[:, src.shape[1]:, :] = src[:, -1:, :].to(dtype=new.dtype)
+    out[key] = new
+    return out
+
+
 def apply_init_config_overrides(base_cfg, init_blob, explicit_dests):
     """Init-from 新实验可选继承 init ckpt 的模型 cfg。
 
@@ -1650,6 +1680,9 @@ def main():
                         help="psi 输出 Z* 方差正则接入 M̄（默认开启；传 0 退回 per-microbatch 矩的单因子对照）")
     # 图像前端（§2.2.7）：patch（单层卷积）/ siglip2（LLaDA-V 前端：SigLIP-2 + MLP）
     parser.add_argument("--text-frontend", choices=["patch", "siglip2_text"], default=None)
+    parser.add_argument("--text-tower-segment",
+                        type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
+                        help="DEV §4.1.20：冻结 SigLIP2 文本塔长文本分段编码（text_max_len>64 时需开启）")
     parser.add_argument("--siglip2-text-model", type=str, default=None)
     parser.add_argument("--freeze-text-tower", type=lambda s: s.lower() in ("1", "true", "yes"), default=None)
     parser.add_argument("--image-frontend", choices=["patch", "siglip2"], default=None)
@@ -1740,6 +1773,15 @@ def main():
                         help="文本→图像跨模态 CE 使用全 mask 文本 query（默认关闭）")
     parser.add_argument("--cross-text-dense-ce", type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
                         help="跨模态文本 CE 监督全部有效位置；必须同时开启全 mask query（默认关闭）")
+    parser.add_argument("--cross-text-query-mask-choices",
+                        type=lambda s: tuple(x.strip() for x in s.split(",") if x.strip()),
+                        default=None,
+                        help="条件泛化：跨模态文本 query mask 密度随机化（逗号分隔 all/partial/single，可重复表示权重；默认空=旧行为）")
+    parser.add_argument("--cross-text-mask-preserve-condition",
+                        type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
+                        help="DEV §4.1.19：跨模态 query mask 保留 condition 槽位（语义 prompt/格式/schema）原 token；默认关闭")
+    parser.add_argument("--modality-dropout-prob", type=float, default=None,
+                        help="条件泛化：跨模态重建源模态 dropout 概率（0=旧行为；>0 逐样本置零源 token，一半清 valid 对齐 query_only）")
     parser.add_argument("--cross-text-content-only-ce", type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
                         help="C52：dense 跨模态 CE 排除 tokenizer 特殊/句界 ID；默认关闭")
     parser.add_argument("--semantic-alignment-exclude-special-tokens",
@@ -2081,6 +2123,9 @@ def main():
                         help="DEV §2.2.119(10r)：换共享主干结构时丢弃 init-from 的 "
                              "shared_online/shared_target/anchor core 权重并重新初始化，"
                              "其余权重照常加载；init-from 会重新同步 target/anchor")
+    parser.add_argument("--init-resize-text-pos-embed", action="store_true",
+                        help="init-from 新 run 扩展 text_decoder.pos_embed：复制前缀、新增位置"
+                             "填充原最后一行（用于 text_len>64 的长文本初始化；不改变训练默认）")
     parser.add_argument("--ledger", type=str, default=None)  # 数据台账 SQLite 路径（空=关闭）
     # TensorBoard：事件写入 --logdir（空字符串关闭）；默认见 model/config.py；AutoDL 用 /root/tf-logs
     parser.add_argument("--logdir", type=str, default=None)
@@ -2221,6 +2266,7 @@ def main():
         decoder_cross_attn_qk_norm=args.decoder_cross_attn_qk_norm,
         attn_layers=args.attn_layers,
         text_frontend=args.text_frontend,
+        text_tower_segment=args.text_tower_segment,
         siglip2_text_model=args.siglip2_text_model,
         freeze_text_tower=args.freeze_text_tower,
         image_frontend=args.image_frontend,
@@ -2330,6 +2376,9 @@ def main():
         cross_text_source_access=args.cross_text_source_access,
         cross_text_source_view=args.cross_text_source_view,
         cross_text_dense_ce=args.cross_text_dense_ce,
+        cross_text_query_mask_choices=tuple(args.cross_text_query_mask_choices or ()),
+        cross_text_mask_preserve_condition=args.cross_text_mask_preserve_condition,
+        modality_dropout_prob=args.modality_dropout_prob,
         cross_text_content_only_ce=args.cross_text_content_only_ce,
         semantic_alignment_exclude_special_tokens=getattr(
             args, "semantic_alignment_exclude_special_tokens", None),
@@ -2482,6 +2531,16 @@ def main():
         # 不改权重形状与损失权重）；仅在本轮 CLI 显式传入时覆盖 resume cfg。
         if "cross_text_all_mask_query" in cli_explicit_dests:
             cfg.cross_text_all_mask_query = bool(args.cross_text_all_mask_query)
+        if "cross_text_query_mask_choices" in cli_explicit_dests:
+            cfg.cross_text_query_mask_choices = tuple(
+                args.cross_text_query_mask_choices or ())
+        if "text_tower_segment" in cli_explicit_dests:
+            cfg.text_tower_segment = bool(args.text_tower_segment)
+        if "cross_text_mask_preserve_condition" in cli_explicit_dests:
+            cfg.cross_text_mask_preserve_condition = bool(
+                args.cross_text_mask_preserve_condition)
+        if "modality_dropout_prob" in cli_explicit_dests:
+            cfg.modality_dropout_prob = float(args.modality_dropout_prob or 0.0)
         # DEV §4.1.14 SPT：opt-in 无噪状态路径输运；结构和损失字段仅在本轮 CLI
         # 显式传入时覆盖 resume cfg，使旧 ckpt 可 --resume 并新建 spt.* 模块。
         for _spt_field in (
@@ -2501,6 +2560,16 @@ def main():
                 cfg.spt_input_mode = "auto"
             if "spt_depth" not in cli_explicit_dests:
                 cfg.spt_depth = 4  # 新默认 loop 深度（旧 ckpt 休眠值 1 不应覆盖）
+        # DEV §2.2.307/§2.2.308 PGSA-NRS：仅本轮 CLI 显式传入时覆盖 resume cfg。
+        for _pgsa_field in (
+                "pgsa_nrs_enabled", "pgsa_nrs_align_weight",
+                "pgsa_nrs_noise_weight", "pgsa_nrs_gate_c",
+                "pgsa_nrs_lambda", "pgsa_nrs_anneal_steps",
+                "pgsa_nrs_ema_decay", "pgsa_nrs_gamma",
+                "pgsa_nrs_gate_ema_beta", "pgsa_nrs_semantic_rank",
+                "pgsa_nrs_noise_rank", "pgsa_nrs_update_every"):
+            if _pgsa_field in cli_explicit_dests:
+                setattr(cfg, _pgsa_field, getattr(args, _pgsa_field))
         # DEV §4.1.18：chat_template 默认协议需要显式启用特殊 token 排除；resume 旧 ckpt
         # 时必须允许本轮 CLI 显式覆盖该字段，否则旧 ckpt 会静默保留 migration 的 False。
         if "semantic_alignment_exclude_special_tokens" in cli_explicit_dests:
@@ -2792,13 +2861,27 @@ def main():
               "--sample-pool-kind mean", flush=True)
     if cfg.text_frontend == "siglip2_text":
         tower_limit = raw.text_online.patch_embed.max_length
-        if tower_limit and cfg.text_len > tower_limit:
+        if (tower_limit and cfg.text_len > tower_limit
+                and not bool(getattr(cfg, "text_tower_segment", False))):
             raise ValueError(
                 f"text_max_len={cfg.text_len} 超过 {cfg.siglip2_text_model} "
-                f"文本塔位置上限 {tower_limit}；请显式下调 --text-max-len。"
+                f"文本塔位置上限 {tower_limit}；请显式下调 --text-max-len，"
+                "或开启 --text-tower-segment 使用分段编码（DEV §4.1.20）。"
             )
     if init_blob is not None:
         _init_sd = init_blob["model"]
+        if bool(getattr(args, "init_resize_text_pos_embed", False)):
+            if resume_blob is not None:
+                raise ValueError("--init-resize-text-pos-embed 不能与 --resume 同用")
+            _before = _init_sd.get("text_decoder.pos_embed")
+            _init_sd = resize_text_decoder_pos_embed_for_init(
+                _init_sd, raw.state_dict())
+            _after = _init_sd.get("text_decoder.pos_embed")
+            if rank == 0 and torch.is_tensor(_before) and torch.is_tensor(_after) \
+                    and tuple(_before.shape) != tuple(_after.shape):
+                print(
+                    f"init-from: 扩展 text_decoder.pos_embed "
+                    f"{tuple(_before.shape)} -> {tuple(_after.shape)}（前缀复制 + 末行填充）")
         if bool(getattr(args, "init_reinit_shared_core", False)):
             # 结构开关：旧共享主干与当前块类型/归一化不兼容，整块丢弃并从当前
             # 初始化重建；随后用 init_target_from_online 同步 target/anchor，

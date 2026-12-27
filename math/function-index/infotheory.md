@@ -5,7 +5,7 @@
 > **相关实验方向**：[数据、评测与实验协议审计](../../docs/experiments/experiment-index/data-eval-protocol.md) · [语义对齐、坐标帧与跨模态对应](../../docs/experiments/experiment-index/alignment-coordinate.md)
 > **相关功能页**：[语义对齐、坐标帧与源接口](alignment-coordinate.md) · [谱势反塌缩与谱健康](anticollapse-spectral.md) · [记忆系统、M̄ 与矩统计](memory-moments.md) · [Decoder、源消费、Flow Matching 与生成](decoder-flow.md)
 > 返回 [功能索引](README.md) · [math.md](../../math.md) · [全量章节路由](../section-index.md) · [现行契约](../current-contract.md)
-> 共 **33** 条（现行 0 / DEV 15 / 归档 18 / 混合 0）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
+> 共 **35** 条（现行 0 / DEV 17 / 归档 18 / 混合 0）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
 
 | 章节 | 功能 / 主题（检索关键词） | 状态 | Lean 证明（lean-math） |
 |---|---|---|---|
@@ -42,3 +42,7 @@
 | [§8.8](../archive.md#sec-8.8) | 前提核对（对照 math.md 既有契约） | 归档 | — |
 | [§2.2.281](../dev.md#sec-2.2.281) | 条件 dropout 嵌套残差分解与在线可预测性场 CD-NRD：嵌套投影、残差/增量能量、链式分解与交互项、条件 dropout 无偏测量；§9 Lean 清单 | DEV（阶段 1/2 PASS；默认关） | [PredictabilityDecomposedTarget.lean](../../lean-math/LeanMath/InfoTheory/PredictabilityDecomposedTarget.lean)（§2.2.281 共 13 条主定理） |
 | [§2.2.305](../dev.md#sec-2.2.305) | 训练-评测查询协议错位的条件风险分解（Cloze-TC）：仅源 p(y\|z) 与全条件 p(y\|q,z) 的评测风险差=I(Y;Q\|Z)≥0，条件独立为零，2×2×2 见证 gap=log2；Lean P1–P4；opt-in 开关已用、未默认 | DEV | [ProtocolConditionalGap.lean](../../lean-math/LeanMath/InfoTheory/ProtocolConditionalGap.lean) |
+| [§2.2.306](../dev.md#sec-2.2.306) | 分辨率索引与条件集合分解（RICD）：粗条件—细目标绝对增益不变、归一化比例随目标方差缩小非降、粗化残差不可见；任意有限条件链望远镜/正交/能量分解；非嵌套二维反例；行均值 vs 行内残差边界（A802）；未实现/未预注册/不改默认 | DEV | [ResolutionIndexedPredictability.lean](../../lean-math/LeanMath/InfoTheory/ResolutionIndexedPredictability.lean)（R0–R5、C1–C5 共 11 条主定理） |
+| [§2.2.307](../dev.md#sec-2.2.307) | 可预测性门控光斑对齐与噪声参考软收缩（PGSA-NRS）：门控/退火有界单调；门控对齐按共享/私有/不可预测分量加权、私有与不可预测扰动中立；噪声参考软收缩保语义、能量下降、λ<1 单射、I-P 盲删私有反例；三通道梯度正交；Wiener 噪声份额与 MSE 对偶；L2 anchor readout 余弦不变；未实现/未预注册/不改默认 | DEV | [PredictabilityGatedSpotAlignment.lean](../../lean-math/LeanMath/InfoTheory/PredictabilityGatedSpotAlignment.lean)（35 条） |
+| [§2.2.308](../dev.md#sec-2.2.308) | PGSA-NRS II：门控 Lipschitz/误差界与对齐损失敏感度；T 与 Q 重叠的语义损伤界；完整语义—残差能量分解与 λ 边界；同 T 渐缩复合有效强度与 n 次迭代非坍缩；双方向正交软收缩与配对视图语义差偏差；未实现/未预注册/不改默认 | DEV | [PredictabilityGatedSpotAlignmentRefinements.lean](../../lean-math/LeanMath/InfoTheory/PredictabilityGatedSpotAlignmentRefinements.lean)（25 条 + 1 私有辅助） |
+| [§2.2.309](../dev.md#sec-2.2.309) | PGSA-NRS III：EMA 权重/Kish 有效样本量；岭自由度上界与自由度校正 R² 保守门控、held-out 双门取小；归一化噪声份额与权重上界；相对起点退火与 resume 饱和反例；回应 E015 pilot_fail_stop；未实现/未预注册/不改默认 | DEV | [PredictabilityGatedSpotAlignmentScaleCorrections.lean](../../lean-math/LeanMath/InfoTheory/PredictabilityGatedSpotAlignmentScaleCorrections.lean)（32 条 + 1 私有辅助） |

@@ -63,16 +63,120 @@ def cfg_dict(blob):
     if cfg is None: return None
     return cfg.__dict__ if hasattr(cfg, '__dict__') else dict(cfg)
 def step_of(blob): return blob.get('step') or blob.get('global_step') or blob.get('train_state', {}).get('step')
-def build_model(blob, device, *, strict=False, eval_mode=True, disable_gauge=False):
-    _acquire_heavy(blob, 'build_model'); cfg = config_from_checkpoint(blob['cfg']); tok = restore_tok(blob); model = MultimodalJEPA(cfg, blob['vocab_size']).to(device); model.load_state_dict_for_restore(blob['model'], strict=strict); model.restore_missing_targets_from_online(blob['model']); _frame = blob.get('image_gauge_frame')
-    if _frame is not None and getattr(model, '_gauge_R', None) is not None: import torch as _t; model._gauge_R = _frame.to(device=device, dtype=_t.float32); model._gauge_cache = None; model._apply_gauge_frame(None)
+def _resize_text_decoder_pos_embed(state, model):
+    """只读诊断用：ckpt 的 text_decoder.pos_embed 短于当前 text_len 时，复制前缀并
+    用最后一行填充新增位置（新增位置未训练，仅用于只读长文本诊断；不改变训练默认）。"""
+    target = getattr(getattr(model, 'text_decoder', None), 'pos_embed', None)
+    if target is None or not isinstance(state, dict):
+        return state
+    out = None
+    for key in list(state.keys()):
+        if not str(key).endswith('text_decoder.pos_embed'):
+            continue
+        src = state[key]
+        if not torch.is_tensor(src) or tuple(src.shape) == tuple(target.shape):
+            continue
+        if src.ndim != 3 or src.shape[0] != target.shape[0] or src.shape[2] != target.shape[2]:
+            raise ValueError(f"{key} 形状 {tuple(src.shape)} 与目标 {tuple(target.shape)} 不兼容")
+        if src.shape[1] > target.shape[1]:
+            raise ValueError(f"{key} 长度 {src.shape[1]} 超过当前 text_len={target.shape[1]}")
+        if out is None:
+            out = dict(state)
+        new = torch.zeros_like(target.data)
+        new[:, :src.shape[1], :] = src.to(dtype=new.dtype)
+        if src.shape[1] > 0:
+            new[:, src.shape[1]:, :] = src[:, -1:, :].to(dtype=new.dtype)
+        out[key] = new
+    return state if out is None else out
+
+
+def _resize_text_decoder_pos_embed(state, model):
+    """只读诊断用：ckpt 的 text_decoder.pos_embed 短于当前 text_len 时，复制前缀并
+    用最后一行填充新增位置（新增位置未训练，仅用于只读长文本诊断；不改变训练默认）。"""
+    target = getattr(getattr(model, 'text_decoder', None), 'pos_embed', None)
+    if target is None or not isinstance(state, dict):
+        return state
+    out = None
+    for key in list(state.keys()):
+        if not str(key).endswith('text_decoder.pos_embed'):
+            continue
+        src = state[key]
+        if not torch.is_tensor(src) or tuple(src.shape) == tuple(target.shape):
+            continue
+        if src.ndim != 3 or src.shape[0] != target.shape[0] or src.shape[2] != target.shape[2]:
+            raise ValueError(f"{key} 形状 {tuple(src.shape)} 与目标 {tuple(target.shape)} 不兼容")
+        if src.shape[1] > target.shape[1]:
+            raise ValueError(f"{key} 长度 {src.shape[1]} 超过当前 text_len={target.shape[1]}")
+        if out is None:
+            out = dict(state)
+        new = torch.zeros_like(target.data)
+        new[:, :src.shape[1], :] = src.to(dtype=new.dtype)
+        if src.shape[1] > 0:
+            new[:, src.shape[1]:, :] = src[:, -1:, :].to(dtype=new.dtype)
+        out[key] = new
+    return state if out is None else out
+
+
+def _resize_text_decoder_pos_embed(state, model):
+    """只读诊断用：ckpt 的 text_decoder.pos_embed 短于当前 text_len 时，复制前缀并
+    用最后一行填充新增位置（新增位置未训练，仅用于只读长文本诊断；不改变训练默认）。"""
+    target = getattr(getattr(model, 'text_decoder', None), 'pos_embed', None)
+    if target is None or not isinstance(state, dict):
+        return state
+    out = None
+    for key in list(state.keys()):
+        if not str(key).endswith('text_decoder.pos_embed'):
+            continue
+        src = state[key]
+        if not torch.is_tensor(src) or tuple(src.shape) == tuple(target.shape):
+            continue
+        if src.ndim != 3 or src.shape[0] != target.shape[0] or src.shape[2] != target.shape[2]:
+            raise ValueError(f"{key} 形状 {tuple(src.shape)} 与目标 {tuple(target.shape)} 不兼容")
+        if src.shape[1] > target.shape[1]:
+            raise ValueError(f"{key} 长度 {src.shape[1]} 超过当前 text_len={target.shape[1]}")
+        if out is None:
+            out = dict(state)
+        new = torch.zeros_like(target.data)
+        new[:, :src.shape[1], :] = src.to(dtype=new.dtype)
+        if src.shape[1] > 0:
+            new[:, src.shape[1]:, :] = src[:, -1:, :].to(dtype=new.dtype)
+        out[key] = new
+    return state if out is None else out
+
+
+def build_model(blob, device, *, strict=False, eval_mode=True, disable_gauge=False,
+                cfg_overrides=None, resize_text_pos_embed=False):
+    _acquire_heavy(blob, 'build_model')
+    cfg = config_from_checkpoint(blob['cfg'])
+    if cfg_overrides:
+        for key, value in cfg_overrides.items():
+            if value is not None:
+                setattr(cfg, key, value)
+    tok = restore_tok(blob)
+    model = MultimodalJEPA(cfg, blob['vocab_size']).to(device)
+    state = blob['model']
+    if resize_text_pos_embed:
+        state = _resize_text_decoder_pos_embed(state, model)
+    model.load_state_dict_for_restore(state, strict=strict)
+    model.restore_missing_targets_from_online(blob['model'])
+    _frame = blob.get('image_gauge_frame')
+    if _frame is not None and getattr(model, '_gauge_R', None) is not None:
+        import torch as _t
+        model._gauge_R = _frame.to(device=device, dtype=_t.float32)
+        model._gauge_cache = None
+        model._apply_gauge_frame(None)
     if disable_gauge:
-        model._gauge_R = None; model._gauge_cache = None
+        model._gauge_R = None
+        model._gauge_cache = None
         for _m in ('image_online', 'image_target'):
-            if hasattr(getattr(model, _m, None), 'gauge_R'): delattr(getattr(model, _m), 'gauge_R')
+            if hasattr(getattr(model, _m, None), 'gauge_R'):
+                delattr(getattr(model, _m, None), 'gauge_R')
         cfg.image_gauge_fix = False
-    if eval_mode: model.eval()
+    if eval_mode:
+        model.eval()
     return (cfg, tok, model)
+
+
 def make_batch_fn(cfg, tok, manifest, batch_size, device, *, seed=42):
     if manifest: m = json.load(open(manifest)); A = mixture_iterator(m['train'], tok, tok.pad_id, cfg.text_len, cfg.image_size, seed=seed, shuffle_buffer=2000); return (real_batch_fn(A, batch_size, device), tok)
     from data_prepare.synthetic import build_dataset as B, synthetic_batch_fn as C; D, E, G, F = B(batch_size * 2, cfg.image_size, cfg.text_len, seed=seed); return (C(D, E, batch_size, device), F)

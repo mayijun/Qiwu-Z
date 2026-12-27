@@ -19,6 +19,21 @@ import torch
 
 # 默认图文 caption 协议：SigLIP2/Gemma 系特殊 token 的原生 chat template。
 # 训练未显式声明 chat_template 时使用；显式传入 chat_template=None 可关闭。
+SEGMENT_KIND_IDS = {
+    "pad": 0,
+    "control": 1,
+    "semantic_prompt": 2,
+    "format_instruction": 3,
+    "tool_schema": 4,
+    "content": 5,
+    "tool_call": 6,
+    "image": 7,
+    "tool_result": 8,
+    "other": 9,
+}
+CONDITION_SEGMENT_KINDS = (
+    "semantic_prompt", "format_instruction", "tool_schema", "tool_result")
+
 DEFAULT_CHAT_TEMPLATE = {
     "im_start_token": "<start_of_turn>",
     "im_end_token": "<end_of_turn>",
@@ -430,6 +445,12 @@ def _chat_control_segment(tokenizer, token=None, token_id=None, token_ids=None):
 
 def _normalize_chat_messages(messages):
     """把标准 messages / ShareGPT 风格对话规范化为 role/content dict 列表。"""
+    if isinstance(messages, str):
+        import json
+        try:
+            messages = json.loads(messages)
+        except (TypeError, ValueError):
+            messages = []
     if isinstance(messages, dict):
         messages = messages.get("messages") or messages.get("conversations") or []
     out = []
@@ -456,6 +477,9 @@ def _normalize_chat_messages(messages):
             msg["spt_active"] = bool(raw.get("transport_active"))
         if raw.get("tool_calls"):
             msg["tool_calls"] = raw.get("tool_calls")
+        for key in ("condition", "segment", "tools", "align_tool_calls"):
+            if key in raw:
+                msg[key] = raw.get(key)
         out.append(msg)
     return out
 
@@ -480,26 +504,41 @@ def _chat_content_parts(content):
 
 def render_chat_template(tokenizer, messages, length, pad_id, chat_template=None,
                          align_roles=None, spt_active=None):
-    """把标准聊天消息渲染为定长 token ids + per-token 语义对齐 mask。
+    """把标准聊天消息渲染为定长 token ids + per-token 语义/条件/模板掩码。
 
     协议：使用标准 role（system/user/assistant/tool）和 content parts
-    （text/image），不引入 ``align``/``edit`` 任务专用 token。默认使用 ChatML
-    风格控制符 ``<|im_start|>`` / ``<|im_end|>`` 与图像占位符 ``<image>``；可在
+    （text/image/format_instruction/tool_schema/tool_result），不引入
+    ``align``/``edit`` 任务专用 token。默认使用 ChatML 风格控制符
+    ``<|im_start|>`` / ``<|im_end|>`` 与图像占位符 ``<image>``；可在
     ``chat_template`` 中覆盖 token 名或直接给 token_id。若 tokenizer 本身已有对应
     special token，会直接复用其 id。
+
+    每个 token 槽分为三类语义（DEV §4.1.19）：
+      - ``condition``：语义 prompt / format instruction / tool schema / tool result
+        等条件段，进入 Z 的逐 token 槽位并由 decoder 读取，但不是 CE 目标；
+      - ``content``：assistant 响应 token（含格式符号与 ``tool_call``，后者需
+        ``align_tool_calls=True`` 才标为目标），是响应掩码 CE 的唯一目标；
+      - ``control``：固定模板控制符（im_start/im_end/role/换行），只作传输封装，
+        不进入语义/条件槽位。
+    ``chat_template["tools"]`` 会作为一个 system 级 ``tool_schema`` 条件段插入。
 
     ``output_modality`` 与 ``spt_active`` 解耦：Z 是统一语义空间，任意 Z 点都可
     由文本/图像 decoder 读出；assistant 内容类型只决定最终 decoder，不决定是否
     需要状态输运。``spt_active`` 是**可选**字段，可由 ``spt_active`` 参数 /
     ``chat_template`` 的 ``spt_active``（或 ``transport_active``）/ assistant
     message 的同名字段指定；都未指定时返回 ``None``，表示交给目标区域/残差门控
-    或模型自行判断是否输运，而不是硬编码为 False。指令编辑、改写、生成等可直接
-    标 True；描述性对齐/纯读出可直接标 False 或省略。
+    或模型自行判断是否输运，而不是硬编码为 False。
+
+    截断采用条件优先口径：condition/control/image 槽位永不裁剪；只从 content
+    槽位尾部按预算截断。若非 content 槽位本身超过 ``length`` 则显式报错。
 
     返回 dict：
       - ``ids``: [length] 截断/右 padding 的 token ids；
-      - ``alignment_mask``: [length] bool，只有 assistant 的文本内容 token 为 True；
-      - ``output_modality``: assistant 含图像槽位时为 ``"image"``，否则 ``"text"``；
+      - ``alignment_mask``: [length] bool，只有 assistant 响应内容 token 为 True；
+      - ``condition_mask``: [length] bool，条件段 token 为 True；
+      - ``control_mask``: [length] bool，固定模板控制 token 为 True；
+      - ``segment_kind_ids``: [length] int，``SEGMENT_KIND_IDS`` 编码；
+      - ``output_modality``: assistant 含图像槽位时为 ``"image"``，否则为 ``"text"``；
       - ``spt_active``: ``True/False/None``；None 表示数据侧未标注，交给目标/门控；
       - ``valid_length``: 非 pad token 数；
       - ``special_token_ids``: 已知控制/占位 special id 集合（供诊断/对账）。
@@ -523,7 +562,14 @@ def render_chat_template(tokenizer, messages, length, pad_id, chat_template=None
     if align_roles is None:
         align_roles = spec.get("align_roles", ("assistant",))
     align_roles = tuple(str(r) for r in align_roles)
+    align_tool_calls = bool(spec.get("align_tool_calls", False))
     norm_messages = _normalize_chat_messages(messages)
+    spec_tools = spec.get("tools")
+    if spec_tools:
+        norm_messages = ([{
+            "role": "system",
+            "content": [{"type": "tool_schema", "tools": spec_tools}],
+        }] + norm_messages)
     if spt_active is None:
         spt_active = spec.get("spt_active", spec.get("transport_active", None))
     if spt_active is None:
@@ -532,88 +578,141 @@ def render_chat_template(tokenizer, messages, length, pad_id, chat_template=None
                 spt_active = raw_msg.get("spt_active")
                 break
 
+    def _condition_kind(value):
+        name = str(value or "")
+        if name in ("format", "format_instruction"):
+            return "format_instruction"
+        if name in ("schema", "tool_schema"):
+            return "tool_schema"
+        if name in ("tool_result", "tool_output"):
+            return "tool_result"
+        if name in ("prompt", "semantic_prompt", "condition"):
+            return "semantic_prompt"
+        return ""
+
     segments = []
     output_modality = "text"
     special_ids = {int(x) for x in (im_start_sid, im_end_sid, image_sid)
                    if x is not None}
+
+    def _seg(ids, kind, align=False):
+        segments.append({
+            "ids": list(ids), "align": bool(align), "kind": str(kind)})
+
     for raw_msg in norm_messages:
         role = str(raw_msg.get("role", ""))
         msg_align = bool(raw_msg.get("align", True))
-        segments.append({"ids": list(im_start_ids), "align": False, "kind": "control"})
+        msg_condition = _condition_kind(
+            raw_msg.get("condition") or raw_msg.get("segment") or "")
+        msg_align_calls = bool(raw_msg.get("align_tool_calls", align_tool_calls))
+        _seg(im_start_ids, "control")
         role_ids = encode_text_unpadded(
             tokenizer, f"{role}{role_suffix}", add_special_tokens=False, pad_id=pad_id)
-        segments.append({"ids": role_ids, "align": False, "kind": "control"})
+        _seg(role_ids, "control")
         for part in _chat_content_parts(raw_msg.get("content")):
             ptype = str(part.get("type", "text"))
             if ptype == "image":
-                segments.append({"ids": list(image_ids), "align": False, "kind": "image"})
+                _seg(image_ids, "image")
                 if role == "assistant":
                     output_modality = "image"
-            else:
-                if ptype == "text":
-                    text = part.get("text", "")
-                else:
-                    # 工具/动作等结构化内容保留在文本序列但绝不进入语义对齐。
-                    import json
-                    text = part.get("text") or json.dumps(
-                        part, ensure_ascii=False, sort_keys=True)
+                continue
+            if ptype in ("format_instruction", "format"):
+                ids = encode_text_unpadded(
+                    tokenizer, str(part.get("text", "")),
+                    add_special_tokens=False, pad_id=pad_id)
+                _seg(ids, "format_instruction")
+                continue
+            if ptype == "tool_schema":
+                import json
+                payload = part.get("tools", part.get("schema", part))
+                text = part.get("text") or json.dumps(
+                    payload, ensure_ascii=False, sort_keys=True)
                 ids = encode_text_unpadded(
                     tokenizer, str(text), add_special_tokens=False, pad_id=pad_id)
-                part_align = part.get("align")
-                if part_align is None:
-                    alignable = bool(role in align_roles and msg_align and ptype == "text")
-                else:
-                    alignable = bool(part_align) and msg_align and ptype == "text"
-                segments.append({"ids": ids, "align": alignable, "kind": "text"})
+                _seg(ids, "tool_schema")
+                continue
+            if ptype == "tool_result":
+                import json
+                text = part.get("text") or json.dumps(
+                    part.get("result", part), ensure_ascii=False, sort_keys=True)
+                ids = encode_text_unpadded(
+                    tokenizer, str(text), add_special_tokens=False, pad_id=pad_id)
+                _seg(ids, "tool_result")
+                continue
+            if ptype == "text":
+                text = part.get("text", "")
+            else:
+                import json
+                text = part.get("text") or json.dumps(
+                    part, ensure_ascii=False, sort_keys=True)
+            ids = encode_text_unpadded(
+                tokenizer, str(text), add_special_tokens=False, pad_id=pad_id)
+            part_align = part.get("align")
+            explicit_condition = _condition_kind(
+                part.get("condition") or part.get("segment") or "") or msg_condition
+            if explicit_condition:
+                _seg(ids, explicit_condition, False)
+                continue
+            if ptype != "text":
+                _seg(ids, "tool_result" if role == "tool" else "semantic_prompt", False)
+                continue
+            if part_align is None:
+                alignable = bool(role in align_roles and msg_align)
+            else:
+                alignable = bool(part_align) and msg_align
+            if alignable:
+                _seg(ids, "content", True)
+            else:
+                _seg(ids, "semantic_prompt", False)
         for call in raw_msg.get("tool_calls", ()) or ():
             import json
             call_text = json.dumps(call, ensure_ascii=False, sort_keys=True)
             ids = encode_text_unpadded(
                 tokenizer, call_text, add_special_tokens=False, pad_id=pad_id)
-            segments.append({"ids": ids, "align": False, "kind": "tool_call"})
-        segments.append({"ids": list(im_end_ids), "align": False, "kind": "control"})
+            call_align = bool(msg_align_calls and role in align_roles and msg_align)
+            _seg(ids, "tool_call", call_align)
+        _seg(im_end_ids, "control")
         if turn_suffix:
             ids = encode_text_unpadded(
                 tokenizer, turn_suffix, add_special_tokens=False, pad_id=pad_id)
-            segments.append({"ids": ids, "align": False, "kind": "control"})
+            _seg(ids, "control")
 
-    mandatory = sum(len(s["ids"]) for s in segments if s["kind"] != "text")
-    if mandatory > length:
+    protected = sum(len(s["ids"]) for s in segments if s["kind"] != "content")
+    if protected > length:
         raise ValueError(
-            f"chat template 控制/图像槽位 token 数 {mandatory} 超过 text_len={length}")
-    text_segments = [s for s in segments if s["kind"] == "text"]
-    total_text = sum(len(s["ids"]) for s in text_segments)
-    overflow = max(0, total_text - (length - mandatory))
+            f"chat template 条件/控制/图像槽位 token 数 {protected} 超过 "
+            f"text_len={length}；条件段不会被截断，请增大 text_len 或缩短条件段")
+    content_segments = [s for s in segments if s["kind"] == "content"]
+    total_content = sum(len(s["ids"]) for s in content_segments)
+    overflow = max(0, total_content - (length - protected))
     if overflow:
-        # 优先保留 assistant 目标文本：先裁非对齐提示/控制文本，再裁更早的
-        # assistant 段，最后才裁最后一个 assistant 目标段的尾部。
-        for s in text_segments:
-            if overflow <= 0:
-                break
-            if not s["align"] and s["ids"]:
-                cut = min(overflow, len(s["ids"]))
-                s["ids"] = s["ids"][:-cut]
-                overflow -= cut
-        align_segs = [s for s in text_segments if s["align"]]
-        for s in align_segs[:-1]:
+        # 条件优先：只裁 content 槽位；先裁更早的 assistant 段，最后裁目标段尾部。
+        for s in content_segments[:-1]:
             if overflow <= 0:
                 break
             cut = min(overflow, len(s["ids"]))
             s["ids"] = s["ids"][:-cut]
             overflow -= cut
-        if overflow > 0 and align_segs:
-            s = align_segs[-1]
+        if overflow > 0 and content_segments:
+            s = content_segments[-1]
             cut = min(overflow, len(s["ids"]))
             s["ids"] = s["ids"][:-cut]
             overflow -= cut
     if overflow > 0:
         raise ValueError(f"chat template 内容超出 text_len={length} 且无法裁剪")
 
-    ids_out, mask_out = [], []
+    ids_out, mask_out, cond_out, ctrl_out, kind_out = [], [], [], [], []
     for s in segments:
+        kind = str(s["kind"])
+        kind_id = int(SEGMENT_KIND_IDS.get(kind, SEGMENT_KIND_IDS["other"]))
+        is_cond = kind in CONDITION_SEGMENT_KINDS
+        is_ctrl = kind == "control"
         for tid in s["ids"]:
             ids_out.append(int(tid))
             mask_out.append(bool(s["align"]))
+            cond_out.append(bool(is_cond))
+            ctrl_out.append(bool(is_ctrl))
+            kind_out.append(kind_id)
     # 额外防御：tokenizer 已注册的 special id / pad 永不作为语义对齐目标。
     tok = getattr(tokenizer, "tok", tokenizer)
     for obj in (tokenizer, tok):
@@ -634,10 +733,16 @@ def render_chat_template(tokenizer, messages, length, pad_id, chat_template=None
         raise ValueError(f"chat template 渲染长度 {len(ids_out)} 超过 text_len={length}")
     ids_out.extend([pad_id] * pad_count)
     mask_out.extend([False] * pad_count)
+    cond_out.extend([False] * pad_count)
+    ctrl_out.extend([False] * pad_count)
+    kind_out.extend([SEGMENT_KIND_IDS["pad"]] * pad_count)
     valid_length = sum(1 for tid in ids_out if int(tid) != pad_id)
     return {
         "ids": ids_out,
         "alignment_mask": mask_out,
+        "condition_mask": cond_out,
+        "control_mask": ctrl_out,
+        "segment_kind_ids": kind_out,
         "output_modality": output_modality,
         "spt_active": None if spt_active is None else bool(spt_active),
         "valid_length": int(valid_length),
@@ -662,6 +767,13 @@ def caption_chat_messages(text, chat_template=None):
     user_prompt = spec.get("user_prompt", "描述这张图片。")
     if user_prompt:
         user_parts.append({"type": "text", "text": str(user_prompt)})
+    format_instruction = spec.get("format_instruction")
+    if format_instruction:
+        user_parts.append({
+            "type": "format_instruction", "text": str(format_instruction)})
+    tools = spec.get("tools")
+    if tools:
+        user_parts.append({"type": "tool_schema", "tools": tools})
     if user_parts:
         messages.append({"role": "user", "content": user_parts})
     messages.append({"role": "assistant", "content": [
@@ -727,7 +839,9 @@ def real_batch_iterator(args, tokenizer, pad_id, text_len, image_size,
                         shuffle_buffer=10000, seed=42, require_image_path=False,
                         text_selection="concat", caption_separator=" ",
                         caption_prefix_token_id=None, caption_suffix_token_id=None,
-                        chat_template=DEFAULT_CHAT_TEMPLATE):
+                        chat_template=DEFAULT_CHAT_TEMPLATE,
+                        caption_k_choices=None, user_prompt_drop_prob=0.0,
+                        length_choices=None):
     """返回无限重复的真实图文流，默认使用 chat_template + caption concat。
 
     支持两类来源：
@@ -754,7 +868,21 @@ def real_batch_iterator(args, tokenizer, pad_id, text_len, image_size,
         ds = _cast_raw_image_for_identity(ds, args.image_key)
     if shuffle_buffer > 0:
         ds = ds.shuffle(seed=seed, buffer_size=shuffle_buffer)
+    caption_k_choices = (tuple(int(x) for x in caption_k_choices)
+                         if caption_k_choices else None)
+    if caption_k_choices is not None and any(x <= 0 for x in caption_k_choices):
+        raise ValueError("caption_k_choices 必须全为正整数")
+    user_prompt_drop_prob = float(user_prompt_drop_prob or 0.0)
+    if not 0.0 <= user_prompt_drop_prob <= 1.0:
+        raise ValueError("user_prompt_drop_prob 必须在 [0,1]")
+    length_choices = (tuple(int(x) for x in length_choices)
+                      if length_choices else None)
+    if length_choices is not None and any(
+            x <= 0 or x > int(text_len) for x in length_choices):
+        raise ValueError(f"length_choices 必须落在 (0, text_len={text_len}]")
     text_rng = random.Random(int(seed) + 104)
+    prompt_rng = random.Random(int(seed) + 401)
+    length_rng = random.Random(int(seed) + 307)
 
     def gen():
         while True:
@@ -764,7 +892,8 @@ def real_batch_iterator(args, tokenizer, pad_id, text_len, image_size,
                 if chat_template:
                     text = _select_text(
                         raw_text, text_selection, text_rng,
-                        caption_separator=caption_separator)
+                        caption_separator=caption_separator,
+                        caption_k_choices=caption_k_choices)
                     if raw_img is None or not text:
                         continue
                     _path = _image_identity(ex, raw_img)
@@ -772,18 +901,38 @@ def real_batch_iterator(args, tokenizer, pad_id, text_len, image_size,
                         raise ValueError("require_image_path=True 但样本缺少可靠图像身份")
                     img = _decode_stream_image(
                         raw_img, getattr(ds, "features", {}).get(args.image_key))
+                    _msg_template = chat_template
+                    if (user_prompt_drop_prob > 0.0
+                            and prompt_rng.random() < user_prompt_drop_prob):
+                        _msg_template = (dict(chat_template)
+                                         if isinstance(chat_template, dict) else {})
+                        _msg_template["user_prompt"] = ""
+                    _render_len = (int(length_rng.choice(length_choices))
+                                   if length_choices else int(text_len))
                     rendered = render_chat_template(
-                        tokenizer, caption_chat_messages(text, chat_template),
-                        text_len, pad_id, chat_template=chat_template)
+                        tokenizer, caption_chat_messages(text, _msg_template),
+                        _render_len, pad_id, chat_template=chat_template)
                     if rendered["valid_length"] <= 0:
                         continue
+                    _ids = list(rendered["ids"])
+                    _amask = list(rendered["alignment_mask"])
+                    _cmask = list(rendered["condition_mask"])
+                    _kinds = list(rendered["segment_kind_ids"])
+                    if _render_len < int(text_len):
+                        _pad_n = int(text_len) - _render_len
+                        _ids.extend([int(pad_id)] * _pad_n)
+                        _amask.extend([False] * _pad_n)
+                        _cmask.extend([False] * _pad_n)
+                        _kinds.extend([0] * _pad_n)
                     _identity = {"image_path": _path} if _path else None
                     _align = {"text_alignment": {
-                        "mask": rendered["alignment_mask"],
+                        "mask": _amask,
+                        "condition_mask": _cmask,
+                        "segment_kind_ids": _kinds,
                         "spt_active": rendered["spt_active"],
                         "output_modality": rendered["output_modality"],
                     }}
-                    yield (image_transform(img, image_size), rendered["ids"],
+                    yield (image_transform(img, image_size), _ids,
                            *[x for x in (_identity, _align) if x])
                     continue
                 encoded = None
@@ -869,6 +1018,8 @@ def real_batch_fn(gen, batch_size, device, pin_memory=False, non_blocking=False)
         good_imgs, good_ids, good_distinct = [], [], []
         good_use_img, good_use_txt = [], []
         alignment_masks, spt_actives, output_modalities = [], [], []
+        condition_masks, segment_kind_ids = [], []
+        has_condition = None
         has_source = None
         has_region = None
         has_good = None
@@ -901,6 +1052,8 @@ def real_batch_fn(gen, batch_size, device, pin_memory=False, non_blocking=False)
             item_has_good = good is not None
             item_has_image_path = image_path is not None
             item_has_alignment = text_alignment is not None
+            item_has_condition = bool(
+                text_alignment is not None and "condition_mask" in text_alignment)
             if has_image_path is None:
                 has_image_path = item_has_image_path
             elif item_has_image_path != has_image_path:
@@ -921,6 +1074,10 @@ def real_batch_fn(gen, batch_size, device, pin_memory=False, non_blocking=False)
                 has_alignment = item_has_alignment
             elif item_has_alignment != has_alignment:
                 raise ValueError("同一数据流不能混用带 chat 对齐 mask 与不带 chat 对齐 mask 的样本")
+            if has_condition is None:
+                has_condition = item_has_condition
+            elif item_has_condition != has_condition:
+                raise ValueError("同一数据流不能混用带条件段 mask 与不带条件段 mask 的样本")
             imgs.append(im)
             ids.append(tids)
             regions.append(region)
@@ -930,6 +1087,11 @@ def real_batch_fn(gen, batch_size, device, pin_memory=False, non_blocking=False)
                 image_paths.append(image_path)
             if has_alignment:
                 alignment_masks.append(text_alignment["mask"])
+                if has_condition:
+                    condition_masks.append(text_alignment["condition_mask"])
+                    segment_kind_ids.append(
+                        text_alignment.get("segment_kind_ids")
+                        or [0] * len(text_alignment["mask"]))
                 _spt_val = text_alignment.get("spt_active")
                 spt_actives.append(None if _spt_val is None else bool(_spt_val))
                 output_modalities.append(str(text_alignment.get("output_modality", "text")))
@@ -959,8 +1121,18 @@ def real_batch_fn(gen, batch_size, device, pin_memory=False, non_blocking=False)
                 # 数据侧未全部提供 spt_active：不要伪造 False 标签，交给目标/门控。
                 fn.last_spt_active = None
             fn.last_output_modalities = tuple(output_modalities)
+            if has_condition:
+                fn.last_condition_mask = torch.tensor(
+                    condition_masks, dtype=torch.bool, device=device)
+                fn.last_segment_kind_ids = torch.tensor(
+                    segment_kind_ids, dtype=torch.long, device=device)
+            else:
+                fn.last_condition_mask = None
+                fn.last_segment_kind_ids = None
         else:
             fn.last_alignment_mask = None
+            fn.last_condition_mask = None
+            fn.last_segment_kind_ids = None
             fn.last_spt_active = None
             fn.last_output_modalities = None
         if has_good:
@@ -989,6 +1161,8 @@ def real_batch_fn(gen, batch_size, device, pin_memory=False, non_blocking=False)
     fn.last_image_paths = None
     fn.last_good_view = None
     fn.last_alignment_mask = None
+    fn.last_condition_mask = None
+    fn.last_segment_kind_ids = None
     fn.last_spt_active = None
     fn.last_output_modalities = None
     return fn
@@ -1003,7 +1177,8 @@ def _ocr_dedup_key(token):
 
 def _select_text(text, selection="concat", rng=None, text_mode="caption",
                  ocr_separator=" ", ocr_max_tokens=0, ocr_dedup=False,
-                 ocr_lowercase=False, caption_separator=" "):
+                 ocr_lowercase=False, caption_separator=" ",
+                 caption_k_choices=None):
     """Select caption text or join ordered OCR tokens for one sample.
 
     Caption mode defaults to ``concat``: join all non-empty captions for the
@@ -1049,6 +1224,17 @@ def _select_text(text, selection="concat", rng=None, text_mode="caption",
         if not captions:
             return ""
         if selection == "concat":
+            if caption_k_choices:
+                # 条件泛化：从同一图的多条 caption 中随机取 k 条（可重复值表示权重），
+                # 保持原始顺序；k=1 等价单 caption 条件，k=len 等价原 concat。
+                if rng is None:
+                    raise ValueError("caption_k_choices 需要局部 RNG")
+                choices = [int(x) for x in caption_k_choices if int(x) > 0]
+                if not choices:
+                    raise ValueError("caption_k_choices 必须包含正整数")
+                k = min(len(captions), int(rng.choice(choices)))
+                picked = sorted(rng.sample(range(len(captions)), k))
+                return str(caption_separator).join(str(captions[i]) for i in picked)
             return str(caption_separator).join(str(x) for x in captions)
         if selection == "random":
             if rng is None:
@@ -1193,7 +1379,9 @@ def _make_stream(ds, image_key, text_key, tokenizer, pad_id, text_len, image_siz
                  text_mode="caption", ocr_separator=" ", ocr_max_tokens=0,
                  ocr_dedup=False, ocr_lowercase=False, caption_separator=" ",
                  caption_prefix_token_id=None, caption_suffix_token_id=None,
-                 require_image_path=False, repeat=True, chat_template=None):
+                 require_image_path=False, repeat=True, chat_template=None,
+                 caption_k_choices=None, user_prompt_drop_prob=0.0,
+                 length_choices=None):
     """单个数据集的无限流式生成器：顺序遍历完一轮后自动重头再来。
 
     ``augment=False`` 关闭随机水平翻转，供只读 checkpoint 探针在不同模型间使用
@@ -1244,8 +1432,29 @@ def _make_stream(ds, image_key, text_key, tokenizer, pad_id, text_len, image_siz
     if chat_template and (good_view or text_selection in (
             "good_view", "trim_first", "trim_first_keep_eos")):
         raise ValueError("chat_template 目前只支持普通 caption/messages 流，不支持 good_view/trim 模式")
+    caption_k_choices = (tuple(int(x) for x in caption_k_choices)
+                         if caption_k_choices else None)
+    if caption_k_choices is not None:
+        if any(x <= 0 for x in caption_k_choices):
+            raise ValueError("caption_k_choices 必须全为正整数")
+        if text_mode != "caption" or text_selection != "concat":
+            raise ValueError("caption_k_choices 仅支持 text_mode=caption 且 text_selection=concat")
+        if not chat_template:
+            raise ValueError("caption_k_choices 需要 chat_template 路径")
+    user_prompt_drop_prob = float(user_prompt_drop_prob or 0.0)
+    if not 0.0 <= user_prompt_drop_prob <= 1.0:
+        raise ValueError("user_prompt_drop_prob 必须在 [0,1]")
+    length_choices = (tuple(int(x) for x in length_choices)
+                      if length_choices else None)
+    if length_choices is not None:
+        if any(x <= 0 or x > int(text_len) for x in length_choices):
+            raise ValueError(f"length_choices 必须落在 (0, text_len={text_len}]")
+        if not chat_template:
+            raise ValueError("length_choices 需要 chat_template 路径")
     text_rng = random.Random(int(seed) + 104)
     image_rng = random.Random(int(seed) + 211)
+    prompt_rng = random.Random(int(seed) + 401)
+    length_rng = random.Random(int(seed) + 307)
     _features = getattr(ds, "features", None)
     _image_feature = (_features.get(image_key)
                       if _features is not None and hasattr(_features, "get") else None)
@@ -1293,10 +1502,17 @@ def _make_stream(ds, image_key, text_key, tokenizer, pad_id, text_len, image_siz
                             ex.get(text_key), text_selection, text_rng,
                             text_mode=text_mode, ocr_separator=ocr_separator,
                             ocr_max_tokens=ocr_max_tokens, ocr_dedup=ocr_dedup,
-                            ocr_lowercase=ocr_lowercase, caption_separator=sep)
+                            ocr_lowercase=ocr_lowercase, caption_separator=sep,
+                            caption_k_choices=caption_k_choices)
                         if not text:
                             continue
-                        messages = caption_chat_messages(text, chat_template)
+                        _msg_template = chat_template
+                        if (user_prompt_drop_prob > 0.0
+                                and prompt_rng.random() < user_prompt_drop_prob):
+                            _msg_template = (dict(chat_template)
+                                             if isinstance(chat_template, dict) else {})
+                            _msg_template["user_prompt"] = ""
+                        messages = caption_chat_messages(text, _msg_template)
                     row_spt_active = None
                     for _spt_key in ("spt_active", "transport_active"):
                         if hasattr(ex, "get"):
@@ -1304,20 +1520,34 @@ def _make_stream(ds, image_key, text_key, tokenizer, pad_id, text_len, image_siz
                             if _spt_val is not None:
                                 row_spt_active = bool(_spt_val)
                                 break
+                    _render_len = (int(length_rng.choice(length_choices))
+                                   if length_choices else int(text_len))
                     rendered = render_chat_template(
-                        tokenizer, messages, text_len, pad_id,
+                        tokenizer, messages, _render_len, pad_id,
                         chat_template=chat_template,
                         spt_active=row_spt_active)
                     if rendered["valid_length"] <= 0:
                         continue
+                    _ids = list(rendered["ids"])
+                    _amask = list(rendered["alignment_mask"])
+                    _cmask = list(rendered["condition_mask"])
+                    _kinds = list(rendered["segment_kind_ids"])
+                    if _render_len < int(text_len):
+                        _pad_n = int(text_len) - _render_len
+                        _ids.extend([int(pad_id)] * _pad_n)
+                        _amask.extend([False] * _pad_n)
+                        _cmask.extend([False] * _pad_n)
+                        _kinds.extend([0] * _pad_n)
                     _chat_extra = {"text_alignment": {
-                        "mask": rendered["alignment_mask"],
+                        "mask": _amask,
+                        "condition_mask": _cmask,
+                        "segment_kind_ids": _kinds,
                         "spt_active": rendered["spt_active"],
                         "output_modality": rendered["output_modality"],
                     }}
                     _extras = [x for x in (_identity_extra, _chat_extra) if x]
                     yield (image_transform(img, image_size, train=augment),
-                           rendered["ids"], *_extras)
+                           _ids, *_extras)
                     continue
                 if text_selection == "good_view":
                     text_a, text_b, distinct = _select_two_texts(
@@ -1627,6 +1857,9 @@ def mixture_iterator(specs, tokenizer, pad_id, text_len, image_size, seed=42,
                 caption_suffix_token_id=spec.get("caption_suffix_token_id"),
                 repeat=repeat,
                 chat_template=spec.get("chat_template"),
+                caption_k_choices=spec.get("caption_k_choices"),
+                user_prompt_drop_prob=spec.get("user_prompt_drop_prob", 0.0),
+                length_choices=spec.get("length_choices"),
             )
         streams.append(stream)
         weights.append(float(spec.get("weight", 1.0)))

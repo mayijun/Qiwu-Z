@@ -88,6 +88,13 @@ TRUNK_GROUPS: tuple[TrackingGroup, ...] = (
         enabled=lambda c: bool(getattr(c, "spt_enabled", False)),
     ),
     TrackingGroup(
+        "trunk_pgsa_nrs",
+        stats=("pgsa_nrs_*",),
+        parts=("pgsa_nrs", "pgsa_nrs_align", "pgsa_nrs_noise"),
+        contrib=("pgsa_nrs",),
+        enabled=lambda c: bool(getattr(c, "pgsa_nrs_enabled", False)),
+    ),
+    TrackingGroup(
         "trunk_geometry_core",
         stats=(
             "z_std_img", "z_std_txt", "cross_cos_sim", "txt_acc",

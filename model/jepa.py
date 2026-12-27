@@ -211,6 +211,7 @@ class MultimodalJEPA(nn.Module):
             embed_factor=cfg.embed_factor,
             text_frontend=cfg.text_frontend, siglip2_text_model=cfg.siglip2_text_model,
             freeze_text_tower=cfg.freeze_text_tower,
+            text_tower_segment=bool(getattr(cfg, "text_tower_segment", False)),
             native_text_no_mask=cfg.native_text_no_mask,
             text_connector_adapter_rank=int(
                 getattr(cfg, "text_connector_adapter_rank", 0) or 0),
@@ -290,6 +291,7 @@ class MultimodalJEPA(nn.Module):
             embed_factor=cfg.embed_factor,
             text_frontend=cfg.text_frontend, siglip2_text_model=cfg.siglip2_text_model,
             freeze_text_tower=cfg.freeze_text_tower, shared_text_tower=shared_text,
+            text_tower_segment=bool(getattr(cfg, "text_tower_segment", False)),
             # C57：只改变在线学生的原生塔 mask；target/anchor 默认继续提供
             # masked-valid JEPA 目标、Gram 锚和 C42/C43/C46 教师。
             # DEV §2.2.152：`native_text_no_mask_target=1` 时 target 同步 no-mask，
@@ -777,6 +779,20 @@ class MultimodalJEPA(nn.Module):
             self.block_source_attn = SourceReRead(
                 cfg.dim, int(cfg.depth), _decoder_heads(cfg.dim))
             self.text_decoder._block_source_attn_ref = [self.block_source_attn]
+        # DEV §2.2.307/§2.2.308 PGSA-NRS：opt-in 门控对齐 + 噪声参考软收缩。
+        # 默认关闭时不建模块；开启时仅增加 EMA 统计 buffer（无新参数）。
+        self.pgsa_nrs = None
+        if bool(getattr(cfg, "pgsa_nrs_enabled", False)):
+            from model.optin.pgsa_nrs import PGSANRSState
+            self.pgsa_nrs = PGSANRSState(
+                cfg.dim,
+                ema_decay=float(getattr(cfg, "pgsa_nrs_ema_decay", 0.95)),
+                gamma=float(getattr(cfg, "pgsa_nrs_gamma", 2.0)),
+                gate_ema_beta=float(getattr(cfg, "pgsa_nrs_gate_ema_beta", 0.9)),
+                semantic_rank=int(getattr(cfg, "pgsa_nrs_semantic_rank", 16)),
+                noise_rank=int(getattr(cfg, "pgsa_nrs_noise_rank", 8)),
+                update_every=int(getattr(cfg, "pgsa_nrs_update_every", 10)),
+            )
 
     def _reset_ac_buffer(self):
         """清空本 optimizer step 的 M̄ window 与只读诊断缓冲。
@@ -914,7 +930,7 @@ class MultimodalJEPA(nn.Module):
                 region_meta=None,
                 good_view_img=None, good_view_txt=None, image_keys=None,
                 micro_index=None, grad_accum=None,
-                text_alignment_mask=None):
+                text_alignment_mask=None, text_condition_mask=None):
         """训练前向。mode="pretrain"：编码→对齐/推理→解码（§2-§5）；
         mode="flow"：只训速度场 v_ψ（§4.2(e)），冻结 E_ξ/E_θ，仅 velocity 产生梯度。
 
@@ -937,7 +953,8 @@ class MultimodalJEPA(nn.Module):
                               image_keys=image_keys,
                               micro_index=micro_index,
                               grad_accum=grad_accum,
-                              text_alignment_mask=text_alignment_mask)
+                              text_alignment_mask=text_alignment_mask,
+                              text_condition_mask=text_condition_mask)
 
     def _forward_flow(self, img, txt, pad_id=None):
         """Flow 阶段：冻结 online 条件与目标分布，只训练速度场。"""
@@ -1469,6 +1486,9 @@ class MultimodalJEPA(nn.Module):
         if getattr(self, "spt", None) is not None:
             # Opt-in SPT 是全新无噪路径模块；旧 ckpt resume 时按构造初始化缺失的 spt.*。
             allowed_missing += ("spt.",)
+        if getattr(self, "pgsa_nrs", None) is not None:
+            # DEV §2.2.307/§2.2.308 PGSA-NRS：仅 EMA buffer，无参数；旧 ckpt 允许缺失。
+            allowed_missing += ("pgsa_nrs.",)
         if getattr(self, "block_source_attn", None) is not None:
             # DEV §4.1.16 opt-in MLSR；旧 ckpt resume 时按构造（outer gate 零初始化）
             # 初始化缺失的 block_source_attn.*，初始化点逐位保持 baseline 起点。
