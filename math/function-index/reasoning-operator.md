@@ -5,7 +5,7 @@
 > **相关实验方向**：[动力学、Flow/Score、动作与轨迹](../../docs/experiments/experiment-index/dynamics-flow-action.md) · [训练、优化器、调度与恢复](../../docs/experiments/experiment-index/training-optimizer.md) · [Gauge、故障隔离与可靠性门控](../../docs/experiments/experiment-index/gauge-fault-isolation.md)
 > **相关功能页**：[编码器、前端、主干与池化](encoder-trunk-pooling.md) · [训练课程、优化器、数据与评测协议](training-protocol.md) · [Decoder、源消费、Flow Matching 与生成](decoder-flow.md) · [时间维反塌缩与 slow-feature collapse](anticollapse-temporal.md)
 > 返回 [功能索引](README.md) · [math.md](../../math.md) · [全量章节路由](../section-index.md) · [现行契约](../current-contract.md)
-> 共 **75** 条（现行 4 / DEV 66 / 归档 2 / 混合 3）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
+> 共 **77** 条（现行 4 / DEV 68 / 归档 2 / 混合 3）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
 
 | 章节 | 功能 / 主题（检索关键词） | 状态 | Lean 证明（lean-math） |
 |---|---|---|---|
@@ -16,6 +16,8 @@
 | [§4.1.15](../dev.md#sec-4.1.15) | 源条件 AdaLN：decoder 每 block pre-LN 有界仿射调制 + 源 masked mean 摘要；零初始化恒等、有界、K 层复合界；opt-in 默认关，C977 100 步 screen stop_record | DEV | [SourceAdaLN.lean](../../lean-math/LeanMath/Reasoning/SourceAdaLN.lean) |
 | [§4.1.16](../dev.md#sec-4.1.16) | 多层逐块 token-level 源条件重读（MLSR）：decoder 每 block 独立零初始化源 cross-attn 残差、固定内 gate ρ、外层门 `0.5·tanh` 有界、原 final SCA 保留；Lean T1–T4/S1–S2；主树 opt-in/CPU 测试通过、2026-12-25 默认开，C984 未运行 | DEV | [SourceReRead.lean](../../lean-math/LeanMath/Reasoning/SourceReRead.lean) |
 | [§4.1.17](../dev.md#sec-4.1.17) | SPT 自动 z0 凸组合门控（Auto-z0 Blend）：逐样本 α=σ(MLP(pooled)) 凸组合 query/reader，初值 α=0.5、无 batch 统计；Lean T1–T8；C985 100 步 screen stop_record，opt-in 默认关 | DEV | [SptAutoZ0.lean](../../lean-math/LeanMath/Reasoning/SptAutoZ0.lean) |
+| [§2.2.310](../dev.md#sec-2.2.310) | PGSA-NRS IV：分辨率改为内生有效度量 $\mathbf G_\theta=\Lambda_\theta^{-1}$（谱界/迹归一/学习目标）；静态候选仅诊断；G-正交/门控/decoder 拉回 + Lean D1–D10；学习头未实现、不改默认 | DEV | [PredictabilityGatedSpotAlignmentMetric.lean](../../lean-math/LeanMath/InfoTheory/PredictabilityGatedSpotAlignmentMetric.lean) |
+| [§2.2.311](../dev.md#sec-2.2.311) | PGSA-NRS→SPT 接口：角色涌现、`OnlineStats`、连续软调制、五项损失竞争、可注入 $\mathbf G_\theta$ 精度算子、相对噪声；$\mathbf G_\theta=I$ 退化/fail-closed；旧 GateBundle/三路 router 仅 opt-in 消融、不预分角色、不要求 MoE；目标接口/损失定义与 Lean S1–S8 已补、代码已 opt-in 实现（旧三路仅消融） | DEV | [PgsaNrsSptInterface.lean](../../lean-math/LeanMath/Reasoning/PgsaNrsSptInterface.lean) |
 | [§2.2.238](../dev.md#sec-2.2.238) | Z 轨迹方向、输入角色与闭环修正：任务角色四轴、前向 rollout/中间反馈、条件满足零位移与方向不可辨识；Lean `TrajectoryDirection` | DEV | [TrajectoryDirection.lean](../../lean-math/LeanMath/Reasoning/TrajectoryDirection.lean) |
 | [§2.2.252](../dev.md#sec-2.2.252) | 条件化初始调制与逐步递归：全局条件调制初始 Z、逐步条件递归、零条件恒等、gauge 等变与候选塌缩边界 | DEV | [ConditionedDynamics.lean](../../lean-math/LeanMath/Encoder/ConditionedDynamics.lean) |
 | [§2.2.253](../dev.md#sec-2.2.253) | 条件 Flow 线性插值泄漏：目标速度由 `(z_t,t,z1)` 确定、条件冗余；C763 只读诊断 C744/C740 条件对比轨迹与 heldout OOD 边界 | DEV | [RegionConditionedTransport.lean](../../lean-math/LeanMath/Reasoning/RegionConditionedTransport.lean) |

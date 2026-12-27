@@ -27,11 +27,141 @@ spt_gate_loss，设计边界见 docs/z-state-path-transport.md 与 math/dev.md �
 不依赖输出模态/目标信息，无 batch 统计；explicit query/reader 仅保留作模型检测/对照。
 """
 
+import math
+
 import torch
 import torch.nn as nn
 
 from ..encoder import TransformerBlock, _ckpt
 from ..representation import CrossModalReader
+from .geometry import is_identity_metric, is_spd_metric, metric_quad, normalize_metric
+
+
+def _bundle_field(bundle, name, default=None):
+    """兼容 GateBundle 与 dict 的字段读取。"""
+    if bundle is None:
+        return default
+    if isinstance(bundle, dict):
+        return bundle.get(name, default)
+    return getattr(bundle, name, default)
+
+
+def _bundle_valid(bundle):
+    """GateBundle 是否可消费；缺失/无效 bundle 一律 fail-closed 不读取其字段。"""
+    if bundle is None:
+        return False
+    return bool(_bundle_field(bundle, "valid", False))
+
+
+def _broadcast_online_feature(value, b, l, device, dtype):
+    """把 OnlineStats 标量/逐样本/逐 token 字段广播为 [B,L,1]；非法返回 None。"""
+    if value is None:
+        return None, True
+    if not torch.is_tensor(value):
+        value = torch.as_tensor(value)
+    v = value.to(device=device, dtype=dtype)
+    if not bool(torch.isfinite(v).all()):
+        return None, False
+    if v.ndim == 0:
+        v = v.view(1, 1, 1).expand(b, l, 1)
+    elif v.ndim == 1:
+        if v.shape[0] == b:
+            v = v.view(b, 1, 1).expand(b, l, 1)
+        elif v.shape[0] == l:
+            v = v.view(1, l, 1).expand(b, l, 1)
+        elif v.shape[0] == 1:
+            v = v.view(1, 1, 1).expand(b, l, 1)
+        else:
+            return None, False
+    elif v.ndim == 2:
+        if tuple(v.shape) == (b, l):
+            v = v.unsqueeze(-1)
+        elif tuple(v.shape) == (b, 1):
+            v = v.unsqueeze(-1).expand(b, l, 1)
+        elif tuple(v.shape) == (1, l):
+            v = v.unsqueeze(0).expand(b, l, 1)
+        elif tuple(v.shape) == (1, 1):
+            v = v.view(1, 1, 1).expand(b, l, 1)
+        else:
+            return None, False
+    elif v.ndim == 3:
+        if tuple(v.shape) == (b, l, 1):
+            pass
+        elif tuple(v.shape) == (1, 1, 1):
+            v = v.expand(b, l, 1)
+        else:
+            return None, False
+    else:
+        return None, False
+    return v, True
+
+
+def _parse_online_stats(stats, b, l, d, device, dtype):
+    """校验并广播目标 OnlineStats；任何字段非法时 fail-closed 返回无效。"""
+    invalid = (False, None, None, 0.0, None)
+    if stats is None or not bool(_bundle_field(stats, "valid", False)):
+        return invalid
+    try:
+        anneal = float(_bundle_field(stats, "anneal", 0.0))
+        n_eff = float(_bundle_field(stats, "n_eff", 0.0))
+    except (TypeError, ValueError):
+        return invalid
+    if not math.isfinite(anneal) or not (0.0 <= anneal <= 1.0):
+        return invalid
+    if not math.isfinite(n_eff) or n_eff < 0.0:
+        return invalid
+    residual, ok = _broadcast_online_feature(
+        _bundle_field(stats, "residual", None), b, l, device, dtype)
+    if not ok:
+        return invalid
+    if residual is not None and bool((residual < 0.0).any()):
+        return invalid
+    predictability, ok = _broadcast_online_feature(
+        _bundle_field(stats, "predictability", None), b, l, device, dtype)
+    if not ok:
+        return invalid
+    if predictability is not None and (
+            bool((predictability < 0.0).any())
+            or bool((predictability > 1.0).any())):
+        return invalid
+    metric = None
+    metric_raw = _bundle_field(stats, "metric", None)
+    if metric_raw is not None:
+        if not is_spd_metric(metric_raw, dim=d):
+            return invalid
+        m = metric_raw if torch.is_tensor(metric_raw) else torch.as_tensor(metric_raw)
+        if m.ndim == 3 and m.shape[0] not in (1, b):
+            return invalid
+        if m.numel() > 0:
+            metric = m.detach().to(device=device, dtype=dtype)
+            if is_identity_metric(metric, d):
+                metric = None
+    if residual is None and predictability is None and metric is None:
+        return invalid
+    if (residual is not None or predictability is not None) and n_eff <= 0.0:
+        return invalid
+    return True, residual, predictability, anneal, metric
+
+
+def _bundle_token_mask(bundle, name, b, l, device, dtype):
+    """把 GateBundle 的 [B,L]/[B,L,1] token 分数转成 [B,L,1] 浮点 mask。"""
+    m = _bundle_field(bundle, name)
+    if m is None:
+        return None
+    if not torch.is_tensor(m):
+        m = torch.as_tensor(m)
+    m = m.to(device=device, dtype=dtype)
+    if m.ndim == 0:
+        return m.view(1, 1, 1).expand(b, l, 1)
+    if m.ndim == 2:
+        if tuple(m.shape) != (b, l):
+            raise ValueError(
+                f"GateBundle {name} 形状必须为 [{b},{l}]/[B,L,1]，收到 {tuple(m.shape)}")
+        return m.unsqueeze(-1)
+    if m.ndim == 3 and tuple(m.shape) == (b, l, 1):
+        return m
+    raise ValueError(
+        f"GateBundle {name} 形状必须为 [{b},{l}]/[B,L,1]，收到 {tuple(m.shape)}")
 
 
 def _masked_token_mean(x, valid):
@@ -97,6 +227,10 @@ class SPTStatePath(nn.Module):
         gate_temperature=1.0,
         gate_init_bias=0.0,
         z0_blend=False,
+        three_way_router=False,
+        private_reader=False,
+        soft_modulation=False,
+        soft_mod_init_bias=2.0,
     ):
         super().__init__()
         dim = int(dim)
@@ -124,6 +258,15 @@ class SPTStatePath(nn.Module):
         self.gate_enabled = bool(gate_enabled)
         self.gate_temperature = float(gate_temperature)
         self.z0_blend = bool(z0_blend)
+        self.three_way_router = bool(three_way_router)
+        self.private_reader_enabled = bool(private_reader)
+        self.soft_modulation_enabled = bool(soft_modulation)
+        if self.soft_modulation_enabled and (
+                self.three_way_router or self.private_reader_enabled):
+            raise ValueError(
+                "SPT soft_modulation 与旧 three_way_router/private_reader 消融互斥")
+        if not math.isfinite(float(soft_mod_init_bias)):
+            raise ValueError("SPT soft_mod_init_bias 必须为有限数")
 
         # [step_fraction, remaining_fraction] → 逐样本步骤调制向量。
         self.step_embed = nn.Sequential(
@@ -137,6 +280,14 @@ class SPTStatePath(nn.Module):
             mlp_ratio=mlp_ratio,
             grad_checkpoint=grad_checkpoint,
         )
+        self.private_reader = None
+        if self.private_reader_enabled:
+            self.private_reader = CrossModalReader(
+                dim,
+                heads if cond_heads is None else int(cond_heads),
+                mlp_ratio=mlp_ratio,
+                grad_checkpoint=grad_checkpoint,
+            )
         self.blocks = nn.ModuleList(
             [TransformerBlock(dim, heads, mlp_ratio=mlp_ratio) for _ in range(depth)]
         )
@@ -181,6 +332,30 @@ class SPTStatePath(nn.Module):
             nn.init.zeros_(self.z0_gate[-1].weight)
             nn.init.zeros_(self.z0_gate[-1].bias)
 
+        # 两模态接口：三路 soft router（shared/private/free）；默认关闭不建参数。
+        self.router_head = None
+        if self.three_way_router:
+            self.router_head = nn.Sequential(
+                nn.LayerNorm(dim),
+                nn.Linear(dim, dim),
+                nn.SiLU(),
+                nn.Linear(dim, 3),
+            )
+            nn.init.normal_(self.router_head[-1].weight, mean=0.0, std=0.02)
+            nn.init.zeros_(self.router_head[-1].bias)
+
+        # DEV §2.2.311 目标接口：统一连续软调制 m=1-η·σ(-a)，不预分角色。
+        self.soft_mod_head = None
+        if self.soft_modulation_enabled:
+            self.soft_mod_head = nn.Sequential(
+                nn.LayerNorm(dim + 3),
+                nn.Linear(dim + 3, dim),
+                nn.SiLU(),
+                nn.Linear(dim, 1),
+            )
+            nn.init.zeros_(self.soft_mod_head[-1].weight)
+            nn.init.constant_(self.soft_mod_head[-1].bias, float(soft_mod_init_bias))
+
     def _compute_gate(self, z0, c, target_valid_bool, source_valid):
         b = z0.shape[0]
         if not self.gate_enabled:
@@ -216,6 +391,12 @@ class SPTStatePath(nn.Module):
         target_valid=None,
         active_mask=None,
         z0_alt=None,
+        c_private=None,
+        private_valid=None,
+        pgsa_bundle=None,
+        metric=None,
+        metric_mode="none",
+        online_stats=None,
     ):
         if z0.ndim != 3:
             raise ValueError(f"SPT z0 形状必须为 [B,L,D]，收到 {tuple(z0.shape)}")
@@ -228,6 +409,44 @@ class SPTStatePath(nn.Module):
         b, l, d = z0.shape
         if d != self.dim:
             raise ValueError(f"SPT 输入最后一维 {d} 与 dim={self.dim} 不一致")
+        if c_private is not None and self.private_reader is None:
+            raise ValueError(
+                "SPT 传入 c_private 需要构造时 private_reader=True")
+        metric_mode = str(metric_mode or "none")
+        if metric_mode not in ("none", "g_r"):
+            raise ValueError(
+                f"SPT metric_mode 只支持 none|g_r，收到 {metric_mode}")
+        target_mode = self.soft_mod_head is not None
+        bundle_valid = False if target_mode else _bundle_valid(pgsa_bundle)
+        stats_valid, online_res, online_pred, online_eta, online_metric = (
+            _parse_online_stats(online_stats, b, l, d, z0.device, z0.dtype)
+            if target_mode else (False, None, None, 0.0, None))
+        if metric_mode == "g_r":
+            # g_r 模式只消费有效接口的度量；显式 metric 参数优先（供直接调用/测试）。
+            if metric is not None:
+                metric_eff = metric
+            elif target_mode and stats_valid and online_metric is not None:
+                metric_eff = online_metric
+            elif bundle_valid:
+                metric_eff = _bundle_field(pgsa_bundle, "metric", None)
+            else:
+                metric_eff = None
+        else:
+            # none 模式严格固定 G_r=I：接口 metric 与显式 metric 参数均不消费。
+            metric_eff = None
+        if metric_eff is not None and is_identity_metric(metric_eff, d):
+            metric_eff = None
+        # 无效 bundle 不消费任何 token 分数；有效 bundle 才启用两模态路由掩码。
+        token_shared = None
+        token_private = None
+        token_free = None
+        if bundle_valid:
+            token_shared = _bundle_token_mask(
+                pgsa_bundle, "token_shared", b, l, z0.device, z0.dtype)
+            token_private = _bundle_token_mask(
+                pgsa_bundle, "token_private", b, l, z0.device, z0.dtype)
+            token_free = _bundle_token_mask(
+                pgsa_bundle, "token_free", b, l, z0.device, z0.dtype)
         target_valid_bool = None
         if target_valid is not None:
             target_valid_bool = target_valid.to(device=z0.device, dtype=torch.bool)
@@ -288,6 +507,11 @@ class SPTStatePath(nn.Module):
                 "gate_hard": gate_hard,
                 "z0_eff": z0_eff,
                 "z0_alpha": z0_alpha,
+                "router_probs": (
+                    z0.new_empty((0, b, l, 3)) if self.router_head is not None else None),
+                "soft_modulation": (
+                    z0.new_empty((0, b, l, 1)) if target_mode else None),
+                "online_stats_valid": bool(stats_valid),
             }
 
         z = z0_eff
@@ -295,6 +519,8 @@ class SPTStatePath(nn.Module):
         step_sizes = []
         step_energies = []
         stop_logits = []
+        router_steps = []
+        soft_mod_steps = []
         valid_mask = None
         if target_valid_bool is not None:
             valid_mask = target_valid_bool.unsqueeze(-1).to(dtype=z.dtype)
@@ -306,6 +532,10 @@ class SPTStatePath(nn.Module):
             cond = None
             if c is not None:
                 cond = self.cond_reader(z, c, source_valid=source_valid)
+            if self.private_reader is not None and c_private is not None:
+                pcond = self.private_reader(
+                    z, c_private, source_valid=private_valid)
+                cond = pcond if cond is None else cond + pcond
             h = z if cond is None else z + cond
             step_emb = self._step_embedding(
                 k, steps, b, z.device, z.dtype).unsqueeze(1)
@@ -320,11 +550,42 @@ class SPTStatePath(nn.Module):
                 )
             h = self.norm(h)
             direction = self.direction_head(h)
-            # 方向逐 token 单位化：||direction||_2 = 1（零向量保持 0）。
-            # 配合 scalar step Δ_k ∈ [step_min, step_max]，单步位移范数 = Δ_k，
-            # 与 §4.1.14 T41 / docs §8 的“方向与步长解耦、Δ 是有界步长”一致。
-            direction = torch.nn.functional.normalize(
-                direction, p=2, dim=-1, eps=1e-6)
+            # 方向逐 token 单位化：G_r=I 时退化为 ||direction||_2 = 1；
+            # 非单位度量时按 G_r-范数单位化，Δ_k 为 G_r-步长（T41 推广）。
+            direction = normalize_metric(direction, metric_eff, eps=1e-6)
+            update_weight = None
+            if self.router_head is not None:
+                router_logits = self.router_head(h)
+                router_probs = torch.softmax(router_logits, dim=-1)
+                if token_shared is not None:
+                    router_probs = router_probs.clone()
+                    router_probs[..., 0:1] = router_probs[..., 0:1] * token_shared
+                if token_private is not None:
+                    if token_shared is None:
+                        router_probs = router_probs.clone()
+                    router_probs[..., 1:2] = router_probs[..., 1:2] * token_private
+                if token_free is not None:
+                    if token_shared is None and token_private is None:
+                        router_probs = router_probs.clone()
+                    router_probs[..., 2:3] = router_probs[..., 2:3] * token_free
+                router_probs = router_probs / router_probs.sum(
+                    dim=-1, keepdim=True).clamp_min(1e-8)
+                router_steps.append(router_probs)
+                update_weight = router_probs[..., 0:1] + router_probs[..., 1:2]
+            soft_mod = None
+            if self.soft_mod_head is not None:
+                if stats_valid:
+                    zero = z.new_zeros((b, l, 1))
+                    r_feat = online_res if online_res is not None else zero
+                    p_feat = online_pred if online_pred is not None else zero
+                    r_tilde = r_feat / (1.0 + r_feat)
+                    eta_feat = z.new_full((b, l, 1), float(online_eta))
+                    feats = torch.cat([h, r_tilde, p_feat, eta_feat], dim=-1)
+                    logit = self.soft_mod_head(feats)
+                    soft_mod = 1.0 - float(online_eta) * torch.sigmoid(-logit)
+                else:
+                    soft_mod = z.new_ones((b, l, 1))
+                soft_mod_steps.append(soft_mod)
             pooled = _masked_token_mean(h, target_valid_bool)
             raw_step = self.step_head(pooled).squeeze(-1)
             delta = self.step_min + (self.step_max - self.step_min) * torch.sigmoid(raw_step)
@@ -332,13 +593,22 @@ class SPTStatePath(nn.Module):
             # 门控关闭（门控概率/外部 active=0）时步长与路径能量严格为 0。
             delta = delta * gate_eff
             update = delta.view(b, 1, 1) * direction
+            if update_weight is not None:
+                update = update * update_weight
+            if soft_mod is not None:
+                update = update * soft_mod
             if update_mask is not None:
                 update = update_mask * update
+            dir_sq = metric_quad(direction, metric_eff)
+            if update_weight is not None:
+                dir_sq = dir_sq * update_weight.squeeze(-1).pow(2)
+            if soft_mod is not None:
+                dir_sq = dir_sq * soft_mod.squeeze(-1).pow(2)
             if valid_mask is not None:
                 denom = valid_mask.sum(dim=1).clamp_min(1.0)
-                dir_sq = (direction.pow(2).sum(-1) * valid_mask.squeeze(-1)).sum(dim=1) / denom
+                dir_sq = (dir_sq * valid_mask.squeeze(-1)).sum(dim=1) / denom
             else:
-                dir_sq = direction.pow(2).sum(-1).mean(dim=1)
+                dir_sq = dir_sq.mean(dim=1)
             step_energy = 0.5 * delta * dir_sq
             z = z + update
             trajectory.append(z)
@@ -359,4 +629,10 @@ class SPTStatePath(nn.Module):
             "gate_hard": gate_hard,
             "z0_eff": z0_eff,
             "z0_alpha": z0_alpha,
+            "router_probs": (
+                torch.stack(router_steps, dim=0) if router_steps else None),
+            "soft_modulation": (
+                torch.stack(soft_mod_steps, dim=0) if soft_mod_steps
+                else (z.new_empty((0, b, l, 1)) if target_mode else None)),
+            "online_stats_valid": bool(stats_valid),
         }

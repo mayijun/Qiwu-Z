@@ -7,6 +7,12 @@
 import torch
 import torch.nn.functional as F
 
+from model.optin.geometry import (
+    is_identity_metric,
+    metric_quad,
+    metric_residual_sq,
+)
+
 
 def _spt_broadcast_weight(mask, ref):
     """把共享/有效 mask 广播到 ref 形状的浮点权重；None 返回 None。"""
@@ -58,11 +64,20 @@ def _spt_masked_mean_per_sample(error, weight):
     return torch.where(denom > 0, num / denom.clamp_min(1.0), zero)
 
 
-def spt_region_residual(z, z_target=None, box_low=None, box_high=None, weight=None):
+def spt_region_residual(z, z_target=None, box_low=None, box_high=None,
+                        weight=None, metric=None):
     """计算状态 z 相对目标点/箱式区域的逐样本残差 [B]（用于门控伪标签）。
 
     与 spt_loss 的终点损失共享同一区域口径；调用方负责传入 stop-grad 目标。
+    ``metric=None`` 或单位阵走欧氏退化路径；非单位 G_r 用逐 token G-平方距离。
     """
+    if metric is not None and not is_identity_metric(metric, z.shape[-1]):
+        error = metric_residual_sq(
+            z, target=z_target, box_low=box_low, box_high=box_high, metric=metric)
+        w = _spt_broadcast_weight(weight, z)
+        if w is None:
+            w = torch.ones_like(z)
+        return _spt_masked_mean_per_sample(error, w.mean(dim=-1))
     if box_low is not None or box_high is not None:
         if box_low is None or box_high is None:
             raise ValueError("spt_region_residual box_low/box_high 必须同时提供")
@@ -142,6 +157,7 @@ def spt_loss(
     gate_margin=0.0,
     id_weight=0.0,
     return_components=False,
+    metric=None,
 ):
     """SPT 的无噪路径/区域/步长/停止训练目标。
 
@@ -179,10 +195,13 @@ def spt_loss(
     if isinstance(spt, dict):
         out = spt
     else:
-        out = spt(
-            z_0, c=c, steps=steps,
+        _spt_kw = dict(
+            z0=z_0, c=c, steps=steps,
             source_valid=source_valid, target_valid=target_valid,
             active_mask=active_mask)
+        if metric is not None:
+            _spt_kw["metric"] = metric
+        out = spt(**_spt_kw)
     if not isinstance(out, dict) or "z_final" not in out:
         raise ValueError("spt_loss 需要 SPTStatePath 输出 dict（含 z_final）")
     z_final = out["z_final"]
@@ -223,7 +242,14 @@ def spt_loss(
     zero = z_final.sum() * 0.0
 
     endpoint = zero
-    if box_low is not None or box_high is not None:
+    metric_on = metric is not None and not is_identity_metric(metric, z_final.shape[-1])
+    if metric_on:
+        if box_low is not None or box_high is not None or z_target is not None:
+            quad = metric_residual_sq(
+                z_final, target=z_target, box_low=box_low,
+                box_high=box_high, metric=metric)
+            endpoint = _spt_masked_mean(quad, weight.mean(dim=-1))
+    elif box_low is not None or box_high is not None:
         if box_low is None or box_high is None:
             raise ValueError("spt_loss box_low/box_high 必须同时提供")
         low = torch.as_tensor(box_low, device=z_final.device, dtype=z_final.dtype)
@@ -307,7 +333,7 @@ def spt_loss(
             prev = torch.cat([z0_t.unsqueeze(0), trajectory[:-1]], dim=0)
             delta_z = trajectory - prev
             eps = torch.finfo(delta_z.dtype).eps
-            e = 0.5 * delta_z.pow(2).sum(dim=-1).mean(dim=-1) / step_sizes.clamp_min(eps)
+            e = 0.5 * metric_quad(delta_z, metric).mean(dim=-1) / step_sizes.clamp_min(eps)
             step_energy = torch.where(step_sizes > 0, e, torch.zeros_like(e))
         if step_energy is not None and step_energy.numel() > 0:
             if active is not None:
@@ -328,7 +354,11 @@ def spt_loss(
             fw = tv_w if fw is None else fw * tv_w
         if fw is None:
             fw = torch.ones_like(z_final)
-        free = _spt_masked_mean((z_final - z0_t).pow(2), fw)
+        if metric_on:
+            free = _spt_masked_mean(
+                metric_quad(z_final - z0_t, metric), fw.mean(dim=-1))
+        else:
+            free = _spt_masked_mean((z_final - z0_t).pow(2), fw)
 
     gate = zero
     gate_target_used = None
@@ -359,7 +389,7 @@ def spt_loss(
             thr = float(gate_residual_threshold)
             residual = spt_region_residual(
                 z0_t, z_target=z_target, box_low=box_low, box_high=box_high,
-                weight=base_weight)
+                weight=base_weight, metric=metric)
             if margin > 0.0:
                 low = residual < thr - margin
                 high = residual > thr + margin

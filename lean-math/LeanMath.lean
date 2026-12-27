@@ -30,10 +30,12 @@ import LeanMath.InfoTheory.FiberConditionalLikelihood
 import LeanMath.InfoTheory.ContextConditionalFiber
 import LeanMath.InfoTheory.MaskedTokenConditionalCE
 import LeanMath.InfoTheory.PredictabilityDecomposedTarget
+import LeanMath.InfoTheory.PredictabilityStratifiedObjective
 import LeanMath.InfoTheory.ResolutionIndexedPredictability
 import LeanMath.InfoTheory.PredictabilityGatedSpotAlignment
 import LeanMath.InfoTheory.PredictabilityGatedSpotAlignmentRefinements
 import LeanMath.InfoTheory.PredictabilityGatedSpotAlignmentScaleCorrections
+import LeanMath.InfoTheory.PredictabilityGatedSpotAlignmentMetric
 import LeanMath.InfoTheory.NormalizedMeanResidual
 import LeanMath.InfoTheory.CenteredDecoderSourceDecoupling
 import LeanMath.InfoTheory.TargetGaugeCentering
@@ -402,6 +404,7 @@ import LeanMath.Reasoning.ZStatePathTransportAdvanced
 import LeanMath.Reasoning.SourceAdaLN
 import LeanMath.Reasoning.SourceReRead
 import LeanMath.Reasoning.SptAutoZ0
+import LeanMath.Reasoning.PgsaNrsSptInterface
 
 -- 阶段三·解码 / 生成
 import LeanMath.Decoder.ImageReconReduction

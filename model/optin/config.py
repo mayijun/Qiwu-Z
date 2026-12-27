@@ -94,6 +94,14 @@ class OptInConfig:
     spt_gate_residual_threshold: float | None = None  # None/≤0 表示未设置
     spt_gate_margin: float = 0.0          # 残差伪标签阈值附近忽略带宽度（≥0）
     spt_id_weight: float = 0.0            # 恒等/closed 样本零位移正则（需要 gate_target 或 active_mask）
+    # 两模态接口：PGSA-NRS GateBundle → SPT；默认全关，G_r=none 走 G_r=I 退化路径。
+    spt_three_way_router: bool = False    # shared/private/free 三路 soft router（旧消融）
+    spt_private_reader: bool = False      # 同模态私有上下文 c_private 的第二 reader（旧消融）
+    spt_use_pgsa_bundle: bool = False     # 消费 PGSA-NRS 导出的 GateBundle（旧消融）
+    spt_metric_mode: str = "none"         # none（G_r=I）| g_r（使用有效 metric）
+    # DEV §2.2.311 目标接口：OnlineStats → 统一连续软调制（不预分角色，无 MoE）。
+    spt_use_online_stats: bool = False
+    spt_soft_mod_init_bias: float = 2.0
 
     # —— 实验性课程扩展（opt-in；默认关闭；实现见 training/optin/curriculum.py）——
     # trunk 课程模式（none/stream）在 training/curriculum.py 与 model/config.py；

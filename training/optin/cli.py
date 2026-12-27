@@ -88,6 +88,22 @@ def add_optin_arguments(parser):
     parser.add_argument("--spt-gate-residual-threshold", type=float, default=None)
     parser.add_argument("--spt-gate-margin", type=float, default=None)
     parser.add_argument("--spt-id-weight", type=float, default=None)
+    parser.add_argument("--spt-three-way-router",
+                        type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
+                        help="开启 shared/private/free 三路 soft router（默认 False）")
+    parser.add_argument("--spt-private-reader",
+                        type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
+                        help="开启同模态私有上下文 c_private 的第二 reader（默认 False）")
+    parser.add_argument("--spt-use-pgsa-bundle",
+                        type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
+                        help="消费 PGSA-NRS 导出的 GateBundle（默认 False）")
+    parser.add_argument("--spt-metric-mode", choices=["none", "g_r"], default=None,
+                        help="SPT 度量模式：none=G_r=I 退化路径（默认）；g_r=用有效 metric")
+    parser.add_argument("--spt-use-online-stats",
+                        type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
+                        help="DEV §2.2.311 目标接口：消费 PGSA-NRS OnlineStats 的统一连续软调制（默认 False）")
+    parser.add_argument("--spt-soft-mod-init-bias", type=float, default=None,
+                        help="连续软调制头末层偏置初始化（默认 2.0）")
 
     # —— DEV §2.2.307/§2.2.308/§2.2.309 PGSA-NRS（opt-in，默认关闭/不改旧路径）——
     parser.add_argument("--pgsa-nrs-enabled",
@@ -168,6 +184,20 @@ def optin_config_kwargs(args, _scon_ids=(), _scon_prior=(), _scon_bias=(), _wp_h
         spt_gate_residual_threshold=getattr(args, "spt_gate_residual_threshold", None),
         spt_gate_margin=getattr(args, "spt_gate_margin", None),
         spt_id_weight=getattr(args, "spt_id_weight", None),
+        spt_three_way_router=(
+            None if getattr(args, "spt_three_way_router", None) is None
+            else bool(args.spt_three_way_router)),
+        spt_private_reader=(
+            None if getattr(args, "spt_private_reader", None) is None
+            else bool(args.spt_private_reader)),
+        spt_use_pgsa_bundle=(
+            None if getattr(args, "spt_use_pgsa_bundle", None) is None
+            else bool(args.spt_use_pgsa_bundle)),
+        spt_metric_mode=getattr(args, "spt_metric_mode", None),
+        spt_use_online_stats=(
+            None if getattr(args, "spt_use_online_stats", None) is None
+            else bool(args.spt_use_online_stats)),
+        spt_soft_mod_init_bias=getattr(args, "spt_soft_mod_init_bias", None),
         # DEV §2.2.307/§2.2.308/§2.2.309 PGSA-NRS（默认关闭）
         pgsa_nrs_enabled=(None if getattr(args, "pgsa_nrs_enabled", None) is None
                           else bool(args.pgsa_nrs_enabled)),

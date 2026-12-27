@@ -2552,7 +2552,9 @@ def main():
                 "spt_path_energy_weight", "spt_intermediate_weight",
                 "spt_stop_weight", "spt_free_weight", "spt_gate_weight",
                 "spt_gate_residual_threshold", "spt_gate_margin",
-                "spt_id_weight"):
+                "spt_id_weight", "spt_three_way_router", "spt_private_reader",
+                "spt_use_pgsa_bundle", "spt_metric_mode",
+                "spt_use_online_stats", "spt_soft_mod_init_bias"):
             if _spt_field in cli_explicit_dests:
                 setattr(cfg, _spt_field, getattr(args, _spt_field))
         if not _saved_spt_enabled:

@@ -746,6 +746,25 @@ class MultimodalJEPA(nn.Module):
                     f"SPT spt_input_mode 只支持 auto|query|reader，收到 {_spt_mode}")
             if str(getattr(cfg, "cross_text_gen_point", "reader") or "reader") != "reader":
                 raise ValueError("SPT 需要 cross_text_gen_point=reader")
+            _spt_metric_mode = str(getattr(cfg, "spt_metric_mode", "none") or "none")
+            if _spt_metric_mode not in ("none", "g_r"):
+                raise ValueError(
+                    f"SPT spt_metric_mode 只支持 none|g_r，收到 {_spt_metric_mode}")
+            if bool(getattr(cfg, "spt_use_pgsa_bundle", False)) and not bool(
+                    getattr(cfg, "pgsa_nrs_enabled", False)):
+                raise ValueError(
+                    "spt_use_pgsa_bundle=True 需要 pgsa_nrs_enabled=True")
+            _spt_online = bool(getattr(cfg, "spt_use_online_stats", False))
+            if _spt_online:
+                if not bool(getattr(cfg, "pgsa_nrs_enabled", False)):
+                    raise ValueError(
+                        "spt_use_online_stats=True 需要 pgsa_nrs_enabled=True")
+                if (bool(getattr(cfg, "spt_three_way_router", False))
+                        or bool(getattr(cfg, "spt_private_reader", False))
+                        or bool(getattr(cfg, "spt_use_pgsa_bundle", False))):
+                    raise ValueError(
+                        "spt_use_online_stats 与旧 three_way_router/"
+                        "private_reader/spt_use_pgsa_bundle 消融互斥")
             _spt_steps = int(getattr(cfg, "spt_steps", 0) or 0)
             _spt_max = int(getattr(cfg, "spt_max_steps", 4) or 4)
             if _spt_steps < 0 or _spt_steps > _spt_max:
@@ -764,6 +783,11 @@ class MultimodalJEPA(nn.Module):
                 gate_temperature=float(getattr(cfg, "spt_gate_temperature", 1.0)),
                 gate_init_bias=float(getattr(cfg, "spt_gate_init_bias", 0.0)),
                 z0_blend=(_spt_mode == "auto"),
+                three_way_router=bool(getattr(cfg, "spt_three_way_router", False)),
+                private_reader=bool(getattr(cfg, "spt_private_reader", False)),
+                soft_modulation=bool(getattr(cfg, "spt_use_online_stats", False)),
+                soft_mod_init_bias=float(
+                    getattr(cfg, "spt_soft_mod_init_bias", 2.0)),
             )
         # DEV §4.1.16：opt-in MLSR 多层逐块源条件重读（默认关闭不建参数、旧路径逐位不变）。
         # 新参数同样注册在 __init__ 末尾，便于旧 ckpt resume 时 optimizer 前缀保留。

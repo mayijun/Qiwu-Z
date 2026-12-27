@@ -3,10 +3,11 @@
 > **关注问题**：训练目标与损失设计：JEPA/重建/cross-pred/CE/margin/对比/InfoNCE/HSIC/蒸馏/辅助损失、损失权重/课程/PAC/正则项/多目标调度与目标形式诊断。
 > **相关方向**：[Decoder 源消费、reader 与源条件通路](decoder-source.md)、[反塌缩、表示几何与谱健康](anticollapse-geometry.md)、[训练、优化器、调度与恢复](training-optimizer.md)、[读出、线性探针与检索/语义测量](readout-probe.md)
 > 返回 [方向索引](README.md) · [实验文档索引](../../../Experiments.md)
-> 共 **42** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
+> 共 **43** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
 
 | 日期 | 实验 | 标题/简报 | 状态/裁决 | 其他方向 |
 |---|---|---|---|---|
+| 2026-12-27 | [E023](../../../experiments/2026-12-27_e023-pgsa-nrs-component-ablation-s100/README.md) | [E] E023 PGSA-NRS 组件消融短配对 screen（E008 s6500→s6600，5 arms） | `ablation_completed_with_regression`：G0/G1 全 PASS；full/align_only/noise_only G2 PASS（sd CE −.010/−.009/−.002，primary +.002/+.003/+.0002），ungated G2 FAIL 6 项（sd CE +.137、primary −.218、own−q −.339、cos_img/txt 大降）；门控不可移除；单 seed/100 步，不改默认 | [语义对齐][] |
 | 2026-12-27 | [E020](../../../experiments/2026-12-26_e020-pgsa-nrs-from0-long/README.md) | [E] E020 PGSA-NRS from-zero 长训 s100→s4900（v2 门禁 11 stage PASS；对比 E008 s4900） | `long_run_completed_with_regression`：全 stage G0/G1/G2 PASS；s4900 vs E008：A text CE −.123、sd CE −.210、primary +.016、qc CE −.020、cos 持平，但 `own−q` −.216（q_lo +.214，超 0.05 容差）、own top1 .018→.006；保持 DEV opt-in 默认关 | [语义对齐][] |
 | 2026-12-26 | [E017](../../../experiments/2026-12-26_e017-pgsa-nrs-kish-pilot/README.md) | [E] E017 PGSA-NRS GPU pilot（Kish+df 门控、相对退火、归一化噪声；E008 s5700→s5800 配对 100 步） | `pilot_pass_mechanism_and_noninferior`：G0/G1/G2 全 PASS；`g_ema=.036` 不饱和、`η .02→1`、noise share `.076`、shrink loss `.0057`；cos_img −.001、sd_ce +.001、primary +.005；仅单 seed/100 步 pilot，停 DEV opt-in | [语义对齐][] |
 | 2026-12-26 | [E015](../../../experiments/2026-12-26_e015-pgsa-nrs-pilot/README.md) | [E] E015 PGSA-NRS GPU pilot（E008 s5700→s5800 配对 100 步） | `pilot_fail_stop`：G0/G1 结构门通过，G2 非劣门失败（teacher cos_img −.368、sd_ce +.262、primary −.162、token_spectral 5.78→2.09）；η=1 未退火 + 门控饱和 + shrink 过强，停 DEV | [语义对齐][] |

@@ -5,7 +5,7 @@
 > **相关实验方向**：[语义对齐、坐标帧与跨模态对应](../../docs/experiments/experiment-index/alignment-coordinate.md) · [Gauge、故障隔离与可靠性门控](../../docs/experiments/experiment-index/gauge-fault-isolation.md) · [Decoder 源消费、reader 与源条件通路](../../docs/experiments/experiment-index/decoder-source.md)
 > **相关功能页**：[规范帧、故障隔离与可靠性门控](gauge-fault-isolation.md) · [Decoder、源消费、Flow Matching 与生成](decoder-flow.md) · [读出、探针、检索与文本输出头](readout-probe.md) · [损失目标、跨模态 CE、对比与蒸馏](loss-objective.md)
 > 返回 [功能索引](README.md) · [math.md](../../math.md) · [全量章节路由](../section-index.md) · [现行契约](../current-contract.md)
-> 共 **111** 条（现行 9 / DEV 78 / 归档 24 / 混合 0）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
+> 共 **113** 条（现行 9 / DEV 79 / 归档 24 / 混合 0）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
 
 | 章节 | 功能 / 主题（检索关键词） | 状态 | Lean 证明（lean-math） |
 |---|---|---|---|
@@ -122,6 +122,8 @@
 | [§2.2.307](../dev.md#sec-2.2.307) | 可预测性门控光斑对齐与噪声参考软收缩（PGSA-NRS）：门控/退火单调有界；门控对齐按共享/私有/不可预测分量加权且私有/不可预测扰动中立；噪声参考软收缩保语义/非坍缩/I-P 盲删反例；三通道梯度正交；Wiener 噪声份额与 MSE 对偶；L2 anchor readout 余弦不变；Lean 35 条；未实现/未预注册/不改默认 | DEV | [PredictabilityGatedSpotAlignment.lean](../../lean-math/LeanMath/InfoTheory/PredictabilityGatedSpotAlignment.lean)（35 条） |
 | [§2.2.308](../dev.md#sec-2.2.308) | PGSA-NRS II：门控 Lipschitz/误差界与对齐损失敏感度；T 与 Q 重叠的语义损伤界；完整语义—残差能量分解与 λ 边界；同 T 渐缩复合有效强度与 n 次迭代非坍缩；双方向正交软收缩与配对视图语义差偏差；Lean 25 条 + 1 私有辅助；未实现/未预注册/不改默认 | DEV | [PredictabilityGatedSpotAlignmentRefinements.lean](../../lean-math/LeanMath/InfoTheory/PredictabilityGatedSpotAlignmentRefinements.lean)（25 条 + 1 私有辅助） |
 | [§2.2.309](../dev.md#sec-2.2.309) | PGSA-NRS III：EMA 权重/Kish 有效样本量；岭自由度上界与自由度校正 R² 保守门控、held-out 双门取小；归一化噪声份额与权重上界；相对起点退火与 resume 饱和反例；回应 E015 pilot_fail_stop；Lean 32 条 + 1 私有辅助；未实现/未预注册/不改默认 | DEV | [PredictabilityGatedSpotAlignmentScaleCorrections.lean](../../lean-math/LeanMath/InfoTheory/PredictabilityGatedSpotAlignmentScaleCorrections.lean)（32 条 + 1 私有辅助） |
+| [§2.2.310](../dev.md#sec-2.2.310) | PGSA-NRS IV：分辨率改为内生有效度量 $\mathbf G_\theta=\Lambda_\theta^{-1}$（谱界/迹归一/学习目标）；静态候选仅诊断；G-正交/门控/decoder 拉回 + Lean D1–D10；学习头未实现、不改默认 | DEV | [PredictabilityGatedSpotAlignmentMetric.lean](../../lean-math/LeanMath/InfoTheory/PredictabilityGatedSpotAlignmentMetric.lean) |
+| [§2.2.311](../dev.md#sec-2.2.311) | PGSA-NRS→SPT 接口：角色涌现、`OnlineStats`、连续软调制、五项损失竞争、可注入 $\mathbf G_\theta$ 精度算子、相对噪声；$\mathbf G_\theta=I$ 退化/fail-closed；旧 GateBundle/三路 router 仅 opt-in 消融、不预分角色、不要求 MoE；目标接口/损失定义与 Lean S1–S8 已补、代码已 opt-in 实现（旧三路仅消融） | DEV | [PgsaNrsSptInterface.lean](../../lean-math/LeanMath/Reasoning/PgsaNrsSptInterface.lean) |
 
 [pdt]: ../../lean-math/LeanMath/InfoTheory/PredictabilityDecomposedTarget.lean
 [icb]: ../../lean-math/LeanMath/Encoder/InstanceContentBinding.lean

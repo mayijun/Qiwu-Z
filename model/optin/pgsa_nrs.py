@@ -28,7 +28,19 @@ import math
 
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
+
+from .geometry import (
+    GateBundle,
+    OnlineStats,
+    apply_metric,
+    is_identity_metric,
+    is_spd_metric,
+    metric_cosine,
+    metric_gram_schmidt,
+    metric_orthogonalize,
+    metric_quad,
+    metric_soft_shrink,
+)
 
 
 def pgsa_gate(g, c=1.0):
@@ -58,37 +70,48 @@ def pgsa_relative_anneal(start_step, step, anneal_steps):
     return max(0.0, min(1.0, (float(step) - float(start_step)) / t))
 
 
-def pgsa_soft_shrink(x, basis, lam):
-    """沿正交基 `basis [d,k]` 的软收缩 `x - λ x basis basis^T`。"""
+def pgsa_soft_shrink(x, basis, lam, metric=None):
+    """沿正交基 `basis [d,k]` 的软收缩；单位阵退化为 `x - λ x basis basis^T`。"""
     if basis is None or basis.numel() == 0:
         return x
-    proj = (x @ basis) @ basis.t()
-    return x - float(lam) * proj
+    if is_identity_metric(metric, x.shape[-1]):
+        proj = (x @ basis) @ basis.t()
+        return x - float(lam) * proj
+    return metric_soft_shrink(x, basis, lam, metric=metric)
 
 
-def pgsa_noise_energy(residual_rows, basis):
+def pgsa_noise_energy(residual_rows, basis, metric=None):
     """有效 residual 行在噪声基上的平均平方能量 `mean‖T r‖²`。"""
     if residual_rows is None or residual_rows.numel() == 0:
         return None
     if basis is None or basis.numel() == 0:
         return residual_rows.sum() * 0.0
-    proj = residual_rows @ basis
-    return proj.pow(2).sum(dim=-1).mean()
+    if is_identity_metric(metric, residual_rows.shape[-1]):
+        proj = residual_rows @ basis
+        return proj.pow(2).sum(dim=-1).mean()
+    # 基在 G-度量下正交归一：系数 = B^T G r，能量 = Σ 系数²。
+    coeff = apply_metric(residual_rows, metric) @ basis
+    return coeff.pow(2).sum(dim=-1).mean()
 
 
-def pgsa_noise_share(residual_rows, basis, eps=1e-8):
+def pgsa_noise_share(residual_rows, basis, eps=1e-8, metric=None):
     """归一化噪声份额 `mean ‖T r‖²/(‖r‖²+eps)`，∈[0,1]（正交基下）。"""
     if residual_rows is None or residual_rows.numel() == 0:
         return None
     if basis is None or basis.numel() == 0:
         return residual_rows.sum() * 0.0
-    proj = residual_rows @ basis
-    num = proj.pow(2).sum(dim=-1)
-    den = residual_rows.pow(2).sum(dim=-1) + float(eps)
+    if is_identity_metric(metric, residual_rows.shape[-1]):
+        proj = residual_rows @ basis
+        num = proj.pow(2).sum(dim=-1)
+        den = residual_rows.pow(2).sum(dim=-1) + float(eps)
+        return (num / den.clamp_min(float(eps))).mean()
+    coeff = apply_metric(residual_rows, metric) @ basis
+    num = coeff.pow(2).sum(dim=-1)
+    den = metric_quad(residual_rows, metric) + float(eps)
     return (num / den.clamp_min(float(eps))).mean()
 
 
-def pgsa_gated_alignment(img_anchor, txt_anchor, gate):
+def pgsa_gated_alignment(img_anchor, txt_anchor, gate, metric=None):
     """门控 anchor 余弦对齐损失；`gate` 可为标量/tensor。"""
     if img_anchor is None or txt_anchor is None:
         raise ValueError("pgsa_gated_alignment 需要 image/text anchor")
@@ -97,7 +120,7 @@ def pgsa_gated_alignment(img_anchor, txt_anchor, gate):
     if ia.shape != ta.shape or ia.ndim != 2:
         raise ValueError(
             f"anchor 形状必须一致且为 [B,d]，收到 {tuple(ia.shape)} / {tuple(ta.shape)}")
-    cos = F.cosine_similarity(ia, ta, dim=-1, eps=1e-12)
+    cos = metric_cosine(ia, ta, metric=metric, eps=1e-12)
     return gate * (1.0 - cos).mean()
 
 
@@ -125,6 +148,57 @@ def _valid_anchor_rows(img_anchor, txt_anchor):
     if not bool(mask.any()):
         return None, None
     return ia[mask], ta[mask]
+
+
+def _masked_centered_tokens(tokens, valid):
+    """按样本有效 token 均值中心化，返回 [B,L,D]（无效位置置零）。"""
+    if tokens is None or valid is None:
+        return None
+    x = tokens.detach().float()
+    m = valid.to(device=x.device, dtype=torch.bool)
+    if x.ndim != 3 or tuple(m.shape) != tuple(x.shape[:2]):
+        return None
+    vf = m.unsqueeze(-1).to(dtype=x.dtype)
+    denom = vf.sum(dim=1, keepdim=True).clamp_min(1.0)
+    mean = (x * vf).sum(dim=1, keepdim=True) / denom
+    centered = (x - mean) * vf
+    return centered
+
+
+def pgsa_token_scores(tokens, valid, state, metric=None, eps=1e-8):
+    """从当前 token 残差与语义/噪声基导出 token 级三路代理分数。
+
+    返回 dict：``shared``/``private``/``free`` 均为 [B,L,1]（detached）。
+    这是基能量分解的代理：``shared=语义基能量占比``、``free=噪声基能量占比``、
+    ``private=剩余占比``；不是独立训练的私有可预测性估计。基无效时返回全 0。
+    """
+    x = _masked_centered_tokens(tokens, valid)
+    if x is None:
+        return None
+    b, l, d = x.shape
+    zero = x.new_zeros((b, l, 1))
+    if not bool(state.basis_valid.item()):
+        return {"shared": zero, "private": zero, "free": zero}
+    sem = state.semantic_basis.to(device=x.device, dtype=x.dtype)
+    noi = state.noise_basis.to(device=x.device, dtype=x.dtype)
+    total = metric_quad(x, metric)
+    if is_identity_metric(metric, d):
+        sem_e = (x @ sem).pow(2).sum(dim=-1)
+        noi_e = (x @ noi).pow(2).sum(dim=-1)
+    else:
+        gx = apply_metric(x, metric)
+        sem_e = (gx @ sem).pow(2).sum(dim=-1)
+        noi_e = (gx @ noi).pow(2).sum(dim=-1)
+    denom = total + float(eps)
+    shared = (sem_e / denom).clamp(0.0, 1.0)
+    free = (noi_e / denom).clamp(0.0, 1.0)
+    private = (1.0 - shared - free).clamp(0.0, 1.0)
+    m = valid.to(device=x.device, dtype=x.dtype).unsqueeze(-1)
+    return {
+        "shared": (shared.unsqueeze(-1) * m).detach(),
+        "private": (private.unsqueeze(-1) * m).detach(),
+        "free": (free.unsqueeze(-1) * m).detach(),
+    }
 
 
 class PGSANRSState(nn.Module):
@@ -180,6 +254,9 @@ class PGSANRSState(nn.Module):
         self.register_buffer("noise_basis", torch.zeros(d, nr, dtype=torch.float32))
         self.register_buffer("basis_valid", torch.zeros((), dtype=torch.float32))
         self.register_buffer("updates", torch.zeros((), dtype=torch.long))
+        # G_r=I 退化路径：metric_g 为空表示单位度量（None）；非空为 [d,d] SPD。
+        self.register_buffer("metric_g", torch.zeros(0, dtype=torch.float32))
+        self.register_buffer("noise_share_ema", torch.zeros((), dtype=torch.float32))
 
     @torch.no_grad()
     def observe(self, img_anchor, txt_anchor, img_tokens, valid_i,
@@ -233,6 +310,159 @@ class PGSANRSState(nn.Module):
     def set_anneal_start(self, start_step):
         """设置本轮训练的退火起点（绝对 step 口径）。"""
         self.anneal_start_step = float(start_step)
+
+    @torch.no_grad()
+    def set_metric(self, metric=None):
+        """设置可选 G_r 度量；None 或显式单位阵统一退化为 G_r=I 路径。"""
+        if metric is None:
+            self.metric_g = self.metric_g.new_zeros(0)
+            return
+        m = torch.as_tensor(metric, device=self.mu_i.device, dtype=torch.float32)
+        if tuple(m.shape) != (self.dim, self.dim):
+            raise ValueError(
+                f"PGSANRSState metric 形状必须为 [{self.dim},{self.dim}]，"
+                f"收到 {tuple(m.shape)}")
+        if is_identity_metric(m, self.dim):
+            self.metric_g = self.metric_g.new_zeros(0)
+            return
+        self.metric_g = (0.5 * (m + m.t())).detach().clone()
+
+    def metric_matrix(self):
+        """返回当前 G_r；None 表示 G_r=I 退化路径。"""
+        if self.metric_g.numel() == 0:
+            return None
+        return self.metric_g.to(dtype=self.mu_i.dtype)
+
+    def metric_is_valid(self):
+        """当前 G_r 是否可消费：None/单位阵合法；非空时必须有限且 SPD。"""
+        return is_spd_metric(self.metric_matrix(), dim=self.dim)
+
+    @torch.no_grad()
+    def export_online_stats(self, *, cfg=None, step=None, tokens=None,
+                            valid=None, metric=None):
+        """导出目标 `OnlineStats`（不预分 shared/private/noise 角色）。
+
+        residual 为当前 token 在有效度量下的中心化残差能量开方；predictability
+        为连续可预测性后验（§2.2.309 门控读数）；不携带语义/噪声基或 token 掩码。
+        """
+        if metric is None:
+            metric = self.metric_matrix()
+        else:
+            metric = torch.as_tensor(metric, device=self.mu_i.device,
+                                     dtype=torch.float32)
+        if cfg is not None:
+            anneal_steps = int(getattr(cfg, "pgsa_nrs_anneal_steps", 0) or 0)
+            if anneal_steps > 0 and step is not None:
+                eta = pgsa_relative_anneal(
+                    float(getattr(self, "anneal_start_step", 0.0)), step, anneal_steps)
+            elif anneal_steps > 0:
+                eta = 0.0
+            else:
+                eta = 1.0
+            gate_c = float(getattr(cfg, "pgsa_nrs_gate_c", 1.0) or 1.0)
+        else:
+            eta = 1.0
+            gate_c = 1.0
+        predictability = pgsa_gate(self.g_ema.detach(), gate_c)
+        if not torch.is_tensor(predictability):
+            predictability = self.g_ema.new_tensor(float(predictability))
+        residual = None
+        if tokens is not None and valid is not None:
+            x = _masked_centered_tokens(tokens.detach(), valid)
+            if x is not None:
+                q = metric_quad(x, metric)
+                m = valid.to(device=x.device, dtype=torch.bool)
+                residual = torch.sqrt(q.clamp_min(0.0)) * m.to(dtype=x.dtype)
+                residual = residual.detach()
+        n_eff = float(getattr(self, "last_neff", 0.0))
+        metric_ok = is_spd_metric(metric, dim=self.dim)
+        content_present = (
+            residual is not None or predictability is not None or metric is not None)
+        finite_ok = math.isfinite(float(eta)) and 0.0 <= float(eta) <= 1.0
+        finite_ok = finite_ok and math.isfinite(n_eff) and n_eff >= 0.0
+        if residual is not None:
+            finite_ok = finite_ok and bool(torch.isfinite(residual).all()) \
+                and bool((residual >= 0.0).all())
+        if predictability is not None:
+            finite_ok = finite_ok and bool(torch.isfinite(predictability).all()) \
+                and bool((predictability >= 0.0).all()) \
+                and bool((predictability <= 1.0).all())
+        if residual is not None or predictability is not None:
+            finite_ok = finite_ok and n_eff > 0.0
+        valid_flag = (
+            bool(int(self.updates.item()) > 0)
+            and content_present
+            and metric_ok
+            and finite_ok
+        )
+        return OnlineStats(
+            residual=residual,
+            predictability=predictability.detach() if torch.is_tensor(predictability) else predictability,
+            metric=None if metric is None else metric.detach(),
+            anneal=float(eta),
+            n_eff=float(n_eff),
+            valid=bool(valid_flag),
+        ).detached()
+
+    def export_gate_bundle(self, *, cfg=None, step=None, token_scores=None,
+                           noise_share=None, eta=None, g_private=0.0):
+        """导出 detached GateBundle 供 SPT 消费（两模态接口）。
+
+        ``valid`` 收紧为：updates>0 且 basis_valid 为真、metric 有限 SPD、
+        基/门控/噪声份额/eta/token 分数均有限；任一不满足则 fail-closed。
+        """
+        if eta is None:
+            anneal_steps = int(getattr(cfg, "pgsa_nrs_anneal_steps", 0) or 0) if cfg is not None else 0
+            if anneal_steps > 0 and step is not None:
+                eta = pgsa_relative_anneal(self.anneal_start_step, step, anneal_steps)
+            elif anneal_steps > 0:
+                eta = 0.0
+            else:
+                eta = 1.0
+        if noise_share is None:
+            noise_share = self.noise_share_ema.detach()
+        ts = token_scores or {}
+        metric = self.metric_matrix()
+
+        def _finite(v):
+            if torch.is_tensor(v):
+                return bool(torch.isfinite(v).all())
+            try:
+                return math.isfinite(float(v))
+            except (TypeError, ValueError):
+                return False
+
+        token_ok = True
+        for _key in ("shared", "private", "free"):
+            _tv = ts.get(_key)
+            if _tv is not None and not _finite(_tv):
+                token_ok = False
+                break
+        valid = (
+            bool(int(self.updates.item()) > 0)
+            and bool(float(self.basis_valid.item()) > 0.5)
+            and self.metric_is_valid()
+            and token_ok
+            and _finite(self.g_ema)
+            and _finite(g_private)
+            and _finite(noise_share)
+            and _finite(eta)
+            and bool(torch.isfinite(self.semantic_basis).all())
+            and bool(torch.isfinite(self.noise_basis).all())
+        )
+        return GateBundle(
+            g_shared=self.g_ema.detach(),
+            g_private=g_private,
+            noise_share=noise_share,
+            token_shared=ts.get("shared"),
+            token_private=ts.get("private"),
+            token_free=ts.get("free"),
+            semantic_basis=self.semantic_basis.detach(),
+            noise_basis=self.noise_basis.detach(),
+            metric=None if metric is None else metric.detach(),
+            eta=float(eta),
+            valid=bool(valid),
+        ).detached()
 
     @torch.no_grad()
     def _update_gate(self):
@@ -308,6 +538,19 @@ class PGSANRSState(nn.Module):
         tol = self.eps + (s_svd.max() * 1e-6 if s_svd.numel() else 0.0)
         keep = (s_svd > tol).to(dtype=u_svd.dtype)
         u_noise = u_svd * keep.unsqueeze(0)
+        metric = self.metric_matrix()
+        if not is_identity_metric(metric, self.dim):
+            u_q_g = metric_gram_schmidt(u_q, metric=metric, tol=self.eps)
+            u_perp_g = metric_orthogonalize(
+                u_q_g, u_t, metric=metric, eps=self.eps)
+            u_noise_g = metric_gram_schmidt(
+                u_perp_g, metric=metric, tol=self.eps)
+            energy = metric_quad(u_noise_g.t(), metric)
+            self.semantic_basis.copy_(u_q_g)
+            self.noise_basis.copy_(u_noise_g[:, :self.noise_rank])
+            self.basis_valid.fill_(
+                1.0 if bool((energy > self.eps).any()) else 0.0)
+            return
         self.semantic_basis.copy_(u_q)
         self.noise_basis.copy_(u_noise[:, :self.noise_rank])
         self.basis_valid.fill_(1.0 if bool(keep.any()) else 0.0)
@@ -354,13 +597,15 @@ def pgsa_nrs_loss(state, cfg, img_anchor, txt_anchor,
     lam_cfg = float(getattr(cfg, "pgsa_nrs_lambda", 0.0) or 0.0)
     lam_eff = eta * lam_cfg
     gate = pgsa_annealed_gate(eta, state.g_ema.detach(), c_sh)
+    metric = state.metric_matrix()
 
-    align_raw = pgsa_gated_alignment(img_anchor, txt_anchor, gate)
+    align_raw = pgsa_gated_alignment(img_anchor, txt_anchor, gate, metric=metric)
     align = align_w * align_raw
     zero = (img_anchor.float().sum() + txt_anchor.float().sum()) * 0.0
     noise = zero
     noise_energy_val = 0.0
     noise_share_val = 0.0
+    noise_share_computed = False
     if bool(state.basis_valid.item()) and noise_w > 0.0 and lam_eff > 0.0:
         rows = _residual_rows_connected(img_tokens, valid_i)
         rows_t = _residual_rows_connected(txt_tokens, valid_t)
@@ -370,13 +615,30 @@ def pgsa_nrs_loss(state, cfg, img_anchor, txt_anchor,
             rows = rows_t
         if rows is not None:
             basis = state.noise_basis.to(device=rows.device, dtype=rows.dtype)
-            energy = pgsa_noise_energy(rows, basis)
-            share = pgsa_noise_share(rows, basis, eps=state.eps)
+            energy = pgsa_noise_energy(rows, basis, metric=metric)
+            share = pgsa_noise_share(rows, basis, eps=state.eps, metric=metric)
             if share is not None:
                 noise = noise_w * (2.0 * lam_eff - lam_eff * lam_eff) * share
                 noise_share_val = float(share.detach().float())
+                noise_share_computed = True
             if energy is not None:
                 noise_energy_val = float(energy.detach().float())
+    with torch.no_grad():
+        if training and noise_share_computed:
+            beta = float(state.gate_ema_beta)
+            state.noise_share_ema.mul_(beta).add_(
+                (1.0 - beta) * noise_share_val)
+        noise_share_bundle = (
+            noise_share_val if noise_share_computed
+            else float(state.noise_share_ema.detach().float()))
+
+    token_scores = pgsa_token_scores(
+        txt_tokens, valid_t, state, metric=metric, eps=state.eps)
+    bundle = state.export_gate_bundle(
+        cfg=cfg, step=step, token_scores=token_scores,
+        noise_share=noise_share_bundle, eta=eta)
+    online_stats = state.export_online_stats(
+        cfg=cfg, step=step, tokens=txt_tokens, valid=valid_t, metric=metric)
 
     total = align + noise
     info = {
@@ -396,5 +658,16 @@ def pgsa_nrs_loss(state, cfg, img_anchor, txt_anchor,
         "pgsa_nrs_r2_adj": float(getattr(state, "last_r2_adj", 0.0)),
         "pgsa_nrs_basis_valid": float(state.basis_valid.detach().float()),
         "pgsa_nrs_updates": int(state.updates.detach().item()),
+        "pgsa_nrs_bundle_valid": float(bundle.valid),
+        "pgsa_nrs_online_valid": float(online_stats.valid),
     }
-    return {"total": total, "align": align, "noise": noise, "info": info}
+    if online_stats.residual is not None:
+        info["pgsa_nrs_online_residual_mean"] = float(
+            online_stats.residual.detach().float().mean())
+    if online_stats.predictability is not None:
+        info["pgsa_nrs_online_predictability"] = float(
+            online_stats.predictability.detach().float().mean())
+    return {
+        "total": total, "align": align, "noise": noise,
+        "info": info, "bundle": bundle, "online_stats": online_stats,
+    }

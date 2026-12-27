@@ -1382,6 +1382,22 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
     if _pgsa_on and _pgsa_align_w == 0.0 and _pgsa_noise_w == 0.0:
         # 允许开启仅做测量（state 更新）；显式合法，不报错。
         pass
+    # DEV §2.2.311 目标接口：OnlineStats → SPT 连续软调制（默认关闭）。
+    _spt_online = bool(getattr(cfg, "spt_use_online_stats", False))
+    _soft_bias = float(getattr(cfg, "spt_soft_mod_init_bias", 2.0))
+    if not math.isfinite(_soft_bias):
+        raise ValueError("spt_soft_mod_init_bias 必须为有限数")
+    if _spt_online:
+        if not bool(getattr(cfg, "spt_enabled", False)):
+            raise ValueError("spt_use_online_stats=True 需要 spt_enabled=True")
+        if not _pgsa_on:
+            raise ValueError("spt_use_online_stats=True 需要 pgsa_nrs_enabled=True")
+        if (bool(getattr(cfg, "spt_three_way_router", False))
+                or bool(getattr(cfg, "spt_private_reader", False))
+                or bool(getattr(cfg, "spt_use_pgsa_bundle", False))):
+            raise ValueError(
+                "spt_use_online_stats 与旧 three_way_router/"
+                "private_reader/spt_use_pgsa_bundle 消融互斥")
     if _sem_pool:
         if (str(getattr(cfg, "image_frontend", "")) != "siglip2"
                 or str(getattr(cfg, "text_frontend", "")) != "siglip2_text"):

@@ -2201,6 +2201,8 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     pgsa_align_val = None
     pgsa_noise_val = None
     pgsa_stats = {}
+    _pgsa_bundle = None
+    _pgsa_online_stats = None
     if _pgsa_on:
         _pgsa_state = getattr(model, "pgsa_nrs", None)
         if _pgsa_state is None:
@@ -2218,6 +2220,8 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         pgsa_align_val = _pg["align"]
         pgsa_noise_val = _pg["noise"]
         pgsa_stats = dict(_pg["info"])
+        _pgsa_bundle = _pg.get("bundle")
+        _pgsa_online_stats = _pg.get("online_stats")
 
     # —— good-view 目标（§3.18）：源视图为 crop/caption A，目标视图为
     # 完整图像/caption B；只服务 cross-pred，self-JEPA 与反塌缩仍用源视图。
@@ -2432,11 +2436,41 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                 f"SPT spt_input_mode 只支持 auto|query|reader，收到 {_spt_input}")
         _spt_k = int(getattr(cfg, "spt_steps", 0) or 0)
         _spt_k = None if _spt_k <= 0 else _spt_k
+        _spt_bundle = (
+            _pgsa_bundle
+            if bool(getattr(cfg, "spt_use_pgsa_bundle", False)) else None)
+        if bool(getattr(cfg, "spt_use_pgsa_bundle", False)) and _spt_bundle is None:
+            raise RuntimeError(
+                "spt_use_pgsa_bundle=True 需要先运行 PGSA-NRS 并导出 GateBundle")
+        _spt_use_online = bool(getattr(cfg, "spt_use_online_stats", False))
+        if _spt_use_online and _pgsa_online_stats is None:
+            raise RuntimeError(
+                "spt_use_online_stats=True 需要先运行 PGSA-NRS 并导出 OnlineStats")
+        _spt_online_stats = _pgsa_online_stats if _spt_use_online else None
+        _spt_metric_mode = str(
+            getattr(cfg, "spt_metric_mode", "none") or "none")
+        if _spt_metric_mode not in ("none", "g_r"):
+            raise ValueError(
+                f"SPT spt_metric_mode 只支持 none|g_r，收到 {_spt_metric_mode}")
+        _spt_metric = None
+        if _spt_metric_mode == "g_r" and _spt_bundle is not None:
+            _bundle_valid = (
+                bool(_spt_bundle.get("valid", False))
+                if isinstance(_spt_bundle, dict)
+                else bool(getattr(_spt_bundle, "valid", False)))
+            if _bundle_valid:
+                _spt_metric = (
+                    _spt_bundle.get("metric", None)
+                    if isinstance(_spt_bundle, dict)
+                    else getattr(_spt_bundle, "metric", None))
+            # 无有效非单位 G_r 时 fail-closed 走 G_r=I 退化路径（metric=None）。
         spt_out = _spt_mod(
             spt_z0, c=_txt_cross_source_i, steps=_spt_k,
             source_valid=_txt_cross_source_valid,
             target_valid=semantic_t, active_mask=None,
-            z0_alt=spt_z0_alt)
+            z0_alt=spt_z0_alt, pgsa_bundle=_spt_bundle,
+            metric=_spt_metric, metric_mode=_spt_metric_mode,
+            online_stats=_spt_online_stats)
         txt_cross_z = spt_out["z_final"]
         spt_z0 = spt_out.get("z0_eff", spt_z0)
     if _gen_point == "predictor":
@@ -2501,6 +2535,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                 getattr(cfg, "spt_intermediate_weight", 0.0) or 0.0),
             id_weight=float(getattr(cfg, "spt_id_weight", 0.0) or 0.0),
             return_components=True,
+            metric=_spt_metric,
         )
         _spt_ep_w = float(getattr(cfg, "spt_endpoint_weight", 0.0) or 0.0)
         spt_aux_val = (
@@ -2522,6 +2557,14 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
             spt_stats["spt_disp_rmse"] = float(
                 (spt_out["z_final"].detach().float()
                  - spt_z0.detach().float()).pow(2).mean().sqrt())
+            _spt_soft_mod = spt_out.get("soft_modulation")
+            spt_stats["spt_online_stats_valid"] = float(
+                bool(spt_out.get("online_stats_valid", False)))
+            if _spt_soft_mod is not None and _spt_soft_mod.numel():
+                spt_stats["spt_soft_mod_mean"] = float(
+                    _spt_soft_mod.detach().float().mean())
+                spt_stats["spt_soft_mod_min"] = float(
+                    _spt_soft_mod.detach().float().min())
     _pmpr_w = float(getattr(cfg, "pooled_mean_pr_weight", 0.0) or 0.0)
     _mbar_enabled = bool(getattr(getattr(model, "memory_bank", None), "enabled", False))
     _need_sequence_state = (

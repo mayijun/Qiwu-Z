@@ -30466,7 +30466,767 @@ g(\lambda)=2\lambda-\lambda^2,\qquad 0\le\lambda\le1,
 
 ---
 
-## <a id="sec-4.1.19"></a>§4.1.19 编码器条件段与 Z token 槽协议：模板隔离、条件保持 query 掩码与响应掩码 CE（DEV；数学推导 + Lean `ConditionSegmentProtocol.lean`；已实现 opt-in 数据/掩码协议，默认关闭条件保持 query 掩码；未预注册、未训练）
+## <a id="sec-2.2.310"></a>§2.2.310 PGSA-NRS IV：内生有效分辨率度量 $\mathbf G_\theta$-正交化与完整 decoder Jacobian 拉回（DEV；静态度量层代数 + Lean D1–D10 已通过；内生学习头未实现、未预注册、不改默认）
+
+**0. 问题、动机与证据边界。** §2.2.306（RICD）把不同分辨率理解为嵌套条件投影，§2.2.307–309（PGSA-NRS）在欧氏坐标中构造语义基 $Q$、噪声基 $T$、可预测性门控 $g$、门控对齐与噪声软收缩。本节进一步明确：**分辨率不是一个可以预先定义、由外部元数据给定或切成分散桶的输入条件**；真正需要学习的是模型在连续 $Z$ 中按样本/按 token 自行调节的**内生有效分辨率度量**（effective-resolution / precision operator）$\mathbf G_\theta(z,c)\succ0$，其中 $\theta$ 为可学习参数、$z$ 为当前状态、$c$ 为可见上下文与反馈。模型从条件与反馈中学习“在何处保留多细、信任多少细节”，而不是把固定分辨率标签或离线选定的度量候选写进结构。E020 的“分辨率角度”与黎曼几何视角仍可经任意给定 SPD 度量 $G$ 统一：投影、正交化、门控回归、对齐余弦与噪声份额都在 $G$-内积下定义，$G=I$ 逐项退化回现行 PGSA-NRS；本节把学习型 $G=\mathbf G_\theta(z,c)$ 作为 DEV 目标，把 P007/P008 的静态候选仅保留为几何诊断基线与消融对照。本节**不改模型/默认/数学契约，不声称训练收益**；实现前必须先完成 Lean 核心命题、opt-in 测试与预注册 screen。
+
+P007 只读探针（冻结 E008/E020 s4900 val512 特征）已给出静态诊断候选的条件数与 Q/T 重叠证据（主阻尼 $\alpha=10^{-3}$，E008 / E020）；这些证据用于说明“度量选择不是 no-op 且静态候选病态”，从而支持采用受约束的内生学习度量，而不是把某个静态 $r$ 候选固定为分辨率条件：
+
+| 度量 | cond(G) | Q/T 主余弦 max | T 的 G-能量经 Q 投影残余 | 结构说明 |
+|---|---:|---:|---:|---|
+| `anchor_cov` | 7.31e3 / 7.43e3 | 3e-15 / 3e-15 | 1.000 / 1.000 | 自协方差谱函数，结构性零重叠 |
+| `anchor_prec` | 1.14e4 / 1.14e4 | 1e-14 / 1e-14 | 1.000 / 1.000 | 自协方差谱函数，结构性零重叠 |
+| `anchor_cond_prec` | 7.47e3 / 7.31e3 | 0.410 / 0.403 | 0.924 / 0.921 | 条件残差精度，非平凡重叠 |
+| `res_cov` | 7.70e3 / 8.29e3 | 0.739 / 0.719 | 0.731 / 0.723 | 残差协方差，非平凡重叠 |
+| `res_prec` | 1.41e4 / 1.51e4 | 0.796 / 0.776 | 0.595 / 0.608 | 残差精度，非平凡重叠 |
+| `dec_head_text` | 8.17e4 / 8.18e4 | 0.9989 / 0.9989 | 0.014 / 0.015 | 线性输出头代理，近完全重叠且病态 |
+| `dec_head_image` | 1.68e3 / 2.43e3 | 0.242 / 0.310 | 0.978 / 0.972 | 线性输出头代理 |
+
+原始协方差条件数 $C_{\text{anchor}}\approx 8.0\text{–}8.3\times10^4$、$C_{\text{res}}\approx 1.05\text{–}1.13\times10^6$；$\alpha\in\{10^{-4},10^{-3},10^{-2}\}$ 敏感性下重叠方向稳定。P007 同时留下边界：`dec_head_*` 只是线性头 $W^\top W$ 的常数代理，不是完整非线性 decoder Jacobian 拉回；完整拉回由 P008 只读探针补齐（`experiments/2026-12-27_p008-pgsa-decoder-jacobian-pullback-probe/`，子集：文本 anchor 8 样本/图像 anchor 4 样本、文本 residual 8 token 实例/图像 residual 4 token 实例，$\varepsilon=10^{-3}$ float32；E008/E020，$\alpha=10^{-3}$）：
+
+| P008 指标 | cond(G) | pc_max | trace residual |
+|---|---:|---:|---:|
+| `dec_full_anchor_text` | 9.26e4 / 1.05e5 | 0.911 / 0.909 | 0.405 / 0.512 |
+| `dec_full_anchor_image` | 1.12e5 / 1.36e5 | 0.981 / 0.985 | 0.130 / 0.124 |
+| `dec_full_anchor_avg` | 5.72e4 / 7.11e4 | 0.878 / 0.884 | 0.520 / 0.506 |
+| `dec_full_res_text` | 1.35e5 / 1.37e5 | 0.991 / 0.989 | 0.136 / 0.133 |
+| `dec_full_res_image` | 4.60e4 / 6.24e4 | 0.998 / 0.998 | 0.029 / 0.024 |
+| `dec_full_res_avg` | 3.01e4 / 3.79e4 | 0.987 / 0.985 | 0.157 / 0.132 |
+
+P008 的 raw cond 达 $4.08\times10^4\text{–}3.25\times10^6$，`cond_U`（Q/T 子空间限制）为 56–1902；快照门控 `anchor_avg` g 为 0.232/0.270（欧氏 0.266/0.278），残差协方差迹噪声份额 `res_avg` 为 0.863/0.825（文本 0.878/0.831、图像 0.973/0.979）。关键的是：P007 线性头代理 `dec_head_image` 仅给出 pc_max 0.242/0.310，而完整非线性图像 decoder 拉回达到 0.981–0.998——**线性头代理对图像模态严重低估了重叠**；文本完整拉回 0.909–0.991 与线性头 0.9989 同向但略低。完整 decoder 拉回不是 no-op，但原始形式条件数过大且与 Q/T 近共线，首轮训练期度量不宜直接采用。P007/P008 都是离线冻结特征诊断，不是训练期 EMA，不解释 E020 的 `own−q` 回退。
+
+**1. 内生有效分辨率定义、度量空间与 $\mathbf G_\theta$-正交投影。**
+
+**定义 E0（内生有效分辨率算子）。** 记 token 潜状态为 $z\in\mathbb R^d$（样本级状态记 $Z\in\mathbb R^{L\times d}$），可见上下文/条件与任务反馈为 $c$，可学习参数为 $\theta$。不引入外部离散分辨率索引 $r\in\{\text{anchor},\text{residual}\}$、不读取外部分辨率标签或固定桶；定义由模型从 $(z,c)$ 预测的对称正定精度算子与相应度量
+$$
+\Lambda_\theta(z,c)\succ0,\qquad
+\mathbf G_\theta(z,c):=\Lambda_\theta(z,c)^{-1}\succ0 .
+$$
+$\mathbf G_\theta(z,c)$ 称为该 token/样本的**内生有效分辨率度量**（有效细节/精度算子）：大特征值方向表示模型在该方向保留更高精度/更多细节，小特征值方向表示允许更粗粒度、交给先验或 decoder 补全。若需标量诊断，可记 $\bar r_\theta(z,c):=(\det\mathbf G_\theta(z,c))^{1/d}$ 或 $\frac1d\operatorname{tr}\mathbf G_\theta(z,c)$，但它们只是观测诊断，不是输入条件或监督标签。$\mathbf G_\theta$ 需满足：
+
+1. **内生性与异构性**：只依赖当前状态、上下文与参数，不依赖外部预先定义的分辨率等级；同一样本不同 token 可有不同有效分辨率。
+2. **连续正定、尺度归一与有界谱**：存在 $0<g_{\min}\le g_{\max}$ 使
+$$
+g_{\min}I_d\preceq\mathbf G_\theta(z,c)\preceq g_{\max}I_d,\qquad
+\frac1d\operatorname{tr}\mathbf G_\theta(z,c)=1,\qquad
+\kappa(\mathbf G_\theta)\le g_{\max}/g_{\min};
+$$
+迹归一固定全局尺度以只学方向性精度分配（与 D1 的尺度不变性一致），$g_{\min},g_{\max}$ 由预注册固定。
+3. **$B=1$ 可估计**：按样本或 token 计算，不依赖 batch 统计，$B=1,g=1/g=4$ 同构。
+4. **恒等退化与 fail-closed**：$\mathbf G_\theta=I$ 逐项退回欧氏公式；输出非有限、非 SPD、越界或超条件数时回退 $I$ 并记录诊断。
+5. **可执行参数化（DEV 建议）**：优先低秩/对角/Cholesky 而非每 token 显式 $d\times d$ 矩阵，例如
+$$
+\Lambda_\theta(z,c)=\lambda_{\min}I_d+\sum_{j=1}^{k}\exp(\ell_{\theta,j}(z,c))\,u_{\theta,j}(z,c)u_{\theta,j}(z,c)^\top,
+$$
+其中 $u_{\theta,j}$ 为单位方向、$\ell_{\theta,j}\in[\ell_{\min},\ell_{\max}]$，再取对称正定逆并做迹归一与谱裁剪得到 $\mathbf G_\theta$（大 $d$ 用 Woodbury 或解线性系统，不在每步显式求逆）。该参数化在 GPU 上由小矩阵/低秩 matmul 与 `torch.linalg` 完成，不引入离散码本或量化瓶颈。
+6. **学习目标（rate–distortion / 任务反馈，而非分辨率标签）**：$\theta$ 由任务损失与有效精度代价联合学习：
+$$
+\mathcal L_{\text{res}}
+=\mathcal L_{\text{task}}(Z,c)
++\beta_R\,\mathbb E_{z,c}\!\left[\Omega(\mathbf G_\theta(z,c))\right]
++\beta_I\,\mathcal R_{\text{id}}(\theta),
+$$
+其中 $\Omega$ 可取相对 $I$ 的精度/细节预算代价（如 $\log\det\Lambda_\theta$ 或 $\operatorname{tr}(\mathbf G_\theta-I)^2$），$\mathcal R_{\text{id}}$ 约束偏离 $I$ 的幅度，$\mathcal L_{\text{task}}$ 可包含现有 JEPA/重建/CE、可预测性反馈与跨尺度一致性代理；是否对 $\mathbf G_\theta$ 输出 stop-grad、$\beta_R,\beta_I,\Omega$ 的具体形式必须预注册。任务损失要求有信息/需细节的位置精度高，$\Omega$ 惩罚无收益的全局高精度，从而让模型在训练中自行调节有效分辨率；不可预测细节交给 decoder，模型不能从输入中创造物理上不存在的细节。
+7. **与可预测性反馈的关系**：目标架构不预分 shared/private/free 角色；旧三路 router（仅 opt-in 消融基线）的 free 分支降低该 token 的输运/更新精度，shared/private 分支保留更新，但该设计不再是目标方向。PGSA-NRS 的 `noise_share`、门控与区域残差只作为在线可观测统计/反馈（通常 stop-grad）进入精度头、软调制或目标，不作为固定分辨率条件或角色标签。若某字段未接线/无效，仍按 I2 fail-closed 退回 $\mathbf G_\theta=I$ 与无额外调制路径。
+
+对任意给定的 SPD 度量 $G\succ0$（点态 $G=\mathbf G_\theta(z,c)$，或离线诊断基线），定义
+$$
+\langle x,y\rangle_G=x^\top G y,\qquad
+\|x\|_G^2=x^\top G x .
+$$
+由于 $G\succ0$，存在可逆白化因子 $L\in\mathbb R^{d\times d}$ 使
+$$
+G=L^\top L
+$$
+（对称平方根 $L=G^{1/2}$ 或 Cholesky 均可）。映射 $\Phi(x)=Lx$ 是 $(V,\langle\cdot,\cdot\rangle_G)$ 到欧氏空间 $(\mathbb R^d,\langle\cdot,\cdot\rangle)$ 的等距同构：
+$$
+\langle x,y\rangle_G=(Lx)^\top(Ly)=\langle\Phi x,\Phi y\rangle .
+$$
+若 $x$ 的协方差为 $C$，则白化坐标的协方差为 $\tilde C=LCL^\top$（注意是 $LCL^\top$，不是 $L^\top CL$）。
+
+对列满秩子空间 $U\in\mathbb R^{d\times k}$，Gram 矩阵 $G_U=U^\top G U\succ0$，$G$-正交投影为
+$$
+P_U^G=U\,(U^\top G U)^{-1}U^\top G .
+$$
+它满足：
+
+1. **幂等与值域**：$P_U^2=P_U$，$\operatorname{range}(P_U)=U$；
+2. **核**：$\ker P_U=\{x:U^\top G x=0\}$，即 $U$ 的 $G$-正交补；
+3. **$G$-自伴**：$\langle P_U x,y\rangle_G=\langle x,P_U y\rangle_G$（等价于 $P_U^\top G=G P_U$）；
+4. **Pythagoras 分解**：
+$$
+\|x\|_G^2=\|P_U^Gx\|_G^2+\|(I-P_U^G)x\|_G^2,
+$$
+且交叉项 $\langle P_Ux,(I-P_U)y\rangle_G=0$。
+
+在等距坐标下，$\Phi(P_U^Gx)=P_{\Phi(U)}^{\text{Euc}}\Phi(x)$；因此所有 $G$-投影恒等式都可经 $L$ 化为欧氏投影恒等式，$L=I$（即 $G=I$）逐项恢复现行欧氏公式。注意 D1–D10 是**任意给定 SPD $G$** 的条件代数命题：当 $G$ 取点态 $\mathbf G_\theta(z,c)$ 时逐点成立；它们尚不证明学习到的 $\theta\mapsto\mathbf G_\theta$ 的可辨识性、不塌缩或训练动力学。
+
+对任意列满秩 $B\in\mathbb R^{d\times k}$，其 $G$-正交归一化基为
+$$
+B_G=BS,\qquad S^\top(B^\top G B)S=I_k
+$$
+（取 $S=(B^\top G B)^{-1/2}$ 即可），故 $B_G^\top G B_G=I_k$。若 $B^\top G B$ 秩亏（数值或子空间退化），用特征阈值保留 $k_{\mathrm{eff}}\le k$ 个有效列并把其余列置零；有效列仍满足 $G$-正交归一，$k_{\mathrm{eff}}$ 写入诊断，禁止用未归一化的零列参与噪声能量。
+
+**2. 静态诊断候选、阻尼与 $\mathbf G_\theta$-正交 PGSA-NRS 最小修改。** 下面静态候选只作为离线诊断与消融基线，用于检查度量选择是否非平凡及病态程度；它们不是输入分辨率条件或最终机制。主机制是定义 E0 的内生 $\mathbf G_\theta$，实现时其输出可直接注入同一度量层；`anchor`/`residual` 是现有表示的两个统计通道而非外部离散分辨率桶，若使用各自度量实例 $\mathbf G_{\text{anchor}},\mathbf G_{\text{res}}$，它们同样应来自定义 E0 的内生头或静态诊断基线。记协方差估计为 $C_{ii}=\operatorname{Cov}(a_i)$、$C_{tt}=\operatorname{Cov}(a_t)$、$C_{it}=\mathbb E[(a_i-\mu_i)(a_t-\mu_t)^\top]$、$C_{\text{anchor}}=\tfrac12(C_{ii}+C_{tt})$、$C_{\text{res}}$ 为逐 token 去均值残差行的协方差。条件残差协方差（与 P007 一致，$\epsilon_0=10^{-8}$）为
+$$
+C_{t|i}=C_{tt}-C_{it}^\top(C_{ii}+\epsilon_0 I)^{-1}C_{it},\qquad
+C_{i|t}=C_{ii}-C_{it}(C_{tt}+\epsilon_0 I)^{-1}C_{it}^\top,
+$$
+$$
+C_{\text{cond}}=\tfrac12\big(C_{t|i}+C_{i|t}\big).
+$$
+统一记“先按迹归一化、再加 $\alpha I$ 阻尼”算子
+$$
+\operatorname{ND}_\alpha(M)=\frac{M}{\operatorname{tr}(M)/d}+\alpha I_d,\qquad \alpha>0,
+$$
+并要求 $M$ 对称、$\operatorname{tr}(M)>0$。P007 的主候选精确写法为
+$$
+\mathbf G_{\text{res,prec}}^{(\alpha)}
+=\operatorname{ND}_\alpha\!\Big(\big(C_{\text{res}}+\lambda_r I\big)^{-1}\Big),
+\qquad
+\lambda_r=\alpha\,\frac{\operatorname{tr}(C_{\text{res}})}{d},
+$$
+$$
+\mathbf G_{\text{anchor,cond,prec}}^{(\alpha)}
+=\operatorname{ND}_\alpha\!\Big(\big(C_{\text{cond}}+\lambda_c I\big)^{-1}\Big),
+\qquad
+\lambda_c=\alpha\,\frac{\operatorname{tr}(C_{\text{cond}})}{d},
+$$
+以及对照候选 $\mathbf G_{\text{res,cov}}^{(\alpha)}=\operatorname{ND}_\alpha(C_{\text{res}}+\lambda_r I)$、$\mathbf G_{\text{anchor,cov/prec}}$（后者由 $C_{\text{anchor}}$ 自身谱构造，仅作对照，不能用于检验 Q/T 错位，见 §2.2.310 第 5 节结构零重叠命题）。若 $C$ 有零特征值，$\lambda>0$ 保证 $C+\lambda I\succ0$；若 $\operatorname{tr}(C)=0$，该候选 fail-closed 不启用（或退化为 $G=I$ 并记录诊断）。若 $M$ 因数值非对称/微小负特征值，先做 $M\leftarrow\tfrac12(M+M^\top)$ 与特征裁剪再进 $\operatorname{ND}_\alpha$。
+
+**命题 D1（阻尼与尺度性质）。** 设 $M\succeq0$、$\operatorname{tr}(M)>0$、$\alpha>0$，则：
+
+1. $G_\alpha=\operatorname{ND}_\alpha(M)\succ0$，且 $\operatorname{tr}(G_\alpha)/d=1+\alpha$；
+2. 若 $M$ 的特征值为 $\mu_1\ge\cdots\ge\mu_d\ge0$，记 $s=\operatorname{tr}(M)/d>0$，则 $G_\alpha$ 的特征值为 $\mu_i/s+\alpha$，条件数
+$$
+\kappa(G_\alpha)=\frac{\mu_{\max}/s+\alpha}{\mu_{\min}/s+\alpha},
+$$
+对 $\mu_{\max}>\mu_{\min}$ 随 $\alpha>0$ 严格递减，$\lim_{\alpha\to\infty}\kappa=1$；
+3. 对任意 $c>0$，$\operatorname{ND}_\alpha(cM)=\operatorname{ND}_\alpha(M)$；所有 $G$-投影、$G$-主余弦、$G$-正交归一化（在右正交旋转意义下）、门控统计量与噪声份额在 $G\mapsto cG$ 下不变；
+4. 若 $M\succ0$ 且 $\alpha\downarrow0$，$G_\alpha$ 收敛到 $M/s$，条件数收敛到 $\kappa(M)$；若 $M$ 秩亏，$\alpha\downarrow0$ 时 $G_\alpha$ 保持 SPD 但最小特征值趋于 $\alpha$，因此原始零空间方向被阻尼压制。
+
+证明直接由对称矩阵谱分解与 $G_\alpha=\mu_i/s+\alpha$ 得到；第 3 条的关键是投影 $P_U^{cG}=U(U^\top cGU)^{-1}U^\top cG=P_U^G$、主余弦的分子分母同乘 $c$、$\mathbf G$-正交归一化基按 $1/\sqrt c$ 缩放。该命题是 Lean 首个目标文件的核心内容。
+
+**最小修改（Option A：只改度量层，不改基提取语义）。** 为满足“最小改动、最可验证”，先固定 Q/T_raw 的提取方式与现行 `_refresh_basis` 相同（Q 为 $C_{\text{anchor}}$ 的 top-$r_Q$ 欧氏特征向量，T_raw 为 $C_{\text{res}}$ 的 top-$r_T$ 欧氏特征向量），只把度量相关操作换成点态内生度量 $\mathbf G_\theta$（或用于诊断的静态基线/通道度量实例）：
+
+1. **语义基**：$Q$ 保持现行欧氏 top-$r_Q$ 特征向量（或可选 Option B：用 $C_{\text{anchor}}$ 的白化谱 $L_\theta C_{\text{anchor}}L_\theta^\top$ 取特征向量再 $L_\theta^{-1}$ 映射，见下文；Option B 另立预注册，不在最小版本中同时改）。
+2. **$\mathbf G_\theta$-正交去语义噪声基**：
+$$
+T_\perp=(I-P_Q^{\mathbf G_{\text{res}}})T_{\text{raw}},\qquad
+T_{\mathbf G}=T_\perp\,(T_\perp^\top \mathbf G_{\text{res}}T_\perp)^{-1/2},
+$$
+若 $T_\perp^\top \mathbf G_{\text{res}}T_\perp$ 秩亏则按特征阈值保留 $k_{\mathrm{eff}}$ 个有效列并零填充；定义 `noise_basis_valid`。由构造 $Q^\top \mathbf G_{\text{res}}T_{\mathbf G}=0$、$T_{\mathbf G}^\top \mathbf G_{\text{res}}T_{\mathbf G}=\operatorname{diag}(I_{k_{\mathrm{eff}}},0)$。当 $\mathbf G_{\text{res}}=I$ 时，$T_\perp$ 与现行欧氏去偏 $T_{\text{raw}}-Q(Q^\top T_{\text{raw}})$ 相同，$(T_\perp^\top T_\perp)^{-1/2}$ 只做右正交归一化，因此张成的噪声子空间、噪声投影与份额逐项恢复现行实现（基向量本身可差一个右正交旋转，损失与诊断不变）。
+3. **残差投影与噪声份额**：对有效残差行 $r\in\mathbb R^d$，
+$$
+P_{T_{\mathbf G}}^{\mathbf G}r=T_{\mathbf G}T_{\mathbf G}^\top \mathbf G_{\text{res}}r,
+\qquad
+\|P_{T_{\mathbf G}}^{\mathbf G}r\|_{\mathbf G_{\text{res}}}^2
+=\|T_{\mathbf G}^\top \mathbf G_{\text{res}}r\|_2^2,
+$$
+定义行份额与批量均值
+$$
+\rho_{\mathbf G}(r)=\frac{\|T_{\mathbf G}^\top \mathbf G_{\text{res}}r\|_2^2}{r^\top \mathbf G_{\text{res}}r+\epsilon},
+\qquad
+\bar\rho_{\mathbf G}=\frac1N\sum_{i=1}^N\rho_{\mathbf G}(r_i),
+$$
+以及协方差迹份额
+$$
+\rho_{\mathbf G}^{\text{cov}}
+=\frac{\operatorname{tr}(T_{\mathbf G}^\top \mathbf G_{\text{res}}C_{\text{res}}\mathbf G_{\text{res}}T_{\mathbf G})}
+{\operatorname{tr}(\mathbf G_{\text{res}}C_{\text{res}})}.
+$$
+现行损失中的噪声项改为
+$$
+\ell_{\text{noise}}=\text{noise\_w}\cdot(2\lambda_{\text{eff}}-\lambda_{\text{eff}}^2)\cdot\bar\rho_{\mathbf G},
+\qquad \lambda_{\text{eff}}=\eta_{\text{rel}}\lambda,
+$$
+$G=I$ 时逐项恢复现行 `pgsa_noise_share`（有效列、$\epsilon$ 口径一致）。软收缩（若启用）改为
+$$
+S_{\mathbf G,\lambda}(x)=x-\lambda P_{T_{\mathbf G}}^{\mathbf G}x
+=(I-\lambda T_{\mathbf G}T_{\mathbf G}^\top \mathbf G_{\text{res}})x,
+$$
+$G=I$ 时恢复 $x-\lambda T T^\top x$。
+4. **门控白化**：取 $\mathbf G_{\text{anchor}}$ 的白化因子 $L_{\text{anchor}}$，将门控回归的三个协方差替换为
+$$
+\tilde C_{ii}=L_{\text{anchor}}C_{ii}L_{\text{anchor}}^\top,\quad
+\tilde C_{tt}=L_{\text{anchor}}C_{tt}L_{\text{anchor}}^\top,\quad
+\tilde C_{it}=L_{\text{anchor}}C_{it}L_{\text{anchor}}^\top,
+$$
+并保持现行岭回归/自由度校正公式：
+$$
+\lambda_g=\gamma\,\frac{\operatorname{tr}(\tilde C_{ii})}{n_{\mathrm{eff}}},\qquad
+\operatorname{df}=\sum_j\frac{\tilde e_j}{\tilde e_j+\lambda_g},
+$$
+$$
+R^2_{\mathrm{in}}=\frac{\operatorname{tr}\!\big(\tilde C_{it}^\top(\tilde C_{ii}+\lambda_g I)^{-1}\tilde C_{it}\big)}{\operatorname{tr}(\tilde C_{tt})},
+\qquad
+R^2_{\mathrm{adj}}=\operatorname{clip}_{[0,1]}\!\left(1-(1-R^2_{\mathrm{in}})\frac{n_{\mathrm{eff}}-1}{n_{\mathrm{eff}}-\operatorname{df}-1}\right),
+$$
+$g=\operatorname{clip}(R^2_{\mathrm{adj}}/c_g,0,1)$，$n_{\mathrm{eff}}=w^2/w_2$ 与退火 $\eta_{\text{rel}}$ 不变；分母 $\le0$ 或 $n_{\mathrm{eff}}\le1$ 仍 fail-closed 为 0。$G=I$ 时恢复现行 `ridge_gate`（含其 $R^2_{\mathrm{in}}$ 与 $R^2_{\mathrm{adj}}$ 的 $[0,1]$ 裁剪）。
+5. **$\mathbf G$-对齐余弦**：门控对齐损失中的余弦替换为
+$$
+\cos_{\mathbf G}(a_i,a_t)=\frac{\langle a_i,a_t\rangle_{\mathbf G_{\text{anchor}}}}
+{\|a_i\|_{\mathbf G_{\text{anchor}}}\|a_t\|_{\mathbf G_{\text{anchor}}}},
+\qquad
+\ell_{\text{align}}=g\,\big(1-\cos_{\mathbf G}(a_i,a_t)\big),
+$$
+$G=I$ 时恢复 `F.cosine_similarity`；门控 $g$、退火与权重不变。
+
+Option B（G-白化协方差基）作为后续单独候选：把 Q 改为 $Q_{\mathbf G}=L_{\text{anchor}}^{-1}\,\mathrm{eigvecs}_{r_Q}(L_{\text{anchor}}C_{\text{anchor}}L_{\text{anchor}}^\top)$、T_raw 类似地用 $L_{\text{res}}$ 白化 $C_{\text{res}}$ 后取特征向量再 $L_{\text{res}}^{-1}$，再做 $\mathbf G_{\text{res}}$-去偏。它同样在 $G=I$ 时恢复现行基，但会同时改变 Q 与 T 的方差排序，需独立预注册；本节只把 Option B 作为推导对照，不把它混入最小版本。
+
+**3. 度量层核心命题（完整矩阵推导 + Lean 已形式化并通过）。** 下面 D1–D10 的矩阵推导与 Lean 声明一一对应，Lean 文件为 `lean-math/LeanMath/InfoTheory/PredictabilityGatedSpotAlignmentMetric.lean`（已导入 `LeanMath.lean`）；单文件 `lake env lean` 与全量 `lake build` 均通过，无 `sorry`/`admit`/新增 `axiom`。统一形式化约定：有限维 $d,k,n,L,d_h,V\in\mathbb N$；“逆存在”用显式逆矩阵 `GramInv`/`L` 及等式（如 `GramInv * (Uᵀ*G*U)=1`）给出，不重复证明有限维谱定理与 SPD⇒可逆；需要白化时显式假设 $L^\top L=G$；PSD/PD 由二次型定义（`isPSD`/`isPD`）。D1–D10 只对任意给定 SPD $G$（静态基线或点态 $\mathbf G_\theta(z,c)$）陈述，未形式化 $\theta\mapsto\mathbf G_\theta$ 的学习动力学。以下推导均先写矩阵恒等式，再列 Lean 定理名与必要的形式化边界；有限差分误差、EMA 估计一致性、特征分解数值稳定性与训练收益不作为 Lean 已证结论。
+
+**D1（阻尼/尺度）。** 设 $M\succeq0$ 对称，谱分解 $M=Q\operatorname{diag}(\mu_1,\dots,\mu_d)Q^\top$，$Q^\top Q=I_d$，$\mu_i\ge0$，$s=\operatorname{tr}(M)/d=\frac1d\sum_i\mu_i>0$。则
+$$
+\operatorname{ND}_\alpha(M)=\frac1s M+\alpha I_d
+=Q\operatorname{diag}\!\left(\frac{\mu_1}{s}+\alpha,\dots,\frac{\mu_d}{s}+\alpha\right)Q^\top .
+$$
+记 $\lambda_i(\alpha)=\mu_i/s+\alpha$。由 $\mu_i\ge0,s>0,\alpha>0$ 得 $\lambda_i(\alpha)>0$，故 $\operatorname{ND}_\alpha(M)\succ0$；且
+$$
+\frac1d\operatorname{tr}\operatorname{ND}_\alpha(M)
+=\frac1d\left(\sum_i\frac{\mu_i}{s}+d\alpha\right)=1+\alpha .
+$$
+当 $\mu_{\max}>\mu_{\min}$ 时
+$$
+\kappa(G_\alpha)=\frac{\mu_{\max}/s+\alpha}{\mu_{\min}/s+\alpha},\qquad
+\frac{d}{d\alpha}\kappa(G_\alpha)
+=\frac{\mu_{\min}-\mu_{\max}}{s\,(\mu_{\min}/s+\alpha)^2}<0,
+\qquad \lim_{\alpha\to\infty}\kappa(G_\alpha)=1 .
+$$
+若 $M\succ0$，$\alpha\downarrow0$ 时 $\lambda_i(\alpha)\to\mu_i/s$，$G_\alpha\to M/s$，$\kappa\to\mu_{\max}/\mu_{\min}$；若 $M$ 秩亏，则 $\mu_{\min}=0$、$\lambda_{\min}=\alpha\to0$，每个 $\alpha>0$ 的 $G_\alpha$ 仍 SPD，但零空间方向相对被压制 $O(\alpha)$。尺度不变性由
+$$
+\operatorname{ND}_\alpha(cM)
+=\frac{cM}{\operatorname{tr}(cM)/d}+\alpha I_d
+=\frac{M}{\operatorname{tr}(M)/d}+\alpha I_d=\operatorname{ND}_\alpha(M)
+$$
+得到；对 $G\mapsto cG$，投影 $P_U^{cG}=U(U^\top cGU)^{-1}U^\top cG=P_U^G$、主余弦分子分母同乘 $c$、$\mathbf G$-正交归一基乘 $c^{-1/2}$、门控白化 $L\mapsto\sqrt cL$ 使 $\tilde C\mapsto c\tilde C$、$R\mapsto c^{-1}R$ 而 $R^2_{\mathrm{in}}$ 分子分母同乘 $c$、噪声份额分子分母同乘 $c$，故 D2–D8 的量均尺度不变。Lean 映射：`ndEigen`（$\mu\mapsto\mu/s+\alpha$）、`ndEigen_pos`、`ndEigen_zero`（零特征值 $\mapsto\alpha$）、`ndEigen_scale_invariant`、`ndEigen_limit_zero`、`ndEigen_sum_div`（迹均值 $1+\alpha$）、`condAt_antitone`（$\alpha_1<\alpha_2\Rightarrow\kappa(\alpha_2)<\kappa(\alpha_1)$）。边界：Lean 形式化的是谱分解后的标量谱代数；$M$ 对称⇒可对角化与 $G\succ0$ 的二次型定义是标准有限维线性代数前提，未在 Lean 中重证。
+
+**D2（$\mathbf G$-投影恒等式）。** 设 $G$ 对称、$U$ 列满秩、$K=U^\top G U$ 可逆，$K^{-1}=$ `GramInv`，$P_U^G=U K^{-1}U^\top G$。逐项矩阵推导：
+1. 幂等：$P^2=U K^{-1}(U^\top G U)K^{-1}U^\top G=U K^{-1}KK^{-1}U^\top G=P$。
+2. 值域：$Px=U(K^{-1}U^\top Gx)\in\operatorname{col}(U)$；反之 $PU=U K^{-1}KU=U$，故 $\operatorname{range}(P)=\operatorname{col}(U)$。
+3. 核：$U^\top G P=(U^\top G U)K^{-1}U^\top G=U^\top G$，故 $Px=0\Rightarrow U^\top Gx=0$；反之 $U^\top Gx=0\Rightarrow Px=U K^{-1}0=0$，即 $\ker P=\{x:U^\top Gx=0\}=U^{\perp_G}$。
+4. $\mathbf G$-自伴：由 $G^\top=G$、$K^\top=K$、$(K^{-1})^\top=K^{-1}$，
+$$
+P^\top G=(GUK^{-1}U^\top)G=GU K^{-1}U^\top G=GP,
+\qquad
+\langle Px,y\rangle_G=x^\top P^\top Gy=x^\top GPy=\langle x,Py\rangle_G .
+$$
+5. Pythagoras：写 $x=Px+(I-P)x$，交叉项
+$$
+\langle Px,(I-P)x\rangle_G
+=x^\top P^\top G(I-P)x
+=x^\top GP(I-P)x
+=x^\top G(P-P^2)x=0,
+$$
+另一交叉项由对称性也为 0，展开得 $\|x\|_G^2=\|Px\|_G^2+\|(I-P)x\|_G^2$。
+6. 白化共轭：若 $G=L^\top L$，则 $K=(LU)^\top(LU)$，欧氏投影 $P_{LU}^{\text{Euc}}=(LU)K^{-1}(LU)^\top$，于是
+$$
+P_{LU}^{\text{Euc}}(Lx)=LUK^{-1}U^\top L^\top Lx=LU K^{-1}U^\top Gx=L\,P_U^Gx .
+$$
+7. $G=I$：$K=U^\top U$，$P_U^I=U(U^\top U)^{-1}U^\top$ 为欧氏正交投影。Lean 映射：`gProj`、`gProj_mul_U`、`gProj_idem`、`gProj_range`、`gProj_kernel`、`gProj_selfAdjoint`、`gProj_pythagoras`、`gProj_eq_euclid_of_identity`、`gProj_conjugate`。边界：`gProj_range` 证明 $\operatorname{range}\subseteq\operatorname{col}(U)$，与 `gProj_mul_U` 的 $PU=U$ 合起来得等号；核命题显式使用 `(Uᵀ*G*U)*GramInv=1`，自伴使用 `Gᵀ=G` 与 `GramInvᵀ=GramInv`（对称 Gram 逆矩阵的标准性质）。
+
+**D3（$\mathbf G$-正交化与去偏）。** 设 $B$ 列满秩、$K_B=B^\top G B\succ0$，取 $S=K_B^{-1/2}$（或任意满足 $S^\top K_B S=I$ 的可逆因子）。则
+$$
+B_G=BS,\qquad B_G^\top G B_G=S^\top K_B S=I,
+$$
+且 $S$ 可逆，故 $\operatorname{span}(B_G)=\operatorname{span}(B)$。对 $T_\perp=(I-P_Q^G)T_{\mathrm{raw}}$，由 D2 的 $Q^\top G P_Q^G=Q^\top G$，
+$$
+Q^\top G T_\perp=Q^\top G T_{\mathrm{raw}}-Q^\top G P_Q^G T_{\mathrm{raw}}=0.
+$$
+再取 $S_T$ 满足 $S_T^\top(T_\perp^\top G T_\perp)S_T=I$，令 $T_G=T_\perp S_T$，则
+$$
+Q^\top G T_G=(Q^\top G T_\perp)S_T=0,\qquad
+T_G^\top G T_G=S_T^\top(T_\perp^\top G T_\perp)S_T=I .
+$$
+若 $T_\perp^\top G T_\perp$ 秩亏，对正特征值保留 $k_{\mathrm{eff}}$ 列、其余置零，Gram 变成 $\operatorname{diag}(I_{k_{\mathrm{eff}}},0)$，有效列仍满足上述两式；零列不参与噪声能量。$G=I$ 时 $P_Q^I=Q(Q^\top Q)^{-1}Q^\top$，且
+$$
+T_\perp=T_{\mathrm{raw}}-Q\,\mathrm{GramInv}\,(Q^\top T_{\mathrm{raw}})
+=T_{\mathrm{raw}}-Q(Q^\top Q)^{-1}Q^\top T_{\mathrm{raw}},
+$$
+与欧氏去偏相同；$(T_\perp^\top T_\perp)^{-1/2}$ 只做右正交归一化，不改变噪声子空间、投影与份额（基向量相差右正交旋转）。Lean 映射：`gOrthonormal_gram`、`gOrthonormal_span`、`gLeft_mul_gProj`、`gDeflate_orthogonal`、`gNoiseBasis_orthogonal`、`gNoiseBasis_recovers_euclid`。边界：Lean 形式化满列有效列的 $G$-正交归一恒等式与欧氏恢复；特征阈值截断/零填充是数值分支，其有效列不变量由上述满列结论逐列覆盖，但阈值选择本身不形式化。
+
+**D4（噪声份额界与恢复）。** 设 $T=T_G$ 有效列满足 $T^\top G T=I$（故 $P_T^G=T T^\top G$），$G$ 对称半正定，$\epsilon\ge0$ 且 $q_G(r)+\epsilon>0$。令 $v=T^\top G r$，则 $P_T^G r=T v$，由 D2/D3 的 $\mathbf G$-正交性
+$$
+\|P_T^G r\|_G^2=(Tv)^\top G(Tv)=v^\top(T^\top G T)v=v^\top v.
+$$
+Pythagoras 分解 $q_G(r)=q_G(P_T^G r)+q_G((I-P_T^G)r)$，且 $G\succeq0$ 使第二项 $\ge0$，故 $0\le v^\top v\le q_G(r)$。于是
+$$
+0\le \rho_G(r)=\frac{v^\top v}{q_G(r)+\epsilon}
+\le \frac{q_G(r)}{q_G(r)+\epsilon}\le1;
+$$
+当 $\epsilon>0$ 时分母自动为正。协方差迹份额：将有限经验协方差写成 $C=VV^\top$，令 $A=T^\top G V$，则
+$$
+N=\operatorname{tr}(T^\top G C G T)=\operatorname{tr}(A A^\top)
+=\sum_j\|T^\top G(Ve_j)\|_2^2,\qquad
+D=\operatorname{tr}(GC)=\sum_j q_G(Ve_j).
+$$
+对每个列 $Ve_j$ 用行份额上界得 $N\le D$，且 $N\ge0$；$D>0$ 时 $0\le\rho_G^{\mathrm{cov}}=N/D\le1$。$G=I$ 时恢复 $\rho=(\|T^\top r\|_2^2)/(r^\top r+\epsilon)$ 与 $\rho^{\mathrm{cov}}=\operatorname{tr}(T^\top C T)/\operatorname{tr}C$；$T=0$ 时 $v=0$、份额为 0（无 NaN）。Lean 映射：`gProjectionEnergy_le`、`gNoiseShare_bounds`、`gNoiseShareEps_bounds`、`gNoiseShare_recovers_euclid`、`gNoiseShare_zero_basis`、`trace_mul_transpose_self_eq_sum`、`trace_mul_eq_sum_qForm`、`gNoiseShareCov_bounds`、`gNoiseShareCov_recovers_euclid`。边界：协方差界在 Lean 中以显式因子 $C=VV^\top$ 陈述；任意有限维 PSD 协方差存在 $V$ 因子是标准结论，未在 Lean 中重证。
+
+**D5（$\mathbf G$-软收缩）。** 设 $P=P_T^G$（D2：$P^2=P$、$P^\top G=GP$），$S_{G,\lambda}=I-\lambda P$，$\lambda\in[0,1]$。分解 $x=y+z$，$y=Px$，$z=(I-P)x$；由 Pythagoras $\langle y,z\rangle_G=0$，且 $Py=y,Pz=0$，故
+$$
+S_{G,\lambda}x=(1-\lambda)y+z,\qquad
+\|S_{G,\lambda}x\|_G^2=(1-\lambda)^2\|y\|_G^2+\|z\|_G^2
+=\|x\|_G^2-(2\lambda-\lambda^2)\|Px\|_G^2 .
+$$
+因 $2\lambda-\lambda^2=1-(1-\lambda)^2\ge0$（$\lambda\in[0,1]$）且 $\|Px\|_G^2\ge0$，得 $\|S_{G,\lambda}x\|_G^2\le\|x\|_G^2$，即 $G$-范数非扩张。若 $\lambda<1$ 且 $S_{G,\lambda}x=S_{G,\lambda}y$，则 $d=x-y$ 满足 $d=\lambda Pd$；再作用 $P$ 得 $Pd=\lambda P^2d=\lambda Pd$，故 $(1-\lambda)Pd=0\Rightarrow Pd=0\Rightarrow d=0$，所以 $S_{G,\lambda}$ 单射。由 $SP=(1-\lambda)P$、$S(I-P)=I-P$、$S=(1-\lambda)P+(I-P)$ 归纳得
+$$
+S_{G,\lambda}^n x=(1-\lambda)^n Px+(I-P)x,\qquad
+1-(1-\lambda)^n\in[0,1],
+$$
+有效收缩强度随 $n$ 递增到 1；$\lambda=1$ 时 $S=I-P$，$\ker S=\operatorname{range}(P)$。$G=I$ 时 $P=T\,T^\top$（GramInv 取 $(T^\top T)^{-1}$ 时等价），$S_{G,\lambda}=I-\lambda TT^\top$。Lean 映射：`gSoftShrinkMat`、`gSoftShrink_apply`、`gSoftShrink_norm_identity`、`gSoftShrink_contraction`、`gSoftShrink_injective_of_lt_one`、`gSoftShrink_iterate`、`gSoftShrink_recovers_euclid`。边界：Lean 对一般 `GramInv` 证明恒等式；$G=I$ 恢复为 `gSoftShrinkMat 1 T GramInv lam = 1 - lam • (T*GramInv*Tᵀ)`，取 `GramInv=(TᵀT)^{-1}` 即欧氏形式；$\lambda=1$ 的核描述由 $I-P$ 的幂等性直接给出，未单列为独立定理。
+
+**D6（门控白化不变性与界）。** 设 $G=L^\top L$，$L$ 可逆，白化协方差 $\tilde C=LCL^\top$（三个块 $\tilde C_{ii},\tilde C_{tt},\tilde C_{it}$ 同变换）；记 $R=(\tilde C_{ii}+\lambda_g I)^{-1}$，$\lambda_g=\gamma\operatorname{tr}(\tilde C_{ii})/n_{\mathrm{eff}}$，$\operatorname{df}=\operatorname{tr}(\tilde C_{ii}R)$，$R^2_{\mathrm{in}}=\operatorname{tr}(\tilde C_{it}^\top R\tilde C_{it})/\operatorname{tr}(\tilde C_{tt})$。
+
+1. **正交不变性**：若 $L'=OL$、$O^\top O=I$，则 $L'^\top L'=G$，且 $\tilde C'=O\tilde C O^\top$。由 $(\tilde C_{ii}'+\lambda I)^{-1}=O(\tilde C_{ii}+\lambda I)^{-1}O^\top$ 得 $R'=ORO^\top$；迹的循环性给出
+$$
+\operatorname{tr}\tilde C_{ii}'=\operatorname{tr}\tilde C_{ii},\quad
+\operatorname{tr}(\tilde C_{ii}'R')=\operatorname{tr}(\tilde C_{ii}R),\quad
+\operatorname{tr}(\tilde C_{it}'^\top R'\tilde C_{it}')=\operatorname{tr}(\tilde C_{it}^\top R\tilde C_{it}),\quad
+\operatorname{tr}\tilde C_{tt}'=\operatorname{tr}\tilde C_{tt},
+$$
+故 $\lambda_g,\operatorname{df},R^2_{\mathrm{in}},R^2_{\mathrm{adj}},g$ 全不变。
+2. **尺度不变性**：$G\mapsto cG$ 取 $L\mapsto\sqrt cL$，则 $\tilde C\mapsto c\tilde C$、$\lambda_g\mapsto c\lambda_g$、$R\mapsto c^{-1}R$，于是 $\operatorname{tr}(\tilde C_{ii}R)$ 不变，$R^2_{\mathrm{in}}$ 的分子 $\operatorname{tr}((c\tilde C_{it})^\top(c^{-1}R)(c\tilde C_{it}))=c\operatorname{tr}(\tilde C_{it}^\top R\tilde C_{it})$ 与分母 $\operatorname{tr}(c\tilde C_{tt})=c\operatorname{tr}\tilde C_{tt}$ 同乘 $c$，比值及后续裁剪不变。
+3. **自由度界**：对 $\tilde C_{ii}$ 的特征分解 $e_j\ge0$，$R$ 的特征值为 $1/(e_j+\lambda_g)$，故
+$$
+\operatorname{df}=\sum_j\frac{e_j}{e_j+\lambda_g}\in[0,d]\quad(\lambda_g>0),
+$$
+每一项在 $[0,1)$。
+4. **$R^2_{\mathrm{in}}$ 界**：若联合协方差块 $\Sigma=\begin{pmatrix}\tilde C_{ii}&\tilde C_{it}\\\tilde C_{it}^\top&\tilde C_{tt}\end{pmatrix}\succeq0$，则 $\Sigma_\lambda=\begin{pmatrix}\tilde C_{ii}+\lambda_gI&\tilde C_{it}\\\tilde C_{it}^\top&\tilde C_{tt}\end{pmatrix}\succeq\Sigma\succeq0$，左上块正定；由 Schur 补给
+$$
+\tilde C_{tt}-\tilde C_{it}^\top(\tilde C_{ii}+\lambda_gI)^{-1}\tilde C_{it}\succeq0
+\quad\Longrightarrow\quad
+\operatorname{tr}(\tilde C_{it}^\top R\tilde C_{it})\le\operatorname{tr}\tilde C_{tt},
+$$
+且 $R\succ0$ 给出分子 $\ge0$，故 $R^2_{\mathrm{in}}\in[0,1]$。再由 $n_{\mathrm{eff}}-\operatorname{df}-1>0$ 与 $\operatorname{df}\ge0$，
+$$
+\frac{n_{\mathrm{eff}}-1}{n_{\mathrm{eff}}-\operatorname{df}-1}\ge1,\quad
+1-R^2_{\mathrm{in}}\ge0
+\Rightarrow
+1-(1-R^2_{\mathrm{in}})\frac{n_{\mathrm{eff}}-1}{n_{\mathrm{eff}}-\operatorname{df}-1}\le R^2_{\mathrm{in}},
+$$
+裁剪后 $R^2_{\mathrm{adj}}\le R^2_{\mathrm{in}}$；$g=\operatorname{clip}(R^2_{\mathrm{adj}}/c_g,0,1)\in[0,1]$。固定 $\operatorname{df}$ 时 $R^2_{\mathrm{adj}}$ 对 $R^2_{\mathrm{in}}$ 单调非降（比值非负时），$g$ 对 $R^2_{\mathrm{adj}}$ 单调非降（$c_g>0$）。$n_{\mathrm{eff}}\le1$ 或 $n_{\mathrm{eff}}-\operatorname{df}-1\le0$ 时 `gateR2AdjSafe` 直接置 0，故 $g=0$（fail-closed）。$G=I$ 时 $L=I$、$\tilde C=C$，逐项恢复 `ridge_gate`。Lean 映射：`whiten`、`orthConj`、`trace_orthConj`、`orthConj_mul`、`gGate_orthogonal_invariant`、`gGate_scale_invariant`、`gateDfEig`、`gGate_df_bounds`、`gGate_r2_bounds`、`gateR2Adj_mono`、`gGate_adj_le_in`、`gGate_bounds`、`gGate_mono`、`gGate_fail_closed`、`gGate_recovers_euclid`。**形式化边界（重要）**：`gGate_r2_bounds` 不重证上述 Schur 补/逆矩阵单调性，而是将所需矩阵不等式编码为显式 PSD 因子分解假设 `R=UUᵀ`、`R0=R+VVᵀ`、`Ctt=Citᵀ R0 Cit+WWᵀ`（对应 $R=(\tilde C_{ii}+\lambda I)^{-1}$、$R_0=\tilde C_{ii}^{+}$、$R_0-R\succeq0$ 及 Schur 补余项 $\succeq0$），再由迹的线性与平方和非负证明 $0\le R^2_{\mathrm{in}}\le1$；联合协方差 PSD⇒这些分解是标准有限维矩阵事实，作为 Lean 外部前提记录。正交不变性也在门控公式层面对任意 $R$ 的共轭变换成立，不重证逆矩阵共轭恒等式。若实际 EMA 估计因数值出现非 PSD，先对称化/特征裁剪再进公式，并在诊断中记录。
+
+**D7（$\mathbf G$-对齐余弦）。** 设 $G=L^\top L\succ0$，$u=La$，$v=Lb$（$a=a_i,b=a_t$）。由白化等距，
+$$
+\cos_G(a,b)=\frac{\langle a,b\rangle_G}{\|a\|_G\|b\|_G}
+=\frac{u^\top v}{\|u\|_2\|v\|_2}=\cos_{\mathrm{Euc}}(u,v),
+$$
+且 $\|a\|_G=\|u\|_2$。于是：
+
+1. **界与对称**：由 Cauchy–Schwarz $|u^\top v|\le\|u\|_2\|v\|_2$ 得 $\cos_G\in[-1,1]$；$u^\top v=v^\top u$ 给出 $\cos_G(a,b)=\cos_G(b,a)$（要求 $G^\top=G$）。
+2. **尺度与白化不变**：$G\mapsto cG$ 对应 $L\mapsto\sqrt cL$，$u,v$ 同乘 $\sqrt c$，分子分母同乘 $c$，余弦不变；若 $L'=OL$（$O^\top O=I$），$u'=Ou,v'=Ov$ 保持欧氏内积与范数，故余弦及梯度对偶范数不变。
+3. **$G=I$ 恢复**：$L=I$ 时 $\cos_G(a,b)=(a^\top b)/(\|a\|_2\|b\|_2)$；对齐损失 $\ell_{\mathrm{align}}=g(1-\cos_G)$，当 $g\ge0$、$\cos_G\in[-1,1]$ 时 $0\le\ell_{\mathrm{align}}\le2g$。
+4. **梯度与 $G^{-1}$-对偶范数**：在 $u$ 坐标中，$c(u,v)=u^\top v/(\|u\|_2\|v\|_2)$ 对 $u$ 的欧氏梯度为
+$$
+\nabla_u c=\frac{v}{\|u\|_2\|v\|_2}-\frac{c\,u}{\|u\|_2^2}
+=\frac{1}{\|u\|_2}\left(\frac{v}{\|v\|_2}-c\frac{u}{\|u\|_2}\right).
+$$
+由 $u=La$ 的链式法则，$\nabla_a\cos_G(a,b)=L^\top\nabla_u c=:g\mathrm{CosGrad}(L,a,b)$（Lean 定义 `gCosGrad`）。记 $e_u=u/\|u\|_2$、$e_v=v/\|v\|_2$，则 $c=e_u^\top e_v$ 且
+$$
+\|\nabla_u c\|_2^2
+=\frac{1}{\|u\|_2^2}\|e_v-ce_u\|_2^2
+=\frac{1}{\|u\|_2^2}(1-2c^2+c^2)
+=\frac{1-c^2}{\|u\|_2^2}
+=\frac{1-\cos_G(a,b)^2}{\|a\|_G^2}.
+$$
+若 $L$ 可逆、$\mathrm{Linv}=L^{-1}$ 且 $G^{-1}=\mathrm{Linv}\,\mathrm{Linv}^\top$，则
+$$
+\|g\mathrm{CosGrad}(L,a,b)\|_{G^{-1}}^2
+=(L^\top\nabla_u c)^\top G^{-1}(L^\top\nabla_u c)
+=\|\nabla_u c\|_2^2
+=\frac{1-\cos_G^2}{\|a\|_G^2}\le\frac{1}{\|a\|_G^2}.
+$$
+5. **门控/退火**：$g$ 与退火 $\eta_{\mathrm{rel}}$ 只作为标量乘子作用于 $\ell_{\mathrm{align}}$ 与梯度，不改变余弦界与梯度方向，只缩放梯度范数。
+
+Lean 映射：`gCosine`、`gCosine_bounds`（别名 `gCos_bounds`）、`gCos_symm`、`gCos_scale_invariant`、`gCos_recovers_euclid`、`gAlignLoss_bounds`、`whitenedCosGrad`、`whitenedCosGrad_norm_sq`、`gCosGrad`、`gCosGrad_whitened`、`gCos_grad_norm`。边界：Lean 形式化的是白化坐标梯度向量、链式法则后的原始坐标向量 `gCosGrad` 及其 $G^{-1}$-对偶范数恒等式；$\nabla_u c$ 的欧氏导数/`HasFDerivAt` 链式法则未在 Lean 中另证，上述坐标求导作为有限维标准微积分前提。
+
+**D8（重叠指标与结构零重叠）。** 设 $G=L^\top L\succ0$，$Q,T$ 列满秩，定义
+$$
+K_Q=Q^\top G Q,\quad K_T=T^\top G T,\quad K_{QT}=Q^\top G T,
+$$
+取 $B_Q=K_Q^{-1/2}$、$B_T=K_T^{-1/2}$（满足 $B_Q^\top K_Q B_Q=I$、$B_T^\top K_T B_T=I$），归一化重叠矩阵
+$$
+M=B_Q^\top K_{QT}B_T=K_Q^{-1/2}K_{QT}K_T^{-1/2},
+\qquad
+\sigma_j=\operatorname{svdvals}(M).
+$$
+**双线性/算子范数界。** 对任意 $x,y$，令 $u=QB_Qx$、$v=TB_Ty$。由 $B_Q^\top K_Q B_Q=I$、$B_T^\top K_T B_T=I$，
+$$
+q_G(u)=x^\top x,\qquad q_G(v)=y^\top y,\qquad
+x^\top My=\langle u,v\rangle_G=(Lu)^\top(Lv).
+$$
+对 $Lu,Lv$ 用 Cauchy–Schwarz：
+$$
+(x^\top My)^2\le (Lu)^\top(Lu)\,(Lv)^\top(Lv)=(x^\top x)(y^\top y).
+$$
+由此推出算子范数 $\|M\|_2\le1$：对任意 $x$，令 $z=M^\top x$，则 $x^\top Mz=z^\top z=\|z\|_2^2$，代入双线性界得 $\|z\|_2^4\le\|x\|_2^2\|z\|_2^2$，故 $\|z\|_2\le\|x\|_2$，即 $\|M^\top x\|_2\le\|x\|_2$，等价于 $\|Mx\|_2\le\|x\|_2$。因此 $M$ 的最大奇异值 $\sigma_{\max}=\|M\|_2\le1$，全部 $\sigma_j\in[0,1]$。
+
+**$\eta_Q(T),\rho_Q(T)$ 界。** 记
+$$
+G_{QQ}=K_Q,\quad G_{TT}=K_T,\quad G_{QT}=K_{QT},\qquad
+\eta_Q(T)=\frac{\operatorname{tr}(K_{QT}^\top K_Q^{-1}K_{QT})}{\operatorname{tr}(K_T)},\quad
+\rho_Q(T)=1-\eta_Q(T).
+$$
+令 $B_Q^{\mathrm{inv}}=K_Q^{1/2}$、$B_T^{\mathrm{inv}}=K_T^{1/2}$，则 $G_{QQ}^{-1}=B_Q B_Q^\top$、$K_{QT}=(B_Q^{\mathrm{inv}})^\top M B_T^{\mathrm{inv}}$，且
+$$
+\operatorname{tr}(K_{QT}^\top K_Q^{-1}K_{QT})
+=\operatorname{tr}\!\big((B_T^{\mathrm{inv}})^\top M^\top M B_T^{\mathrm{inv}}\big)
+=\|M B_T^{\mathrm{inv}}\|_F^2,
+$$
+$$
+\operatorname{tr}(K_T)=\operatorname{tr}\!\big((B_T^{\mathrm{inv}})^\top B_T^{\mathrm{inv}}\big)
+=\|B_T^{\mathrm{inv}}\|_F^2.
+$$
+对 $B_T^{\mathrm{inv}}$ 的每一列用 $\|Mx\|_2\le\|x\|_2$ 得 $\|M B_T^{\mathrm{inv}}\|_F^2\le\|B_T^{\mathrm{inv}}\|_F^2$，且分子 $\ge0$，故 $0\le\eta_Q(T)\le1$、$0\le\rho_Q(T)\le1$。当 $B_T$ 可逆时 $\eta_Q(T)=0\Leftrightarrow M=0\Leftrightarrow Q^\top GT=0$。特别地，当 $T$ 取 $G$-正交归一基（$K_T=I_k$）时，$\eta_Q(T)=\frac1k\sum_j\sigma_j^2$；一般 $K_T$ 下为上述 trace 加权形式。
+
+**白化/尺度不变与 $G=I$。** 由 $G=L^\top L$，
+$$
+M=B_Q^\top Q^\top G T B_T=(LQB_Q)^\top(LTB_T),
+$$
+即 $M$ 就是白化坐标中两组 $G$-正交归一基的欧氏交叉 Gram 矩阵，故所有 $\sigma_j$ 与 $\eta_Q(T)$ 等于白化坐标中的欧氏主余弦/投影比例。$G\mapsto cG$ 时 $K_Q,K_T,K_{QT}$ 同乘 $c$，$B_Q,B_T$ 同乘 $c^{-1/2}$，于是 $M\mapsto c^{-1/2}\cdot c\cdot c^{-1/2}M=M$；$G=I$ 时 $M=B_Q^\top Q^\top T B_T$，恢复 P007 欧氏基线。Lean 映射：`overlapM`、`overlap_bilinear_bound`、`norm_bound_of_bilinear_bound`、`operator_norm_le_of_bilinear_bound`、`overlap_cos_bounds`、`overlap_numerator_eq`、`overlap_trace_removed_bounds`、`overlap_whitening_invariant`、`overlap_scale_invariant`、`overlap_euclid_recovery`。边界：Lean 不直接定义 `svdvals`，而以双线性界 `(xᵀMy)²≤(xᵀx)(yᵀy)` 与算子范数界 `‖Mx‖²≤‖x‖²` 形式化 $\sigma_j\le1$（两者等价于 $\|M\|_2=\sigma_{\max}\le1$）；`overlap_trace_removed_bounds` 使用参数化 $G_{QQ}^{-1}=B_QB_Q^\top$、$G_{QT}=(B_Q^{\mathrm{inv}})^\top M B_T^{\mathrm{inv}}$、$G_{TT}=(B_T^{\mathrm{inv}})^\top B_T^{\mathrm{inv}}$ 并假设 $B_Q^{\mathrm{inv}}B_Q=I$，不重证矩阵逆平方根存在性。
+
+**D9（结构零重叠定理）。** 设 $G$ 对称、$Q$ 的列张成 $G$ 的不变子空间（即存在 $W$ 使 $GQ=QW$；例如 $G$ 是 $C_{\text{anchor}}$ 的任意谱函数、$Q$ 为 $C_{\text{anchor}}$ 的 top-$r$ 特征向量），且 $T$ 已按欧氏口径去偏 $Q^\top T=0$。则
+$$
+Q^\top G T=(GQ)^\top T=(QW)^\top T=W^\top Q^\top T=0 .
+$$
+因此 $K_{QT}=Q^\top GT=0$，$M=K_Q^{-1/2}K_{QT}K_T^{-1/2}=0$、$\sigma_j=0$；在 $\operatorname{tr}K_T>0$ 时 $\eta_Q(T)=0$、$\rho_Q(T)=1$：**任何只由 $C_{\text{anchor}}$ 自身谱构造的 $G$（包括 `anchor_cov`、`anchor_prec`）都不可能检测 Q/T 错位**；P007 观测到的 $10^{-15}$ 重叠正是该结构零重叠，不是几何对齐的正面证据。Lean 映射：`spectralMetric_structural_zero_overlap`（由 $G^\top=G$、$GQ=QW$、$Q^\top T=0$ 证明 $Q^\top GT=0$、`overlapEta=0`、`overlapRho=1`）。该定理直接约束度量选择：用于诊断/旋转 Q/T 的度量（点态 $\mathbf G_\theta(z,c)$ 或静态诊断基线）必须包含独立几何信息（条件残差 `anchor_cond_prec`、残差 `res_prec` 或 decoder pullback），不能只用 $C_{\text{anchor}}$ 的谱函数；若内生头退化为 $C_{\text{anchor}}$ 的谱函数，同样结构零重叠。
+
+**D10（完整 decoder Jacobian 拉回）。** 设 decoder 输出头前隐藏映射 $h=F(z)$，$z\in\mathbb R^{L\times d}$，$h\in\mathbb R^{L\times d_h}$，输出头线性权重 $W\in\mathbb R^{V\times d_h}$，$G_{\text{head}}=W^\top W\succeq0$。用索引 $(i,p)\in\{1,\dots,d_h\}\times\{1,\dots,L\}$ 表示 token $p$ 的第 $i$ 个隐藏维，令 $H=I_L\otimes G_{\text{head}}$，即
+$$
+H_{(i,p),(j,q)}=\delta_{pq}(G_{\text{head}})_{ij},
+$$
+并记 $J=J_F(z):\mathbb R^{L\times d}\to\mathbb R^{L\times d_h}$ 按同一索引写成矩阵 `Matrix (Fin dh × Fin L) (Fin d × Fin L)`。输入扰动 $u\in\mathbb R^{L\times d}$ 的拉回度量为
+$$
+G^{\text{dec}}(z)=J^\top H J=J^\top(I_L\otimes G_{\text{head}})J,\qquad
+\langle u,v\rangle_{G^{\text{dec}}(z)}
+=\sum_{p=1}^L (Ju)_p^\top G_{\text{head}}(Jv)_p .
+$$
+
+1. **PSD**：若 $G_{\text{head}}=W^\top W$，则
+$$
+q_{G^{\text{dec}}(z)}(u)=u^\top J^\top HJu
+=(Ju)^\top H(Ju)=\sum_{p=1}^L\|W(Ju)_p\|_2^2\ge0,
+$$
+故 $G^{\text{dec}}(z)\succeq0$；Lean `decPullback_psd` 用 `qFormAny_conj` 把二次型拉回到 $H$，再用块对角 Gram 分解 `headBlock_gram` 与 `qFormAny_transpose_mul_self` 得到平方和。
+2. **正定条件**：若 $J$ 列满秩（$\ker J=\{0\}$）且 $W$ 列满秩（$\ker W=\{0\}$），则对 $u\neq0$ 有 $Ju\neq0$，故存在 token $p$ 使 $(Ju)_p\neq0$，进而 $W(Ju)_p\neq0$，平方和严格为正，即 $G^{\text{dec}}(z)\succ0$；反之若 $J$ 或 $W$ 有非零核，可取相应非零 $u$ 使 $Ju=0$ 或 $W(Ju)_p=0$，得到零方向。Lean `decPullback_pd` 以 `Function.Injective (fun u => J *ᵥ u)` 与 `Function.Injective (fun x => W *ᵥ x)` 为假设，借助 `blockDiagonal_injective` 与正定二次型 `dotProduct_self_pos_any` 证明。
+3. **秩上界**：矩阵乘法不增秩，故
+$$
+\operatorname{rank}G^{\text{dec}}(z)
+=\operatorname{rank}(J^\top HJ)
+\le\operatorname{rank}(J^\top H)
+\le\operatorname{rank}(H)
+\le L\operatorname{rank}(G_{\text{head}}),
+$$
+且秩不超过列数 $Ld$，故 $\operatorname{rank}G^{\text{dec}}(z)\le\min(Ld,L\operatorname{rank}G_{\text{head}})$。最后一步的理由是：$H$ 的列空间是 $L$ 个块 $p$ 的直和，每块只取 $G_{\text{head}}$ 的列空间 $\operatorname{range}(G_{\text{head}})$；取该空间的基 $g_1,\dots,g_r$（$r=\operatorname{rank}G_{\text{head}}$），则 $H$ 的列全部由 $Lr$ 个块嵌入向量 $e_p\otimes g_j$ 张成，故 $\operatorname{rank}H\le Lr$。Lean `rank_headBlock_le` 用 `Matrix.rank_eq_finrank_span_cols`、`Module.finBasis` 与 `finrank_span_finset_le_card` 实现该生成集计数，`decPullback_rank_bound` 合并列数界与块对角秩界。
+4. **线性头特例**：当 $F$ 为恒等映射（$d=d_h$，$J=I$）时，$G^{\text{dec}}=I_L\otimes W^\top W$，即 P007 的 `dec_head_*` 只是 $F=I$ 的特例；Lean `decPullback_linear_head_special_case` 给出 `decPullback L 1 (Wᵀ*W) = headBlock L (Wᵀ*W)`。完整非线性 $F$（注意力跨 token 混合、LayerNorm/MLP）会额外产生 token 间耦合与 $z$ 依赖，不能由线性头代理替代。
+5. **anchor/residual 平均与组合**：对 anchor 与 residual 两种输入扰动分别取样本/位置加权平均
+$$
+G_{\text{anchor},m}^{\text{dec}}
+=\sum_{s}w_s\sum_{p\in\mathcal V_s}
+\big(J_{s,p}^{\text{anchor}}\big)^\top G_{\text{head},m}J_{s,p}^{\text{anchor}},
+\quad
+G_{\text{res},m}^{\text{dec}}
+=\sum_{s}w_s\sum_{\ell}\sum_{p\in\mathcal V_s}
+\big(J_{s,\ell,p}^{\text{res}}\big)^\top G_{\text{head},m}J_{s,\ell,p}^{\text{res}},
+$$
+其中 $m\in\{\text{text},\text{image}\}$，$w_s\ge0$；每项 PSD，非负加权和 PSD，故两个平均都保持 PSD（Lean `decPullbackAvg_psd`、`decPullback_anchor_psd`、`decPullback_residual_psd`）。组合模态取各自 trace 归一化后的等权平均
+$$
+\hat G=G/\big(\operatorname{tr}G/d\big)=\frac{d}{\operatorname{tr}G}G,\qquad
+G_{\text{comb}}=\tfrac12(\hat G_{\text{text}}+\hat G_{\text{image}}),
+$$
+当 $\operatorname{tr}G\ge0$ 时 $\hat G$ 为 PSD 的非负标量倍（$\operatorname{tr}G>0$ 时保持归一化），故 $G_{\text{comb}}\succeq0$，再进 $\operatorname{ND}_\alpha$；Lean `traceNormalize_psd`、`decPullback_comb_psd` 形式化该 PSD 保持性（要求 `Matrix.trace G ≥ 0`，不把零迹归一化作为可执行分支）。
+6. **数值边界**：P008 以中心差分 $\varepsilon=10^{-3}$ 在 float32 decoder 上估计 $J_F$：截断误差 $O(\varepsilon^2)$（$F$ 局部光滑时）、舍入误差 $O(\epsilon_{\text{fp}}/\varepsilon)$；P008 的子集采样与有限差分误差不进入上述 PSD/PD/秩/特例恒等式，后者是精确代数命题。
+
+Lean 映射：`headBlock`、`decPullback`、`qFormAny`、`decPullback_psd`、`decPullback_pd`、`rank_headBlock_le`、`decPullback_rank_bound`、`decPullback_linear_head_special_case`、`weightedAvgMat_psd`、`decPullbackAvg_psd`、`decPullback_anchor_psd`、`decPullback_residual_psd`、`traceNormalize_psd`、`decPullback_comb_psd`。边界：Lean 用乘积索引 `Fin dh × Fin L`/`Fin d × Fin L` 与 `Matrix.blockDiagonal` 直接表示 $I_L\otimes G_{\text{head}}$，不依赖 `Fin (L*d)` 重排；`decPullback_pd` 的列满秩以 `mulVec` 单射假设给出，未从矩阵行列式或奇异值另行定义；平均命题假设非负权重，不声称采样权重估计一致性。
+
+**4. 度量选择准则、静态基线判读与 P007/P008 证据。** 由 D9，静态候选度量分成两类：
+
+- **自谱度量（不可用于检验 Q/T 错位）**：`anchor_cov`、`anchor_prec`（$C_{\text{anchor}}$ 的谱函数）。它们对 Q/T 的重叠恒为 0，只能用于检查“度量与语义基同构”时的退化行为，不能作为 $G$-正交化有效性的证据。
+- **独立几何度量（可改变 Q/T 相对方向）**：`anchor_cond_prec`、`res_cov`、`res_prec`、完整 decoder pullback（以及后续可选的低秩/正则组合）。P007 显示在 E008/E020 s4900 上：
+  - `anchor_cond_prec`：pc_max 0.410/0.403，trace residual 0.924/0.921，cond 7.47e3/7.31e3；门控快照 $g$ 从欧氏 0.266/0.278 变为 0.318/0.322（`anchor_cov` 0.420/0.447、`anchor_prec` 0.080/0.080），说明度量改变门控语义且不是 no-op。
+  - `res_prec`：pc_max 0.796/0.776，trace residual 0.595/0.608，cond 1.41e4/1.51e4；协方差迹噪声份额从欧氏 0.144/0.142 变为 0.0316/0.0316（`res_cov` 0.566/0.585），说明精度度量强烈重加权噪声子空间。
+  - `dec_head_text`：pc_max 0.9989/0.9989、trace residual 0.014/0.015，几乎完全重叠且 cond ~8.2e4；`dec_head_image`：pc_max 0.242/0.310、trace residual 0.978/0.972。线性头代理给出“文本头近完全重叠、图像头弱重叠”的强模态分裂，但它是 $F=I$ 的常数代理；P008 完整 decoder 拉回显示图像模态实际 pc_max 0.981–0.998、文本模态 0.909–0.991，且条件数 3e4–1.4e5（raw 4e4–3.3e6），说明线性头代理对图像模态严重低估重叠，而完整拉回本身病态且近共线。
+  - 两个 checkpoint 的几何模式高度相似，未见 E008/E020 s4900 的剧烈分化；但绝对门控/噪声份额是离线快照值，不能与 E020 训练期 EMA 读数直接比较。
+
+基于以上证据与 D9，当前结论应从“选哪个固定分辨率候选”改为以下定义与实现顺序（**均非默认值**）：
+
+1. **静态候选只作诊断基线与消融臂**：`res_prec`（残差侧，P007 中重叠与条件数相对可接受且非结构零）、`anchor_cond_prec`（anchor 通道，含跨模态条件信息且非结构零）以及完整 decoder pullback（条件数 $10^4$–$10^5$ 且近共线，只作诊断/强正则低秩对照）都不写成按分辨率索引的固定输入条件；首轮静态基线 screen 仅用于验证度量层接线与退化路径，不作为最终机制。静态基线阻尼主值 $\alpha=10^{-3}$，敏感性 $10^{-4}/10^{-2}$，先做 D1 的迹归一与阻尼。`dec_head_text` 与 `anchor_cov/prec` 不作主候选：前者条件数过高且只是线性头代理，后者由 D9 结构零重叠。
+2. **主机制是定义 E0 的内生 $\mathbf G_\theta(z,c)$**：由模型从当前状态/上下文与 PGSA-NRS 可观测反馈（`noise_share`、门控、区域残差等，是否 stop-grad 由预注册决定）预测 SPD 精度算子；输入/目标必须包含独立几何信息，避免退化为 $C_{\text{anchor}}$ 的谱函数触发 D9。先采用有界对角/低秩/Cholesky 参数化（而非完整 $d\times d$ 自由矩阵），并强制迹归一、谱界、条件数上界与 $I$ 回退，避免 P008 所示 $10^4$–$10^6$ 病态。
+3. **防塌缩与跨尺度评测**：学习目标需含任务损失、有效精度代价与恒等/谱正则，监控全 $I$、全粗/全细、单方向主导与路由 free 占比塌缩；评测必须覆盖不同输入尺度/分辨率与多 token 位置，而非只在一个固定分辨率上比较损失。静态候选与内生头都至少报告 `euclid`、静态基线和内生头三组对照，并预注册停止/回退规则。
+
+**5. 与现行 PGSA-NRS/数学契约及内生学习的对应。** 本节不改变 $Z$ 的连续性、语义量化瓶颈、反塌缩约束或 B=1/g=4 的微批结构：对任意给定 $G$（静态基线或点态 $\mathbf G_\theta(z,c)$），$G$ 只作用于 EMA 统计得到的基、投影、门控标量、对齐余弦与噪声份额，全部是 $d\times d$ 二次型/线性代数操作；$G=I$ 时所有公式逐项退化为 §2.2.307–309 的现行实现（D2–D8 的恢复命题）。度量层代数命题本身不引入额外可学习参数或离散码本；噪声份额仍由投影能量比定义，保持 $[0,1]$ 界（D4），软收缩（若启用）仍是 $G$-范数收缩（D5），门控白化只改变协方差坐标，不改变 Kish $n_{\mathrm{eff}}$、自由度校正和相对退火的结构（D6），对齐余弦仍是有界余弦（D7）。但内生 $\mathbf G_\theta$ 是一个新的可学习精度算子头：它必须保持 $Z$ 连续、无量化瓶颈、按样本/token 计算且不依赖 batch 统计，并显式满足定义 E0 的谱界、迹归一与 fail-closed 回退；这些是**待证明/待检验的 DEV 约束**，不是 D1–D10 已证结论。故本节与 `math/current-contract.md` 的边界兼容，但**尚未**证明内生头可辨识、不塌缩、训练收敛或改善语义/重建收益，必须补 Lean 有界性/退化/反塌缩命题与预注册多尺度 screen。
+
+**6. 实现映射（opt-in，默认关闭；度量层基础实现已落地，内生有效分辨率头与 screen 待实现/预注册）。** Lean D1–D10 通过后，已按最小改动落地度量层基础实现与 $G=I$ 退化路径；默认 `metric=None`/单位阵走欧氏分支，旧路径不变：
+
+- `model/optin/geometry.py`（已实现）：共享度量工具 `apply_metric`、`metric_quad`、`metric_norm`、`normalize_metric`、`metric_cosine`、`metric_orthogonalize`、`metric_gram_schmidt`、`metric_soft_shrink`、`is_identity_metric` 与 `GateBundle`；`metric=None`/显式 $G=I$ 一律走欧氏退化分支，非单位 $G$（静态基线或点态内生 $\mathbf G_\theta$）支持 `[d,d]`/`[B,d,d]`，由调用方 stop-grad；per-token `[B,L,d,d]` 与低秩头路径尚未实现。
+- `model/optin/pgsa_nrs.py`（已实现 opt-in）：`PGSANRSState` 增加 `metric_g` buffer 与 `set_metric`/`metric_matrix`；`_refresh_basis`、`pgsa_noise_share`、`pgsa_gated_alignment`、`pgsa_soft_shrink` 等增加 $G$ 分支；`metric_g` 为空/单位阵时走现有欧氏分支。当前由调用方显式 `set_metric` 注入固定度量；定义 E0 的内生精度头、参数化、学习目标、配置与初始化/恢复尚未实现，不能把现有接口当作“已学会有效分辨率”。静态候选自动构造（`res_prec`/`anchor_cond_prec` 的 $\operatorname{ND}_\alpha$、白化因子缓存与 fail-closed 诊断）也尚未加入默认配置；如实现仅作为离线探测/消融基线，建议配置默认 `"euclid"`，不把静态候选写成按分辨率索引的默认条件。
+- 测试（`tests/` 只放通过 Lean 与契约登记的不变量测试）：`G=I` 恢复现行 PGSA-NRS 各标量/损失；D2–D8 的代数恒等式（幂等、Pythagoras、正交性、份额界、门控不变性、余弦界、软收缩范数恒等式）；秩亏/空基/非 SPD 输入及定义 E0 越界/非有限度量的 fail-closed；`B=1,g=4` 与 `g=1` 的 CPU tiny 前向/反向/更新/保存恢复；度量层代数路径无新参数、$Z$ 连续。内生头实现后还需增加参数量/初始化/恢复、谱界与退化行为的聚焦验证（按 `tests/` 准入规则登记，不得把 DEV 候选直接作为正式测试）。
+- 预注册 screen（后续，分两段）：(a) 静态基线接线 screen：从冻结 E008 s6500（或与现有 E023 一致的 resume 起点）开始，比较 `euclid` 与静态诊断基线（如 `res_prec+anchor_cond_prec`），仅验证度量层不影响旧路径、有限稳定与退化路径，不把静态结果当作学习型分辨率证明；(b) 主机制 screen：比较 `euclid`、静态基线与定义 E0 的内生 $\mathbf G_\theta$ 头，保持 seed、步数、数据、B=1/g=4、退火与权重不变，主指标预注册包含配对短训的 `own−q`/内容 CE/语义 cos/噪声份额/门控/损失稳定性以及**多输入尺度/多 token 位置一致性**与 anti-collapse 诊断，并设置停止/回退规则；不得在看到 P008 或中途读数后改主指标。完整 decoder pullback 仅作诊断/强正则基线，不在首轮内生 screen 中混入。
+
+**7. 小 batch、规模与 GPU 代价。** 设潜维 $d$（现有 $d=256$，中档 $d\le4096$）。
+
+- **存储**：$C_{ii},C_{tt},C_{it},C_{\text{res}}$ 已是现有 $O(d^2)$ EMA buffer；静态基线度量 $G$/$L$ 或特征缓存为常数个 $d\times d$ 矩阵（$d=256$ 时每个约 0.25MB float32 / 0.5MB float64），总增量 $O(d^2)$，与 $B$ 无关。内生头若采用对角+低秩参数化，新增参数/激活约 $O(dk)$（按样本）或 $O(Ldk)$（按 token），不得为每个 token 物化 $d\times d$ 矩阵；若直接预测完整 $d\times d$，存储/算力会随 $L d^2$ 增长，不作为可扩展方案。
+- **每步/每次刷新算力**：$\mathbf G$-投影/去偏/白化门控/余弦/噪声份额是 $O(d^2 k)$ 或 $O(d^3)$（门控岭解/协方差白化）操作，$k\le r_Q+r_T=24$；静态基线的 $\operatorname{ND}_\alpha$ 与白化分解 $O(d^3)$，只在 `update_every`（现有 10 步）刷新基/度量时执行，不在每个 microbatch 重复做特征分解。$d=256$ 时 $d^3\approx1.7\times10^7$，相对每步 transformer 前向/反向可忽略；在 GPU 上走 `torch.linalg.eigh`/`solve`/小矩阵 `matmul`，无自定义 kernel、无跨样本大 batch 统计；B=1/g=4 与 g=1 同构。内生 $\mathbf G_\theta$ 头额外前向/反向约 $O(Ldk)$（低秩/对角），谱裁剪/归一化 $O(Ldk)$ 或按样本共享 $O(dk)$；需做 profiling，不能引入每 token 的 $O(d^3)$ 求逆。
+- **中/大档扩展**：$d$ 增大到数千时 $O(d^3)$ 的每 10 步全特征分解可能成为瓶颈；预留路径为（a）增大 `update_every`/只在检查点刷新，（b）对协方差做低秩/随机化特征分解或 Cholesky 递推（协方差本身仍 EMA 增量更新），（c）`res_prec` 通过解线性系统而非显式求逆。内生头优先 Woodbury/低秩/对角路径，避免每 token 完整矩阵分解。首轮实现保持 $d\le$ 中档直接 eigh，并在文档中标注大档需 profiling；不得假设全量数据或大 batch。
+- **增量/恢复**：静态基线的度量与基由 EMA 协方差决定，协方差 buffer 随 ckpt 保存/恢复即可；内生头的参数（及可选慢 EMA/冻结目标）随 ckpt 保存/恢复，EMA 协方差/可预测性反馈只作为输入或目标来源。分布漂移下需用慢 EMA/停止梯度/冻结目标防止度量追逐噪声；阻尼、谱裁剪与迹归一保证病态/漂移时不产生 NaN；若某步度量失效或非 SPD/越界，按 I2 fail-closed 回退到 `euclid`/$I$ 并记录，不破坏 checkpoint 兼容性。
+
+**8. 非声称与后续顺序。** 本节不声称：静态或内生 $\mathbf G$-正交 PGSA-NRS 会改善 E020 的 `own−q` 回退或任何下游指标；`res_prec`/`anchor_cond_prec` 是唯一或最优度量或应被固定为分辨率条件；定义 E0 的 $\mathbf G_\theta$ 头可辨识、不塌缩、可学习到有用有效分辨率或优于静态/`euclid` 基线；P007/P008 的子集估计、离线快照与有限差分误差代表训练期 EMA；完整 decoder Jacobian 拉回可直接用于训练期（P008 只是只读探针，且只对最终 token Z 拉回，不含 encoder 后处理 Jacobian）；D1–D10 只证明任意给定 SPD $G$ 的代数恒等式，不证明 $\theta\mapsto\mathbf G_\theta$ 的学习动力学或训练收益；$G=I$ 退化命题之外没有训练收益结论。
+
+后续顺序（严格门禁）：① 完成 P008 探针报告/README/索引同步（只读）；②（已完成）D1–D10 完整矩阵推导与 Lean 已写入并通过单文件与全量 `lake build`（无 `sorry`/`admit`/新增 `axiom`），索引已同步；`math/current-contract.md` 待实际启用时更新；③（部分完成）度量层基础实现与 $G=I$ 退化路径已以 opt-in 落地（默认关闭）；待完成定义 E0 的内生 $\mathbf G_\theta$ 头/参数化/目标/配置、其谱界/迹归一/恒等退化/反塌缩 Lean 命题、以及 `B=1,g=4`/`g=1` CPU tiny 冒烟；④ 先做静态基线接线 screen（仅诊断），再预注册内生有效分辨率主 screen，比较 `euclid`、静态基线与内生头并覆盖多尺度/多 token 评测、anti-collapse 门与停止/回退规则；⑤ 只有内生 screen 通过且审阅后才考虑扩展完整 decoder pullback 训练期版本或 Option B。任何一步失败按预注册停止，不绕过 Lean 或直接改默认。
+
+---
+
+## <a id="sec-2.2.311"></a>§2.2.311 PGSA-NRS → SPT 接口：角色涌现、在线统计与内生有效分辨率度量退化路径（DEV；数学推导 + Lean `PgsaNrsSptInterface.lean`；目标接口已 opt-in 实现，旧三路仅作消融基线；本地 tiny 100/300 步冒烟已完成，未预注册）
+
+**0. 状态与目标（2026-12-27 修订）。** 本节承接 §2.2.307–310（PGSA-NRS）、§4.1.14（SPT）与 `Architecture.md` §2.3/§2.6 的可预测性边界、内生有效分辨率与相对噪声更新，但目标架构不再把“共享可预测 / 同模态私有可预测 / 不可预测”提前定义成结构槽位、固定基或路由标签。按 `Architecture.md` §2.3：在瑞利型分辨率极限下总存在不可精确判定的模糊带，private/shared、noise/signal、可预测/不可预测都只是相对于当前条件、分辨率、模型容量与反馈量的相对描述；它们应是学习过程中的软后验、可观测读数，并且可以在数据分布、条件与反馈变化时迁移——当前不可预测的内容可能变得可预测，原先由 decoder 承担的细节可能迁移回 \(Z\)，私有内容也可能迁移为共享对齐。因此：
+
+- **目标接口**：PGSA-NRS 只向 SPT 提供在线可观测统计（预测残差、跨模态/同模态条件预测增益、不确定性、反馈误差，以及可选的精度算子 \(\mathbf G_\theta(z,c)\)），不提供语义/噪声基角色标签、三路 token 掩码或 `g_private` 预分配。
+- **目标 SPT**：采用统一连续输运主干与学习型连续软调制，不设三路 `shared/private/free` router、独立 `private_reader` 或按角色划分的专家分支；也不要求引入 MoE/匿名专家混合——普通 Transformer 共享主干足以承载，软调制只是连续标量/向量调制而非角色分类。角色由跨模态预测/对齐、同模态预测、decoder 残余建模、连续容量/反塌缩约束与在线反馈的竞争在学习中涌现，并允许持续迁移。
+- **旧接口定位**：`GateBundle`、三路 router、token 代理分数与 `private_reader` 仅保留为 opt-in 消融基线，不是目标接口，不应继续扩展。本文保留其代数与 Lean 证明，用于说明旧基线的行为与安全边界，不把它们当作目标架构语义。
+- **度量与退化路径**：有效分辨率不是预先给定的离散条件；\(\mathbf G_\theta(z,c)\)（或静态诊断基线的任意 SPD \(G\)）是点态精度算子，不是语义/噪声分类器；\(\mathbf G_\theta=I\) 仍固定为逐项退回现行欧氏公式的退化路径。代码已按 opt-in 实现静态/注入度量接口、旧三路消融基线，以及目标 `OnlineStats` → SPT 连续软调制（`spt_use_online_stats`，默认关闭、旧路径不变）；目标五项损失竞争当前映射到既有训练项（跨模态/同模态/decoder/反塌缩正则，`L_fb` 未接线），定义 E0 的内生有效分辨率学习头仍未实现。本节证明任意给定 \(G\) 的度量/旧接口代数不变量，以及目标接口的连续软调制有界/严格正/单调迁移、统计无效 fail-closed 与五项损失非负等有限代数边界（S1–S8），**不**声称训练收益、角色涌现/迁移的语义必然性、在线优化收敛、度量估计一致性、内生头可学习性/不塌缩或下游指标。§2.2.310 的完整矩阵推导与 Lean \(D1\)–\(D10\) 已补齐并通过编译；本节 Lean 覆盖接口核心 I/N/P/R/T/D、扩展命题 I2/N3/N4/P2/R3/T3/T4/D4 及目标接口 S1–S8，其中 I/N/P/D 与 S1–S8 为目标架构可复用的度量/接口代数，R/T 仅对应旧三路消融基线，均已补齐推导与形式化证明。
+
+**1. 接口对象。**
+
+- **目标在线统计接口 `OnlineStats`（DEV 定义，未实现）**：PGSA-NRS 导出给 SPT 的在线统计容器只包含当前条件下可测量的量：`residual`（残差/不确定性代理）、`predictability`（`[0,1]` 连续可预测性后验）、可选 `metric`（精度算子 \(\mathbf G_\theta(z,c)\)）、`anneal`、`n_eff` 与 `valid`；具体字段/形状/有效性见 §1.1。全部为 detached 统计或由训练目标端到端学习的软调制输入，不携带“shared/private/noise”硬标签、语义/噪声基角色或 token 级预分类掩码。`valid=False`、字段缺失/非有限或度量非 SPD 时 fail-closed 退回 \(\mathbf G_\theta=I\) 与中性调制 \(m=1\)；统计量须声明有效样本数边界（小 batch/EMA 见 §2.2.309）。
+- **旧 GateBundle（仅 opt-in 消融基线，不是目标接口）**：PGSA-NRS 曾导出给 SPT 的 detached 两模态接口
+  $$
+  \mathcal B=(\bar g_s,\bar g_p,\bar h,\ \tau_s,\tau_p,\tau_f,\ U_Q,U_T,\ \mathbf G,\ \eta,\ \text{valid}),
+  $$
+  其中 \(\bar g_s,\bar g_p,\bar h\in[0,1]\) 分别为共享/私有/噪声份额（样本级），\(\tau_\bullet\) 为 token 级代理分数，\(U_Q,U_T\) 为语义/噪声基，\(\mathbf G\) 可为 `None`/单位阵（表示 \(I\)），也可为定义 E0 的内生有效分辨率头输出的点态 SPD 度量 \(\mathbf G_\theta(z,c)\) 或离线静态诊断基线；它不是预先给定的分辨率标签。\(\eta\in[0,1]\) 为退火因子；全部 stop-grad。字段缺失或无效（非有限/非 SPD/越界）时 SPT 侧 fail-closed 退回 \(\mathbf G=I\) 与无路由路径。该接口只用于对照消融，不应作为后续目标架构的控制输入。
+- **内生有效分辨率接口（DEV 目标）**：定义 E0 的精度头从当前状态、上下文及可观测反馈预测 \(\mathbf G_\theta(z,c)\succ0\)，经 `set_metric`/GateBundle 注入 PGSA-NRS 与 SPT；目标函数、参数化、谱界/迹归一与 stop-grad 边界见 §2.2.310 定义 E0。这里的 \(\mathbf G_\theta\) 是连续精度/有效分辨率算子，不承担语义/噪声分割或角色分类。当前代码只支持调用方显式注入 `metric`（静态基线或已算出的内生输出），尚未实现学习头/配置/训练目标；因此当前接口的能力边界仍是“可消费给定 SPD 度量”，不是“已学会调节有效分辨率”。
+- **度量工具**：对 \(G\in\mathbb R^{d\times d}\)（对称正定，或在所用方向正定）定义
+  $$
+  \langle x,y\rangle_G=x^\top G y,\quad
+  q_G(x)=\langle x,x\rangle_G,\quad
+  \|x\|_G=\sqrt{q_G(x)},
+  $$
+  $$
+  \hat u_G=\frac{u}{\|u\|_G},\quad
+  E_G(\delta,v)=\tfrac12\delta\,q_G(v),\quad
+  \cos_G(a,b)=\frac{\langle a,b\rangle_G}{\|a\|_G\|b\|_G},
+  \quad
+  P_{G,b}(x)=\frac{\langle b,x\rangle_G}{\langle b,b\rangle_G}\,b .
+  $$
+  `G=None` 或显式 \(G=I\) 在代码中统一走欧氏分支；非单位 \(G\) 走上述 \(G\)-分支。
+- **旧三路 router（仅 opt-in 消融基线，不是目标接口）**：第 \(k\) 步对每个目标 token，router 头给出原始概率 \((p_s,p_p,p_f)\)（代码为 3 类 softmax），GateBundle 给出掩码 \((\mu_s,\mu_p,\mu_f)\in[0,1]^3\)（缺失视为 1）。令
+  $$
+  w_i=p_i\mu_i,\quad W=\sum_{i\in\{s,p,f\}}w_i,\quad
+  \tilde p_i=\begin{cases}w_i/W,&W>0,\\0,&W=0,\end{cases}
+  $$
+  更新权重取 \(w_{\mathrm{upd}}=\tilde p_s+\tilde p_p=1-\tilde p_f\)（\(W>0\) 时）；free 分支不更新。旧基线中 router 与 token 掩码共同构成细节/更新分配，但这是**提前按角色分流**的消融设计，目标架构不再采用：角色不是固定类别，硬掩码会阻断当前不可预测内容后续变为可预测的迁移路径。旧 SPT 更新为
+  $$
+  z_{k+1}=z_k+\Delta_k\,w_{\mathrm{upd}}\,\hat u_G(z_k,c_s,c_p,k),
+  $$
+  其中 \(\hat u_G\) 是方向头输出按 \(G\)-范数单位化的切向量；无 router 时 \(w_{\mathrm{upd}}=1\)。目标架构的更新权重只允许由统一主干端到端学习的连续软调制给出，不按 shared/private/free 角色分类，也不使用硬 token 掩码。
+- **token 代理分数（仅旧消融基线）**：对中心化 token 残差 \(x_\ell\)，令 \(e_s,e_f,e_{\mathrm{tot}}\) 分别为语义基、噪声基与总 \(G\)-能量（基为 \(G\)-正交归一）；旧代码取 \(\mathrm{denom}=e_{\mathrm{tot}}+\epsilon\) 并逐项 clamp：
+  $$
+  \tau_s=\operatorname{clamp}_{[0,1]}(e_s/\mathrm{denom}),\quad
+  \tau_f=\operatorname{clamp}_{[0,1]}(e_f/\mathrm{denom}),\quad
+  \tau_p=\operatorname{clamp}_{[0,1]}(1-\tau_s-\tau_f).
+  $$
+  \(\epsilon=0\) 时退化为 T1 的理想比值；\(\epsilon>0\) 的实际公式见 T1′。basis 无效时三路均为 0（T4）；无效 token 乘 0（T2）。该 \(\tau_p\) 是旧基线的“剩余能量”代理，**不是**独立训练的私有可预测性估计；目标架构不导出此类 token 角色分数。
+- **相对噪声**：按 `Architecture.md` §2.6 的更新，把有限训练下 \(Z\) 中残余写成
+  $$
+  N_{\mathrm{res}}=N_{\mathrm{epi}}+N_{\mathrm{nuis}}+N_{\mathrm{ale}},\qquad N_{\mathrm{epi}},N_{\mathrm{nuis}},N_{\mathrm{ale}}\ge 0,
+  $$
+  分别表示可约残余、模态/测量干扰与条件不可约随机性；encoder 去噪/可预测结构提取、decoder 条件采样、反馈修正降低可约项，且原先由 decoder 承担的细节可在变得可预测时迁回 \(Z\)。本节的 \(D\) 命题只给代数边界，不证明学习一定按某速率降低 \(N_{\mathrm{epi}}\)，也不证明角色按某方向迁移。
+
+**1.1 目标接口 `OnlineStats`（DEV 定义，未实现）。**
+
+PGSA-NRS 只导出 detached 在线统计，不导出角色标签、语义/噪声基或 token 掩码。目标数据容器字段：
+
+| 字段 | 形状/类型 | 语义与有效性 |
+|---|---|---|
+| `residual` | `None` 或 `[B,L]`/`[B,L,1]` | 非负有限 token 残差/不确定性代理，由当前 \(G\)-度量下中心化残差能量开方得到；不区分 shared/private/noise |
+| `predictability` | `None` 或标量/`[B]`/`[B,L]`/`[B,L,1]` | `[0,1]` 有限连续可预测性后验（如 §2.2.309 的 `clip(R²_adj/c,0,1)`），不是角色标签 |
+| `metric` | `None` 或 `[d,d]`/`[B,d,d]` | 可选点态 SPD 精度算子 \(\mathbf G_\theta(z,c)\)；不是语义/噪声分割 |
+| `anneal` | `float` | `[0,1]` 有限相对退火/置信系数，初始为 0 以保持基线 |
+| `n_eff` | `float` | 有限非负有效样本量（Kish）；提供 `residual`/`predictability` 时须 `>0` |
+| `valid` | `bool` | 仅当至少一个内容字段存在且所有已提供字段有限/域合法、metric 有限 SPD、`anneal∈[0,1]`、`n_eff` 条件满足时为 True |
+
+消费规则：`valid=False` 或任一字段校验失败时 fail-closed：\(G_{\mathrm{eff}}=I\)、软调制 \(m=1\)、不读取任何残差/可预测性特征；`spt_metric_mode="none"` 仍严格 \(G_{\mathrm{eff}}=I\) 且忽略 `metric`；`g_r` 仅消费有效 `OnlineStats.metric`（显式测试 `metric` 仍按现有优先级）。旧 `GateBundle` 字段不再进入目标接口。
+
+**1.2 SPT 统一输运与连续软调制（DEV 定义）。**
+
+- 不设 `shared/private/free` router、`private_reader` 或 MoE/专家分支；所有模态上下文 \(c\) 经统一 `cond_reader`/注意力进入同一主干，保留既有 sample-level 输运门 \(g_k\)、步长/停止头。
+- 第 \(k\) 步对目标 token \(l\)，令 \(h_{k,l}\) 为主干输出，\(r_{k,l},p_{k,l}\) 为有效 `OnlineStats` 广播到 token 的残差与可预测性（缺失/无效填 0），\(\eta\in[0,1]\) 为 `anneal`。定义有界特征 \(\tilde r=r/(1+r)\)，由共享标量头输出证据 logit：
+  $$
+  a_{k,l}=\operatorname{MLP}_m([h_{k,l},\tilde r_{k,l},p_{k,l},\eta]),\qquad
+  m_{k,l}=1-\eta_{\mathrm{eff}}\,\sigma(-a_{k,l}),
+  $$
+  其中 \(\eta_{\mathrm{eff}}=\eta\)（`OnlineStats.valid=True`）或 \(0\)（无效）；\(\sigma\) 为 sigmoid。该式只输出一个连续标量调制，不输出角色类别；\(\eta\in[0,1]\) 且有限 logit 时 \(0<m_{k,l}\le1\)，无硬零掩码；\(\eta=0\) 或统计无效时 \(m=1\) 精确退回基线。
+- 更新与路径能量：
+  $$
+  \hat u_G=\frac{u}{\|u\|_G},\quad
+  \Delta_k=g_k\,[\Delta_{\min}+(\Delta_{\max}-\Delta_{\min})\sigma(\text{step\_logit}_k)],\quad
+  z_{k+1,l}=z_{k,l}+\Delta_k\,m_{k,l}\,\hat u_{G,l},
+  $$
+  $$
+  E_G=\frac12\Delta_k\,\frac{1}{|V|}\sum_{l\in V}m_{k,l}^2
+  \quad(\|\hat u_{G,l}\|_G=1).
+  $$
+  与现行 SPT 相比只多出连续 \(m\)（\(m=1\) 时逐项一致）；\(G_{\mathrm{eff}}=I\) 时 \(\hat u\) 与能量退化为欧氏公式（I1/N1–N4）。统计输入 detached，但 `MLP_m` 与 \(m\) 对 SPT 损失可微，梯度可随数据/反馈连续移动。
+
+**1.3 目标损失竞争（DEV 定义，不预分角色）。**
+
+记有效配对/同模态 token 集为 \(V_{\mathrm{pair}},V_{\mathrm{same}}\)，\(\operatorname{sg}\) 为 stop-grad，\(\cos_G\) 为 G-cosine；\(\rho_{\mathrm{cross}},\rho_{\mathrm{same}},\rho_{\mathrm{fb}}\in[0,1]\) 为连续置信/退火权重（来自 `OnlineStats` 或学习标量，不是角色标签）。五个非负分项：
+
+- 跨模态条件预测/对齐（促进共享可预测结构）：
+  $$
+  L_{\mathrm{cross}}=\frac{1}{|V_{\mathrm{pair}}|}\sum_{l\in V_{\mathrm{pair}}}\rho^{\mathrm{cross}}_l
+  \left(1-\cos_G\big(P_{\mathrm{cross}}(z^{\mathrm{src}},c)_l,\operatorname{sg}(z^{\mathrm{tgt}}_l)\big)\right).
+  $$
+- 同模态条件预测（促进同模态可预测结构；共享同一主干/参数，不设 private reader）：
+  $$
+  L_{\mathrm{same}}=\frac{1}{|V_{\mathrm{same}}|}\sum_{l\in V_{\mathrm{same}}}\rho^{\mathrm{same}}_l
+  \left(1-\cos_G\big(P_{\mathrm{same}}(z^{\mathrm{ctx}},c)_l,\operatorname{sg}(z^{\mathrm{tgt}}_l)\big)\right).
+  $$
+- decoder 条件生成/重构（吸收当前不可预测细节；\(\epsilon\) 为 \(Z\) 外先验/随机性，不写入 \(Z\)）：
+  $$
+  L_{\mathrm{dec}}=\mathbb E_{x,z,\epsilon}\left[\ell_{\mathrm{dec}}\big(D(z,\epsilon),x\big)\right].
+  $$
+- 连续容量/反塌缩正则（复用现行契约中的连续反塌缩/几何项；不引入离散量化或固定角色槽位）：
+  $$
+  L_{\mathrm{reg}}=\lambda_{\mathrm{ac}}L_{\mathrm{ac}}(Z)+\lambda_{\mathrm{rate}}R_{\mathrm{cont}}(Z).
+  $$
+- 在线反馈（可选；反馈误差/下游结果经 encoder 回 \(Z\)，不绕过 \(Z\)）：
+  $$
+  L_{\mathrm{fb}}=\mathbb E\left[\rho_{\mathrm{fb}}\,\ell_{\mathrm{fb}}(z,y_{\mathrm{fb}})\right].
+  $$
+
+总损失
+$$
+L=\lambda_{\mathrm{cross}}L_{\mathrm{cross}}+\lambda_{\mathrm{same}}L_{\mathrm{same}}+\lambda_{\mathrm{dec}}L_{\mathrm{dec}}+\lambda_{\mathrm{reg}}L_{\mathrm{reg}}+\lambda_{\mathrm{fb}}L_{\mathrm{fb}},
+\qquad \lambda_\bullet\ge0,
+$$
+不含任何 `shared/private/noise` 监督项；角色只能作为训练后读数（跨模态/同模态预测增益、decoder 残余、调制 \(m\) 的分布与时间变化）用于诊断与迁移评估，不作为网络输入或硬掩码。因为 \(m\) 严格为正且对证据 logit 严格单调（S2/S4），当前不可预测/低权内容仍保留梯度路径，可在数据/上下文/反馈变化时迁移。
+
+**1.4 目标接口 Lean 命题（S1–S8，已形式化）。**
+
+- **S1**：`softGate` 严格单调（`softGate_strictMono`）。
+- **S2**：\(\eta\in[0,1]\) 时连续软调制 \(0<m\le1\)，无硬零掩码（`softModulation_mem`、`softModulation_pos`、`softModulation_le_one`、`softModulation_nonneg`）；归一化方向的 G-路径能量 `stepEnergyG_soft_normalized` / `stepEnergyG_soft_normalized_nonneg`。
+- **S3**：\(\eta=0\) 时 \(m=1\)，精确退回基线（`softModulation_zero_anneal`）。
+- **S4**：固定 \(\eta>0\) 时 \(m\) 对证据 logit 严格单调，分配可随证据连续移动（`softModulation_strictMono`）。
+- **S5**：有效统计下 \(0<m_{\mathrm{eff}}\le1\)（`effectiveSoftModulation_mem`）。
+- **S6**：统计无效时 fail-closed：\(G_{\mathrm{eff}}=I\) 且 \(m_{\mathrm{eff}}=1\)（`online_stats_invalid_fail_closed`；配合 I2 `effectiveMetric_*`）。
+- **S7**：`OnlineStats.predictability` 的连续置信度截断到 `[0,1]`（`online_confidence_mem`）。
+- **S8**：五项损失加权和非负，无角色监督项（`weightedLossSum_nonneg`）。
+- **不形式化**：角色涌现/迁移的语义必然性、预测增益下降速率、在线优化收敛、`MLP_m` 可辨识性、\(\mathbf G_\theta\) 学习动力学与下游收益；这些留作预注册实验门禁。
+
+**2. 命题与完整推导。**
+
+> 范围说明：以下 I/N/P/D 为通用度量与相对噪声代数，可复用于目标架构；R/T 仅描述旧三路 router/token 掩码消融基线，不是目标架构语义。目标接口的软调制有界性/无硬掩码/单调迁移与损失非负性已由 S1–S8 形式化（见 1.4 与第 4 节）；角色涌现/迁移语义、在线优化收敛、反塌缩与无量化瓶颈等更完整命题仍列为后续门禁。
+
+- **I1（\(\mathbf G_\theta=I\) 退化）**：当 \(G=I\) 时，由 \(\langle x,y\rangle_I=x^\top y\) 与 \(\|x\|_I=\sqrt{x^\top x}=\|x\|_2\) 直接得
+  $$
+  q_I(x)=\|x\|_2^2,\quad \|x\|_I=\|x\|_2,\quad
+  \cos_I(a,b)=\frac{a^\top b}{\|a\|_2\|b\|_2},\quad
+  P_{I,b}(x)=\frac{b^\top x}{\|b\|_2^2}b,
+  $$
+  \(\hat u_I=u/\|u\|_2\)，\(E_I(\delta,v)=\tfrac12\delta\|v\|_2^2\)。因此代码中 `metric=None` 与显式 `metric=I` 的 SPT 前向、G-区域残差、`spt_loss` 及 PGSA-NRS 对齐/噪声项逐项一致；Lean：`identity_metric_degradation`（含 `gQuad_id`、`gNorm_id`、`gCos_id`、`gProj1_id`、`normalizeG_id`、`stepEnergyG_id`）。
+- **I2（GateBundle/度量模式 fail-closed）**：定义有效度量选择
+  $$
+  G_{\mathrm{eff}}=
+  \begin{cases}
+  G,&\text{bundle 有效且显式启用 }G_r\text{ 模式（消费内生 }\mathbf G_\theta\text{ 或静态 }G\text{ 基线）},\\
+  I,&\text{否则}.
+  \end{cases}
+  $$
+  若 bundle 无效、字段缺失或 `spt_metric_mode != "g_r"`，则 \(G_{\mathrm{eff}}=I\)，I1 的所有欧氏恒等式立即接管；即使传入的 \(G=I\)，选择结果仍为 \(I\)。`bundle.valid` 收紧为：`updates>0`、`basis_valid` 为真、metric 有限且 SPD、基/门控/噪声份额/eta/token 分数均有限；`spt_metric_mode="none"` 严格使用 \(\mathbf G_\theta=I\)，不读取 `bundle.metric` 且忽略显式 `metric` 参数，无效 bundle 的 token 掩码也不消费（等效缺失掩码）。这对应代码 `spt_metric_mode=g_r` 仅在有效非单位 `bundle.metric` 时消费、否则回退单位阵；`g_r` 是兼容命名，不表示存在预先定义的分辨率等级。Lean：`effectiveMetric`、`effectiveMetric_fail_closed`、`effectiveMetric_identity`。
+- **N1（G-归一化方向）**：若 \(q_G(u)>0\)，则 \(\|u\|_G=\sqrt{q_G(u)}>0\)，且
+  $$
+  q_G(\hat u_G)=q_G\!\left(\frac{u}{\sqrt{q_G(u)}}\right)
+  =\frac{1}{q_G(u)}q_G(u)=1 .
+  $$
+  Lean：`normalizeG_quad`。
+- **N2（G-路径能量）**：若 \(q_G(u)>0\)，则 \(\hat u_G\) 的 G-二次型为 1，故
+  $$
+  E_G(\delta,\hat u_G)=\tfrac12\delta\,q_G(\hat u_G)=\frac{\delta}{2};
+  $$
+  \(\delta\ge0\) 时非负。\(G=I\) 时退化为 \(E_I(\delta,v)=\tfrac12\delta\|v\|_2^2\)。Lean：`stepEnergyG_normalized`、`stepEnergyG_id`。不声称非正定 \(G\) 或零方向上的性质。
+- **N3（带 router 权重的路径能量）**：SPT 实际更新为 \(z_{k+1}=z_k+\Delta_k w_{\mathrm{upd}}\hat u_G\)，其位移 \(v=\Delta_k w_{\mathrm{upd}}\hat u_G\)；由 \(q_G(c v)=c^2q_G(v)\) 得
+  $$
+  E_G(\Delta_k,w_{\mathrm{upd}}\hat u_G)
+  =\tfrac12\Delta_k\,q_G(w_{\mathrm{upd}}\hat u_G)
+  =\tfrac12\Delta_k w_{\mathrm{upd}}^2\,q_G(\hat u_G)
+  =\tfrac12\Delta_k w_{\mathrm{upd}}^2 .
+  $$
+  \(\Delta_k\ge0\) 且 \(w_{\mathrm{upd}}\in[0,1]\)（R1/R2）时非负；\(w_{\mathrm{upd}}=0\) 时能量为 0，\(w_{\mathrm{upd}}=1\) 时退化为 N2；代码 `step_energy = 0.5 * delta * q_G(update_weight * direction)` 与 `0.5 * delta * update_weight^2`（归一化方向）一致。Lean：`stepEnergyG_weighted_normalized`、`stepEnergyG_weighted_nonneg`。
+- **N4（G-区域残差）**：令 \(r=z-\mathrm{target}\)（或 box 投影后的位移），定义 \(R_G(z,\mathrm{target})=q_G(r)\)；\(G=I\) 时由 I1 得 \(R_I=\|z-\mathrm{target}\|_2^2\)；若 \(q_G\) 非负则 \(R_G\ge0\)。box 路径先在坐标空间做逐坐标 clamp 得到 `clamp(z)`，再计算同一 G-二次型残差。Lean：`gRegionResidualSq`、`gRegionResidualSq_id`、`gRegionResidualSq_nonneg`。
+- **P1（单基 G-正交残差）**：令 \(P_{G,b}(x)=\frac{\langle b,x\rangle_G}{\langle b,b\rangle_G}b\)，若 \(\langle b,b\rangle_G\ne0\)，则
+  $$
+  \langle b,x-P_{G,b}(x)\rangle_G
+  =\langle b,x\rangle_G-\frac{\langle b,x\rangle_G}{\langle b,b\rangle_G}\langle b,b\rangle_G=0 .
+  $$
+  \(G=I\) 时 \(P_{I,b}(x)=(b^\top x/\|b\|_2^2)b\) 为欧氏投影。Lean：`gProj1_residual_gOrth`、`gProj1_id`。
+- **P2（一般多列基 G-投影与正交化）**：设 \(G=G^\top\)、\(U\in\mathbb R^{d\times k}\)、\(K=U^\top G U\) 可逆、\(K^{-1}\) 为显式逆矩阵，\(P_U^G=UK^{-1}U^\top G\)。由 \(U^\top G P_U^G=(U^\top G U)K^{-1}U^\top G=U^\top G\) 得
+  $$
+  U^\top G(x-P_U^Gx)=U^\top Gx-U^\top G P_U^Gx=0,
+  $$
+  即 `metric_orthogonalize(G,U,target) = target - P_U^G target` 的残差与基 G-正交；同时 \(P_U^G{}^2=P_U^G\)（因 \(K^{-1}K=I\)），在 \(G=G^\top,K^{-1}=K^{-\top}\) 时 \(P_U^G\) G-自伴并满足 Pythagoras \(q_G(x)=q_G(P_U^Gx)+q_G((I-P_U^G)x)\)；\(G=I\) 时 \(P_U^I=U(U^\top U)^{-1}U^\top\)。`metric_gram_schmidt` 即重复 P2 的正交化与 G-归一化（逐列满足 P2 残差正交与 N1 单位范数）。Lean：`gProjMat`、`multiBasisOrthogonalize`、`multi_basis_projection_residual_orth`、`multi_basis_orthogonalize_residual_orth`、`multi_basis_projection_idem`、`multi_basis_projection_pythagoras`、`multi_basis_projection_euclid`（复用 §2.2.310 的 D2/D3 矩阵证明；SVD/数值稳定性不在声称范围）。
+- **R1（三路 share 归一）**：若 \(w_s,w_p,w_f\ge0\) 且 \(W=w_s+w_p+w_f>0\)，则 \(\tilde p_i=w_i/W\ge0\) 且
+  $$
+  \tilde p_s+\tilde p_p+\tilde p_f=\frac{w_s+w_p+w_f}{W}=1,\qquad
+  w_{\mathrm{upd}}=\tilde p_s+\tilde p_p=\frac{w_s+w_p}{W}=1-\tilde p_f .
+  $$
+  由非负性得 \(w_{\mathrm{upd}}\in[0,1]\)。Lean：`routerShares_sum`、`routerUpdateWeight_eq_one_minus_free`、`routerUpdateWeight_nonneg`、`routerUpdateWeight_le_one`。
+- **R2（free/共享边界）**：\(w_f=0\) 且 \(w_s+w_p\ne0\) 时 \(W=w_s+w_p\)、\(w_{\mathrm{upd}}=(w_s+w_p)/(w_s+w_p)=1\)；\(w_s=w_p=0\) 时 \(w_{\mathrm{upd}}=0\)（free 分支不更新）。特别地，三路掩码全 0 时 \(W=0\)、更新为 0（代码 `clamp_min(1e-8)` 的 fail-closed 极限）。Lean：`routerUpdateWeight_eq_one_of_free_zero`、`routerUpdateWeight_eq_zero_of_shared_private_zero`。
+- **R3（softmax 与掩码 router 推导）**：设 router 头 logits 为 \(\ell\in\mathbb R^3\)，\(p_i=\operatorname{softmax}(\ell)_i=e^{\ell_i}/\sum_j e^{\ell_j}\)。因 \(e^{\ell_j}>0\)，分母 \(Z>0\)，故 \(p_i>0\) 且
+  $$
+  \sum_i p_i=\frac{\sum_i e^{\ell_i}}{\sum_j e^{\ell_j}}=1 .
+  $$
+  对掩码 \(\mu_i\in[0,1]\)，\(w_i=p_i\mu_i\ge0\)、\(W=\sum_j w_j\)，掩码 share 为 \(\tilde p_i=w_i/W\)（\(W>0\)）或 0（\(W=0\)）；\(W>0\) 时 \(\sum_i\tilde p_i=1\)、\(w_{\mathrm{upd}}=\tilde p_s+\tilde p_p=1-\tilde p_f\)；\(W=0\)（如掩码全 0）时所有 share 与 update 均为 0。这与代码 `router_probs = softmax(logits)`、乘 mask、按和重归一化、`update_weight = probs_s+probs_p` 逐项一致。Lean：`softmax3`、`softmax3_pos`、`softmax3_sum`、`maskedRouterShare`、`maskedUpdateWeight`、`maskedRouterShare_nonneg`、`maskedRouterShare_sum`、`maskedUpdateWeight_eq_one_minus_free`、`maskedRouterShare_zero_total`、`maskedUpdateWeight_zero_total`。
+- **T1（token 三路代理分数，理想 \(\epsilon=0\)）**：在 \(G\)-正交归一基与 \(e_s,e_f\ge0,\ e_s+e_f\le e_{\mathrm{tot}}\)、\(e_{\mathrm{tot}}>0\) 下，令 \(s=e_s/e_{\mathrm{tot}}\)、\(f=e_f/e_{\mathrm{tot}}\)、\(p=1-s-f\)；则 \(0\le s,f\le1\)、\(s+f\le1\)、\(p\ge0\)、\(p\le1\) 且 \(s+f+p=1\)，clamp 不触发，故 \(\tau_s=s,\tau_f=f,\tau_p=p=(e_{\mathrm{tot}}-e_s-e_f)/e_{\mathrm{tot}}\)。Lean：`token_scores_valid`。
+- **T1′（带 eps/clamp 的实际代码分数）**：代码取 \(\mathrm{denom}=e_{\mathrm{tot}}+\epsilon\)，并分别 clamp 三项。设 \(e_s,e_f\ge0\)、\(e_{\mathrm{tot}}\ge0\)、\(\epsilon>0\)、\(e_s+e_f\le e_{\mathrm{tot}}\)，则 \(\mathrm{denom}>0\)，令 \(s_0=e_s/\mathrm{denom}\)、\(f_0=e_f/\mathrm{denom}\)；由
+  $$
+  s_0+f_0=\frac{e_s+e_f}{e_{\mathrm{tot}}+\epsilon}
+  \le\frac{e_{\mathrm{tot}}}{e_{\mathrm{tot}}+\epsilon}<1
+  $$
+  得 \(0\le s_0,f_0<1\)，故 shared/free 的 clamp 不触发；private 原值 \(p_0=1-s_0-f_0=(\mathrm{denom}-e_s-e_f)/\mathrm{denom}\in[\epsilon/\mathrm{denom},1]\subseteq[0,1]\)，clamp 也不触发；于是 \(\tau_s=s_0,\tau_f=f_0,\tau_p=p_0\)、三者和为 1；当 \(e_s+e_f=e_{\mathrm{tot}}\) 时 \(\tau_p=\epsilon/(e_{\mathrm{tot}}+\epsilon)>0\)（代码 eps 正则的代价）。若数值误差导致 \(e_s+e_f>e_{\mathrm{tot}}\)，独立 clamp 可能破坏和为 1，此情形不在本命题内。Lean：`tokenSharedScore`、`tokenFreeScore`、`tokenPrivateScore`、`tokenScores`、`token_scores_eps_valid`。
+- **T2（无效 token 掩码）**：无效 token 的 mask \(m=0\) 时三路分数乘 0 后均为 0；Lean：`token_scores_masked_zero`。
+- **T3（从 G-正交归一基推出能量分解）**：设 \(G=G^\top\succeq0\)、\(U_s,U_f\) 满足 \(U_s^\top G U_s=I\)、\(U_f^\top G U_f=I\)、\(U_s^\top G U_f=0\)，定义
+  $$
+  e_s=\|U_s^\top Gx\|_2^2,\quad e_f=\|U_f^\top Gx\|_2^2,\quad e_{\mathrm{tot}}=q_G(x).
+  $$
+  令 \(P_s=P_{U_s}^G=U_sU_s^\top G\)，由 D2 的投影能量恒等式 \(q_G(P_sx)=e_s\)；Pythagoras 给出 \(q_G(x)=e_s+q_G((I-P_s)x)\)。又因
+  $$
+  U_f^\top G P_s=(U_f^\top G U_s)U_s^\top G=0
+  $$
+  （由 \(U_s^\top G U_f=0\) 转置与 \(G^\top=G\) 得 \(U_f^\top G U_s=0\)），故 \(U_f^\top G((I-P_s)x)=U_f^\top Gx\)；对 \(U_f\) 用投影能量上界得 \(e_f\le q_G((I-P_s)x)\)。于是 \(0\le e_s\)、\(0\le e_f\)、\(e_s+e_f\le e_{\mathrm{tot}}\)，这正是 T1/T1′ 的能量分解前提，而非额外假设。Lean：`basisEnergy`、`token_energy_sum_le`。
+- **T4（basis 无效 fail-closed）**：`basisValid=false` 时 `tokenScores` 三路分量恒为 0（对应 `pgsa_token_scores` 的 `if not state.basis_valid: return zeros`）。Lean：`token_scores_invalid_basis_zero`。
+- **D1（相对噪声分解）**：若 \(N_{\mathrm{epi}},N_{\mathrm{nuis}},N_{\mathrm{ale}}\ge0\)，则 \(N_{\mathrm{res}}=N_{\mathrm{epi}}+N_{\mathrm{nuis}}+N_{\mathrm{ale}}\ge N_{\mathrm{ale}}\)、\(N_{\mathrm{res}}-N_{\mathrm{ale}}=N_{\mathrm{epi}}+N_{\mathrm{nuis}}\)，且 \(N_{\mathrm{res}}=0\iff N_{\mathrm{epi}}=N_{\mathrm{nuis}}=N_{\mathrm{ale}}=0\)。Lean：`relative_noise_decomposition`。
+- **D2（转移单调）**：若可约分量不增（\(N'_{\mathrm{epi}}\le N_{\mathrm{epi}}\)、\(N'_{\mathrm{nuis}}\le N_{\mathrm{nuis}}\)）且 \(N_{\mathrm{ale}}\) 固定，则 \(N'_{\mathrm{res}}-N_{\mathrm{res}}=(N'_{\mathrm{epi}}-N_{\mathrm{epi}})+(N'_{\mathrm{nuis}}-N_{\mathrm{nuis}})\le0\)，故 \(N'_{\mathrm{res}}\le N_{\mathrm{res}}\)。Lean：`relative_noise_transfer_monotone`。
+- **D3（不可约下界）**：由 \(N_{\mathrm{res}}=N_{\mathrm{epi}}+N_{\mathrm{nuis}}+N_{\mathrm{ale}}\) 与 \(N_{\mathrm{epi}},N_{\mathrm{nuis}}\ge0\)，得 \(N_{\mathrm{res}}=N_{\mathrm{ale}}\iff N_{\mathrm{epi}}=N_{\mathrm{nuis}}=0\)。Lean：`relative_noise_floor_iff`。
+- **D4（相对噪声份额单调）**：固定非负信号项 \(N_{\mathrm{sig}}\ge0\)，定义份额 \(\rho(r)=r/(r+N_{\mathrm{sig}})\)（\(r\ge0\)）。若 \(0\le r'\le r\)，则
+  $$
+  \rho(r)-\rho(r')=\frac{r}{r+N_{\mathrm{sig}}}-\frac{r'}{r'+N_{\mathrm{sig}}}
+  =\frac{N_{\mathrm{sig}}(r-r')}{(r+N_{\mathrm{sig}})(r'+N_{\mathrm{sig}})}\ge0
+  $$
+  （\(N_{\mathrm{sig}}>0\)；\(N_{\mathrm{sig}}=0\) 时 \(\rho(r)\) 对 \(r>0\) 恒为 1、\(r=0\) 为 0，仍单调）。故 D2 的 residual 不增 + 信号固定蕴含相对噪声份额不增。Lean：`relative_noise_share_monotone`。D2/D3/D4 只给代数条件，不声称实际训练中可约项一定下降或下降速率。
+
+**3. 代码实现映射（opt-in，默认关闭；旧三路接口保留为消融基线）。**
+
+- `model/optin/geometry.py`：目标 `OnlineStats` 数据容器与 `is_spd_metric` 校验；旧 `GateBundle`（仅消融/诊断）；`is_identity_metric`（`None`/单位阵统一判等）、`metric_quad`、`normalize_metric`、`metric_cosine`、`metric_residual_sq`、`metric_orthogonalize`、`metric_gram_schmidt`、`metric_soft_shrink` 为可复用的度量工具。
+- `model/optin/pgsa_nrs.py`：目标 `PGSANRSState.export_online_stats` 从当前 token 中心化残差（当前度量下能量开方）与 §2.2.309 门控读数导出 `residual`/`predictability`/`metric`/`anneal`/`n_eff`/`valid`，不含语义/噪声基或 token 掩码；`pgsa_nrs_loss` 返回 `"online_stats"` 与有效性/残差/可预测性诊断。旧语义/噪声基 `_refresh_basis`、`pgsa_token_scores`、`export_gate_bundle` 仍保留为旧消融基线，不作为目标接口；定义 E0 的学习头/目标未实现。
+- `model/optin/spt.py`：目标 `soft_modulation=True` 构建共享标量 `soft_mod_head`，消费 `online_stats` 并经 `_parse_online_stats` 校验/广播；按 §1.2 计算 `m=1-η_eff·σ(-a)` 并作用于更新与 G-路径能量；无效统计 fail-closed 为 `G_eff=I`、`m=1`，`η=0` 精确退回基线；输出 `soft_modulation` 与 `online_stats_valid`。旧 `three_way_router`/`private_reader`/`token_*` 掩码仍保留为 opt-in 消融，与 `soft_modulation` 互斥；不引入 MoE/专家分支。
+- `training/optin/spt_losses.py`：`spt_region_residual`/`spt_loss` 的 `metric` 分支可复用；旧 free 保持项等属于旧消融口径，不作为目标损失。目标 §1.3 的五项损失竞争当前映射到既有训练项：跨模态 CE/预测（`L_cross`）、同模态重构/预测（`L_same`）、decoder 重构/生成（`L_dec`）、既有反塌缩/几何正则（`L_reg`）；可选在线反馈 `L_fb` 尚未接线。
+- `model/jepa.py`、`training/losses.py`、`model/optin/config.py`、`training/optin/cli.py`、`training/train.py`：新增 `spt_use_online_stats`（默认 False）与 `spt_soft_mod_init_bias`（默认 2.0）；`spt_use_online_stats=True` 需要 `spt_enabled=True` 与 `pgsa_nrs_enabled=True`，并与旧 `spt_three_way_router`/`spt_private_reader`/`spt_use_pgsa_bundle` 互斥；`training/losses.py` 将 PGSA-NRS 导出的 `online_stats` 传入 SPT 并记录 `spt_online_stats_valid`/`spt_soft_mod_mean`/`spt_soft_mod_min`。旧 `spt_three_way_router`、`spt_private_reader`、`spt_use_pgsa_bundle`、`spt_metric_mode` 仍默认关闭；`spt_metric_mode=g_r` 时仅消费有效接口 metric（旧 `bundle.valid=True` 或目标 `OnlineStats.valid=True`），无有效非单位度量则 fail-closed 退回 \(G=I\)；`spt_metric_mode=none` 严格固定 \(G=I\)，忽略接口 metric 与显式 `metric` 参数；旧 `bundle.valid` 仍收紧为 `updates>0`、`basis_valid`、metric 有限 SPD、关键字段有限。新增 buffer/参数仍由 `allowed_missing` 兼容。
+
+**4. Lean 证明映射。** `lean-math/LeanMath/Reasoning/PgsaNrsSptInterface.lean`（已加入 `LeanMath.lean` import；并导入 §2.2.310 的 `PredictabilityGatedSpotAlignmentMetric.lean` 复用多列基投影矩阵引理）：
+
+- `identity_metric_degradation`、`effectiveMetric`、`effectiveMetric_fail_closed`、`effectiveMetric_identity`：I1/I2；
+- `normalizeG_quad`、`stepEnergyG_normalized`、`stepEnergyG_id`、`stepEnergyG_weighted_normalized`、`stepEnergyG_weighted_nonneg`、`gRegionResidualSq`、`gRegionResidualSq_id`、`gRegionResidualSq_nonneg`：N1–N4；
+- `gProj1_residual_gOrth`、`gProj1_id`、`gProjMat`、`multiBasisOrthogonalize`、`multi_basis_projection_residual_orth`、`multi_basis_orthogonalize_residual_orth`、`multi_basis_projection_idem`、`multi_basis_projection_pythagoras`、`multi_basis_projection_euclid`：P1/P2；
+- `routerShares_sum`、`routerUpdateWeight_eq_one_minus_free`、`routerUpdateWeight_nonneg`、`routerUpdateWeight_le_one`、`routerUpdateWeight_eq_one_of_free_zero`、`routerUpdateWeight_eq_zero_of_shared_private_zero`、`softmax3`、`softmax3_pos`、`softmax3_sum`、`maskedRouterShare`、`maskedUpdateWeight`、`maskedRouterShare_nonneg`、`maskedRouterShare_sum`、`maskedUpdateWeight_eq_one_minus_free`、`maskedRouterShare_zero_total`、`maskedUpdateWeight_zero_total`：R1–R3；
+- `token_scores_valid`、`token_scores_masked_zero`、`basisEnergy`、`token_energy_sum_le`、`tokenSharedScore`、`tokenFreeScore`、`tokenPrivateScore`、`tokenScores`、`token_scores_invalid_basis_zero`、`token_scores_eps_valid`：T1–T4；
+- `relative_noise_decomposition`、`relative_noise_transfer_monotone`、`relative_noise_floor_iff`、`relative_noise_share_monotone`：D1–D4；
+- `softGate_strictMono`、`softModulation_mem`、`softModulation_zero_anneal`、`softModulation_strictMono`、`effectiveSoftModulation_mem`、`online_stats_invalid_fail_closed`、`online_confidence_mem`、`weightedLossSum_nonneg`、`stepEnergyG_soft_normalized`、`stepEnergyG_soft_normalized_nonneg`：目标接口 S1–S8 与软调制路径能量扩展。
+
+验证：`cd lean-math && lake env lean LeanMath/Reasoning/PgsaNrsSptInterface.lean` 通过，无 `sorry`/`admit`/新增 `axiom`；`LeanMath.lean` import 已补。范围：I/N/P/D 对应可复用的度量/相对噪声代数；R/T 仅对应旧三路消融基线，不是目标架构语义；S1–S8 对应目标在线统计 fail-closed、连续软调制有界/严格正/单调与损失非负。目标架构所需的角色涌现/迁移语义、在线优化收敛、在线 EMA 小样本完整边界、反塌缩/无量化瓶颈等命题尚未形式化，列为后续门禁。形式化边界：矩阵多列基投影的逆矩阵/白化/PSD 复用 §2.2.310 D2/D3 的显式逆与 PSD 假设；SVD 数值稳定性、`G`/\(\mathbf G_\theta\) 在线估计/学习一致性、softmax 数值溢出保护、EMA 估计误差、门控/退火训练动力学不形式化。
+
+**5. 小 batch、规模与 GPU 边界。** 目标架构不引入 MoE/专家分支，也不依赖按 token 角色路由；统一共享 Transformer/SPT 主干上的连续软调制只增加 \(O(d)\) 或低秩运算（具体参数化待设计），不引入 batch 统计，不改变 B=1/g=4 与 g=1 的微批结构。精度算子 \(G\)（点态内生 \(\mathbf G_\theta(z,c)\) 或静态基线）支持 `[d,d]` 或 `[B,d,d]`，不依赖外部离散分辨率索引、可缓存；按 token 的 `[B,L,d,d]` 与低秩/对角内生头路径尚未实现，需按 §2.2.310 定义 E0 的低秩/对角参数化扩展，避免每 token 完整 \(d\times d\) 求逆。大 \(d\) 时避免每步显式矩阵分解，按 §2.2.310 的 `update_every`/低秩路径扩展；失败时 fail-closed 回退 \(G=I\)。旧三路接口额外有一次 3 类 softmax、掩码与 token 分数计算；默认 `spt_use_pgsa_bundle=False`、`spt_metric_mode="none"` 时零额外开销、旧路径不变，启用时仅作消融成本。
+
+**6. 非声称与后续门禁。** 本节不声称：旧三路接口或 \(\mathbf G_\theta\)-SPT 会改善任何下游指标；`token_private` 是真实私有可预测性；目标架构的角色涌现、跨条件/反馈迁移、在线持续学习收益或任何下游指标已证明；静态/内生 \(G\) 在线估计一致/收敛；定义 E0 的内生有效分辨率头可辨识、不塌缩或能学到有用有效分辨率；完整矩阵 \(G\)-投影/SVD 数值稳定；相对噪声在实际训练中按预期速率转移；S2 验证器可靠；GPU 性能；不引入 MoE 即可达到目标效果的结论也仍需实验验证（不引入 MoE 是设计选择，不是已证性能结论）。后续严格门禁：①（已完成）§2.2.310 完整 \(D1\)–\(D10\) 与 §2.2.311 接口扩展 I2/N3/N4/P2/R3/T3/T4/D4 的推导与 Lean 已补齐并通过单文件/全量编译，`math/current-contract.md` 待实际启用时更新；② 已按本节目标接口定义 `OnlineStats`、统一连续软调制与五项损失竞争，并完成软调制有界/无硬掩码/单调迁移、统计无效 fail-closed 与损失非负性的 Lean 命题 S1–S8；在线 EMA 小样本完整边界、\(G=I\) 退化组合与反塌缩/无量化瓶颈等仍需补形式化；③ 预注册单变量 screen（冻结起点、主指标、停止/回退规则），在 \(B=1,g=4\) 与 \(g=1\) 上验证趋势与迁移，不以某一时刻的硬分类一致性为目标；④ 在目标接口验证前，旧三路接口与静态/内生非单位 \(G\) 保持 opt-in 默认关闭，不继续在其上扩展 `private_reader`、预分类 `GateBundle` 或角色 metric builder 等预分配结构；只有预注册 screen 通过并审阅后才考虑转默认或删除旧消融。
 
 **0. 问题与目标。** 用户架构方向：decoder 必须**学会**输出格式（JSON、`tool_use`、CoT），而不是由外部 formatter 固定格式；因此格式指令 / 工具 schema 必须作为**语义条件段**由 encoder 写入共同 $Z$ 的 **token 级槽位**，再由只读 $Z$ 的 decoder 读出对应格式。固定 chat 模板（role 标记、分隔符）属于传输封装，不应占据语义条件槽位、也不应因模板长度变化而移动内容槽位（E009 已观测到 prompt 截断导致 `prompt yes` 的 own top1 `.022` vs `no-prompt` `.155`）。本节把「语义条件 / 响应内容 / 固定模板」三分的协议、掩码与截断口径固定下来，并给出响应掩码 CE 与条件反事实的边界命题。
 
@@ -30518,6 +31278,84 @@ $$
 **7. 规模与 B=1/GPU 代价。** 数据层只增加 `[B,L]` bool/int 掩码与一次 token 级切片/恢复，显存 $O(BL)$，无新模型参数；条件保持 query 掩码仅把 `masked_fill` 的 mask 从 `valid_t` 改为 `valid_t & ~condition_mask`，GPU 上仍是一次 elementwise 操作；截断在 CPU 数据流上完成。B=1/g=4 与 g=1 均同构，无 batch 统计；不引入新 kernel 或同步。条件槽作为普通 token 槽进入既有 encoder/decoder，沿既有 SDPA/bf16/梯度检查点路径。
 
 **8. 非声称与下一步。** 本节只证明数据协议与掩码代数（模板隔离、条件保持、响应掩码 CE、截断优先、掩码互斥、无旁路必要条件），**不证明**：条件槽的格式信号会被训练学到、decoder 会泛化到未见格式、条件反事实 CE 一定下降、SPT 步数/门控会按 tool_use/CoT 需要调整、或总损失/语义指标改善。下一步按预注册：① 配对格式数据上的 CPU tiny 冒烟（B=1/g=4 与 g=1）与单步条件反事实诊断；② 若信号存在再预注册 GPU screen（条件交换 CE 差、结构 token 命中、内容 CE 不退化）；③ 与 SPT gate/steps 联合训练（system0 直答 vs system2 多步）另立预注册与判据。在通过预注册门之前不改默认 `cross_text_mask_preserve_condition=False`、不把格式数据接入主线。
+
+---
+
+## <a id="sec-2.2.312"></a>§2.2.312 可预测性分层训练目标与条件受控源使用门（PSO-Loss v1，DEV；数学推导 + Lean `PredictabilityStratifiedObjective.lean`；仅设计/未实现、未预注册、不改默认）
+
+**0. 问题与目标。** E008 s6500 detail497 显示 `own top1 .012` 而 `qc top1 .810`；source_decidable 仅 497/9984 ≈ 4.98%，95% 文本 CE 不由图像决定；E010 把训练条件匹配到评测条件后 `own top1 .032→.121`，但 `primary .854→.551`、`own−donor 1.087→.772`，可见上下文捷径放大而非 source usage 提升。当前目标（`recon_txt_self` weight 1.0 从 clean `txt_tokens` 重建全部语义位；`cross_txt` weight 0.5 全 mask query 但目标为随机 50% 替换语义位）等权平均全部 token，导致共享对齐梯度被 ~95% 非 source-decidable 位置稀释，同时自重建/JEPA 把不可预测细节压进 $Z$，与 [Architecture](../Architecture.md) §2.3 的“$Z$ 只承载可预测内容、不可预测细节交给 decoder 先验”冲突。本节按建议 1 重设计：用冻结、离线、逐 token 的三层可预测性权重分配共享/私有/残差梯度，并把主门改为分层 + 条件受控的反事实源使用门。边界：不重开 source-swap margin / source-necessary CE / token 级源损失 / CD-NRD / Cloze-TC / PGSA-NRS / C813 / C817；反事实只在评测侧，权重是 detached 损失系数，不新增模块或可训练参数。
+
+**1. 三层可预测性与权重定义。** 对模态 $m\in\{\text{text},\text{image}\}$、目标位置 $e\in\mathcal E_m$，定义三个不含目标 token $y_e$ 的条件集合：$C_\varnothing(e)$（位置 + condition/control 槽位）、$C_{\mathrm{cross}}(e)=C_\varnothing(e)\cup\{\text{另一模态 }Z\}$、$C_{\mathrm{same}}(e)=C_\varnothing(e)\cup\{\text{同模态内容上下文，}y_e\text{ 被 mask}\}$。固定参考预测器 $q_{\mathrm{ref}}$（冻结，拟合在独立 calibration split，不接触 eval split），记
+$$
+H_{\mathrm{prior}}(e)=H\!\left(q_{\mathrm{ref}}(\cdot\mid C_\varnothing(e))\right),\quad
+H_{\mathrm{cross}}(e)=H\!\left(q_{\mathrm{ref}}(\cdot\mid C_{\mathrm{cross}}(e))\right),\quad
+H_{\mathrm{same}}(e)=H\!\left(q_{\mathrm{ref}}(\cdot\mid C_{\mathrm{same}}(e))\right),
+$$
+$$
+p_{\mathrm{cross}}(e)=\operatorname{clip}_{[0,1]}\!\left(\frac{H_{\mathrm{prior}}(e)-H_{\mathrm{cross}}(e)}{\max(H_{\mathrm{prior}}(e),\epsilon)}\right),\qquad
+p_{\mathrm{same}}(e)=\operatorname{clip}_{[0,1]}\!\left(\frac{H_{\mathrm{prior}}(e)-H_{\mathrm{same}}(e)}{\max(H_{\mathrm{prior}}(e),\epsilon)}\right),
+$$
+$H_{\mathrm{prior}}=0$ 时约定 $p=0$；$p_{\mathrm{cross}},p_{\mathrm{same}}$ 只依赖条件熵摘要，不依赖 $y_e$（Lean L8）。三层权重（概率单纯形）：
+$$
+a_e=p_{\mathrm{cross}}(e),\qquad
+b_e=(1-p_{\mathrm{cross}}(e))\,p_{\mathrm{same}}(e),\qquad
+r_e=(1-p_{\mathrm{cross}}(e))(1-p_{\mathrm{same}}(e)),
+$$
+$a_e+b_e+r_e=1$，$a,b,r\ge 0$；退化：$p_{\mathrm{cross}}=1\Rightarrow(a,b,r)=(1,0,0)$，$p_{\mathrm{cross}}=0,p_{\mathrm{same}}=1\Rightarrow(0,1,0)$，两者为 $0\Rightarrow(0,0,1)$。语义与 eval roles 对齐：`source_decidable`↔$a$、`query_context`↔$b$、`undetermined`↔$r$；预测内容保留权重 $p_e:=a_e+b_e=1-r_e$。在 calibration split 上计算均值 $\bar a,\bar b,\bar r$（启用时要求 $>0$，否则 fail-closed 关闭对应项），逐 token 归一化并截断：
+$$
+\tilde a_e=\min\!\left(\frac{a_e}{\bar a},w_{\max}\right),\quad
+\tilde b_e=\min\!\left(\frac{b_e}{\bar b},w_{\max}\right),\quad
+\tilde r_e=\min\!\left(\frac{r_e}{\bar r},w_{\max}\right),
+$$
+$w_{\max}$ 由只读审计 A 给出建议后预注册（起始建议 10），不做结果后扫参；归一化使全位置平均权重≈1 以保持旧损失尺度，截断保证梯度有界（L7）。权重离线写入训练 manifest（逐样本逐 token，含 `calibration_sha`/`manifest_sha`），训练时只读、detach、不作为模型输入特征；空分层/空分母按 0 处理且反向安全（L7）。
+
+**2. 训练目标（PSO-Loss v1，opt-in，阶段 1 仅文本侧）。** 记 $\ell^{\mathrm{cross}}_{m,e}$ 为跨模态 CE（文本侧：全 mask 内容 query + 另一模态源；图像侧：MSE），$\ell^{\mathrm{self}}_{m,e}$ 为同模态自重建 CE/MSE（从 clean $Z_m$ 解码）。阶段 1 只改文本侧，目标为
+$$
+\mathcal L_{\mathrm{PSO}}
+=\mathcal L_{\mathrm{JEPA}}
++\lambda_s\cdot\frac{1}{N}\sum_{e\in\mathcal E_{\mathrm{text}}}\tilde a_e\,\ell^{\mathrm{cross}}_{e}
++\lambda_p\cdot\frac{1}{N}\sum_{e\in\mathcal E_{\mathrm{text}}}\ell^{\mathrm{self}}_{e}\big|_{Z\text{ 梯度按 }p_e\text{ 掩码}}
++\mathcal L_{\mathrm{aux}},
+$$
+其中 $N$ 为参与平均的语义内容位置数；$\lambda_s=\text{cross\_weight}=0.5$，$\lambda_p=\text{recon\_weight}=1.0$（起点，预注册冻结）。具体口径：
+- **共享跨模态项**：逐位置权重 $\tilde a_e$，只把跨模态对齐梯度集中到跨模态可预测位置；$a_e=0$ 位置该路径梯度为 0。文本侧要求全 mask 内容 query（`cross_text_all_mask_query=True`）且推荐 dense CE（`cross_text_dense_ce=True`，监督全部语义内容位，避免随机 50% 子集漏掉稀疏的 source-decidable 位）；训练不使用 partial/single 可见上下文 query。
+- **自重建项**：损失值与旧 `recon_txt_self` 相同（全语义位、$\lambda_p=1.0$），但 decoder 输入的 $Z$ 梯度按逐位置掩码 $p_e=a_e+b_e=1-r_e$ 截断：
+$$
+\tilde z_e=\operatorname{sg}(z_e)+\bigl(z_e-\operatorname{sg}(z_e)\bigr)\,p_e,
+$$
+可预测位置（共享+私有）保留 $Z$ 梯度；不可预测残差位置对 $Z$ 的梯度精确为 0（L6），decoder 仍从 $\operatorname{sg}(Z)$ 学习先验渲染；残差项不需要单独前向，零额外计算。
+- **JEPA 与图像侧**：阶段 1 保持 $\mathcal L_{\mathrm{JEPA}}$ 与图像侧旧路径不变，避免一次改动混杂归因；阶段 2 另立预注册做 $p_e$ 加权 JEPA 与图像侧对称改动。`PGSA-NRS` 保持关闭；SPT 在 caption-only 下恒等，不参与本机制归因（两臂保持相同设置）。
+- **兼容与退化**：新字段全部 opt-in、默认关；关闭时逐位走旧路径。$p_{\mathrm{cross}}\equiv 1$ 且截断不激活时共享项退化为旧 dense 全 mask 跨模态 CE；$p_{\mathrm{cross}}\equiv 0,p_{\mathrm{same}}\equiv 1$ 时共享项为 0、自重建保留全部 $Z$ 梯度；全残差时共享项 0、自重建 $Z$ 梯度为 0（仅 decoder 先验训练）。空 batch/空分层分母为 0 时损失定义为 0 且反向安全（L7）。
+- **字段草案**：`predictability_stratified_loss: bool = False`、`predictability_weights_manifest: str = ""`、`predictability_shared_weight: float = 0.5`、`predictability_residual_stopgrad: bool = True`、`predictability_weight_cap: float = 10.0`、`predictability_cross_target_mode: str = "dense_all_mask"`、`predictability_apply_modalities: str = "text"`、`predictability_apply_jepa: bool = False`。manifest 缺失/长度不符/非有限时 fail-closed。
+
+**3. 主门指标（`predictability-grounded-source-gate/v1`）。** 在现有 `source-faithfulness/v2`（`dev/common/reconstruction_eval.py`）与 D004 detail957（n=957，含 detail497 子集）上扩展，不新建平行评测体系。按冻结权重/roles 分层：$S_{\mathrm{shared}}$（`source_decidable` / $p_{\mathrm{cross}}\ge\tau_{\mathrm{hi}}$）、$S_{\mathrm{private}}$（`query_context` / $p_{\mathrm{cross}}<\tau_{\mathrm{lo}},p_{\mathrm{same}}\ge\tau_{\mathrm{hi}}$）、$S_{\mathrm{resid}}$（`undetermined`）；沿用图像簇 cluster bootstrap，报告 design effect、n_eff、MDE80。条件矩阵 2×2：可见同模态上下文（无/有）× prompt（无/有），单元 `CM-NP`（全 mask 内容 query、无 prompt）、`CM-P`（无可见上下文、有 prompt）为主单元，`CV-NP`/`CV-P`（仅目标位 mask、其余可见）为捷径守卫；每单元评测 branches `own/donor/query_only/zero/shuffle`。对分层 $S$、单元 $c$、分支 $b$：
+$$
+\mathrm{CE}^c_b(S)=\frac{1}{|S|}\sum_{e\in S}\ell^c_b(e),\quad
+\Delta_{\mathrm{spec}}^c(S)=\mathrm{CE}^c_{\mathrm{donor}}(S)-\mathrm{CE}^c_{\mathrm{own}}(S),\quad
+\Delta_{\mathrm{prior}}^c(S)=\mathrm{CE}^c_{\mathrm{query\_only}}(S)-\mathrm{CE}^c_{\mathrm{own}}(S),
+$$
+同时报 support log-odds 版本。**主端点**（全部预注册、训练前冻结阈值）：P1 在 `CM-NP`/`CM-P` 的 $S_{\mathrm{shared}}$ 上 $\Delta_{\mathrm{spec}}\ge \mathrm{MDE}_{80}$ 且 95% cluster CI 不含 0；P2 同单元同分层 $\Delta_{\mathrm{prior}}\ge \mathrm{MDE}_{80,\mathrm{prior}}$ 且 CI 不含 0；P3 沿用 C803–C808 的 held-out 条件期望 KRR 协议，$\Delta R^2(\mu)\ge 0$ 且 CI 下界 $\ge-\delta_{\mathrm{ni}}$。**守卫**（任一失败整臂 FAIL）：G1 条件捷径守卫：CV 单元 $\Delta_{\mathrm{spec}}^{\mathrm{CV}}\ge\rho\,\Delta_{\mathrm{spec}}^{\mathrm{CM}}$（$\rho=0.8$ 起点，预注册）且四单元 $\Delta_{\mathrm{prior}}>0$（E010 式条件特化在此失败）；G2 私有层编辑位 own−donor CE（C809 协议 `dev/probe.py edited_token_ce`）与自重建 CE 非劣；G3 A text CE / A image MSE 非劣且 $S_{\mathrm{resid}}$ CE 不恶化超过容差；G4 健康/反塌缩沿用 G0/G1；G5 功效门：CI 跨 0 或效应 < MDE 判 `inconclusive`，不得判 PASS。降级为诊断：exact top1、pair margin、matched-swap（C956 MDE .198）、private retrieval、full-teacher top1。对照臂：A0 旧目标、A1 PSO、A2 权重置换对照（同一样本内权重多重集不变、跨位置随机置换）；100 步单 seed 只作 screen，扩展需 200 步 + seed44 + 独立 detail957，默认化另立预注册。
+
+**4. 命题与 Lean 对应（`lean-math/LeanMath/InfoTheory/PredictabilityStratifiedObjective.lean`，无 `sorry`/`admit`/新增 `axiom`；单文件 `lake env lean`、模块 `lake build LeanMath.InfoTheory.PredictabilityStratifiedObjective` 与 `LeanMath.lean` import 均通过，公理审计仅 `propext/Classical.choice/Quot.sound`）。**
+- **L1** `weights_nonneg`：$p,q\in[0,1]\Rightarrow a,b,r\ge 0$。
+- **L2** `weights_partition`：$a+b+r=1$。
+- **L3** `weights_extreme_shared` / `weights_extreme_private` / `weights_extreme_residual`：三个退化边界。
+- **L4** `shared_mono_p` / `private_antitone_p` / `residual_antitone_p` / `private_mono_q` / `residual_antitone_q`：可预测性提高时共享权重不减、私有/残差权重不增。
+- **L5** `weightedCE_nonneg` / `zero_weight_term` / `zero_weight_deriv_zero`：加权 CE 非负；零权重位置损失与梯度贡献为 0。
+- **L6** `residual_grad_z` / `residual_grad_z_masked` / `residual_grad_z_masked_zero_of_residual` / `residual_grad_z_masked_zero_of_private` / `residual_grad_decoder` / `residual_grad_decoder_retained` / `stopgradMask_mem` / `stopgradMask_eq_predictable`：残差 stop-grad 掩码 $1-r$ 在 $r=1$（残差）与 $r=0$（共享/私有）边界对 $Z$ 梯度精确为 0，decoder 梯度保留；$p_e=1-r_e=a+b$。
+- **L7** `cappedWeight_nonneg` / `cappedWeight_le` / `cappedWeight_eq_of_le` / `safeDiv_zero_den` / `safeDiv_nonneg`：归一化/截断有界与空分母安全。
+- **L8** `weights_eq_of_summary_eq`：权重只依赖条件熵摘要，不依赖目标 token。
+- **L9** `perPositionLoss_nonneg` / `sampleLoss_eq_sum` / `batchMean_singleton` / `batchMean_nonneg`：逐位置损失、单样本损失与 B=1 平均良定义，无 batch 统计依赖。
+- **L10** `all_shared_weight_one` / `all_shared_recovers_old_ce` / `predictable_eq_one_sub_residual`：全共享且无截断时退化为旧 dense CE，$p_e=1-r_e$。
+- 补充标量：`clip01_mem` / `clip01_zero` / `clip01_mono` / `entropyGain_mem` / `entropyGain_zero_of_no_gain` / `entropyGain_antitone_hcond`（熵增益在 $[0,1]$、无增益为 0、随条件熵上升不增）。
+
+**不形式化**：条件熵估计的一致性/校准、参考预测器质量、优化收敛、泛化、真实 CE 下降、主门统计显著性/MDE、GPU 性能与三档缩放；这些由只读审计 A、协议实现 D 与预注册门禁承担，不由此文件声称。
+
+**5. 实现映射（opt-in，尚未实现）。** `model/config.py` 加上述字段（默认关）；`training/losses.py::forward_losses` 在启用时对 `recon_txt_cross` 乘逐 token $\tilde a_e$（目标位与权重 mask 对齐、缺失 fail-closed），对 `recon_txt_self` 的 decoder 输入使用 $\tilde z_e=\operatorname{sg}(z)+(z-\operatorname{sg}(z))p_e$ 并在残差位保持损失值不变；`predictability_weights_manifest` 离线生成并存 SHA；`dev/common/reconstruction_eval.py` 增加条件矩阵、分层与 MDE 输出；`dev/probe.py edited_token_ce` 与独立 $R^2(\mu)$ 入口复用现有协议；`tests/` 仅在契约登记后按不变量新增（权重非负/划分、零权重梯度、B=1 前向与保存恢复），当前不新增测试。
+
+**6. 小 batch、规模与 GPU 边界。** 权重逐 token 来自 manifest，无 batch 统计；B=1、g=4 与 g=1 同构；只增加 `[B,L]` 逐位置乘/掩码与 `.detach()` 梯度掩码，无新参数、无新前向、残差项零额外计算；显存 $O(BL)$；走既有 SDPA/bf16/梯度检查点路径，不引入新 kernel。三档：tiny CPU 冒烟验证权重/梯度/保存恢复不变量；0.3B GPU 按冻结配方 screen；更大规模只改配置，不分叉实现。
+
+**7. 非声称与下一步。** 本节不声称：软熵增益权重估计器已校准、PSO-Loss 会改善任何 CE/source usage/下游指标、残差 stop-grad 不会伤 decoder 保真、A2 对照会显示分层归因、主门效应能达到 MDE、或可默认化。下一步严格顺序：① 只读审计 A（参考预测器选型与校准、分层占比/单样本非空比例、D004 detail957 基线条件矩阵、MDE/design effect、阈值建议值）；② 协议实现 D（evaluator 扩展 + 自检 + SHA 冻结）；③ `pre_pilot_screen` + `python3 scripts/repo_tool.py exp closed-check` + 预注册冻结（A0/A1/A2、阈值、seed42、100 步、停止规则）；④ 100 步三臂配对 screen（G0–G5 全过才 200 步）；⑤ 200 步 + seed44 扩展；默认化另立预注册。在通过预注册门之前不改任何默认、不写生产损失代码、不把权重接入主线。
 
 ---
 
