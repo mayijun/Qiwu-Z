@@ -95,6 +95,20 @@ TRUNK_GROUPS: tuple[TrackingGroup, ...] = (
         enabled=lambda c: bool(getattr(c, "pgsa_nrs_enabled", False)),
     ),
     TrackingGroup(
+        "trunk_predictability",
+        stats=("predictability_*",),
+        parts=(),
+        contrib=(),
+        enabled=lambda c: bool(getattr(c, "predictability_stratified_loss", False)),
+    ),
+    TrackingGroup(
+        "trunk_text_comp",
+        stats=("text_comp_ce", "text_comp_suffix_tokens"),
+        parts=("text_comp",),
+        contrib=("text_comp",),
+        enabled=lambda c: _num(c, "text_comp_weight") > 0.0,
+    ),
+    TrackingGroup(
         "trunk_geometry_core",
         stats=(
             "z_std_img", "z_std_txt", "cross_cos_sim", "txt_acc",

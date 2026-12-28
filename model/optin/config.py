@@ -55,6 +55,25 @@ class OptInConfig:
     pgsa_nrs_noise_rank: int = 8
     pgsa_nrs_update_every: int = 10
 
+    # —— DEV §2.2.312 PSO-Loss v1（A1a：仅共享 CE 软熵增益加权；默认关闭）——
+    # 权重来自冻结离线 manifest（按 image_path 对齐 semantic content 位置），
+    # 归一化权重 ã=min(p_cross/ā, w_max)；残差 stop-grad 属完整 A1，A1a 不启用。
+    predictability_stratified_loss: bool = False
+    predictability_weights_manifest: str = ""
+    predictability_manifest_sha: str = ""
+    predictability_shared_weight: float = 0.5
+    predictability_weight_cap: float = 10.0
+    predictability_cross_target_mode: str = "dense_all_mask"
+    predictability_apply_modalities: str = "text"
+    predictability_apply_jepa: bool = False
+    predictability_residual_stopgrad: bool = False
+
+    # —— DEV §2.2.314 文本补全任务（prefix→suffix，opt-in；默认关闭）——
+    # query 由 txt 把 suffix content 位替换为 mask_id 构造，CE 只在 suffix 位计；
+    # 复用 text_online/text_decoder，不新增参数；权重 w 乘在总损失上。
+    text_comp_weight: float = 0.0
+    text_comp_ratio: float = 0.5
+
     # —— C103/DEV §2.2.16-c103：等权 masked sequence mean 的前缀窗口 PR 铰链 ——
     pooled_mean_pr_weight: float = 0.0
     pooled_mean_pr_eps: float = 1e-12

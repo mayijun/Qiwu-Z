@@ -31281,7 +31281,7 @@ $$
 
 ---
 
-## <a id="sec-2.2.312"></a>§2.2.312 可预测性分层训练目标与条件受控源使用门（PSO-Loss v1，DEV；数学推导 + Lean `PredictabilityStratifiedObjective.lean`；仅设计/未实现、未预注册、不改默认）
+## <a id="sec-2.2.312"></a>§2.2.312 可预测性分层训练目标与条件受控源使用门（PSO-Loss v1，DEV；数学推导 + Lean `PredictabilityStratifiedObjective.lean`；只读审计 A808、协议实现 D005、A1a opt-in D007 已完成；E027 100 步三臂 screen 完成且为负 `screen_fail_stop_record`，停止扩展、不改默认）
 
 **0. 问题与目标。** E008 s6500 detail497 显示 `own top1 .012` 而 `qc top1 .810`；source_decidable 仅 497/9984 ≈ 4.98%，95% 文本 CE 不由图像决定；E010 把训练条件匹配到评测条件后 `own top1 .032→.121`，但 `primary .854→.551`、`own−donor 1.087→.772`，可见上下文捷径放大而非 source usage 提升。当前目标（`recon_txt_self` weight 1.0 从 clean `txt_tokens` 重建全部语义位；`cross_txt` weight 0.5 全 mask query 但目标为随机 50% 替换语义位）等权平均全部 token，导致共享对齐梯度被 ~95% 非 source-decidable 位置稀释，同时自重建/JEPA 把不可预测细节压进 $Z$，与 [Architecture](../Architecture.md) §2.3 的“$Z$ 只承载可预测内容、不可预测细节交给 decoder 先验”冲突。本节按建议 1 重设计：用冻结、离线、逐 token 的三层可预测性权重分配共享/私有/残差梯度，并把主门改为分层 + 条件受控的反事实源使用门。边界：不重开 source-swap margin / source-necessary CE / token 级源损失 / CD-NRD / Cloze-TC / PGSA-NRS / C813 / C817；反事实只在评测侧，权重是 detached 损失系数，不新增模块或可训练参数。
 
@@ -31318,7 +31318,7 @@ $$
 +\mathcal L_{\mathrm{aux}},
 $$
 其中 $N$ 为参与平均的语义内容位置数；$\lambda_s=\text{cross\_weight}=0.5$，$\lambda_p=\text{recon\_weight}=1.0$（起点，预注册冻结）。具体口径：
-- **共享跨模态项**：逐位置权重 $\tilde a_e$，只把跨模态对齐梯度集中到跨模态可预测位置；$a_e=0$ 位置该路径梯度为 0。文本侧要求全 mask 内容 query（`cross_text_all_mask_query=True`）且推荐 dense CE（`cross_text_dense_ce=True`，监督全部语义内容位，避免随机 50% 子集漏掉稀疏的 source-decidable 位）；训练不使用 partial/single 可见上下文 query。
+- **共享跨模态项**：逐位置权重 $\tilde a_e$，只把跨模态对齐梯度集中到跨模态可预测位置；$a_e=0$ 位置该路径梯度为 0。文本侧要求全 mask 内容 query（`cross_text_all_mask_query=True`）且推荐 dense CE（`cross_text_dense_ce=True`，监督全部语义内容位，避免随机 50% 子集漏掉稀疏的 source-decidable 位）；为保持与 E008 原配方单变量只改权重，D007/E027 也允许 `cross_text_dense_ce=False`（manifest 权重按目标位子集对齐）；训练不使用 partial/single 可见上下文 query。
 - **自重建项**：损失值与旧 `recon_txt_self` 相同（全语义位、$\lambda_p=1.0$），但 decoder 输入的 $Z$ 梯度按逐位置掩码 $p_e=a_e+b_e=1-r_e$ 截断：
 $$
 \tilde z_e=\operatorname{sg}(z_e)+\bigl(z_e-\operatorname{sg}(z_e)\bigr)\,p_e,
@@ -31326,15 +31326,15 @@ $$
 可预测位置（共享+私有）保留 $Z$ 梯度；不可预测残差位置对 $Z$ 的梯度精确为 0（L6），decoder 仍从 $\operatorname{sg}(Z)$ 学习先验渲染；残差项不需要单独前向，零额外计算。
 - **JEPA 与图像侧**：阶段 1 保持 $\mathcal L_{\mathrm{JEPA}}$ 与图像侧旧路径不变，避免一次改动混杂归因；阶段 2 另立预注册做 $p_e$ 加权 JEPA 与图像侧对称改动。`PGSA-NRS` 保持关闭；SPT 在 caption-only 下恒等，不参与本机制归因（两臂保持相同设置）。
 - **兼容与退化**：新字段全部 opt-in、默认关；关闭时逐位走旧路径。$p_{\mathrm{cross}}\equiv 1$ 且截断不激活时共享项退化为旧 dense 全 mask 跨模态 CE；$p_{\mathrm{cross}}\equiv 0,p_{\mathrm{same}}\equiv 1$ 时共享项为 0、自重建保留全部 $Z$ 梯度；全残差时共享项 0、自重建 $Z$ 梯度为 0（仅 decoder 先验训练）。空 batch/空分层分母为 0 时损失定义为 0 且反向安全（L7）。
-- **字段草案**：`predictability_stratified_loss: bool = False`、`predictability_weights_manifest: str = ""`、`predictability_shared_weight: float = 0.5`、`predictability_residual_stopgrad: bool = True`、`predictability_weight_cap: float = 10.0`、`predictability_cross_target_mode: str = "dense_all_mask"`、`predictability_apply_modalities: str = "text"`、`predictability_apply_jepa: bool = False`。manifest 缺失/长度不符/非有限时 fail-closed。
+- **字段草案**：`predictability_stratified_loss: bool = False`、`predictability_weights_manifest: str = ""`、`predictability_shared_weight: float = 0.5`、`predictability_residual_stopgrad: bool = False`（A1a 口径；D007 对 `True` fail-closed 拒绝，完整 A1 残差 stop-grad 未实现）、`predictability_weight_cap: float = 10.0`、`predictability_cross_target_mode: str = "dense_all_mask"`、`predictability_apply_modalities: str = "text"`、`predictability_apply_jepa: bool = False`。manifest 缺失/长度不符/非有限时 fail-closed。
 
-**3. 主门指标（`predictability-grounded-source-gate/v1`）。** 在现有 `source-faithfulness/v2`（`dev/common/reconstruction_eval.py`）与 D004 detail957（n=957，含 detail497 子集）上扩展，不新建平行评测体系。按冻结权重/roles 分层：$S_{\mathrm{shared}}$（`source_decidable` / $p_{\mathrm{cross}}\ge\tau_{\mathrm{hi}}$）、$S_{\mathrm{private}}$（`query_context` / $p_{\mathrm{cross}}<\tau_{\mathrm{lo}},p_{\mathrm{same}}\ge\tau_{\mathrm{hi}}$）、$S_{\mathrm{resid}}$（`undetermined`）；沿用图像簇 cluster bootstrap，报告 design effect、n_eff、MDE80。条件矩阵 2×2：可见同模态上下文（无/有）× prompt（无/有），单元 `CM-NP`（全 mask 内容 query、无 prompt）、`CM-P`（无可见上下文、有 prompt）为主单元，`CV-NP`/`CV-P`（仅目标位 mask、其余可见）为捷径守卫；每单元评测 branches `own/donor/query_only/zero/shuffle`。对分层 $S$、单元 $c$、分支 $b$：
+**3. 主门指标（`predictability-grounded-source-gate/v1`）。** 在现有 `source-faithfulness/v2`（`dev/common/reconstruction_eval.py`）与 D004 detail957（n=957，含 detail497 子集）上扩展，不新建平行评测体系。按冻结权重/roles 分层：$S_{\mathrm{shared}}$（`source_decidable` / $p_{\mathrm{cross}}\ge\tau_{\mathrm{hi,shared}}$）、$S_{\mathrm{private}}$（`query_context` / $p_{\mathrm{cross}}<\tau_{\mathrm{lo}},p_{\mathrm{same}}\ge\tau_{\mathrm{hi,private}}$）、$S_{\mathrm{resid}}$（`undetermined`）；审计 A808 显示 $p_{\mathrm{same}}$ 分布远小于 $p_{\mathrm{cross}}$，两阈值必须分开（建议 $\tau_{\mathrm{hi,shared}}=0.15,\tau_{\mathrm{hi,private}}=0.03,\tau_{\mathrm{lo}}=0.02$，待预注册冻结）；沿用图像簇 cluster bootstrap，报告 design effect、n_eff、MDE80。条件矩阵 2×2：可见同模态上下文（无/有）× prompt（无/有），单元 `CM-NP`（全 mask 内容 query、无 prompt）、`CM-P`（无可见上下文、有 prompt）为主单元，`CV-NP`/`CV-P`（仅目标位 mask、其余可见）为捷径守卫；每单元评测 branches `own/donor/query_only/zero/shuffle`。对分层 $S$、单元 $c$、分支 $b$：
 $$
 \mathrm{CE}^c_b(S)=\frac{1}{|S|}\sum_{e\in S}\ell^c_b(e),\quad
 \Delta_{\mathrm{spec}}^c(S)=\mathrm{CE}^c_{\mathrm{donor}}(S)-\mathrm{CE}^c_{\mathrm{own}}(S),\quad
-\Delta_{\mathrm{prior}}^c(S)=\mathrm{CE}^c_{\mathrm{query\_only}}(S)-\mathrm{CE}^c_{\mathrm{own}}(S),
+\Delta_{\mathrm{prior}}^c(S)=\mathrm{CE}^c_{\mathrm{zero}}(S)-\mathrm{CE}^c_{\mathrm{own}}(S),
 $$
-同时报 support log-odds 版本。**主端点**（全部预注册、训练前冻结阈值）：P1 在 `CM-NP`/`CM-P` 的 $S_{\mathrm{shared}}$ 上 $\Delta_{\mathrm{spec}}\ge \mathrm{MDE}_{80}$ 且 95% cluster CI 不含 0；P2 同单元同分层 $\Delta_{\mathrm{prior}}\ge \mathrm{MDE}_{80,\mathrm{prior}}$ 且 CI 不含 0；P3 沿用 C803–C808 的 held-out 条件期望 KRR 协议，$\Delta R^2(\mu)\ge 0$ 且 CI 下界 $\ge-\delta_{\mathrm{ni}}$。**守卫**（任一失败整臂 FAIL）：G1 条件捷径守卫：CV 单元 $\Delta_{\mathrm{spec}}^{\mathrm{CV}}\ge\rho\,\Delta_{\mathrm{spec}}^{\mathrm{CM}}$（$\rho=0.8$ 起点，预注册）且四单元 $\Delta_{\mathrm{prior}}>0$（E010 式条件特化在此失败）；G2 私有层编辑位 own−donor CE（C809 协议 `dev/probe.py edited_token_ce`）与自重建 CE 非劣；G3 A text CE / A image MSE 非劣且 $S_{\mathrm{resid}}$ CE 不恶化超过容差；G4 健康/反塌缩沿用 G0/G1；G5 功效门：CI 跨 0 或效应 < MDE 判 `inconclusive`，不得判 PASS。降级为诊断：exact top1、pair margin、matched-swap（C956 MDE .198）、private retrieval、full-teacher top1。对照臂：A0 旧目标、A1 PSO、A2 权重置换对照（同一样本内权重多重集不变、跨位置随机置换）；100 步单 seed 只作 screen，扩展需 200 步 + seed44 + 独立 detail957，默认化另立预注册。
+同时报 support log-odds 版本。**审计 A808 修订**：`query_only` 分支把 source 置为全无效，经 `CrossModalReader` 的 `x * has_source` 等价于清零 $Z$（CE 12.7–13.6、entropy 2.4–2.7），不是有效无源先验；因此 P2 的 prior 分支改为 `zero`（valid zero-source，CE 6.3–6.4），`query_only` 仅保留为诊断/历史 parity。**主端点**（全部预注册、训练前冻结阈值）：P1 在 `CM-NP`/`CM-P` 的 $S_{\mathrm{shared}}$ 上 $\Delta_{\mathrm{spec}}\ge \mathrm{MDE}_{80}$ 且 95% cluster CI 不含 0；P2 同单元同分层 $\Delta_{\mathrm{prior}}\ge \mathrm{MDE}_{80,\mathrm{prior}}$ 且 CI 不含 0；P3 沿用 C803–C808 的 held-out 条件期望 KRR 协议，$\Delta R^2(\mu)\ge 0$ 且 CI 下界 $\ge-\delta_{\mathrm{ni}}$。**守卫**（任一失败整臂 FAIL）：G1 条件捷径守卫：CV 单元 $\Delta_{\mathrm{spec}}^{\mathrm{CV}}\ge\rho\,\Delta_{\mathrm{spec}}^{\mathrm{CM}}$（$\rho=0.8$ 起点，预注册）且四单元 $\Delta_{\mathrm{prior}}>0$（E010 式条件特化在此失败）；G2 私有层编辑位 own−donor CE（C809 协议 `dev/probe.py edited_token_ce`）与自重建 CE 非劣；G3 A text CE / A image MSE 非劣且 $S_{\mathrm{resid}}$ CE 不恶化超过容差；G4 健康/反塌缩沿用 G0/G1；G5 功效门：CI 跨 0 或效应 < MDE 判 `inconclusive`，不得判 PASS。降级为诊断：exact top1、pair margin、matched-swap（C956 MDE .198）、private retrieval、full-teacher top1。对照臂：A0 旧目标、A1 PSO、A2 权重置换对照（同一样本内权重多重集不变、跨位置随机置换）；100 步单 seed 只作 screen，扩展需 200 步 + seed44 + 独立 detail957，默认化另立预注册。
 
 **4. 命题与 Lean 对应（`lean-math/LeanMath/InfoTheory/PredictabilityStratifiedObjective.lean`，无 `sorry`/`admit`/新增 `axiom`；单文件 `lake env lean`、模块 `lake build LeanMath.InfoTheory.PredictabilityStratifiedObjective` 与 `LeanMath.lean` import 均通过，公理审计仅 `propext/Classical.choice/Quot.sound`）。**
 - **L1** `weights_nonneg`：$p,q\in[0,1]\Rightarrow a,b,r\ge 0$。
@@ -31351,11 +31351,13 @@ $$
 
 **不形式化**：条件熵估计的一致性/校准、参考预测器质量、优化收敛、泛化、真实 CE 下降、主门统计显著性/MDE、GPU 性能与三档缩放；这些由只读审计 A、协议实现 D 与预注册门禁承担，不由此文件声称。
 
-**5. 实现映射（opt-in，尚未实现）。** `model/config.py` 加上述字段（默认关）；`training/losses.py::forward_losses` 在启用时对 `recon_txt_cross` 乘逐 token $\tilde a_e$（目标位与权重 mask 对齐、缺失 fail-closed），对 `recon_txt_self` 的 decoder 输入使用 $\tilde z_e=\operatorname{sg}(z)+(z-\operatorname{sg}(z))p_e$ 并在残差位保持损失值不变；`predictability_weights_manifest` 离线生成并存 SHA；`dev/common/reconstruction_eval.py` 增加条件矩阵、分层与 MDE 输出；`dev/probe.py edited_token_ce` 与独立 $R^2(\mu)$ 入口复用现有协议；`tests/` 仅在契约登记后按不变量新增（权重非负/划分、零权重梯度、B=1 前向与保存恢复），当前不新增测试。
+**5. 实现映射（评测协议 D005 与 A1a opt-in D007 已实现）。** 评测侧（D005，2026-12-27）：`dev/common/reconstruction_eval.py` 已增加条件矩阵 `CM-NP/CM-P/CV-NP/CV-P`、`S_shared/S_private/S_resid` 分层、`P1_dspec`/`P2_dprior`（`zero` prior，`query_only` 诊断）、G1 守卫与 image-cluster bootstrap CI/deff/MDE80，`dev/probe.py reconstruction_eval --condition-matrix-dir/--predictability-manifest-dir` 可调用；独立 $R^2(\mu)$ 探针在 `dev/common/predictability_r2.py` + `dev/probe.py predictability_r2`（C803–C808 held-out 条件期望 KRR 协议、多 split、$\Delta R^2(\mu)$ CI 与可选 $\delta_{\mathrm{ni}}$ 非劣性）；自检与 8 项单测通过，冻结 SHA 见 `experiments/2026-12-27_d005-predictability-gate-protocol/raw/frozen_sha.json`（evaluator `0d0617bb...2a05`、探针 `8b685b3d...2f0b`）。模型损失侧 A1a opt-in（D007，2026-12-27）：`model/optin/config.py`/`model/config.py` 新增 `predictability_stratified_loss`、`predictability_weights_manifest`、`predictability_manifest_sha`、`predictability_shared_weight=0.5`、`predictability_weight_cap=10`、`predictability_cross_target_mode=dense_all_mask`、`predictability_apply_modalities=text`、`predictability_apply_jepa=False`、`predictability_residual_stopgrad=False`（默认全关；启用要求 manifest、all-mask query、query choices 空、PGSA 关；`residual_stopgrad=True` 在本实现 fail-closed 拒绝）；`training/optin/predictability.py` 读取 `pso-weights/v1` manifest（meta 含 `a_mean/calibration_sha`，逐样本 `image_path/positions/p_cross`），按 batch `image_keys` 与目标位子集（兼容 `dense_ce=0` 的 50% 子集或 `dense_ce=1` 全内容位）对齐，计算 $\tilde a_e=\min(p_{\mathrm{cross},e}/\bar a,w_{\max})$，缺失/错位/SHA 错 fail-closed；`training/losses.py::text_reconstruction_loss` 支持逐位置 `loss_weights` 加权 CE（分母保持目标位数，空目标连接零），`forward_losses` 仅对 `recon_txt_cross` 传权重，`recon_txt_self` 完全不变（无残差 stop-grad）；`training/optin/cli.py` 与 `training/train.py` 增加 CLI 与 resume override；`training/tracking.py` 新增 `trunk_predictability`（仅开启时记录 `predictability_*` 统计）；`dev/common/test_predictability_loss.py` 4 项单测（manifest/权重、加权 CE 公式、config 边界、tiny B=1 前向反向与缺键 fail-closed）与 `tests/test_memory_and_losses.py` 通过；冻结 SHA 见 `experiments/2026-12-27_d007-pso-a1a-loss-impl/raw/frozen_sha.json`。A1a 不改 `recon_txt_self` 的 $Z$ 梯度，不实现完整 A1 的残差 stop-grad；`cross_text_dense_ce=False`（E008 原配方）可保持单变量只改权重。`tests/` 仅在契约登记后按不变量新增，当前不新增测试。**E027 screen 结果（2026-12-27/28）**：E008 s6500→6600 100 步，A0/A1a/A2 三臂，seed42，B=1/g=4，`COMPILE=0`（当前 `torch.compile` 下 frontend norm hook 不触发的兼容边界），detail957 条件矩阵 role-fallback 分层；判定 **`screen_fail_stop_record`**：A1a−A0 CM-P P1 Δspec CE = −0.1448（95% CI [−0.2277, −0.0522]，门槛 ≥+0.0771），P2 Δprior CE = −0.0678（95% CI [−0.1437, +0.0043]，门槛 ≥+0.06345）；G1（1.0040）、健康/尺度/G3、A1a>A2 归因（+0.0515）通过；负向主效应触发停止，不做 200 步扩展、不默认化。详见 `experiments/2026-12-27_e027-pso-a1a-shared-ce-s100/report.md`。
 
 **6. 小 batch、规模与 GPU 边界。** 权重逐 token 来自 manifest，无 batch 统计；B=1、g=4 与 g=1 同构；只增加 `[B,L]` 逐位置乘/掩码与 `.detach()` 梯度掩码，无新参数、无新前向、残差项零额外计算；显存 $O(BL)$；走既有 SDPA/bf16/梯度检查点路径，不引入新 kernel。三档：tiny CPU 冒烟验证权重/梯度/保存恢复不变量；0.3B GPU 按冻结配方 screen；更大规模只改配置，不分叉实现。
 
-**7. 非声称与下一步。** 本节不声称：软熵增益权重估计器已校准、PSO-Loss 会改善任何 CE/source usage/下游指标、残差 stop-grad 不会伤 decoder 保真、A2 对照会显示分层归因、主门效应能达到 MDE、或可默认化。下一步严格顺序：① 只读审计 A（参考预测器选型与校准、分层占比/单样本非空比例、D004 detail957 基线条件矩阵、MDE/design effect、阈值建议值）；② 协议实现 D（evaluator 扩展 + 自检 + SHA 冻结）；③ `pre_pilot_screen` + `python3 scripts/repo_tool.py exp closed-check` + 预注册冻结（A0/A1/A2、阈值、seed42、100 步、停止规则）；④ 100 步三臂配对 screen（G0–G5 全过才 200 步）；⑤ 200 步 + seed44 扩展；默认化另立预注册。在通过预注册门之前不改任何默认、不写生产损失代码、不把权重接入主线。
+**7. 审计 A 结果（A808，2026-12-27，只读）与修订。** 在冻结 E008 s6500 + D004 detail957 上完成 4 条件单元基线与软熵增益权重试点（详见 `experiments/2026-12-27_a808-pso-predictability-gate-baseline/report.md`）：① CV-P val512 子集 parity 通过（sd CE own 5.5001、support own 1.2841、own−query_only 0.8290、own−zero CE 0.9571、top1 0.0101 均复现 E008 chat_bc；donor 端点因 D004 扩展后 cyclic 配对顺序差 ~0.004）；② 基线 4 单元 Δspec CE 1.028–1.187、Δprior_zero CE 0.730–0.970，deff≈0.93–1.08，CE 端点 MDE80 0.12–0.19，G1 的 CV/CM 比值 0.98–1.03（高于 0.8）；③ 软熵增益权重偏小：detail957 全位置 $p_{\mathrm{cross}}$ 均值 0.0313（sd 0.0459）、$p_{\mathrm{same}}$ 互补半 mask 均值 0.0111（full sweep 子集 0.0163），训练 64 条抽样为 0.0404/0.0108；$p_e$ 均值仅 0.042（detail 全位置）/0.055（sd）/0.051（训练），中位数 0.024–0.032，残差 stop-grad 将屏蔽约 95% 的 self-recon $Z$ 梯度（风险，预注册需严格 G3/G4 并建议 A1a 仅共享 CE 加权诊断臂）；④ 校准中等（corr(p_cross, Δprior_zero_CE)=0.285，最高分位源增益约最低分位的 1.5 倍，非单调）；⑤ 建议阈值：$\tau_{\mathrm{hi,shared}}=0.15$（训练抽样 4.69%、detail 2.87%）、$\tau_{\mathrm{hi,private}}=0.03$（detail 11.0%、训练 10.1%）、$\tau_{\mathrm{lo}}=0.02$、$w_{\max}=10$（$a/\bar a$ q99≈7）、$\rho=0.8$；P2 prior 分支改用 `zero`（见 §3）。协议实现 D 已由 D005 完成（见 §5；条件矩阵/分层/MDE + $R^2(\mu)$ 探针 + 自检 + SHA 冻结）；训练全量 manifest 权重统计、pre-pilot screen、预注册与 100 步三臂 screen 已由 E027 完成，结果为 `screen_fail_stop_record`（见 §5）；完整加权 $S_{\mathrm{shared}}$ 主门、G2 私有层编辑与 200 步扩展因 screen 负向停止而未运行。
+
+**8. 非声称与下一步。** 本节不声称：软熵增益权重估计器已校准、PSO-Loss 会改善任何 CE/source usage/下游指标、残差 stop-grad 不会伤 decoder 保真、A2 对照会显示分层归因、主门效应能达到 MDE、或可默认化。下一步严格顺序：① 只读审计 A（已完成 A808，见 §7）；② 协议实现 D（已完成 D005：evaluator 条件矩阵/分层/MDE + 独立 $R^2(\mu)$ 探针 + 自检 + SHA 冻结，见 §5）；③ A1a opt-in 实现（已完成 D007，见 §5）；④ E027：训练集权重 manifest + `pre_pilot_screen` + `exp closed-check` + 预注册冻结（A0/A1a/A2、阈值、seed42、100 步、停止规则）（已完成）；⑤ 100 步三臂配对 screen（已完成，判定 `screen_fail_stop_record`：A1a−A0 CM-P P1 −0.1448、P2 −0.0678，负向主效应，见 §5）；⑥ 200 步 + seed44 扩展：**停止，不执行**；默认化另立预注册：**不执行**。A1a 保持 opt-in 默认关闭，不改任何默认、不把权重接入主线；若未来重新检验需新提案/新证据并另行预注册完整加权 $S_{\mathrm{shared}}$ 主门。
 
 ---
 
@@ -31403,3 +31405,104 @@ $\alpha=0.1$ 为固定尺度，$d_h$ 为 `hidden_dim`。由 T6，$p<W$ 时门为
 **6. 规模与代价。** 设段数 $C=\lceil L/W\rceil$，每段塔前向 $O(B_c W^2 d_t)$、投影 $O(B_c W d_t d_h)$；总塔注意力 $O(B L W d_t)$，相对假设的 $O(BL^2d_t)$ 长上下文塔更省；显存额外只有塔特征 $[B,L,d_t]$ 与逐段临时激活（每段 $\le W$），不新增跨样本统计或参数。GPU 上每段一次批量塔调用（按含 valid 行做布尔索引），$L=128$ 时最多 2 段、$L=256$ 时 4 段，仍走 HF/SDPA 冻结塔前向；无自定义 kernel。小 batch：B=1 与 g=4/g=1 均无 batch 统计依赖。
 
 **7. 非声称与下一步。** 本节不证明：分段塔特征等价于原生 64k 长上下文塔（跨段语义只由可训练前端/核心混合）；长文本训练会改善格式跟随、内容 CE 或 source usage；正弦位置信号尺度 $\alpha=0.1$ 最优。下一步：用 `0.3b_stream_text128`（或 `text256`）从 E008 s6500 只读初始化，先在配对格式数据上跑 CPU tiny / 单步条件反事实诊断，再按预注册做 GPU screen（条件交换 CE 差、结构 token 命中、内容 CE 不退化、source usage 守卫）；默认 `text_tower_segment=False`、默认 `0.3b_stream` 不变。
+
+---
+
+<a id="sec-2.2.313"></a>
+## §2.2.313 任务组成与四能力支持：SPT 恒等退化、混合比例与门控（DEV；数学推导 + Lean `TaskCompositionSpt.lean`；只读审计 A809；不改默认、未预注册）
+
+**状态与动机。** DEV 候选分析，未实现、未预注册、不改默认。A809 只读审计（`experiments/2026-12-27_a809-training-data-capability-composition-audit/`）量化了当前训练流：Flickr30k train 29,000 行全部是「图像 + 固定 prompt `Describe this image.` → 5 captions 拼接」的 I2T 读出任务（`text_len=64`：content 46.84 token、固定模板 14 token、平均仅保留 2.44/5 条 caption）；`cross_txt`/`cross_img`/`recon_*_self` 的源与目标共享同一内容，均为恒等搬运；s6500 的 SPT 位移贴近下界（`spt_step_mean=.0100`、`spt_disp_rmse=.0022`）。同时四能力覆盖不对称：I2T 有训练与 detail957 评测，T2I 有 `cross_img` 训练但无主线源使用基线（P011 补测），文本生成与图像生成无对应任务/评测，Flow 生成路径未训练（`flow_stage_steps=0`）。本节只回答一个数学问题：**在现有目标/模型边界下，什么样的任务组成是 SPT 离开恒等与四能力可学的必要条件？** 不声称充分性、不重开已关闭的 decoder source 损失族，也不替代 §2.2.312（PSO-Loss 源使用加权）与 §2.2.304/§2.2.305（配对分布/查询协议）。
+
+### 1. 形式化
+
+任务 $\tau=(s,q,t)$：源模态 $s$、查询模态 $q$、目标模态 $t$；编码器给出 $Z_s,Z_q$，SPT 残差
+$$
+Z_t = Z_s + \alpha(c_\tau)\, g(Z_s, Z_q),\qquad \alpha\in[0,1],
+$$
+其中 $c_\tau$ 为任务上下文（prompt/指令槽），$g$ 为残差头；解码器只读 $Z_t$。以平方损失为例，对固定任务分布定义目标共享态 $Z_t^\star$ 与残差步 $u=\alpha g$，逐坐标风险为
+$$
+R(u)=\mathbb{E}\big[(Z_s+u-Z_t^\star)^2\big]
+=\mathbb{E}(Z_s-Z_t^\star)^2+2u\,\mathbb{E}[Z_s-Z_t^\star]+u^2 .
+$$
+
+### 2. 命题（一维/逐坐标，Lean `TaskCompositionSpt.lean`）
+
+- **L-A（恒等任务唯一最优步 0）**：若 $Z_t^\star=Z_s$ a.s.，则 $R(u)=u^2$，$u=0$ 唯一最小（风险 0）。Lean：`L_A1_identity_risk_eq`、`L_A2_identity_min_unique`。
+  对应现有 `recon_txt_self` / `recon_img_self` / `cross_txt` / `cross_img`：源与目标共享同一内容，目标共享态≈源共享态。
+- **L-B（混合比例 ⇒ 最优步 = ρΔ）**：若任务分布为 $1-\rho$ 恒等任务与 $\rho$ 变换任务（目标共享态 $Z_s+\Delta$，标量位移 $d$），则
+  $$
+  R(u)=(1-\rho)u^2+\rho(u-d)^2=(u-\rho d)^2+\rho(1-\rho)d^2,
+  $$
+  故 $u^\star=\rho d$、最小风险 $\rho(1-\rho)d^2$；$\rho=0\Rightarrow u^\star=0$；$\rho>0,d\neq0\Rightarrow u^\star\neq0$。Lean：`L_B1_mix_risk_decomp`、`L_B2_mix_risk_min_at`、`L_B3_step_zero_iff`。
+- **L-C（门控必要性）**：若任务上下文 $c_\tau$ 可区分恒等/变换两类任务并分别取步 $u_0,u_1$，则 $0\le\rho\le1$ 时门控风险非负（`L_C1_gated_nonneg`），$0<\rho<1$ 时在 $(u_0,u_1)=(0,d)$ 达到唯一最小 0（`L_C2_gated_min_unique`）；与共享步的最小风险相比，门控严格更优，差距正是 $\rho(1-\rho)d^2>0$（`L_C3_gating_gain`）。
+
+### 3. 数据/任务组成的必要条件（只读结论，非充分性）
+
+1. **必须同时存在恒等/读出任务与变换任务**：只有恒等任务（现状）时 SPT 必然退化为恒等（L-A/L-B）；加入非恒等任务（如 text prefix→suffix、指令改写、图像编辑）是 SPT 离开下界的必要条件；同时保留恒等/读出样本，且任务上下文（prompt/指令）可区分，门控才能避免恒等任务承受额外风险（L-C）。
+2. **能力支持的必要条件（定性）**：图生文（image→text）、文生图（text→image）需要对应跨模态监督；文本生成需要「目标后缀不由前缀确定」的 prefix→suffix 监督；图像生成需要无条件/先验→图像（或显式 prompt→image）监督。若训练流中目标始终是条件的确定性函数（自重建/跨模态重建），模型只能学到条件期望/自编码，不能产生所需的新内容生成；生成细节仍按 Architecture 由 decoder 先验/随机性补全。
+3. **与 source usage 的关系**：SPT 非恒等不自动带来 source usage 提升；跨模态 CE 仍需 §2.2.312 的源使用机制与条件受控主门；训练数据本身还需避免「非源可决定位稀释」（A809：25.03% 行全位 $p_{\mathrm{cross}}=0$，仅 17.84% 行含 $p_{\mathrm{cross}}\ge0.15$ 共享位；vehicle 桶零 $p_{\mathrm{cross}}$ 行 44.4%）。
+
+### 4. Lean 形式化清单（`lean-math/LeanMath/Reasoning/TaskCompositionSpt.lean`，2026-12-27）
+
+`lake env lean` 与 `lake build LeanMath.Reasoning.TaskCompositionSpt` 通过；核心定理 `#print axioms` 仅 `[propext, Classical.choice, Quot.sound]`；无 `sorry`/`axiom`。定理：`L_A1_identity_risk_eq`、`L_A2_identity_min_unique`、`L_B1_mix_risk_decomp`、`L_B2_mix_risk_min_at`、`L_B3_step_zero_iff`、`L_C1_gated_nonneg`、`L_C2_gated_min_unique`、`L_C3_gating_gain`。
+
+### 5. 边界与规模/小 batch
+
+**已证**：一维/逐坐标二次风险代数与最优步；混合/门控分解。**未证**：SGD 能在有限步学到 $u^\star$；门控 $\alpha(c_\tau)$ 的实际可学性；真实数据满足混合模型假设；能力生成质量/语义/检索；source usage/CE/top1 改善；反塌缩或 B=1/g=1 稳定性。向量版按坐标求和可直接推广（未在 Lean 展开）。
+
+**规模与代价**：本节只改数据/任务分布，不改模型结构、参数、损失公式或默认；单样本前向 FLOPs 与显存峰值不变，B=1/g=4 路径同构；新增任务数据需注意与评测集不重叠、任务/主体配比预注册、以及 `text_len=64` 截断（当前仅保留 2.44/5 条 caption）。
+
+**下一步（均需独立预注册）**：先补能力评测端点（P011 T2I 全 mask query 源使用基线；文本生成 prefix→suffix；图像生成无条件/先验）；再做最小任务组成 Stage 0 数据审计与 100 步 screen（一次只改任务/科目组成一个变量，主门含 SPT step 离开下界、I2T/T2I 源使用与单模态保真守卫）。
+
+
+<a id="sec-2.2.314"></a>
+## §2.2.314 文本补全任务（prefix→suffix）的加权混合与 SPT 位移（DEV；数学推导 + Lean `TaskCompositionSpt.lean` L-D；已实现 opt-in 默认关闭；E029 100 步 + E030 500 步 screen `screen_pass_proceed_to_extend`；E031 900 步扩展进行中）
+
+**状态与动机。** DEV 候选，已实现 opt-in（`text_comp_weight=0` 默认关闭，不改默认）；E029 100 步 screen（`screen_pass_proceed_to_extend`，Δ_own +0.4931 [+0.4516,+0.5347]、top1 .0067→.0092）与 E030 500 步扩展（`screen_pass_proceed_to_extend`，Δ_own +0.9110 [+0.8379,+0.9809]、top1 .0063→.0221、no_prefix +2.8317、prior_all +1.9484；SPT 两档均恒等）已通过主门与全部守卫（2026-12-28，`experiments/2026-12-28_e029-text-comp-prefix-suffix-s100/`、`experiments/2026-12-28_e030-text-comp-prefix-suffix-s500/`），E031 900 步扩展进行中（`experiments/2026-12-28_e031-text-comp-prefix-suffix-s900/`）；默认生产与数学契约不变。A809 与 P013（`experiments/2026-12-28_p013-text-image-generation-endpoints-e008-s6500/`）表明：当前训练流没有文本生成任务，E008 s6500 在 prefix→suffix 端点 own CE 9.47 / top1 .010，且比 no_prefix（8.45 / .030）差 1.02 nat——可见前缀被模型消费但未被用于补全。§2.2.313 已证恒等任务下 SPT 步 0 唯一最优；本节给出把文本补全任务加入训练时的加权目标、最优残差步与门控增益，作为 100 步 screen 的数学门禁。
+
+### 1. 任务与风险
+
+对渲染文本的 content 位 $c_1..c_n$，固定前缀比例 $\kappa=0.5$，$k=\lfloor \kappa n\rfloor$，前缀 $P=c_1..c_k$ 可见、后缀 $S=c_{k+1}..c_n$ 在 query 中替换为 `mask_id`，得 $q_S$。文本编码器 $E_\theta$ 与 decoder $D_\theta$ 给出
+
+$$
+\mathcal{L}_{\mathrm{comp}}(\theta)=\mathbb{E}_{x}\Big[\frac{1}{|S|}\sum_{i\in S}-\log p_\theta(x_i\mid q_S)\Big].
+$$
+
+训练总目标在现有恒等/跨模态项上加权加入 $w\,\mathcal{L}_{\mathrm{comp}}$（$w\ge0$，`text_comp_weight`；默认 0）。
+
+### 2. 残差步的二次代理（L-D）
+
+设恒等任务（目标共享态 = 源共享态）风险为 $R_{\mathrm{id}}(u)=u^2$，补全任务在残差步 $u$ 下风险为
+
+$$
+R_{\mathrm{comp}}(u)=r_{\min}+(u-d)^2,
+$$
+
+其中 $d$ 为把 query 后缀位置状态搬到目标语义态所需的位移（$d=0$ 表示不需要变换），$r_{\min}\ge0$ 为不可约条件熵部分。加权风险
+
+$$
+F_w(u)=u^2+w\big(r_{\min}+(u-d)^2\big)
+=w r_{\min}+(1+w)\Big(u-\frac{w d}{1+w}\Big)^2+\frac{w d^2}{1+w}.
+$$
+
+- **L-D1（配方差分解）**：上式恒等（$1+w\neq0$）。Lean `L_D1_weighted_comp_decomp`。
+- **L-D2（最优步与正风险）**：$w>0,d\neq0,r_{\min}\ge0$ 时 $u^\star=\frac{w d}{1+w}\in(0,d)$，最小风险 $w r_{\min}+\frac{w d^2}{1+w}>0$，且 $F_w(u)-F_w(u^\star)=(1+w)(u-u^\star)^2$。Lean `L_D2_weighted_comp_opt`。⇒ 加入补全任务后 SPT 最优残差步离开 0，位移项严格为正。
+- **L-D3（门控增益）**：若任务上下文可区分恒等/补全（分别取 $u_0,u_1$），门控最小风险为 $w r_{\min}$；与共享步最优风险之差为 $\frac{w d^2}{1+w}>0$。Lean `L_D3_weighted_comp_gate_gain`。
+- **L-D4/L-D5（权重单调性）**：$d>0$ 时 $u^\star=\frac{w d}{1+w}$ 随 $w$ 严格递增（`L_D4_weighted_comp_step_monotone`）；位移项 $\frac{w d^2}{1+w}$ 随 $w$ 严格递增（`L_D5_weighted_comp_transport_monotone`）。
+
+### 3. 实现映射与边界
+
+- 实现（计划）：`text_comp_weight`（默认 0）与 `text_comp_ratio`（默认 0.5）为 opt-in 配置；query 由 `txt.masked_fill(suffix_mask, mask_id)` 构造，复用 `text_online` 与 `text_decoder`，不新增参数；`suffix_mask` 用 `semantic_t` 的前缀比例位置；CE 只在 suffix 位计；B=1/g=4 逐样本可估（无 batch 统计）；Z 保持连续（mask 替换在输入 token 空间，与 `cross_txt` 同构）；GPU 新增一次文本编码器前向与 decoder 前向（长度 64，远小于图像侧）。
+- **已证**：加权二次代理的配方差、最优步、最小风险、门控增益与权重单调性。**未证**：CE 景观精确等于二次代理；SGD 在有限步达到 $u^\star$；补全任务改善 P013 文本端点或 I2T/T2I source usage；门控在无独立 prompt 时实际可学；生成质量/语义正确性；反塌缩或 B=1 稳定性。
+- **前缀信息边界**：若后缀与前缀条件独立（$H(S\mid P)=H(S)$），补全任务退化为无条件语言先验，只训练生成先验而非前缀条件化；P013 的 own vs no_prefix 差与训练后 own CE 下降可用于检验前缀是否被有效使用。
+- **规模与小 batch**：不改结构/参数；CPU tiny 可验证默认零路径、$w>0$ 路径、空 suffix 旁路、梯度有限与 B=1/g=1、g=4；0.3B 新增成本约一次文本前向（L=64）。
+
+### 4. Lean 清单（2026-12-28）
+
+`lean-math/LeanMath/Reasoning/TaskCompositionSpt.lean` 新增：`compRisk`、`wCompRisk`、`wCompGatedRisk` 与 `L_D1_weighted_comp_decomp`、`L_D2_weighted_comp_opt`、`L_D3_weighted_comp_gate_gain`、`L_D4_weighted_comp_step_monotone`、`L_D5_weighted_comp_transport_monotone`；`lake env lean` 与 `lake build LeanMath.Reasoning.TaskCompositionSpt` 通过；`#print axioms` 仅 `[propext, Classical.choice, Quot.sound]`；无 `sorry`/`axiom`。
+
+### 5. 下一步（均需独立预注册）
+
+1. ~~实现 `text_comp_weight` opt-in（默认 0）与 CPU tiny 测试（含默认零路径）。~~ 已完成（D008 实现 + `dev/common/test_text_comp_loss.py` 4 passed；tracking `trunk_text_comp`；resume 覆盖白名单已补 `text_comp_weight/text_comp_ratio`）。
+2. ~~100 步 screen（E008 s6500 起点，A0 对照 vs B：`text_comp_weight=0.5, text_comp_ratio=0.5`，B=1/g=4）。~~ **E029 完成（`screen_pass_proceed_to_extend`）**：P013 957 own CE 配对 A0−B +0.4931 [+0.4516, +0.5347]（frac_positive .8631）、top1 .0067→.0092（+0.0025 [+0.0008, +0.0042]）；donor +0.4970、no_prefix +0.8857、prior_all +0.4415；`no_prefix−own` 差距变化 −0.3927 [−0.4463, −0.3363]；图像 mse_self .05009→.04978；T2I own MSE 不变（配对 −3.0e−05）、donor−own +.00288；I2T CM-P own CE −0.1264、CM-NP +0.0435（CI 跨 0）；守卫与健康全过。**SPT 未离开恒等下界**（两臂 step_mean .01001、disp_rmse .00214、path_cost .04004）→ L-D2/L-D3 关于“加权非恒等任务推动 SPT 步长/门控”的预测在本设置（w=0.5、100 步）未被观测到；能力改善来自文本解码器/先验参数更新而非 SPT 残差路径，需在 500 步与后续 SPT 机制诊断中继续核对，不得宣称 SPT 机制已解决。
+3. ~~E030 500 步扩展~~ **E030 完成（`screen_pass_proceed_to_extend`）**（E008 s6500→s7000，A0 vs B）：P013 957 own CE 配对 A0−B **+0.9110 [+0.8379, +0.9809]**（frac_positive .8391）、top1 .0063→.0221（+0.0159 [+0.0134, +0.0184]）；donor +0.7683、no_prefix +2.8317、prior_all +1.9484；`donor−own` 差距 +0.1427 [+0.0893, +0.1969]（own 相对 donor 特异性增大）、`no_prefix−own` 差距 −1.9207；图像 mse_self .05114 不变（守卫过）、mse_prior +.00566；T2I own MSE 不变（−4.5e−05）、donor−own +.00411（源使用仍弱）；I2T CM-P own CE −0.0586、CM-NP +0.2383（守卫过）、P2_dprior_ce −.116/−.173；health/守卫全过；**SPT 仍恒等**（.01001/.00214/.04004）。⇒ 100→500 步 Δ_own 1.85× 扩大、top1 3.5×，但仍由文本解码器/先验参数更新承担，L-D2/L-D3 的 SPT 位移预测在 500 步仍未观测到，需在 900 步与后续 SPT 机制诊断中继续核对。**E031 900 步扩展进行中**（E008 s6500→s7400，A0 vs B，同预注册门禁）：若通过进入 1300 步（+400），仍不默认化；之后考虑图像 masked-region 生成任务与任务上下文（prompt）分离。

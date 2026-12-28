@@ -15,6 +15,7 @@
 
 import math
 from dataclasses import dataclass
+from pathlib import Path
 
 from .optin.config import OptInConfig
 
@@ -1072,6 +1073,47 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
             raise ValueError("cross_text_query_mask_choices 不支持 cross_text_dense_ce=True")
         if str(getattr(cfg, "cross_text_gen_point", "reader")) != "reader":
             raise ValueError("cross_text_query_mask_choices 要求 cross_text_gen_point=reader")
+    # DEV §2.2.312 PSO-Loss v1 A1a（仅共享 CE 加权；默认关闭，不改旧路径）。
+    _pso_on = bool(getattr(cfg, "predictability_stratified_loss", False))
+    _pso_shared_w = float(getattr(cfg, "predictability_shared_weight", 0.5))
+    _pso_cap = float(getattr(cfg, "predictability_weight_cap", 10.0))
+    _pso_manifest = str(getattr(cfg, "predictability_weights_manifest", "") or "")
+    _pso_manifest_sha = str(getattr(cfg, "predictability_manifest_sha", "") or "")
+    if not math.isfinite(_pso_shared_w) or _pso_shared_w < 0.0:
+        raise ValueError("predictability_shared_weight 必须为有限非负数")
+    if not math.isfinite(_pso_cap) or _pso_cap <= 0.0:
+        raise ValueError("predictability_weight_cap 必须为有限正数")
+    if str(getattr(cfg, "predictability_cross_target_mode", "dense_all_mask")) != "dense_all_mask":
+        raise ValueError("predictability_cross_target_mode 仅支持 dense_all_mask")
+    if str(getattr(cfg, "predictability_apply_modalities", "text")) != "text":
+        raise ValueError("阶段 1 predictability_apply_modalities 仅支持 text")
+    if bool(getattr(cfg, "predictability_apply_jepa", False)):
+        raise ValueError("阶段 1 predictability_apply_jepa 必须为 False（JEPA/image 侧留待阶段 2）")
+    if bool(getattr(cfg, "predictability_residual_stopgrad", False)):
+        raise ValueError(
+            "A1a 实现仅支持 predictability_residual_stopgrad=False；"
+            "完整 A1 残差 stop-grad 需另立实现与预注册"
+        )
+    if _pso_manifest_sha and len(_pso_manifest_sha) != 64:
+        raise ValueError("predictability_manifest_sha 必须为 64 位 SHA256 十六进制")
+    if _pso_on:
+        if not _pso_manifest:
+            raise ValueError("predictability_stratified_loss=True 需要 predictability_weights_manifest")
+        if not Path(_pso_manifest).is_file():
+            raise ValueError(f"predictability_weights_manifest 不存在: {_pso_manifest}")
+        if not bool(getattr(cfg, "cross_text_all_mask_query", False)):
+            raise ValueError("PSO-Loss 要求 cross_text_all_mask_query=True（全 mask 内容 query）")
+        if _qmask_choices:
+            raise ValueError("PSO-Loss 要求 cross_text_query_mask_choices 为空（不使用 partial/single 可见上下文 query）")
+        if bool(getattr(cfg, "pgsa_nrs_enabled", False)):
+            raise ValueError("PSO-Loss 阶段 1 要求 PGSA 关闭（pgsa_nrs_enabled=False）")
+    # DEV §2.2.314 文本补全任务（prefix→suffix，opt-in，默认关闭）。
+    _tcomp_w = float(getattr(cfg, "text_comp_weight", 0.0) or 0.0)
+    _tcomp_r = float(getattr(cfg, "text_comp_ratio", 0.5))
+    if not math.isfinite(_tcomp_w) or _tcomp_w < 0.0:
+        raise ValueError("text_comp_weight 必须为有限非负数")
+    if not math.isfinite(_tcomp_r) or not (0.0 < _tcomp_r < 1.0):
+        raise ValueError("text_comp_ratio 必须在 (0,1)")
     if bool(getattr(cfg, "text_tower_segment", False)) and str(
             getattr(cfg, "text_frontend", "patch")) != "siglip2_text":
         raise ValueError(

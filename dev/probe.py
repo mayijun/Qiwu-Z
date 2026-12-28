@@ -972,6 +972,13 @@ def _reconstruction_eval(argv=None):
     ap.add_argument('--window-skips', nargs='*', type=int, default=None, help='独立窗口起点，如 0 32；缺省 [0]')
     ap.add_argument('--window-size', type=int, default=None, help='每个窗口记录数；缺省取到末尾')
     ap.add_argument('--donor-policy', choices=('cyclic', 'next', 'prev', 'none'), default='cyclic')
+    ap.add_argument('--condition-matrix-dir', default='', help='2x2 条件矩阵四单元 manifest 目录（CM-NP/CM-P/CV-NP/CV-P）')
+    ap.add_argument('--predictability-manifest', default='', help='可选逐记录软权重 JSONL/JSON（id/positions/p_cross/p_same）')
+    ap.add_argument('--predictability-manifest-dir', default='', help='条件矩阵逐单元软权重 manifest 目录（文件命名同条件单元；条件矩阵带权重时必须使用本参数）')
+    ap.add_argument('--tau-hi-shared', type=float, default=0.15, help='S_shared 的 p_cross 阈值（默认 0.15）')
+    ap.add_argument('--tau-lo', type=float, default=0.02, help='S_private 的 p_cross 上界阈值（默认 0.02）')
+    ap.add_argument('--tau-hi-private', type=float, default=0.03, help='S_private 的 p_same 阈值（默认 0.03）')
+    ap.add_argument('--rho', type=float, default=0.8, help='G1 条件捷径守卫 CV/CM 比值阈值（默认 0.8）')
     ap.add_argument('--seed', type=int, default=42)
     ap.add_argument('--bootstrap-reps', type=int, default=1000)
     ap.add_argument('--gates-json', default='', help='冻结门槛 JSON（metric/op/threshold）；无则 gates=[]')
@@ -996,7 +1003,10 @@ def _reconstruction_eval(argv=None):
         args.target_distribution = args.target_distribution or decl.get('target_distribution', '')
         args.manifest = args.manifest or decl.get('manifest', '')
         args.split = args.split or decl.get('split', '')
-    if not args.ckpt or not args.records or not args.input_set or not args.target_modality:
+    if args.condition_matrix_dir:
+        if not args.ckpt or not args.input_set or not args.target_modality:
+            ap.error('条件矩阵需要 --ckpt --input-set --target-modality --condition-matrix-dir')
+    elif not args.ckpt or not args.records or not args.input_set or not args.target_modality:
         ap.error('需要 --ckpt --records --input-set --target-modality（均见草案输入集合声明）')
     if not args.target_distribution:
         ap.error('需要 --target-distribution（输入集合匹配声明）')
@@ -1004,7 +1014,9 @@ def _reconstruction_eval(argv=None):
     if not args.out:
         print(json.dumps({'summary': result['summary'], 'gates': result.get('gates', [])}, ensure_ascii=False, indent=1, allow_nan=False))
     return 0
-_reconstruction_eval.__doc__ = '只读重建评测（A 单模态自重建保真 / B 受控 grounded 与矛盾/无依据率 / C 反事实源变化一致性），输出显式输入集合声明、边界与冻结 SHA；不改默认、不训练。'
+_reconstruction_eval.__doc__ = ('只读重建评测（A 单模态自重建保真 / B 受控 grounded 与矛盾/无依据率 / C 反事实源变化一致性），'
+    '支持 2x2 条件矩阵（CM-NP/CM-P/CV-NP/CV-P）、可预测性分层（S_shared/S_private/S_resid）与 P1/P2/G1 + MDE/deff 输出，'
+    '输出显式输入集合声明、边界与冻结 SHA；不改默认、不训练。')
 
 @command('tgc_rta_audit')
 def _tgc_rta_audit(argv=None):
@@ -1145,6 +1157,57 @@ def _eval_pair_bootstrap(argv=None):
 
 _eval_pair_bootstrap.__doc__ = ('两份同协议 eval_arm BC JSON 的配对对比：按 id 对齐，输出逐指标点估计、'
     'iid 与 variant/token_pair 等 cluster bootstrap CI、p 值/Holm/BH 校正与 MDE80；仅统计汇总，不绑定 run/ckpt/数据集。')
+
+@command('predictability_r2')
+def _predictability_r2(argv=None):
+    import json; from pathlib import Path
+    ap = argparse.ArgumentParser(prog='dev/probe.py predictability_r2')
+    ap.add_argument('--teacher-x', default='', help='teacher 条件变量特征矩阵（.pt/.npy/.npz）')
+    ap.add_argument('--teacher-y', default='', help='teacher 目标特征矩阵（与 teacher-x 同行数）')
+    ap.add_argument('--teacher-x-key', default='', help='teacher-x 为 dict 时的键名（可选）')
+    ap.add_argument('--teacher-y-key', default='', help='teacher-y 为 dict 时的键名（可选）')
+    ap.add_argument('--student', action='append', default=[], help='student 特征臂 NAME=PATH，可重复；第一个或 --baseline 为对照臂')
+    ap.add_argument('--student-key', default='', help='student 特征为 dict 时的键名（可选，自动识别 image_final_mean/features 等）')
+    ap.add_argument('--baseline', default='', help='对照臂名称；缺省取第一个 --student')
+    ap.add_argument('--split-seeds', nargs='*', type=int, default=None, help='split seeds；缺省 42 43 44 45 46（C805 口径）')
+    ap.add_argument('--train-frac', type=float, default=0.5, help='训练 split 比例（默认 0.5）')
+    ap.add_argument('--krr-lambda', type=float, default=1e-2, help='RBF KRR 正则（C803 默认 1e-2）')
+    ap.add_argument('--ridge-lambda', type=float, default=1e-2, help='ridge 读出正则（C803 默认 1e-2）')
+    ap.add_argument('--delta-ni', type=float, default=None, help='可选非劣性界 delta_ni；缺省只报描述性结果')
+    ap.add_argument('--bootstrap-reps', type=int, default=1000, help='split 级 bootstrap 重复数')
+    ap.add_argument('--seed', type=int, default=0, help='split bootstrap 随机种子')
+    ap.add_argument('--out', default='', help='可选 JSON 输出路径')
+    ap.add_argument('--self-test', action='store_true', help='合成数据 CPU 自检')
+    args = ap.parse_args(argv)
+    from dev.common import predictability_r2 as pr2
+    if args.self_test:
+        result = pr2.self_test(seed=args.seed)
+        text = json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False)
+        print(text)
+        if args.out:
+            p = Path(args.out); p.parent.mkdir(parents=True, exist_ok=True); p.write_text(text + '\n', encoding='utf-8')
+        return 0 if result.get('ok') else 1
+    if not args.teacher_x or not args.teacher_y or not args.student:
+        ap.error('需要 --teacher-x --teacher-y --student NAME=PATH（或 --self-test）')
+    seeds = args.split_seeds if args.split_seeds else list(pr2.DEFAULT_SPLIT_SEEDS)
+    result = pr2.run_r2_probe(
+        args.teacher_x, args.teacher_y, args.student,
+        teacher_x_key=args.teacher_x_key, teacher_y_key=args.teacher_y_key,
+        student_key=args.student_key, split_seeds=seeds,
+        train_frac=args.train_frac, krr_lambda=args.krr_lambda,
+        ridge_lambda=args.ridge_lambda, baseline=args.baseline,
+        delta_ni=args.delta_ni, bootstrap_reps=args.bootstrap_reps,
+        seed=args.seed,
+    )
+    text = json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False)
+    print(text)
+    if args.out:
+        p = Path(args.out); p.parent.mkdir(parents=True, exist_ok=True); p.write_text(text + '\n', encoding='utf-8')
+    return 0
+
+_predictability_r2.__doc__ = ('独立 R²(μ) 可预测分量探针（C803–C808 held-out 条件期望 KRR 协议）：'
+    'teacher 条件变量拟合 μ 与残差 r，student 特征 ridge 读出 held-out R²(actual/mu/residual)，'
+    '多 split 报 ΔR²(μ) 均值/最小值/CI 与可选 δ_ni 非劣性；仅只读测量，不训练、不改默认。')
 
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)

@@ -263,7 +263,7 @@ def text_decoder_head_forward(decoder, hidden, grad_block=0.0):
 def text_reconstruction_loss(decoder, tokens, target_ids, pad_id, source_is_text=False,
                              valid=None, loss_valid=None, decoder_grad_block=0.0,
                              decoder_input_float=False, source_tokens=None,
-                             source_mask=None, decoder_h=None):
+                             source_mask=None, decoder_h=None, loss_weights=None):
     """文本逐位置 CE 的稀疏实现：默认只为非 pad 位置计算大词表 logits。
 
     返回 ``(loss, valid_logits, valid_mask)``。``valid_mask`` 是实际参与 CE 的
@@ -286,6 +286,15 @@ def text_reconstruction_loss(decoder, tokens, target_ids, pad_id, source_is_text
         raise ValueError("source_tokens 只允许图像源；文本源会把答案泄漏进 decoder")
     if decoder_h is not None and source_tokens is not None:
         raise ValueError("decoder_h 与 source_tokens 不能同时使用")
+    if loss_weights is not None:
+        if loss_weights.shape != target_ids.shape:
+            raise ValueError(
+                f"loss_weights 形状 {tuple(loss_weights.shape)} 与 target_ids {tuple(target_ids.shape)} 不一致"
+            )
+        if not bool(torch.isfinite(loss_weights).all()):
+            raise ValueError("loss_weights 含非有限值")
+        if bool((loss_weights < 0).any()):
+            raise ValueError("loss_weights 必须 >=0")
     target_valid = target_ids != pad_id
     source_valid = target_valid if valid is None else valid.to(
         device=target_ids.device, dtype=torch.bool)
@@ -312,7 +321,13 @@ def text_reconstruction_loss(decoder, tokens, target_ids, pad_id, source_is_text
     if valid_h.numel() == 0:
         zero = logits.sum() * 0.0 + h.sum() * 0.0
         return zero, logits, ce_valid
-    loss = F.cross_entropy(logits, target_ids[ce_valid])
+    if loss_weights is None:
+        loss = F.cross_entropy(logits, target_ids[ce_valid])
+    else:
+        w = loss_weights[ce_valid].to(device=logits.device, dtype=logits.dtype)
+        per = F.cross_entropy(logits, target_ids[ce_valid], reduction="none")
+        denom = ce_valid.sum().to(device=logits.device, dtype=logits.dtype)
+        loss = (per * w).sum() / denom.clamp_min(1.0)
     return loss, logits, ce_valid
 
 
@@ -2314,6 +2329,26 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         model.text_decoder, txt_tokens, txt, pad_id, source_is_text=True,
         valid=valid_t, loss_valid=semantic_t,
     )
+    # —— DEV §2.2.314 文本补全任务（prefix→suffix，opt-in；默认 weight=0 完全旁路）——
+    _tcomp_w = float(getattr(cfg, "text_comp_weight", 0.0) or 0.0)
+    if _tcomp_w > 0.0:
+        _tcomp_ratio = float(getattr(cfg, "text_comp_ratio", 0.5))
+        _tcomp_cnt = semantic_t.to(dtype=torch.long).cumsum(dim=1)
+        _tcomp_n = _tcomp_cnt[:, -1:].to(dtype=torch.float32)
+        _tcomp_k = torch.floor(_tcomp_n * _tcomp_ratio).to(dtype=_tcomp_cnt.dtype)
+        _tcomp_suffix = semantic_t & (_tcomp_cnt > _tcomp_k)
+        _tcomp_q = txt.masked_fill(_tcomp_suffix, mask_id)
+        _tcomp_z, _ = model.text_online(
+            _tcomp_q, pad_id=pad_id, semantic_mask=_enc_sem_mask)
+        recon_txt_comp, _, _tcomp_valid = text_reconstruction_loss(
+            model.text_decoder, _tcomp_z, txt, pad_id, source_is_text=True,
+            valid=valid_t, loss_valid=_tcomp_suffix,
+        )
+        _tcomp_ce_val = float(recon_txt_comp.detach().float())
+        _tcomp_tok_val = float(_tcomp_suffix.sum().detach().float())
+    else:
+        _tcomp_ce_val = None
+        _tcomp_tok_val = 0.0
 
     # —— 跨模态重建：目标 query + 源 token 的 CrossModalReader，再解码 ——
     # 图像目标使用全 mask query，不能靠可见图像上下文绕过文本源；位置嵌入与
@@ -2503,14 +2538,31 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         # DEV §2.2.198：cross-attn 模式需要把源 token/mask 传给 TextDecoder；
         # append 模式仍走旧拼接路径（配置校验已保证两者不同时开启）。
         _ce_src, _ce_src_mask = _txt_cross_source_i, _txt_cross_source_valid
+    _pso_on = bool(getattr(cfg, "predictability_stratified_loss", False))
+    _pso_stats: dict = {}
+    _pso_weights = None
+    if _pso_on:
+        from training.optin.predictability import build_shared_weights
+        _pso_weights, _pso_info = build_shared_weights(
+            cfg, image_keys, cross_ce_targets, txt.shape[1], device)
+        _pso_stats.update(_pso_info)
     recon_txt_cross, cross_logits, cross_ce_valid = text_reconstruction_loss(
         model.text_decoder, txt_cross_z, txt, pad_id,
         source_is_text=False, valid=valid_t if _cross_decoder_valid else None,
         loss_valid=cross_ce_targets,
         decoder_grad_block=_cross_decoder_grad_block,
         source_tokens=_ce_src, source_mask=_ce_src_mask,
-        decoder_h=_slot_h,
+        decoder_h=_slot_h, loss_weights=_pso_weights,
     )
+    if _pso_on:
+        if bool(cross_ce_valid.any()):
+            _pso_unweighted = F.cross_entropy(cross_logits, txt[cross_ce_valid])
+        else:
+            _pso_unweighted = cross_logits.sum() * 0.0
+        _pso_stats["predictability_cross_ce_weighted"] = float(recon_txt_cross.detach().cpu())
+        _pso_stats["predictability_cross_ce_unweighted"] = float(_pso_unweighted.detach().cpu())
+        _pso_stats["predictability_shared_weight"] = float(
+            getattr(cfg, "predictability_shared_weight", 0.5))
     if spt_on:
         # SPT aux（路径/能量/门控/恒等）；端点概率由上方 decoder CE 提供。
         from training.optin.spt_losses import spt_loss as _spt_loss
@@ -2586,6 +2638,9 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     # C103：每条有效序列只产生一个 masked mean。历史行在之前 microbatch
     # backward 前 detach；当前块保留梯度，并在计算后才加入历史。
     stats = {}
+    if _tcomp_ce_val is not None:
+        stats["text_comp_ce"] = _tcomp_ce_val
+        stats["text_comp_suffix_tokens"] = _tcomp_tok_val
     if _tcm is not None and full_diagnostics:
         _cond_tokens = _tcm.sum()
         _valid_tokens = _sem_valid_pre.sum().clamp_min(1)
@@ -2606,6 +2661,8 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         stats.update(spt_stats)
     if pgsa_stats:
         stats.update(pgsa_stats)
+    if _pso_stats:
+        stats.update(_pso_stats)
     if _jepa_unc_diag:
         stats.update(_jepa_unc_diag)
     # §2.2.106：谱带地板的诊断（只在开启时由 ImageEncoder 写入；此处透传入 stats）。
@@ -3375,10 +3432,15 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     base = {
         "jepa": cfg.jepa_weight * mscale(jepa_i, jepa_t),
         "recon": cfg.recon_weight * mscale(recon_img_self, recon_txt_self),
+        **({"text_comp": _tcomp_w * text_gate * recon_txt_comp}
+           if _tcomp_w > 0.0 else {}),
         "cross": (cfg.cross_weight * image_gate * recon_img_cross
-                  + float(getattr(cfg, "cross_txt_weight", None)
-                          if getattr(cfg, "cross_txt_weight", None) is not None
-                          else cfg.cross_weight) * text_gate * recon_txt_cross),
+                  + float((getattr(cfg, "predictability_shared_weight", 0.5)
+                           if _pso_on else
+                           (getattr(cfg, "cross_txt_weight", None)
+                            if getattr(cfg, "cross_txt_weight", None) is not None
+                            else cfg.cross_weight)))
+                  * text_gate * recon_txt_cross),
         **({"spt": spt_aux_val} if spt_on else {}),
         **({"pgsa_nrs": pgsa_nrs_val} if _pgsa_on else {}),
         "native_pool": _np_w * native_pool_loss,
@@ -3482,6 +3544,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     total = (
         base["jepa"]
         + base["recon"]
+        + base.get("text_comp", 0.0)
         + base["cross"]
         + world * (
             base["token_spectral"]
@@ -3527,6 +3590,8 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         "jepa_txt": jepa_t.detach() * _ladder["text"],
         "recon_img": recon_img_self * _ladder["decoder"],
         "recon_txt": recon_txt_self * _ladder["decoder"],
+        **({"text_comp": recon_txt_comp * _ladder["decoder"]}
+           if _tcomp_w > 0.0 else {}),
         "cross_img": recon_img_cross * _ladder["cross"],
         "cross_txt": recon_txt_cross * _ladder["cross"],
         **({"spt": spt_aux_val} if spt_on else {}),
@@ -3965,7 +4030,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         # 与 total 使用完全相同的 gate/world-size；recon/cross 在原始 parts 中拆成
         # 图像与文本，这里保留总损失的组合键，便于逐项求和与总 loss 对账。
         gate_factor = {
-            "jepa": 1.0, "recon": 1.0, "cross": 1.0,
+            "jepa": 1.0, "recon": 1.0, "cross": 1.0, "text_comp": 1.0,
             "spt": 1.0,
             "pgsa_nrs": 1.0,
             "native_pool": 1.0,

@@ -3,10 +3,11 @@
 > **关注问题**：decoder/reader 是否真正消费源内容：own/other/zero/donor 反事实、source-necessary/SNC、源残差与 skip、cross-attention（M4/M4b）、gate/cap/softcap/余弦覆盖/线性增益、reader 汇聚与源通路定位。
 > **相关方向**：[读出、线性探针与检索/语义测量](readout-probe.md)、[损失目标、蒸馏与训练目标设计](loss-objective.md)、[训练、优化器、调度与恢复](training-optimizer.md)、[数据、评测与实验协议审计](data-eval-protocol.md)
 > 返回 [方向索引](README.md) · [实验文档索引](../../../Experiments.md)
-> 共 **107** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
+> 共 **108** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
 
 | 日期 | 实验 | 标题/简报 | 状态/裁决 | 其他方向 |
 |---|---|---|---|---|
+| 2026-12-27 | [P011](../../../experiments/2026-12-27_p011-t2i-source-usage-baseline-e008-s6500/README.md) | [P] P011 E008 s6500 T2I（all-mask 图像 query + 文本 source）源使用基线 | 只读：own MSE .0745 vs donor .0762/zero_attn .0761（差 ~.0016–.0017，CI 不含 0）vs query_only .1330；文本源使用弱，主降幅来自 q 残差/decoder 先验 | [data-eval-protocol](data-eval-protocol.md)、[readout-probe](readout-probe.md) |
 | 2026-12-26 | [E010](../../../experiments/2026-12-26_e010-prompt-1mask-focused-s100/README.md) | [E] E010 prompt-present 单 caption 1-mask 条件聚焦 100 步配对 screen（s5300+100；A 原 concat5/all-mask vs B k=1+prompt 必留+single-mask） | G0 PASS；G1 top1 .032→.121（+0.0885）、sd CE −1.089 但 donor lp 守卫 FAIL；G2 FAIL（concat top1 −.042、donor lp 回退）→ `screen_fail_stop_record`；默认不变 | data-eval-protocol |
 | 2026-12-26 | [E009](../../../experiments/2026-12-26_e009-sampling-generalization-paired/README.md) | [E] E009 数据采样泛化配对短实验（A 原协议 / B 采样混合 / C +源模态 dropout .2） | 健康门全过；B 单 caption 1-mask 均值 .0885→.0895（G1 FAIL）、concat 均值 .1056→.0936（G2 PASS 临界）；C zero/query_only top1 未升（G3 FAIL），zero CE delta 转负但 no-prompt own 下降；prompt 是单 caption 差距主导因素；不改默认 | [数据协议](data-eval-protocol.md) |
 | 2026-12-25 | [E008](../../../experiments/2026-12-25_e008-new-branch-spt-from0-s100/README.md) | [E] E008 新分支 from-0 基线 s100：transformer 主干 + MLSR + SPT loop auto-z0 + chat/content-mask | s100 PASS：健康/机制全过（z0 gate .052、step_mean .0468、disp .0104）；recon_txt 8.82→5.20、cos_img .692；chat 诊断 sd CE 6.360、primary .026、own−query_only −.041、qc CE 1.405 → source usage 仍早期；续训 s200 | [数据协议](data-eval-protocol.md)、[主干](encoder-trunk-pooling.md) |

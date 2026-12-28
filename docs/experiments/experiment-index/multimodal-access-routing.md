@@ -3,10 +3,11 @@
 > **关注问题**：多模态扩展与生命周期：动态模态接入/退役/注册表、缺失模态、slot/自适应槽位/事件读出、路由 R0–R3、new-modality 对应性门 G1–G5（对应 ≠ 帧）与共享/私有分解、多视图/跨视图共享坐标。
 > **相关方向**：[读出、线性探针与检索/语义测量](readout-probe.md)、[语义对齐、坐标帧与跨模态对应](alignment-coordinate.md)、[数据、评测与实验协议审计](data-eval-protocol.md)、[训练、优化器、调度与恢复](training-optimizer.md)
 > 返回 [方向索引](README.md) · [实验文档索引](../../../Experiments.md)
-> 共 **16** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
+> 共 **17** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
 
 | 日期 | 实验 | 标题/简报 | 状态/裁决 | 其他方向 |
 |---|---|---|---|---|
+| 2026-12-27 | [E026](../../../experiments/2026-12-27_e026-spt-onlinestats-gpu-from0-s100/README.md) | [E] E026 SPT OnlineStats 目标接口 GPU from-zero 100 步三臂 screen（base/target/legacy） | `screen_descriptive_completed`：G0 全 PASS；target valid 全程 1、soft_mod 0.996→0.914、soft_head 6 key；target vs base/legacy 训练 loss/recon 部分更低但 detail497 grounded acc/span 与 donor agreement 回退；单 seed/100 步描述性、默认关 | [损失目标][] |
 | 2026-12-17 | [C634](../../../experiments/2026-12-17_c634-c568-modality-heads/README.md) | [E] C634：C568 冻结共享 W → 模态独立 W_image/W_text（self 目标） | — | — |
 | 2026-12-16 | [2026-12-16_g5-readout-transfer-v118](../../../experiments/2026-12-16_g5-readout-transfer-v118/README.md) | [P] G5/v118：拟合读出的跨 ckpt 可移植性——失配几乎全在均值 | — | [读出/探针][]、[训练/优化][] |
 | 2026-12-16 | [2026-12-16_g5-drift-geometry-v119](../../../experiments/2026-12-16_g5-drift-geometry-v119/README.md) | [P] G5/v119：跨 ckpt 漂移的几何——不是"只是平移" | — | [反塌缩/几何][]、[训练/优化][] |

@@ -45,6 +45,20 @@ INPUT_SETS = {
 }
 BRANCHES = ("own", "donor", "shuffle", "zero", "query_only")
 ROLE_VALUES = ("source_decidable", "query_context", "undetermined")
+PREDICTABILITY_GATE_CONTRACT = "predictability-grounded-source-gate/v1"
+CONDITION_CELLS = ("CM-NP", "CM-P", "CV-NP", "CV-P")
+CONDITION_CELL_ALIASES = {
+    "CM-NP": ("CM-NP", "cm_noprompt_masked", "cm_np", "cm_noprompt"),
+    "CM-P": ("CM-P", "cm_prompt_masked", "cm_p", "cm_prompt"),
+    "CV-NP": ("CV-NP", "cv_noprompt_visible", "cv_np", "cv_noprompt"),
+    "CV-P": ("CV-P", "cv_prompt_visible", "cv_p", "cv_prompt"),
+}
+DEFAULT_PREDICTABILITY_THRESHOLDS = {
+    "tau_hi_shared": 0.15,
+    "tau_lo": 0.02,
+    "tau_hi_private": 0.03,
+}
+PREDICTABILITY_STRATA = ("shared", "private", "resid")
 
 
 def _sha256_bytes(data: bytes) -> str:
@@ -80,6 +94,7 @@ def boundary_contract() -> dict:
         ),
         "source_faithfulness_contract": "source-faithfulness/v2",
         "source_faithfulness_v1_fields_preserved": True,
+        "predictability_gate_contract": PREDICTABILITY_GATE_CONTRACT,
         "architecture_2_6_multimodal_exact_token_is_diagnostic": True,
         "metric_definitions": {
             "grounded_token_accuracy": "supported predictions at grounded span positions / grounded positions (diagnostic under Architecture §2.6 for multimodal conditional inputs; not a sole primary gate)",
@@ -101,6 +116,10 @@ def boundary_contract() -> dict:
             "source_faithful_preference_rate": "source-span positions where own top1==reference and branch top1!=reference / source-span positions where own top1==reference",
             "context_preservation_rate": "query-context positions where branch top1==own top1",
             "paired_bootstrap_ci95": "percentile CI over per-record paired values (deterministic seed)",
+            "predictability_strata": "S_shared = source_decidable & p_cross >= tau_hi_shared; S_private = query_context & p_cross < tau_lo & p_same >= tau_hi_private; S_resid = undetermined. When no predictability weights manifest is supplied, falls back to role strata (source_decidable/query_context/undetermined) and records strata_source=roles_fallback",
+            "P1_dspec": "source specificity on a stratum: CE donor - own (positive = own better) and support log-odds own - donor (positive = own better)",
+            "P2_dprior": "source gain over valid zero-source prior: CE zero - own (positive = own better) and support log-odds own - zero; query_only is diagnostic only because all-false source_valid zeroes Z through CrossModalReader has_source",
+            "condition_matrix": "2x2 cells CM-NP/CM-P/CV-NP/CV-P; per-cell strata endpoints with iid + image-cluster bootstrap CI/design effect/MDE80; G1 compares CV/CM Delta_spec ratios against rho and requires positive Delta_prior in all four cells",
         },
     }
 
@@ -692,6 +711,344 @@ def _support_role_metrics(
     return {"present": True, "roles": out_roles}
 
 
+def _role_positions(record: dict, target_positions: list[int]) -> dict[str, list[int]]:
+    """Map target positions to span roles; no spans => all target positions are source_decidable."""
+    by_role: dict[str, list[int]] = {r: [] for r in ROLE_VALUES}
+    tset = {int(p) for p in target_positions}
+    spans = record.get("spans") or []
+    if not spans:
+        by_role["source_decidable"] = sorted(tset)
+        return by_role
+    for span in spans:
+        role = str(span.get("role", "undetermined"))
+        if role not in by_role:
+            continue
+        for p in span.get("positions") or []:
+            p = int(p)
+            if p in tset:
+                by_role[role].append(p)
+    return {k: sorted(dict.fromkeys(v)) for k, v in by_role.items()}
+
+
+def _span_sets_at(record: dict, pos: int, ref_id: int) -> tuple[set[int], set[int]]:
+    """Allowed/contradiction token sets at one position (same precedence as v2 support metrics)."""
+    allowed: set[int] = set()
+    contra: set[int] = set()
+    found = False
+    pos = int(pos)
+    for span in record.get("spans") or []:
+        if pos not in {int(x) for x in (span.get("positions") or [])}:
+            continue
+        found = True
+        allowed.update(int(x) for x in (span.get("allowed_token_ids") or []))
+        contra.update(int(x) for x in (span.get("contradiction_token_ids") or []))
+        abp = span.get("allowed_by_position")
+        cbp = span.get("contradiction_by_position")
+        if isinstance(abp, dict) and str(pos) in abp:
+            allowed.update(int(x) for x in (abp[str(pos)] or []))
+        if isinstance(cbp, dict) and str(pos) in cbp:
+            contra.update(int(x) for x in (cbp[str(pos)] or []))
+    if found and not allowed:
+        allowed.add(int(ref_id))
+    return allowed, contra
+
+
+def _compute_strata_positions(
+    record: dict,
+    target_positions: list[int],
+    weights_row: dict | None,
+    thresholds: dict | None = None,
+) -> dict[str, list[int]]:
+    """Compute predictability strata positions for one record.
+
+    With weights_row: S_shared = source_decidable & p_cross >= tau_hi_shared;
+    S_private = query_context & p_cross < tau_lo & p_same >= tau_hi_private;
+    S_resid = undetermined. Without weights_row: fallback to role strata.
+    """
+    roles = _role_positions(record, target_positions)
+    if weights_row is None:
+        return {
+            "shared": list(roles.get("source_decidable", [])),
+            "private": list(roles.get("query_context", [])),
+            "resid": list(roles.get("undetermined", [])),
+        }
+    cfg = {**DEFAULT_PREDICTABILITY_THRESHOLDS, **(thresholds or {})}
+    positions = [int(p) for p in (weights_row.get("positions") or [])]
+    p_cross = [float(x) for x in (weights_row.get("p_cross") or [])]
+    p_same_raw = weights_row.get("p_same")
+    if p_same_raw is None:
+        p_same_raw = weights_row.get("p_same_half")
+    if p_same_raw is None:
+        raise ValueError("predictability weights require p_same (or p_same_half)")
+    p_same = [float(x) for x in p_same_raw]
+    if not (len(positions) == len(p_cross) == len(p_same)):
+        raise ValueError("predictability weights positions/p_cross/p_same length mismatch")
+    if len(set(positions)) != len(positions):
+        raise ValueError("predictability weights positions contain duplicates")
+    wmap = {p: (p_cross[i], p_same[i]) for i, p in enumerate(positions)}
+    missing = [int(p) for p in target_positions if int(p) not in wmap]
+    if missing:
+        raise ValueError(
+            f"predictability weights missing target positions {missing[:5]} "
+            f"(id={record.get('id')})"
+        )
+    tau_hi_shared = float(cfg["tau_hi_shared"])
+    tau_lo = float(cfg["tau_lo"])
+    tau_hi_private = float(cfg["tau_hi_private"])
+    shared = [
+        int(p) for p in roles.get("source_decidable", [])
+        if wmap[int(p)][0] >= tau_hi_shared
+    ]
+    private = [
+        int(p) for p in roles.get("query_context", [])
+        if wmap[int(p)][0] < tau_lo and wmap[int(p)][1] >= tau_hi_private
+    ]
+    resid = [int(p) for p in roles.get("undetermined", [])]
+    return {"shared": shared, "private": private, "resid": resid}
+
+
+def _stratum_branch_metrics(
+    record: dict,
+    logits: torch.Tensor,
+    tokens: torch.Tensor,
+    positions: list[int],
+) -> dict:
+    """Per-stratum CE/top1/support metrics for one branch (positions are target positions)."""
+    if not positions:
+        return {"n_positions": 0, "n_support_positions": 0, "ce": None, "top1": None,
+                "support_log_odds": None, "allowed_logprob": None, "allowed_mass": None,
+                "contradiction_logprob": None, "contradiction_mass": None,
+                "exact_top1_supported_rate": None}
+    idx = torch.tensor([int(p) for p in positions], dtype=torch.long, device=logits.device)
+    lp = F.log_softmax(logits[0, idx].float(), dim=-1)
+    target = tokens[0, idx].to(logits.device)
+    ce_vals = (-lp.gather(-1, target[:, None]).squeeze(-1)).detach().cpu().tolist()
+    top1_vals = (lp.argmax(dim=-1) == target).float().detach().cpu().tolist()
+    ref_ids = tokens[0].detach().cpu().tolist()
+    pred_ids = lp.argmax(dim=-1).detach().cpu().tolist()
+    allowed_lp: list[float] = []
+    allowed_mass: list[float] = []
+    contra_lp: list[float] = []
+    contra_mass: list[float] = []
+    support_lo: list[float] = []
+    support_hit = 0
+    support_n = 0
+    for k, p in enumerate(positions):
+        allow, cset = _span_sets_at(record, int(p), ref_ids[int(p)])
+        if not allow:
+            continue
+        support_n += 1
+        if pred_ids[k] in allow and pred_ids[k] not in cset:
+            support_hit += 1
+        a_idx = torch.tensor(sorted(allow), dtype=torch.long, device=lp.device)
+        lp_allow = float(torch.logsumexp(lp[k, a_idx], dim=0).item())
+        allowed_lp.append(lp_allow)
+        allowed_mass.append(float(math.exp(max(min(lp_allow, 0.0), -745.0))))
+        if cset:
+            c_idx = torch.tensor(sorted(cset), dtype=torch.long, device=lp.device)
+            lp_contra = float(torch.logsumexp(lp[k, c_idx], dim=0).item())
+            contra_lp.append(lp_contra)
+            contra_mass.append(float(math.exp(max(min(lp_contra, 0.0), -745.0))))
+            support_lo.append(lp_allow - lp_contra)
+    return {
+        "n_positions": len(positions),
+        "n_support_positions": support_n,
+        "ce": _mean(ce_vals),
+        "top1": _mean(top1_vals),
+        "support_log_odds": _mean(support_lo),
+        "allowed_logprob": _mean(allowed_lp),
+        "allowed_mass": _mean(allowed_mass),
+        "contradiction_logprob": _mean(contra_lp),
+        "contradiction_mass": _mean(contra_mass),
+        "exact_top1_supported_rate": _rate(support_hit, support_n),
+    }
+
+
+def _endpoint_summary(vals: list[float], labels: list[Any], seed: int, bootstrap_reps: int) -> dict:
+    """Per-record paired endpoint summary with iid + image-cluster bootstrap and MDE80."""
+    clean = [(float(v), str(l)) for v, l in zip(vals, labels) if _is_finite(v)]
+    if not clean:
+        return {"n": 0, "mean": None, "ci95": None, "contains_zero": None,
+                "clusters": None, "design_effect": None, "mde80": None, "iid": None, "cluster": None}
+    v = [x[0] for x in clean]
+    l = [x[1] for x in clean]
+    iid = bootstrap_ci(v, reps=bootstrap_reps, seed=seed)
+    vci = cluster_bootstrap_ci(v, l, reps=bootstrap_reps, seed=seed)
+    cs = _cluster_summary(vci, iid)
+    return {
+        "n": len(v),
+        "mean": _mean(v),
+        "ci95": None if cs is None else cs.get("ci95"),
+        "contains_zero": None if cs is None else cs.get("contains_zero"),
+        "clusters": None if cs is None else cs.get("clusters"),
+        "design_effect": None if cs is None else cs.get("design_effect"),
+        "mde80": None if cs is None else cs.get("mde80"),
+        "iid_mde80": None if cs is None else cs.get("iid_mde80"),
+        "iid": iid,
+        "cluster": cs,
+    }
+
+
+def _summarize_predictability_strata(records_out: list[dict], seed: int, bootstrap_reps: int) -> dict:
+    """Aggregate per-record predictability-strata metrics into P1/P2 endpoint summaries."""
+    out: dict[str, Any] = {
+        "contract": PREDICTABILITY_GATE_CONTRACT,
+        "strata_source": None,
+        "thresholds": None,
+        "strata": {},
+    }
+    for r in records_out:
+        st = (r.get("C") or {}).get("strata")
+        if isinstance(st, dict) and st:
+            out["strata_source"] = st.get("source")
+            out["thresholds"] = st.get("thresholds")
+            break
+    branch_metrics = ("ce", "top1", "support_log_odds", "allowed_logprob", "allowed_mass",
+                      "contradiction_mass", "exact_top1_supported_rate")
+    endpoint_specs = {
+        "P1_dspec_ce": ("ce", "donor", "own"),
+        "P2_dprior_ce": ("ce", "zero", "own"),
+        "P2_dprior_query_only_ce": ("ce", "query_only", "own"),
+        "P1_dspec_support": ("support_log_odds", "own", "donor"),
+        "P2_dprior_support": ("support_log_odds", "own", "zero"),
+        "P2_dprior_query_only_support": ("support_log_odds", "own", "query_only"),
+    }
+    for sname in PREDICTABILITY_STRATA:
+        branch_vals: dict[str, dict[str, list[float]]] = {
+            b: {m: [] for m in branch_metrics} for b in BRANCHES
+        }
+        ep_vals: dict[str, list[float]] = {k: [] for k in endpoint_specs}
+        ep_labels: dict[str, list[str]] = {k: [] for k in endpoint_specs}
+        n_records = 0
+        n_positions = 0
+        for r in records_out:
+            st = ((r.get("C") or {}).get("strata") or {}).get("strata", {}).get(sname)
+            if not isinstance(st, dict) or int(st.get("n_positions") or 0) == 0:
+                continue
+            n_records += 1
+            n_positions += int(st.get("n_positions") or 0)
+            bm = st.get("branches") or {}
+            for b, m in bm.items():
+                if b not in branch_vals or not isinstance(m, dict):
+                    continue
+                for metric in branch_metrics:
+                    val = m.get(metric)
+                    if _is_finite(val):
+                        branch_vals[b][metric].append(float(val))
+            label = _strata_label(r, "image_id")
+            for ename, (metric, a_branch, b_branch) in endpoint_specs.items():
+                av = ((bm.get(a_branch) or {}).get(metric))
+                bv = ((bm.get(b_branch) or {}).get(metric))
+                if _is_finite(av) and _is_finite(bv):
+                    ep_vals[ename].append(float(av) - float(bv))
+                    ep_labels[ename].append(label)
+        strata_out: dict[str, Any] = {
+            "n_records": n_records,
+            "n_positions": n_positions,
+            "branch_means": {
+                b: {m: _mean(vals) for m, vals in mdict.items()}
+                for b, mdict in branch_vals.items()
+                if any(vals for vals in mdict.values())
+            },
+            "endpoints": {
+                k: _endpoint_summary(ep_vals[k], ep_labels[k], seed, bootstrap_reps)
+                for k in endpoint_specs
+            },
+        }
+        if n_records > 0:
+            out["strata"][sname] = strata_out
+    return out
+
+
+def _normalize_predictability(predictability: dict | None) -> dict | None:
+    if not predictability:
+        return None
+    thresholds = {**DEFAULT_PREDICTABILITY_THRESHOLDS, **(predictability.get("thresholds") or {})}
+    weights_by_id = predictability.get("weights_by_id")
+    if not isinstance(weights_by_id, dict) or not weights_by_id:
+        raise ValueError("predictability requires non-empty weights_by_id mapping")
+    return {
+        "thresholds": thresholds,
+        "weights_by_id": weights_by_id,
+        "source": str(predictability.get("source") or "predictability_weights"),
+        "path": predictability.get("path"),
+        "sha256": predictability.get("sha256"),
+    }
+
+
+def load_predictability_manifest(path: str | Path, thresholds: dict | None = None) -> dict:
+    """Load per-record soft predictability weights (JSONL/JSON) for evaluation strata."""
+    p = Path(path)
+    records, _meta = load_records(p)
+    weights_by_id: dict[str, dict] = {}
+    for row in records:
+        if not isinstance(row, dict) or "id" not in row:
+            raise ValueError(f"predictability manifest row missing id: {path}")
+        rid = str(row["id"])
+        positions = [int(x) for x in (row.get("positions") or [])]
+        p_cross = [float(x) for x in (row.get("p_cross") or [])]
+        p_same_raw = row.get("p_same")
+        if p_same_raw is None:
+            p_same_raw = row.get("p_same_half")
+        if p_same_raw is None:
+            raise ValueError(f"predictability manifest id={rid} missing p_same/p_same_half")
+        p_same = [float(x) for x in p_same_raw]
+        if not (len(positions) == len(p_cross) == len(p_same)):
+            raise ValueError(f"predictability manifest id={rid} positions/p_cross/p_same length mismatch")
+        if rid in weights_by_id:
+            raise ValueError(f"predictability manifest duplicate id={rid}")
+        weights_by_id[rid] = {"positions": positions, "p_cross": p_cross, "p_same": p_same}
+    return {
+        "weights_by_id": weights_by_id,
+        "thresholds": {**DEFAULT_PREDICTABILITY_THRESHOLDS, **(thresholds or {})},
+        "source": "predictability_weights",
+        "path": str(p),
+        "sha256": file_sha256(p),
+    }
+
+
+def _canonical_condition_cells(cells: dict[str, list[dict]]) -> dict[str, list[dict]]:
+    if not isinstance(cells, dict):
+        raise ValueError("condition matrix cells must be a mapping cell -> records")
+    by_cell: dict[str, list[dict]] = {}
+    for canonical, aliases in CONDITION_CELL_ALIASES.items():
+        hits = [k for k in aliases if k in cells]
+        if not hits:
+            raise ValueError(f"condition matrix missing cell {canonical} (accepted aliases {aliases})")
+        if len(hits) > 1:
+            raise ValueError(f"condition matrix cell {canonical} provided multiple times: {hits}")
+        by_cell[canonical] = list(cells[hits[0]])
+    ref = by_cell[CONDITION_CELLS[0]]
+    ref_ids = [str(r.get("id", i)) for i, r in enumerate(ref)]
+    for cell in CONDITION_CELLS[1:]:
+        rows = by_cell[cell]
+        ids = [str(r.get("id", i)) for i, r in enumerate(rows)]
+        if len(rows) != len(ref) or ids != ref_ids:
+            raise ValueError(
+                f"condition matrix cell {cell} length/id order mismatch vs {CONDITION_CELLS[0]}"
+            )
+    return by_cell
+
+
+def _resolve_condition_cell_files(directory: str | Path) -> dict[str, Path]:
+    d = Path(directory)
+    out: dict[str, Path] = {}
+    for cell, aliases in CONDITION_CELL_ALIASES.items():
+        found = None
+        for alias in aliases:
+            for suffix in (".jsonl", ".json"):
+                cand = d / f"{alias}{suffix}"
+                if cand.is_file():
+                    found = cand
+                    break
+            if found is not None:
+                break
+        if found is None:
+            raise FileNotFoundError(f"condition matrix cell {cell} not found under {d}")
+        out[cell] = found
+    return out
+
+
 def _change_metrics(
     record: dict,
     tokens: torch.Tensor,
@@ -780,6 +1137,7 @@ def _evaluate_record(
     donor_image_loader: Callable[[dict], torch.Tensor] | None,
     seed: int,
     donor_policy: str,
+    strata_input: dict | None = None,
 ) -> dict:
     rid = str(record.get("id", ""))
     input_key = str(declaration.get("input_set", ""))
@@ -915,6 +1273,29 @@ def _evaluate_record(
                     else None
                 )
                 branch_changes[branch] = ch
+            strata_out: dict[str, Any] = {}
+            strata_source = None
+            strata_thresholds = None
+            if strata_input is not None:
+                strata_source = strata_input.get("source")
+                strata_thresholds = strata_input.get("thresholds")
+                weights_row = strata_input.get("weights")
+                strata_pos = _compute_strata_positions(
+                    record, target_positions, weights_row, strata_thresholds
+                )
+                for sname, poslist in strata_pos.items():
+                    branches_s: dict[str, Any] = {}
+                    for branch in BRANCHES:
+                        if branch not in logits_by_branch:
+                            continue
+                        branches_s[branch] = _stratum_branch_metrics(
+                            record, logits_by_branch[branch], tokens, poslist
+                        )
+                    strata_out[sname] = {
+                        "n_positions": len(poslist),
+                        "positions": poslist,
+                        "branches": branches_s,
+                    }
             out["B"] = {
                 "masked_query": True,
                 "target_positions": target_positions,
@@ -935,6 +1316,12 @@ def _evaluate_record(
                     b: m.get("change_agreement") for b, m in branch_changes.items()
                 },
             }
+            if strata_input is not None:
+                out["C"]["strata"] = {
+                    "source": strata_source,
+                    "thresholds": strata_thresholds,
+                    "strata": strata_out,
+                }
         elif input_key == "image_query+text_source":
             img = _load_image_tensor(record, cfg, image_loader)
             src_tokens = _text_tokens(record, tokenizer, int(cfg.text_len), prefix="source_")
@@ -1208,6 +1595,9 @@ def _summarize_records(records_out: list[dict], seed: int, bootstrap_reps: int) 
         if weighting_summary:
             support_summary["weighting"] = weighting_summary
         summary["C"]["support_faithfulness"] = support_summary
+    pred_summary = _summarize_predictability_strata(records_out, seed, bootstrap_reps)
+    if pred_summary["strata"]:
+        summary["C"]["predictability_strata"] = pred_summary
     return summary
 
 
@@ -1222,13 +1612,38 @@ def evaluate_records(
     donor_policy: str = "cyclic",
     seed: int = 42,
     bootstrap_reps: int = 1000,
+    predictability: dict | None = None,
 ) -> dict:
-    """Evaluate records in memory; returns JSON-serializable report without model edits."""
+    """Evaluate records in memory; returns JSON-serializable report without model edits.
+
+    predictability: optional dict with weights_by_id (id -> {positions,p_cross,p_same})
+    and thresholds; if omitted, strata fall back to span roles.
+    """
     model.eval()
     donors = _resolve_donors(records, donor_policy)
+    pred_norm = _normalize_predictability(predictability)
     out_records = []
     for i, record in enumerate(records):
         donor = records[donors[i]] if donors[i] is not None else None
+        strata_input: dict[str, Any]
+        if pred_norm is not None:
+            rid = str(record.get("id", ""))
+            wrow = pred_norm["weights_by_id"].get(rid)
+            if wrow is None and isinstance(record.get("predictability"), dict):
+                wrow = record["predictability"]
+            if wrow is None:
+                raise ValueError(f"predictability weights missing for record id={rid!r}")
+            strata_input = {
+                "weights": wrow,
+                "thresholds": pred_norm["thresholds"],
+                "source": pred_norm["source"],
+            }
+        else:
+            strata_input = {
+                "weights": None,
+                "thresholds": dict(DEFAULT_PREDICTABILITY_THRESHOLDS),
+                "source": "roles_fallback",
+            }
         out_records.append(_evaluate_record(
             model, cfg, record,
             declaration=declaration,
@@ -1238,6 +1653,7 @@ def evaluate_records(
             donor_image_loader=image_loader,
             seed=seed + i,
             donor_policy=donor_policy,
+            strata_input=strata_input,
         ))
     summary = _summarize_records(out_records, seed=seed, bootstrap_reps=bootstrap_reps)
     summary["input_set_match_all"] = bool(out_records) and all(r.get("input_set_match") for r in out_records)
@@ -1247,6 +1663,131 @@ def evaluate_records(
         "boundary": boundary_contract(),
         "summary": summary,
         "records": out_records,
+    }
+
+
+def _cell_predictability(mapping: dict | None, cell: str) -> dict | None:
+    if mapping is None:
+        return None
+    if "weights_by_id" in mapping:
+        return mapping
+    if cell in mapping:
+        return mapping[cell]
+    for alias in CONDITION_CELL_ALIASES[cell]:
+        if alias in mapping:
+            return mapping[alias]
+    return None
+
+
+def evaluate_condition_matrix(
+    model,
+    cfg,
+    cells: dict[str, list[dict]],
+    declaration: dict,
+    *,
+    tokenizer=None,
+    image_loader: Callable[[dict], torch.Tensor] | None = None,
+    donor_policy: str = "cyclic",
+    seed: int = 42,
+    bootstrap_reps: int = 1000,
+    predictability: dict | None = None,
+    predictability_by_cell: dict | None = None,
+    rho: float = 0.8,
+) -> dict:
+    """Evaluate the 2x2 condition matrix (CM-NP/CM-P/CV-NP/CV-P) and P1/P2/G1 endpoints.
+
+    The four cells must share record ids in the same order. `predictability_by_cell`
+    maps cell -> weights dict (see evaluate_records); a single weights dict is applied
+    to every cell only if passed as `predictability`. Without weights, strata fall
+    back to span roles.
+    """
+    canonical = _canonical_condition_cells(cells)
+    if str(declaration.get("input_set", "")) != "text_query+image_source":
+        raise ValueError("condition matrix requires input_set=text_query+image_source")
+    cell_reports: dict[str, dict] = {}
+    for cell in CONDITION_CELLS:
+        pred = _cell_predictability(predictability_by_cell, cell)
+        if pred is None:
+            pred = predictability
+        cell_reports[cell] = evaluate_records(
+            model, cfg, canonical[cell], declaration,
+            tokenizer=tokenizer, image_loader=image_loader,
+            donor_policy=donor_policy, seed=seed,
+            bootstrap_reps=bootstrap_reps, predictability=pred,
+        )
+    endpoints: dict[str, dict] = {}
+    strata_sources: dict[str, str | None] = {}
+    thresholds_by_cell: dict[str, dict | None] = {}
+    for cell in CONDITION_CELLS:
+        pred_summary = cell_reports[cell]["summary"].get("C", {}).get("predictability_strata") or {}
+        strata_sources[cell] = pred_summary.get("strata_source")
+        thresholds_by_cell[cell] = pred_summary.get("thresholds")
+        endpoints[cell] = {
+            sname: ((pred_summary.get("strata") or {}).get(sname) or {}).get("endpoints", {})
+            for sname in PREDICTABILITY_STRATA
+        }
+
+    def _mean(cell: str, stratum: str, key: str) -> float | None:
+        ep = (endpoints.get(cell, {}).get(stratum, {}) or {}).get(key) or {}
+        val = ep.get("mean")
+        return float(val) if _is_finite(val) else None
+
+    def _ratio(num: float | None, den: float | None) -> float | None:
+        if num is None or den is None or abs(den) <= 1e-12:
+            return None
+        return float(num) / float(den)
+
+    ratio_keys = {}
+    for key in ("P1_dspec_ce", "P1_dspec_support"):
+        ratio_keys[f"{key}_prompt"] = _ratio(
+            _mean("CV-P", "shared", key), _mean("CM-P", "shared", key)
+        )
+        ratio_keys[f"{key}_noprompt"] = _ratio(
+            _mean("CV-NP", "shared", key), _mean("CM-NP", "shared", key)
+        )
+    dprior_positive: dict[str, dict[str, bool]] = {}
+    for cell in CONDITION_CELLS:
+        ce = _mean(cell, "shared", "P2_dprior_ce")
+        sup = _mean(cell, "shared", "P2_dprior_support")
+        dprior_positive[cell] = {
+            "P2_dprior_ce_positive": bool(ce is not None and ce > 0.0),
+            "P2_dprior_support_positive": bool(sup is not None and sup > 0.0),
+        }
+    ratios_ok = all(v is not None and v >= float(rho) for v in ratio_keys.values())
+    all_prior_ce_positive = all(v["P2_dprior_ce_positive"] for v in dprior_positive.values())
+    all_prior_support_positive = all(v["P2_dprior_support_positive"] for v in dprior_positive.values())
+    g1 = {
+        "rho": float(rho),
+        "ratios": ratio_keys,
+        "all_cells_dprior_positive": dprior_positive,
+        "ratios_ok": bool(ratios_ok),
+        "all_prior_ce_positive": bool(all_prior_ce_positive),
+        "all_prior_support_positive": bool(all_prior_support_positive),
+        "pass": bool(ratios_ok and all_prior_ce_positive and all_prior_support_positive),
+    }
+    cm = {
+        "contract": PREDICTABILITY_GATE_CONTRACT,
+        "cells": {
+            cell: {
+                "n_records": cell_reports[cell]["summary"].get("n_records"),
+                "n_input_set_match": cell_reports[cell]["summary"].get("n_input_set_match"),
+                "strata_source": strata_sources[cell],
+                "thresholds": thresholds_by_cell[cell],
+                "summary": cell_reports[cell]["summary"],
+            }
+            for cell in CONDITION_CELLS
+        },
+        "endpoints": endpoints,
+        "guards": {"G1_context_shortcut": g1},
+        "strata_source_consistent": len(set(strata_sources.values())) <= 1,
+    }
+    return {
+        "schema": SCHEMA,
+        "declaration": dict(declaration),
+        "boundary": boundary_contract(),
+        "condition_matrix": cm,
+        "summary": {"condition_matrix": cm},
+        "cells": cell_reports,
     }
 
 
@@ -1263,6 +1804,7 @@ def evaluate_windows(
     bootstrap_reps: int = 1000,
     window_skips: list[int] | None = None,
     window_size: int | None = None,
+    predictability: dict | None = None,
 ) -> dict:
     skips = list(window_skips) if window_skips else [0]
     reports = []
@@ -1276,7 +1818,7 @@ def evaluate_windows(
             model, cfg, subset, declaration,
             tokenizer=tokenizer, image_loader=image_loader,
             donor_policy=donor_policy, seed=seed + skip,
-            bootstrap_reps=bootstrap_reps,
+            bootstrap_reps=bootstrap_reps, predictability=predictability,
         )
         reports.append({"skip": skip, "window_size": window_size, **rep})
     # pooled records across windows (deduplicate by window index when overlapping)
@@ -1340,11 +1882,114 @@ def make_cli_image_loader(cfg):
     return load
 
 
+def _thresholds_from_args(args) -> dict:
+    return {
+        "tau_hi_shared": float(getattr(args, "tau_hi_shared", DEFAULT_PREDICTABILITY_THRESHOLDS["tau_hi_shared"])),
+        "tau_lo": float(getattr(args, "tau_lo", DEFAULT_PREDICTABILITY_THRESHOLDS["tau_lo"])),
+        "tau_hi_private": float(getattr(args, "tau_hi_private", DEFAULT_PREDICTABILITY_THRESHOLDS["tau_hi_private"])),
+    }
+
+
+def _finalize_cli_output(args, out: dict) -> dict:
+    if args.gates_json:
+        gates_spec = json.loads(Path(args.gates_json).read_text(encoding="utf-8"))
+        out["frozen"]["gates_sha256"] = file_sha256(args.gates_json)
+        out["gates"] = evaluate_gates(out["summary"], gates_spec)
+        out["gates_protocol"] = gates_spec.get("protocol") if isinstance(gates_spec, dict) else None
+    else:
+        out["gates"] = []
+    traj_json = getattr(args, "trajectory_json", "")
+    if traj_json:
+        traj_spec = json.loads(Path(args.trajectory_spec_json).read_text(encoding="utf-8")) if getattr(args, "trajectory_spec_json", "") else None
+        out["trajectory_guard"] = evaluate_trajectory_guard(json.loads(Path(traj_json).read_text(encoding="utf-8")), traj_spec)
+        out["frozen"]["trajectory_sha256"] = file_sha256(traj_json)
+    if args.out:
+        Path(args.out).write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
+    return out
+
+
+def _run_condition_matrix_cli(args) -> dict:
+    from dev.common.ckpt import build_model, load_blob
+
+    if not args.ckpt:
+        raise SystemExit("--ckpt required for condition matrix")
+    if str(args.input_set) != "text_query+image_source":
+        raise SystemExit("condition matrix requires --input-set text_query+image_source")
+    cell_files = _resolve_condition_cell_files(args.condition_matrix_dir)
+    cells: dict[str, list[dict]] = {}
+    metas: dict[str, dict] = {}
+    for cell, path in cell_files.items():
+        rows, meta = load_records(path)
+        cells[cell] = rows
+        metas[cell] = meta
+    declaration = {
+        "input_set": args.input_set,
+        "target_modality": args.target_modality,
+        "target_distribution": args.target_distribution,
+        "manifest": args.manifest or f"condition_matrix:{args.condition_matrix_dir}",
+        "split": args.split,
+        "tokenizer": args.tokenizer,
+        "precision": args.precision,
+        "decoder_valid": "declared in model forward; target positions from manifest/--target-positions",
+        "seed": int(args.seed),
+        "donor_policy": args.donor_policy,
+        "condition_cells": {
+            cell: {"path": str(path), "sha256": file_sha256(path), "n_records": len(cells[cell])}
+            for cell, path in cell_files.items()
+        },
+    }
+    for cell, meta in metas.items():
+        for key in ("input_set", "target_modality", "target_distribution"):
+            if key in meta and meta[key] is not None and meta[key] != declaration.get(key):
+                raise SystemExit(
+                    f"declaration mismatch in cell {cell}: manifest {key}={meta[key]!r} "
+                    f"vs CLI {declaration.get(key)!r}"
+                )
+    thresholds = _thresholds_from_args(args)
+    pred_by_cell: dict[str, dict] = {}
+    pred_dir = str(getattr(args, "predictability_manifest_dir", "") or "")
+    pred_file = str(getattr(args, "predictability_manifest", "") or "")
+    if pred_dir:
+        pred_files = _resolve_condition_cell_files(pred_dir)
+        for cell, path in pred_files.items():
+            pred_by_cell[cell] = load_predictability_manifest(path, thresholds)
+    elif pred_file:
+        raise SystemExit(
+            "condition matrix with predictability weights requires --predictability-manifest-dir "
+            "(per-cell token positions differ across prompt/no-prompt cells)"
+        )
+    blob = load_blob(args.ckpt)
+    cfg, tok, model = build_model(blob, args.device, disable_gauge=bool(args.disable_gauge))
+    image_loader = make_cli_image_loader(cfg)
+    out = evaluate_condition_matrix(
+        model, cfg, cells, declaration,
+        tokenizer=tok,
+        image_loader=image_loader,
+        donor_policy=args.donor_policy,
+        seed=int(args.seed),
+        bootstrap_reps=int(args.bootstrap_reps),
+        predictability_by_cell=pred_by_cell or None,
+        rho=float(getattr(args, "rho", 0.8)),
+    )
+    out["frozen"] = {
+        "protocol_schema": SCHEMA,
+        "script_sha256": file_sha256(__file__),
+        "declaration_sha256": _sha256_bytes(json.dumps(declaration, sort_keys=True, ensure_ascii=False).encode()),
+        "condition_cell_sha256": {cell: file_sha256(p) for cell, p in cell_files.items()},
+        "predictability_sha256": {
+            cell: pred["sha256"] for cell, pred in pred_by_cell.items() if pred.get("sha256")
+        },
+    }
+    return _finalize_cli_output(args, out)
+
+
 def run_cli(args) -> dict:
     from dev.common.ckpt import build_model, load_blob, restore_tok
 
     if getattr(args, "self_test", False):
         return _self_test()
+    if getattr(args, "condition_matrix_dir", ""):
+        return _run_condition_matrix_cli(args)
     if not args.ckpt:
         raise SystemExit("--ckpt required unless --self-test")
     if not args.records:
@@ -1373,6 +2018,10 @@ def run_cli(args) -> dict:
     blob = load_blob(args.ckpt)
     cfg, tok, model = build_model(blob, args.device, disable_gauge=bool(args.disable_gauge))
     image_loader = make_cli_image_loader(cfg)
+    predictability = None
+    pred_file = str(getattr(args, "predictability_manifest", "") or "")
+    if pred_file:
+        predictability = load_predictability_manifest(pred_file, _thresholds_from_args(args))
     out = evaluate_windows(
         model, cfg, records, declaration,
         tokenizer=tok,
@@ -1382,6 +2031,7 @@ def run_cli(args) -> dict:
         bootstrap_reps=int(args.bootstrap_reps),
         window_skips=list(args.window_skips or [0]),
         window_size=args.window_size,
+        predictability=predictability,
     )
     out["frozen"] = {
         "protocol_schema": SCHEMA,
@@ -1389,21 +2039,9 @@ def run_cli(args) -> dict:
         "records_sha256": file_sha256(args.records),
         "declaration_sha256": _sha256_bytes(json.dumps(declaration, sort_keys=True, ensure_ascii=False).encode()),
     }
-    if args.gates_json:
-        gates_spec = json.loads(Path(args.gates_json).read_text(encoding="utf-8"))
-        out["frozen"]["gates_sha256"] = file_sha256(args.gates_json)
-        out["gates"] = evaluate_gates(out["summary"], gates_spec)
-        out["gates_protocol"] = gates_spec.get("protocol") if isinstance(gates_spec, dict) else None
-    else:
-        out["gates"] = []
-    traj_json = getattr(args, "trajectory_json", "")
-    if traj_json:
-        traj_spec = json.loads(Path(args.trajectory_spec_json).read_text(encoding="utf-8")) if getattr(args, "trajectory_spec_json", "") else None
-        out["trajectory_guard"] = evaluate_trajectory_guard(json.loads(Path(traj_json).read_text(encoding="utf-8")), traj_spec)
-        out["frozen"]["trajectory_sha256"] = file_sha256(traj_json)
-    if args.out:
-        Path(args.out).write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
-    return out
+    if predictability is not None and predictability.get("sha256"):
+        out["frozen"]["predictability_sha256"] = predictability["sha256"]
+    return _finalize_cli_output(args, out)
 
 
 def _self_test() -> dict:
@@ -1474,6 +2112,66 @@ def _self_test() -> dict:
                 "target_distribution": "observed_sample_self"}
     rbad = evaluate_records(model, cfg, records[:1], decl_bad, tokenizer=None,
                             image_loader=w_loader, donor_policy="none", seed=0, bootstrap_reps=20)
+    # Predictability strata unit checks (weights + fallback; zero vs query_only distinction).
+    strata_record = {
+        "id": "strata_unit",
+        "spans": [
+            {"role": "source_decidable", "positions": [1, 2]},
+            {"role": "query_context", "positions": [3]},
+            {"role": "undetermined", "positions": [4]},
+        ],
+    }
+    strata_weights = {
+        "positions": [1, 2, 3, 4],
+        "p_cross": [0.2, 0.01, 0.0, 0.0],
+        "p_same": [0.0, 0.0, 0.05, 0.0],
+    }
+    strata_pos = _compute_strata_positions(strata_record, [1, 2, 3, 4], strata_weights,
+                                           DEFAULT_PREDICTABILITY_THRESHOLDS)
+    fallback_pos = _compute_strata_positions(strata_record, [1, 2, 3, 4], None,
+                                             DEFAULT_PREDICTABILITY_THRESHOLDS)
+    pred_records = []
+    for i, (img, own_ce, don_ce, zero_ce, qo_ce) in enumerate([
+            ("img0", 1.0, 2.0, 1.5, 10.0),
+            ("img1", 2.0, 3.0, 2.5, 11.0),
+            ("img2", 1.5, 2.5, 2.0, 12.0)]):
+        pred_records.append({
+            "id": f"p{i}",
+            "strata": {"image_id": img},
+            "C": {"strata": {
+                "source": "predictability_weights",
+                "thresholds": DEFAULT_PREDICTABILITY_THRESHOLDS,
+                "strata": {"shared": {
+                    "n_positions": 1,
+                    "branches": {
+                        "own": {"ce": own_ce, "support_log_odds": 1.0},
+                        "donor": {"ce": don_ce, "support_log_odds": 0.0},
+                        "zero": {"ce": zero_ce, "support_log_odds": 0.2},
+                        "query_only": {"ce": qo_ce, "support_log_odds": 0.3},
+                    },
+                }},
+            }},
+        })
+    pred_summary = _summarize_predictability_strata(pred_records, 0, 20)
+    pred_shared = pred_summary["strata"]["shared"]["endpoints"]
+    # Condition matrix tiny-model integration with weighted strata.
+    pred_map = {
+        "weights_by_id": {
+            "a": {**strata_weights, "positions": [1, 2, 3], "p_cross": [0.2, 0.01, 0.0],
+                  "p_same": [0.0, 0.0, 0.05]},
+            "b": {**strata_weights, "positions": [1, 2, 3], "p_cross": [0.2, 0.01, 0.0],
+                  "p_same": [0.0, 0.0, 0.05]},
+        },
+        "thresholds": DEFAULT_PREDICTABILITY_THRESHOLDS,
+    }
+    cm = evaluate_condition_matrix(
+        model, cfg,
+        {"CM-NP": records, "CM-P": records, "CV-NP": records, "CV-P": records},
+        decl_c, tokenizer=None, image_loader=w_loader, donor_policy="cyclic",
+        seed=0, bootstrap_reps=20, predictability=pred_map, rho=0.8,
+    )
+    cm_summary = cm["summary"]["condition_matrix"]
+    cm_ep = cm_summary["endpoints"]["CM-P"]
     checks = {
         "a_text_available": ra["summary"]["A"]["available"] and ra["summary"]["A"]["self_text_ce"] is not None,
         "a_image_available": ri["summary"]["A"]["available"] and ri["summary"]["A"]["self_image_mse"] is not None,
@@ -1543,9 +2241,37 @@ def _self_test() -> dict:
         ),
         "boundary_source_faithfulness_contract": (
             ra["boundary"].get("source_faithfulness_contract") == "source-faithfulness/v2"
+            and ra["boundary"].get("predictability_gate_contract") == PREDICTABILITY_GATE_CONTRACT
             and ra["boundary"].get("architecture_2_6_multimodal_exact_token_is_diagnostic") is True
             and all(k in ra["boundary"].get("metric_definitions", {})
-                    for k in ("cluster_bootstrap_ci95", "design_effect", "mde80", "strata", "balanced_means"))
+                    for k in ("cluster_bootstrap_ci95", "design_effect", "mde80", "strata", "balanced_means",
+                              "predictability_strata", "P1_dspec", "P2_dprior", "condition_matrix"))
+        ),
+        "predictability_strata_thresholds": (
+            strata_pos == {"shared": [1], "private": [3], "resid": [4]}
+            and fallback_pos == {"shared": [1, 2], "private": [3], "resid": [4]}
+        ),
+        "predictability_endpoints_zero_vs_query_only": (
+            abs(pred_shared["P1_dspec_ce"]["mean"] - 1.0) < 1e-9
+            and abs(pred_shared["P2_dprior_ce"]["mean"] - 0.5) < 1e-9
+            and abs(pred_shared["P2_dprior_query_only_ce"]["mean"] - 9.5) < 1e-9
+            and pred_shared["P1_dspec_ce"]["clusters"] == 3
+            and pred_shared["P1_dspec_ce"]["mde80"] is not None
+            and pred_summary["strata_source"] == "predictability_weights"
+        ),
+        "condition_matrix_endpoints_and_guard": (
+            cm_summary.get("contract") == PREDICTABILITY_GATE_CONTRACT
+            and set(cm_summary.get("endpoints", {})) == set(CONDITION_CELLS)
+            and "P1_dspec_ce" in cm_ep.get("shared", {})
+            and "P2_dprior_ce" in cm_ep.get("shared", {})
+            and "P1_dspec_support" in cm_ep.get("shared", {})
+            and "P2_dprior_support" in cm_ep.get("shared", {})
+            and cm_summary["cells"]["CM-P"]["strata_source"] == "predictability_weights"
+            and cm_summary["strata_source_consistent"] is True
+            and set(cm_summary["guards"]["G1_context_shortcut"]["ratios"])
+            == {"P1_dspec_ce_prompt", "P1_dspec_ce_noprompt",
+                "P1_dspec_support_prompt", "P1_dspec_support_noprompt"}
+            and cm_summary["cells"]["CM-P"]["n_records"] == 2
         ),
         "boundary_non_primary": ra["boundary"]["reference_conditioned_nll_is_primary_gate"] is False,
         "gates_incomplete_without_threshold": (

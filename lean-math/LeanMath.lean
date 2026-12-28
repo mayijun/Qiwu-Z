@@ -405,6 +405,7 @@ import LeanMath.Reasoning.SourceAdaLN
 import LeanMath.Reasoning.SourceReRead
 import LeanMath.Reasoning.SptAutoZ0
 import LeanMath.Reasoning.PgsaNrsSptInterface
+import LeanMath.Reasoning.TaskCompositionSpt
 
 -- 阶段三·解码 / 生成
 import LeanMath.Decoder.ImageReconReduction

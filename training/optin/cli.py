@@ -127,6 +127,34 @@ def add_optin_arguments(parser):
     parser.add_argument("--pgsa-nrs-noise-rank", type=int, default=None)
     parser.add_argument("--pgsa-nrs-update-every", type=int, default=None)
 
+    # —— DEV §2.2.312 PSO-Loss v1 A1a（仅共享 CE 加权；默认关闭）——
+    parser.add_argument("--predictability-stratified-loss",
+                        type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
+                        help="开启 PSO-Loss A1a 共享 CE 软熵增益加权（默认 False）")
+    parser.add_argument("--predictability-weights-manifest", default=None,
+                        help="冻结离线权重 manifest 路径（pso-weights/v1）")
+    parser.add_argument("--predictability-manifest-sha", default=None,
+                        help="可选 manifest SHA256；提供时加载校验")
+    parser.add_argument("--predictability-shared-weight", type=float, default=None,
+                        help="PSO 共享 CE 损失权重 λ_s（默认 0.5）")
+    parser.add_argument("--predictability-weight-cap", type=float, default=None,
+                        help="归一化权重上界 w_max（默认 10.0）")
+    parser.add_argument("--predictability-cross-target-mode", choices=["dense_all_mask"],
+                        default=None, help="跨模态 CE 目标模式；A1a 仅支持 dense_all_mask")
+    parser.add_argument("--predictability-apply-modalities", choices=["text"],
+                        default=None, help="阶段 1 仅 text")
+    parser.add_argument("--predictability-apply-jepa",
+                        type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
+                        help="阶段 1 必须为 0（JEPA 侧留待阶段 2）")
+    parser.add_argument("--predictability-residual-stopgrad",
+                        type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
+                        help="A1a 必须为 0；完整 A1 残差 stop-grad 另立实现")
+    # —— DEV §2.2.314 文本补全任务（prefix→suffix，默认关闭）——
+    parser.add_argument("--text-comp-weight", type=float, default=None,
+                        help="文本 prefix→suffix 补全任务损失权重（默认 0=关闭）")
+    parser.add_argument("--text-comp-ratio", type=float, default=None,
+                        help="可见前缀占 content token 比例（默认 0.5）")
+
 
 def optin_config_kwargs(args, _scon_ids=(), _scon_prior=(), _scon_bias=(), _wp_holdout=()):
     """返回保留的 opt-in MJEPAConfig 字段关键字参数。"""
@@ -212,4 +240,22 @@ def optin_config_kwargs(args, _scon_ids=(), _scon_prior=(), _scon_bias=(), _wp_h
         pgsa_nrs_semantic_rank=getattr(args, "pgsa_nrs_semantic_rank", None),
         pgsa_nrs_noise_rank=getattr(args, "pgsa_nrs_noise_rank", None),
         pgsa_nrs_update_every=getattr(args, "pgsa_nrs_update_every", None),
+        # DEV §2.2.312 PSO-Loss v1 A1a（默认关闭）
+        predictability_stratified_loss=(
+            None if getattr(args, "predictability_stratified_loss", None) is None
+            else bool(args.predictability_stratified_loss)),
+        predictability_weights_manifest=getattr(args, "predictability_weights_manifest", None),
+        predictability_manifest_sha=getattr(args, "predictability_manifest_sha", None),
+        predictability_shared_weight=getattr(args, "predictability_shared_weight", None),
+        predictability_weight_cap=getattr(args, "predictability_weight_cap", None),
+        predictability_cross_target_mode=getattr(args, "predictability_cross_target_mode", None),
+        predictability_apply_modalities=getattr(args, "predictability_apply_modalities", None),
+        predictability_apply_jepa=(
+            None if getattr(args, "predictability_apply_jepa", None) is None
+            else bool(args.predictability_apply_jepa)),
+        predictability_residual_stopgrad=(
+            None if getattr(args, "predictability_residual_stopgrad", None) is None
+            else bool(args.predictability_residual_stopgrad)),
+        text_comp_weight=getattr(args, "text_comp_weight", None),
+        text_comp_ratio=getattr(args, "text_comp_ratio", None),
     )

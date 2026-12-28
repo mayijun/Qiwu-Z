@@ -2531,6 +2531,8 @@ def main():
         # 不改权重形状与损失权重）；仅在本轮 CLI 显式传入时覆盖 resume cfg。
         if "cross_text_all_mask_query" in cli_explicit_dests:
             cfg.cross_text_all_mask_query = bool(args.cross_text_all_mask_query)
+        if "cross_text_dense_ce" in cli_explicit_dests:
+            cfg.cross_text_dense_ce = bool(args.cross_text_dense_ce)
         if "cross_text_query_mask_choices" in cli_explicit_dests:
             cfg.cross_text_query_mask_choices = tuple(
                 args.cross_text_query_mask_choices or ())
@@ -2572,6 +2574,24 @@ def main():
                 "pgsa_nrs_noise_rank", "pgsa_nrs_update_every"):
             if _pgsa_field in cli_explicit_dests:
                 setattr(cfg, _pgsa_field, getattr(args, _pgsa_field))
+        # DEV §2.2.312 PSO-Loss v1 A1a：仅损失标量/开关，不改权重形状；本轮显式传入时覆盖 resume cfg。
+        for _pso_field in (
+                "predictability_stratified_loss",
+                "predictability_weights_manifest",
+                "predictability_manifest_sha",
+                "predictability_shared_weight",
+                "predictability_weight_cap",
+                "predictability_cross_target_mode",
+                "predictability_apply_modalities",
+                "predictability_apply_jepa",
+                "predictability_residual_stopgrad"):
+            if _pso_field in cli_explicit_dests:
+                setattr(cfg, _pso_field, getattr(args, _pso_field))
+        # DEV §2.2.314 文本补全任务（prefix→suffix）：仅损失标量，不改权重形状；
+        # 本轮显式传入时覆盖 resume cfg。
+        for _tcomp_field in ("text_comp_weight", "text_comp_ratio"):
+            if _tcomp_field in cli_explicit_dests:
+                setattr(cfg, _tcomp_field, getattr(args, _tcomp_field))
         # DEV §4.1.18：chat_template 默认协议需要显式启用特殊 token 排除；resume 旧 ckpt
         # 时必须允许本轮 CLI 显式覆盖该字段，否则旧 ckpt 会静默保留 migration 的 False。
         if "semantic_alignment_exclude_special_tokens" in cli_explicit_dests:
