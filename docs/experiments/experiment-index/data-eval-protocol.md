@@ -3,10 +3,12 @@
 > **关注问题**：数据与评测纪律：数据集/配对（Flickr/COCO/OCR）、eval 窗口/去重/泄漏审计、多 caption 假负例、teacher mask 协议、显著性/bootstrap/置换检验、仪器 tap 错配、manifest/读取容量与测量口径。
 > **相关方向**：[读出、线性探针与检索/语义测量](readout-probe.md)、[训练、优化器、调度与恢复](training-optimizer.md)、[Decoder 源消费、reader 与源条件通路](decoder-source.md)、[反塌缩、表示几何与谱健康](anticollapse-geometry.md)
 > 返回 [方向索引](README.md) · [实验文档索引](../../../Experiments.md)
-> 共 **52** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
+> 共 **54** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
 
 | 日期 | 实验 | 标题/简报 | 状态/裁决 | 其他方向 |
 |---|---|---|---|---|
+| 2026-12-28 | [A812](../../../experiments/2026-12-28_a812-prefix-conditioning-and-checkpoint-grid-diagnostic/README.md) | [A] A812 只读诊断：前缀条件化输入一致性 + checkpoint grid 复核 | 只读审计（不改模型/默认）：训练分布 concat 上 B gap +0.44、detail957 单 caption 仍 `prefix_still_harmful`（content_mask gap −1.55）⇒ 分布迁移失败；P013 漏传 `semantic_mask`（B own 8.795→8.422）；checkpoint grid A0 own/gap 波动大（9.85/11.06/9.99、+0.12/−2.33/+0.46） | [Decoder 输出][] |
+| 2026-12-28 | [E034](../../../experiments/2026-12-28_e034-text-comp-prefix-suffix-s300/README.md) | [E] E034 文本补全任务（prefix→suffix）300 步对比（E008 s6500→6800；detail957 CM + P013 957 + P011 957） | `screen_pass_proceed_to_extend`：G1 own CE +2.2663 [+2.1719,+2.3573]、top1 +0.0202；no_prefix +1.7474、prior_all +0.9524；no_prefix 诊断 `prefix_still_harmful`（gap −2.328→−1.809）；T2I own MSE −.000125、donor−own −.000255；I2T CM-P own CE +.012/CM-NP −.0797（守卫过）；不默认化 | [损失目标][]、[Decoder 输出][] |
 | 2026-12-28 | [E030](../../../experiments/2026-12-28_e030-text-comp-prefix-suffix-s500/README.md) | [E] E030 文本补全任务（prefix→suffix）500 步扩展（E008 s6500→7000；detail957 CM + P013 957 + P011 957） | `screen_pass_proceed_to_extend`：G1 own CE +0.9110 [+0.8379,+0.9809]、top1 +0.0159；T2I own MSE −4.5e−05、donor−own +.00411；I2T CM-P own CE −.0586/CM-NP +.2383（守卫过）；不默认化，进入 900 步 E031 | [损失目标][]、[Decoder 输出][] |
 | 2026-12-28 | [E029](../../../experiments/2026-12-28_e029-text-comp-prefix-suffix-s100/README.md) | [E] E029 文本补全任务（prefix→suffix）100 步 screen（E008 s6500→6600；detail957 CM + P013 957 + P011 957） | `screen_pass_proceed_to_extend`：G1 own CE +0.4931 [+0.4516,+0.5347]、top1 +0.0025；T2I own MSE −3e−5、donor−own +.00288 不变；I2T CM-P own CE −.1264/CM-NP +.0435；不默认化，进入 500 步扩展 | [损失目标][]、[Decoder 输出][] |
 | 2026-12-28 | [P013](../../../experiments/2026-12-28_p013-text-image-generation-endpoints-e008-s6500/README.md) | [P] P013 E008 s6500 四能力生成端点基线（文本 prefix→suffix 补全 + 图像全 mask 先验；256×detail957） | 只读：文本 own CE 9.47/top1 .010 vs donor 9.88 vs no_prefix 8.45/.030（前缀有害）；图像 prior MSE .0807 vs mean_image .0754 vs self .0511（先验弱于均值图） | [Decoder 输出][]、[Decoder 源消费][] |

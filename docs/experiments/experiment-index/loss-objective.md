@@ -3,10 +3,11 @@
 > **关注问题**：训练目标与损失设计：JEPA/重建/cross-pred/CE/margin/对比/InfoNCE/HSIC/蒸馏/辅助损失、损失权重/课程/PAC/正则项/多目标调度与目标形式诊断。
 > **相关方向**：[Decoder 源消费、reader 与源条件通路](decoder-source.md)、[反塌缩、表示几何与谱健康](anticollapse-geometry.md)、[训练、优化器、调度与恢复](training-optimizer.md)、[读出、线性探针与检索/语义测量](readout-probe.md)
 > 返回 [方向索引](README.md) · [实验文档索引](../../../Experiments.md)
-> 共 **50** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
+> 共 **51** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
 
 | 日期 | 实验 | 标题/简报 | 状态/裁决 | 其他方向 |
 |---|---|---|---|---|
+| 2026-12-28 | [E034](../../../experiments/2026-12-28_e034-text-comp-prefix-suffix-s300/README.md) | [E] E034 文本补全任务（prefix→suffix）300 步对比（E008 s6500→6800，A0 vs B w=0.5/r=0.5） | `screen_pass_proceed_to_extend`：P013 957 own CE 配对 A0−B +2.2663 [+2.1719,+2.3573]、top1 .0075→.0277；no_prefix +1.7474、prior_all +0.9524；no_prefix 诊断 verdict `prefix_still_harmful`（gap A0 −2.328→B −1.809）；I2T/T2I/单模态/health 守卫全过；SPT 仍恒等；不默认化 | [Decoder 输出][]、[数据/评测][] |
 | 2026-12-28 | [E030](../../../experiments/2026-12-28_e030-text-comp-prefix-suffix-s500/README.md) | [E] E030 文本补全任务（prefix→suffix）500 步扩展（E008 s6500→7000，A0 vs B w=0.5/r=0.5） | `screen_pass_proceed_to_extend`：P013 957 own CE 配对 A0−B +0.9110 [+0.8379,+0.9809]、top1 .0063→.0221；no_prefix +2.8317、prior_all +1.9484；I2T/T2I/单模态/health 守卫全过；SPT 仍恒等；不默认化，进入 900 步 E031 | [Decoder 输出][]、[数据/评测][] |
 | 2026-12-28 | [E029](../../../experiments/2026-12-28_e029-text-comp-prefix-suffix-s100/README.md) | [E] E029 文本补全任务（prefix→suffix）100 步 screen（E008 s6500→6600，A0 vs B text_comp w=0.5/r=0.5） | `screen_pass_proceed_to_extend`：P013 957 own CE 配对 A0−B +0.4931 [+0.4516,+0.5347]、top1 .0067→.0092；I2T/T2I/单模态/健康守卫全过；SPT 仍恒等（step .0100）；不默认化，进入 500 步扩展 | [Decoder 输出][]、[数据/评测][] |
 | 2026-12-27 | [E026](../../../experiments/2026-12-27_e026-spt-onlinestats-gpu-from0-s100/README.md) | [E] E026 SPT OnlineStats 目标接口 100 步三臂 screen（base/target/legacy） | `screen_descriptive_completed`：G0 全 PASS；target valid 全程 1、soft_mod 0.996→0.914；训练 loss/recon 部分更低（vs base +.020/−.142、legacy −.164/−.200）；detail497 grounded acc/span/donor 回退（B CE −.020 但 acc −.038）；单 seed/100 步描述性、默认关 | [多模态接入][] |

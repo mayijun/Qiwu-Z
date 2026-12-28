@@ -37,7 +37,7 @@ why = "远程主机集中 FIFO 排队、租约回收、环境准备与退租归�
 [[tool]]
 name = "autodl_gc"
 family = "ops"
-why = "任意 AutoDL 主机的实验产物配额审计、镜像一致性核验、CKPT 引用/租约保护与先归档后删除；路径、run、模型结构和实验编号均由远端清单与参数决定，不写死特定产物"
+why = "任意 AutoDL 主机的实验产物配额审计、镜像一致性核验、CKPT 引用/租约保护与先归档后删除；路径、run、模型结构和实验编号均由远端清单与参数决定，不写死特定产物；sweep 子命令自动组合 --allow-active-maintenance/--reclaim-all-stale/--allow-no-exit-metadata（256MiB 阈值）安全归档回收，活跃租约下仅回收不早于租约开始且无引用/未打开/不在运行进程路径下的旧权重，并管理 /tmp/torchinductor_root 重建缓存"
 
 [[tool]]
 name = "probe_semantic_alignment"
