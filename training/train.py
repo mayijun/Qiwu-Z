@@ -1874,6 +1874,8 @@ def main():
                         help="layered 最外层尺度；K=3 默认 2 对齐旧 K=2 总常数损失")
     parser.add_argument("--cross-weight", type=float, default=None,
                         help="图像/文本跨模态重建基础权重（默认 None→cfg=0.5；文本未单独覆盖时两者相同）")
+    parser.add_argument("--cross-img-weight", type=float, default=None,
+                        help="图像 target 跨模态 MSE 权重；None=沿用 cross_weight")
     parser.add_argument("--cross-txt-weight", type=float, default=None,
                         help="C96：仅文本 target 跨模态 CE 的独立权重；None→沿用 cross-weight")
     parser.add_argument("--image-recon-reduction", choices=("pixel_mean", "patch_sum_mean"),
@@ -2413,6 +2415,7 @@ def main():
         recon_weight=args.recon_weight,
         cross_weight=args.cross_weight,
         cross_txt_weight=args.cross_txt_weight,
+        cross_img_weight=args.cross_img_weight,
         image_recon_reduction=args.image_recon_reduction,
         rgb_normalization=(args.rgb_normalization or ("fixed" if rgb_stats else None)),
         rgb_mean=tuple(rgb_stats.get("mean", ())) if rgb_stats else (),
@@ -2516,6 +2519,7 @@ def main():
         # 旧 ckpt 从未启用 SPT 时其保存的 spt_input_mode 是历史休眠默认（query）；
         # 本次启用 SPT 且未显式指定 mode 时，回退到新默认 auto（自动 z0 门控）。
         _saved_spt_enabled = bool(getattr(cfg, "spt_enabled", False))
+        _saved_spt_step_param = str(getattr(cfg, "spt_step_param", "sigmoid"))
         # C785 §2.2.256：纯损失标量/目标投影（不改变权重形状）允许 resume 显式覆盖。
         # 未显式传参时保持 None，不改变旧 resume 行为。
         for _c785_field in (
@@ -2529,6 +2533,9 @@ def main():
                 setattr(cfg, _c785_field, _c785_val)
         # DEV §2.2.305 Cloze-TC：跨模态文本 query 输入协议（只改输入构造/监督位置，
         # 不改权重形状与损失权重）；仅在本轮 CLI 显式传入时覆盖 resume cfg。
+        if "cross_img_weight" in cli_explicit_dests:
+            cfg.cross_img_weight = (None if args.cross_img_weight is None
+                                    else float(args.cross_img_weight))
         if "cross_text_all_mask_query" in cli_explicit_dests:
             cfg.cross_text_all_mask_query = bool(args.cross_text_all_mask_query)
         if "cross_text_dense_ce" in cli_explicit_dests:
@@ -2548,6 +2555,7 @@ def main():
         for _spt_field in (
                 "spt_enabled", "spt_input_mode", "spt_depth", "spt_max_steps",
                 "spt_steps", "spt_mlp_ratio", "spt_step_min", "spt_step_max",
+                "spt_step_param", "spt_step_box_penalty", "spt_apply_img_cross",
                 "spt_stop_threshold", "spt_gate_enabled", "spt_gate_temperature",
                 "spt_gate_init_bias", "spt_grad_checkpoint",
                 "spt_endpoint_weight", "spt_path_cost_weight",
@@ -2589,9 +2597,19 @@ def main():
                 setattr(cfg, _pso_field, getattr(args, _pso_field))
         # DEV §2.2.314 文本补全任务（prefix→suffix）：仅损失标量，不改权重形状；
         # 本轮显式传入时覆盖 resume cfg。
-        for _tcomp_field in ("text_comp_weight", "text_comp_ratio"):
+        for _tcomp_field in ("text_comp_weight", "text_comp_ratio", "text_comp_split_token_id"):
             if _tcomp_field in cli_explicit_dests:
                 setattr(cfg, _tcomp_field, getattr(args, _tcomp_field))
+        # DEV §2.2.315 图像接地文本补全（grounded prefix→suffix）：仅损失标量，
+        # 不改权重形状；本轮显式传入时覆盖 resume cfg。
+        for _gtcomp_field in ("grounded_text_comp_weight", "grounded_text_comp_ratio"):
+            if _gtcomp_field in cli_explicit_dests:
+                setattr(cfg, _gtcomp_field, getattr(args, _gtcomp_field))
+        # DEV §2.2.317 图像 masked-region 补全（I2I）：仅损失标量，不改权重形状；
+        # 本轮显式传入时覆盖 resume cfg。
+        for _icomp_field in ("image_comp_weight", "image_comp_ratio"):
+            if _icomp_field in cli_explicit_dests:
+                setattr(cfg, _icomp_field, getattr(args, _icomp_field))
         # DEV §4.1.18：chat_template 默认协议需要显式启用特殊 token 排除；resume 旧 ckpt
         # 时必须允许本轮 CLI 显式覆盖该字段，否则旧 ckpt 会静默保留 migration 的 False。
         if "semantic_alignment_exclude_special_tokens" in cli_explicit_dests:
@@ -2945,6 +2963,14 @@ def main():
                 "请显式移除 checkpoint 的 memory_bank 后作为新训练运行，而不是 resume。")
         raw.memory_bank.load_state_dict(memory_state)
         raw.memory_bank.to(device)
+        if (hasattr(raw, "spt") and raw.spt is not None
+                and str(getattr(cfg, "spt_step_param", "sigmoid")) == "linear"
+                and _saved_spt_step_param != "linear"):
+            # DEV §2.2.319：从 sigmoid（可能已饱和）切换 linear 时重置 step_head，
+            # 避免旧饱和 bias 直接变成巨大负步长；仅参数化切换时执行一次。
+            raw.spt.reset_step_head()
+            if rank == 0:
+                print("spt_step_param: sigmoid->linear, reset step_head (bias=midpoint)")
         if raw.sequence_mean_memory.enabled:
             restore_sequence_mean_memory_from_blob(
                 raw.sequence_mean_memory, resume_blob, current_step=start_step)

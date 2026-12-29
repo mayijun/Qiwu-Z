@@ -5,7 +5,7 @@
 > **相关实验方向**：[损失目标、蒸馏与训练目标设计](../../docs/experiments/experiment-index/loss-objective.md) · [训练、优化器、调度与恢复](../../docs/experiments/experiment-index/training-optimizer.md)
 > **相关功能页**：[损失与跨模态诊断（§2.2.16 C 系列及证据）](loss-diagnostics.md) · [Decoder、源消费、Flow Matching 与生成](decoder-flow.md) · [训练课程、优化器、数据与评测协议](training-protocol.md) · [语义对齐、坐标帧与源接口](alignment-coordinate.md)
 > 返回 [功能索引](README.md) · [math.md](../../math.md) · [全量章节路由](../section-index.md) · [现行契约](../current-contract.md)
-> 共 **49** 条（现行 4 / DEV 37 / 归档 7 / 混合 0）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
+> 共 **58** 条（现行 4 / DEV 46 / 归档 7 / 混合 0）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
 
 | 章节 | 功能 / 主题（检索关键词） | 状态 | Lean 证明（lean-math） |
 |---|---|---|---|
@@ -62,3 +62,14 @@
 | [§2.2.312](../dev.md#sec-2.2.312) | 可预测性分层训练目标（PSO-Loss v1）：冻结熵增益三层权重 a/b/r；共享跨模态 CE 逐 token 加权、自重建 Z 梯度按 $p=1-r$ 掩码、残差只训 decoder 先验；条件受控源使用主门（CM/CV×prompt、own−donor/own−q、$R^2(\mu)$、MDE/守卫）；Lean L1–L10；未实现/未预注册/不改默认 | DEV | [PredictabilityStratifiedObjective.lean](../../lean-math/LeanMath/InfoTheory/PredictabilityStratifiedObjective.lean) |
 | [§2.2.313](../dev.md#sec-2.2.313) | 任务组成与四能力支持（DEV 分析）：恒等任务 SPT 步 0、混合比例最优步 ρΔ、门控必要性（L-A/L-B/L-C）；四能力任务组成必要条件（I2T/T2I/文本生成/图像生成）；只读审计 A809；Lean `TaskCompositionSpt.lean`；不改默认 | DEV | [TaskCompositionSpt.lean](../../lean-math/LeanMath/Reasoning/TaskCompositionSpt.lean) |
 | [§2.2.314](../dev.md#sec-2.2.314) | 文本补全任务（prefix→suffix）加权混合：CE 只在 suffix 位计，加权风险配方差/最优步 w·d/(1+w)/门控增益（L-D1–L-D5）；opt-in `text_comp_weight`（默认 0）；E029/E030 screen 通过；P013 文本端点依据 | DEV | [TaskCompositionSpt.lean](../../lean-math/LeanMath/Reasoning/TaskCompositionSpt.lean) |
+| [§2.2.315](../dev.md#sec-2.2.315) | 图像接地文本补全（grounded prefix→suffix，已实现 opt-in `grounded_text_comp_weight` 默认 0、`grounded_text_comp_ratio` 默认 0.5）：复用 `txt_from_img` reader；G1 条件信息分解/期望 KL 源必要性；G2 条件 CE 地板与忽略图像退化；G3 共享 reader 加权风险与 I2T 干扰；CPU 测试 7 passed；未预注册/不改默认 | DEV | [GroundedTextCompletion.lean](../../lean-math/LeanMath/InfoTheory/GroundedTextCompletion.lean) |
+| [§2.2.316](../dev.md#sec-2.2.316) | 四能力任务组成与目标边界：显式任务上下文（prompt/instruction 槽）门控增益=加权方差（L-E1–E5）；partial alignment mask 只约束可预测/共享位、不可预测坐标 point MSE 新样本风险 2σ² vs 条件均值 σ²（L-F1–F7）；SPT 步长 sigmoid 饱和界（L-G1）；Lean `FourTaskComposition.lean` 15 条；只读 A816；不改默认 | DEV | [FourTaskComposition.lean](../../lean-math/LeanMath/Reasoning/FourTaskComposition.lean) |
+| [§2.2.317](../dev.md#sec-2.2.317) | 图像 masked-region 补全（I2I）目标：masked-region MSE 只依赖 mask 位（L-F1/F2）、未 mask 坐标自由；与 self-recon 加权混合最优步 u*=wc/(ws+wc)d 与最小风险 rmin·wc + ws·wc/(ws+wc)·d²（Lean I1/I1b）；opt-in 默认关闭；未预注册训练 | DEV | [FourTaskComposition.lean](../../lean-math/LeanMath/Reasoning/FourTaskComposition.lean) |
+| [§2.2.318](../dev.md#sec-2.2.318) | 提示词上下文混合（prompt choices + prompt drop）目标：两上下文加权二次风险分解、最优共享步与最小风险 w(1-w)(a-b)²、drop 风险上界（Lean H1–H1d）；仅 manifest 数据配置、默认关闭 | DEV | [FourTaskComposition.lean](../../lean-math/LeanMath/Reasoning/FourTaskComposition.lean) |
+| [§2.2.319](../dev.md#sec-2.2.319) | SPT 步长线性化 + 盒约束软惩罚目标：$\delta=r$、$P_{box}=(s_{min}-r)_+^2+(r-s_{max})_+^2$，线性响应恒 1、盒内 0、盒外严格下降（Lean L-G2a–c）；opt-in 默认关闭 | DEV | [FourTaskComposition.lean](../../lean-math/LeanMath/Reasoning/FourTaskComposition.lean) |
+| [§2.2.320](../dev.md#sec-2.2.320) | T2I SPT 跨模态路径目标（`spt_apply_img_cross` opt-in）：同一 SPT 路径加路径代价+盒惩罚；标量端点风险最优位移 $u^*=d$（Lean L-T2I-1）；默认关闭、未预注册 | DEV | [FourTaskComposition.lean](../../lean-math/LeanMath/Reasoning/FourTaskComposition.lean) |
+| [§2.2.321](../dev.md#sec-2.2.321) | E044 诊断目标：带符号路径代价 + 软盒惩罚的标量极小点可落在负区（Lean L-G3）；需移除/改造路径代价 | DEV | [FourTaskComposition.lean](../../lean-math/LeanMath/Reasoning/FourTaskComposition.lean) |
+| [§2.2.322](../dev.md#sec-2.2.322) | T2I cross-MSE 权重目标：$w_{img} R_{img}+w_{txt} R_{txt}$ 共享最优步随 $w_{img}$ 向 T2I 位移（Lean L-E6）；`cross_img_weight` opt-in 默认 None | DEV | [FourTaskComposition.lean](../../lean-math/LeanMath/Reasoning/FourTaskComposition.lean) |
+| [§2.2.323](../dev.md#sec-2.2.323) | T2T rewrite 目标：分隔 token 之后目标 CE（不含分隔符）；标量风险最优位移 $u^*=d$（Lean L-T2T-1）；`text_comp_split_token_id` opt-in 默认 -1 | DEV | [FourTaskComposition.lean](../../lean-math/LeanMath/Reasoning/FourTaskComposition.lean) |
+| [§2.2.324](../dev.md#sec-2.2.324) | T2T 混合风险 `w(1-w)(ds-dd)^2` 与最优共享步 `(1-w)ds+w dd`；split 缺省回退 ratio 保证 suffix 非空；opt-in fallback | DEV | [FourTaskComposition.lean](../../lean-math/LeanMath/Reasoning/FourTaskComposition.lean) |
+| [§2.2.325](../dev.md#sec-2.2.325) | 模态无关统一训练协议（P1+P3）：统一任务代数 + `ModalitySpec`/`TaskSpec`；JEPA/重建/跨模态/补全统一为 `(S,t,ω,q,a,ℓ,w,C,mode)`，任务内 masked mean 加权、z/obs 可加分解；U1–U10 有限代数；未实现/不改默认 | DEV | [UnifiedTaskProtocol.lean](../../lean-math/LeanMath/Reasoning/UnifiedTaskProtocol.lean) |

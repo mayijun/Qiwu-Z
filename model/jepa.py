@@ -778,6 +778,7 @@ class MultimodalJEPA(nn.Module):
                 max_steps=_spt_max,
                 step_min=float(getattr(cfg, "spt_step_min", 0.05)),
                 step_max=float(getattr(cfg, "spt_step_max", 1.0)),
+                step_param=str(getattr(cfg, "spt_step_param", "sigmoid")),
                 stop_threshold=float(getattr(cfg, "spt_stop_threshold", 0.5)),
                 gate_enabled=bool(getattr(cfg, "spt_gate_enabled", True)),
                 gate_temperature=float(getattr(cfg, "spt_gate_temperature", 1.0)),

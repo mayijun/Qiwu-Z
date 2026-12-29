@@ -73,6 +73,20 @@ class OptInConfig:
     # 复用 text_online/text_decoder，不新增参数；权重 w 乘在总损失上。
     text_comp_weight: float = 0.0
     text_comp_ratio: float = 0.5
+    # DEV §2.2.323：>=0 时 text_comp 以该分隔 token 后的内容为 suffix（T2T rewrite），-1=ratio。
+    text_comp_split_token_id: int = -1
+
+    # —— DEV §2.2.315 图像接地文本补全（grounded prefix→suffix，opt-in；默认关闭）——
+    # 同 text_comp 的 query/suffix，但经 txt_from_img 读取干净图像 token img_tokens；
+    # 复用 text_online/txt_from_img/text_decoder，不新增参数；权重 w_g 乘在总损失上。
+    grounded_text_comp_weight: float = 0.0
+    grounded_text_comp_ratio: float = 0.5
+
+    # —— DEV §2.2.317 图像 masked-region 补全（I2I，opt-in；默认关闭）——
+    # 随机块 mask 图像 patch → image_online(mask=...) → image_decoder → masked-region MSE；
+    # 复用 image_online/image_decoder，不新增参数；权重 w 乘在总损失上。
+    image_comp_weight: float = 0.0
+    image_comp_ratio: float = 0.5
 
     # —— C103/DEV §2.2.16-c103：等权 masked sequence mean 的前缀窗口 PR 铰链 ——
     pooled_mean_pr_weight: float = 0.0
@@ -98,6 +112,10 @@ class OptInConfig:
     spt_mlp_ratio: float = 4.0
     spt_step_min: float = 0.05
     spt_step_max: float = 1.0
+    # DEV §2.2.319：步长参数化；sigmoid=旧路径（默认），linear=delta=raw_step + 盒约束软惩罚。
+    spt_step_param: str = "sigmoid"
+    spt_step_box_penalty: float = 0.0
+    spt_apply_img_cross: bool = False
     spt_stop_threshold: float = 0.5
     spt_gate_enabled: bool = True
     spt_gate_temperature: float = 1.0

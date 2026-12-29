@@ -31456,9 +31456,11 @@ $$
 
 
 <a id="sec-2.2.314"></a>
-## §2.2.314 文本补全任务（prefix→suffix）的加权混合与 SPT 位移（DEV；数学推导 + Lean `TaskCompositionSpt.lean` L-D；已实现 opt-in 默认关闭；E029 100 步 + E030 500 步 + E034 300 步 screen `screen_pass_proceed_to_extend`；no_prefix 诊断 E034 `prefix_still_harmful`；A812 诊断：训练分布 prefix 有效但 detail957 单 caption 迁移失败；E031 900 步中止）
+## §2.2.314 文本补全任务（prefix→suffix）的加权混合与 SPT 位移（DEV；数学推导 + Lean `TaskCompositionSpt.lean` L-D；已实现 opt-in 默认关闭；E029 100 步 + E030 500 步 + E034 300 步 screen `screen_pass_proceed_to_extend`；no_prefix 诊断 E034 `prefix_still_harmful`；A812 诊断：训练分布 prefix 有效但 detail957 单 caption 迁移失败；E036 对齐单 caption screen `screen_pass_prefix_helpful`（gap −2.913→+0.272，own CE +3.672，grid 一致）；E040 确认性扩展（E036 s6600→s6800，300 步总程，4 点 grid 一致，own CE +4.561、gap 差 +2.890，`confirm_pass_prefix_helpful_grid_consistent`，B 端点稳定/A0 端点波动，单 seed 续训不默认化）；E031 900 步中止）
 
-**状态与动机。** DEV 候选，已实现 opt-in（`text_comp_weight=0` 默认关闭，不改默认）；E029 100 步 screen（`screen_pass_proceed_to_extend`，Δ_own +0.4931 [+0.4516,+0.5347]、top1 .0067→.0092）与 E030 500 步扩展（`screen_pass_proceed_to_extend`，Δ_own +0.9110 [+0.8379,+0.9809]、top1 .0063→.0221、no_prefix +2.8317、prior_all +1.9484；SPT 两档均恒等）已通过主门与全部守卫（2026-12-28，`experiments/2026-12-28_e029-text-comp-prefix-suffix-s100/`、`experiments/2026-12-28_e030-text-comp-prefix-suffix-s500/`），E031 900 步在 A0 训练后、评测阶段中止（无可用端点）；改跑 E034 300 步 screen（`screen_pass_proceed_to_extend`，Δ_own +2.2663 [+2.1719,+2.3573]、top1 .0075→.0277、no_prefix +1.7474、prior_all +0.9524；`no_prefix−own` gap A0 −2.3283→B −1.8094，仍有害；`donor−own` gap +0.1031；SPT 仍恒等；守卫全过），E034 300 步 Δ_own 大于 500 步但 A0 s6800 own CE 11.06 异常高于 s6600 9.85/s7000 9.99（前 300 步训练曲线与 E030 逐位一致），不能解释为规模收益；A812 只读诊断进一步确认：B 在训练分布（concat 5 captions）上已学会 prefix（no_prefix−own gap A0 −3.80→B +0.44，sweep 5.89→5.45 单调改善），但 detail957 单 caption 上仍 prefix 有害（content_mask gap −1.55、sweep 6.87→8.42 单调恶化）⇒ 训练/评测分布迁移失败（A809）；P013 原协议漏传 semantic_mask（B own 8.795→8.422、top1 .0277→.0379；A0 own 11.061→11.168）；checkpoint grid（s6600/s6800/s7000）A0 own 9.85/11.06/9.99、gap +0.12/−2.33/+0.46，单 checkpoint 端点不可靠；后续应先修 P013 协议并对齐训练/评测文本分布，再预注册 checkpoint grid/EMA 与 prefix_usage_gain 共同主门，暂不扩步；默认生产与数学契约不变。A809 与 P013（`experiments/2026-12-28_p013-text-image-generation-endpoints-e008-s6500/`）表明：当前训练流没有文本生成任务，E008 s6500 在 prefix→suffix 端点 own CE 9.47 / top1 .010，且比 no_prefix（8.45 / .030）差 1.02 nat——可见前缀被模型消费但未被用于补全。§2.2.313 已证恒等任务下 SPT 步 0 唯一最优；本节给出把文本补全任务加入训练时的加权目标、最优残差步与门控增益，作为 100 步 screen 的数学门禁。
+**E040 确认性扩展（2026-12-28）**：从 E036 s6600 续训到 s6800（总程 300 步，seed42，A0 vs B），P013 v2 content_mask 判定 `confirm_pass_prefix_helpful_grid_consistent`：s6800 own CE A0 10.154→B 5.593（A0−B +4.561 [4.487,4.635]、top1 .0066→.1801），gap A0 −2.635→B +0.256（gap 差 +2.890 [2.804,2.977]）；baseline semantic_mask=None 方向一致；s6550/s6600/s6700/s6800 四点 grid Δown 与 gap 差全正；B own 5.72→5.66→5.58→5.59、gap +0.214→+0.272→+0.356→+0.255 稳定，A0 own 9.09→9.33→8.23→10.15 波动放大 s6800 Δown；guards/health 全过；CM-NP 略退、T2I 仍弱、SPT 仍恒等。边界：单 seed42 续训（非独立多 seed）、无权重 EMA、未默认化；证据 `experiments/2026-12-28_e040-text-comp-aligned-single-caption-s300-grid/`。
+
+**状态与动机。** DEV 候选，已实现 opt-in（`text_comp_weight=0` 默认关闭，不改默认）；E029 100 步 screen（`screen_pass_proceed_to_extend`，Δ_own +0.4931 [+0.4516,+0.5347]、top1 .0067→.0092）与 E030 500 步扩展（`screen_pass_proceed_to_extend`，Δ_own +0.9110 [+0.8379,+0.9809]、top1 .0063→.0221、no_prefix +2.8317、prior_all +1.9484；SPT 两档均恒等）已通过主门与全部守卫（2026-12-28，`experiments/2026-12-28_e029-text-comp-prefix-suffix-s100/`、`experiments/2026-12-28_e030-text-comp-prefix-suffix-s500/`），E031 900 步在 A0 训练后、评测阶段中止（无可用端点）；改跑 E034 300 步 screen（`screen_pass_proceed_to_extend`，Δ_own +2.2663 [+2.1719,+2.3573]、top1 .0075→.0277、no_prefix +1.7474、prior_all +0.9524；`no_prefix−own` gap A0 −2.3283→B −1.8094，仍有害；`donor−own` gap +0.1031；SPT 仍恒等；守卫全过），E034 300 步 Δ_own 大于 500 步但 A0 s6800 own CE 11.06 异常高于 s6600 9.85/s7000 9.99（前 300 步训练曲线与 E030 逐位一致），不能解释为规模收益；A812 只读诊断进一步确认：B 在训练分布（concat 5 captions）上已学会 prefix（no_prefix−own gap A0 −3.80→B +0.44，sweep 5.89→5.45 单调改善），但 detail957 单 caption 上仍 prefix 有害（content_mask gap −1.55、sweep 6.87→8.42 单调恶化）⇒ 训练/评测分布迁移失败（A809）；P013 原协议漏传 semantic_mask（B own 8.795→8.422、top1 .0277→.0379；A0 own 11.061→11.168）；checkpoint grid（s6600/s6800/s7000）A0 own 9.85/11.06/9.99、gap +0.12/−2.33/+0.46，单 checkpoint 端点不可靠；后续应先修 P013 协议并对齐训练/评测文本分布，再预注册 checkpoint grid/EMA 与 prefix_usage_gain 共同主门，暂不扩步；E036 对齐单 caption 训练 100 步 screen（random 单 caption manifest，P013 v2 content_mask 主口径）已通过 `screen_pass_prefix_helpful`：detail957 own CE A0 9.332→B 5.660（配对 +3.672 [3.600,3.738]、top1 .0084→.1570），prefix_usage_gain A0 −2.913→B +0.272（gap 差 +3.185 [3.115,3.254]），s6550/s6600 grid 一致（+2.599/+3.185），baseline 方向一致（+2.495），guards/health 全过；B prior_all 5.650 与 own 5.660 接近、T2I 源使用仍弱、CM-P 基本不变、SPT 恒等；100 步单 seed screen，不默认化、不自动扩步；默认生产与数学契约不变。A809 与 P013（`experiments/2026-12-28_p013-text-image-generation-endpoints-e008-s6500/`）表明：当前训练流没有文本生成任务，E008 s6500 在 prefix→suffix 端点 own CE 9.47 / top1 .010，且比 no_prefix（8.45 / .030）差 1.02 nat——可见前缀被模型消费但未被用于补全。§2.2.313 已证恒等任务下 SPT 步 0 唯一最优；本节给出把文本补全任务加入训练时的加权目标、最优残差步与门控增益，作为 100 步 screen 的数学门禁。
 
 ### 1. 任务与风险
 
@@ -31506,3 +31508,871 @@ $$
 1. ~~实现 `text_comp_weight` opt-in（默认 0）与 CPU tiny 测试（含默认零路径）。~~ 已完成（D008 实现 + `dev/common/test_text_comp_loss.py` 4 passed；tracking `trunk_text_comp`；resume 覆盖白名单已补 `text_comp_weight/text_comp_ratio`）。
 2. ~~100 步 screen（E008 s6500 起点，A0 对照 vs B：`text_comp_weight=0.5, text_comp_ratio=0.5`，B=1/g=4）。~~ **E029 完成（`screen_pass_proceed_to_extend`）**：P013 957 own CE 配对 A0−B +0.4931 [+0.4516, +0.5347]（frac_positive .8631）、top1 .0067→.0092（+0.0025 [+0.0008, +0.0042]）；donor +0.4970、no_prefix +0.8857、prior_all +0.4415；`no_prefix−own` 差距变化 −0.3927 [−0.4463, −0.3363]；图像 mse_self .05009→.04978；T2I own MSE 不变（配对 −3.0e−05）、donor−own +.00288；I2T CM-P own CE −0.1264、CM-NP +0.0435（CI 跨 0）；守卫与健康全过。**SPT 未离开恒等下界**（两臂 step_mean .01001、disp_rmse .00214、path_cost .04004）→ L-D2/L-D3 关于“加权非恒等任务推动 SPT 步长/门控”的预测在本设置（w=0.5、100 步）未被观测到；能力改善来自文本解码器/先验参数更新而非 SPT 残差路径，需在 500 步与后续 SPT 机制诊断中继续核对，不得宣称 SPT 机制已解决。
 3. ~~E030 500 步扩展~~ **E030 完成（`screen_pass_proceed_to_extend`）**（E008 s6500→s7000，A0 vs B）：P013 957 own CE 配对 A0−B **+0.9110 [+0.8379, +0.9809]**（frac_positive .8391）、top1 .0063→.0221（+0.0159 [+0.0134, +0.0184]）；donor +0.7683、no_prefix +2.8317、prior_all +1.9484；`donor−own` 差距 +0.1427 [+0.0893, +0.1969]（own 相对 donor 特异性增大）、`no_prefix−own` 差距 −1.9207；图像 mse_self .05114 不变（守卫过）、mse_prior +.00566；T2I own MSE 不变（−4.5e−05）、donor−own +.00411（源使用仍弱）；I2T CM-P own CE −0.0586、CM-NP +0.2383（守卫过）、P2_dprior_ce −.116/−.173；health/守卫全过；**SPT 仍恒等**（.01001/.00214/.04004）。⇒ 100→500 步 Δ_own 1.85× 扩大、top1 3.5×，但仍由文本解码器/先验参数更新承担，L-D2/L-D3 的 SPT 位移预测在 500 步仍未观测到，需在 900 步与后续 SPT 机制诊断中继续核对。**E031 900 步中止**（A0 训练后评测阶段中止，无可用端点）；**E034 300 步完成（`screen_pass_proceed_to_extend`）**（E008 s6500→s6800，A0 vs B）：P013 957 own CE 配对 A0−B **+2.2663 [+2.1719,+2.3573]**（frac_positive .9969）、top1 .0075→.0277（+0.0202）；donor +2.1632、no_prefix +1.7474、prior_all +0.9524；`no_prefix−own` gap A0 −2.3283→B −1.8094（Δ +0.5189，仍有害）、`donor−own` gap +0.1031 [+0.0023,+0.1982]；no_prefix 诊断 verdict **`prefix_still_harmful`**（flags: no_prefix_gain_ge_own=false, no_prefix_gap_worsened=false, prefix_still_harmful_in_B=true, donor_gap_increased=true）；图像 mse_self .05474→.05401（改善）、mse_prior +7.1e−05（仍弱于 mean_image .07914）；T2I own MSE −0.000125、donor−own −0.000255（源使用仍弱）；I2T CM-P own CE +0.0120（CI 跨 0）、CM-NP −0.0797（守卫过）；health/守卫全过；**SPT 仍恒等**（.01001/.00214/.04004）。⇒ 300 步 Δ_own 大于 500 步但 A0 s6800 own CE 11.06 异常高于 s6600 9.85/s7000 9.99（前 300 步训练曲线与 E030 逐位一致，排除配方差异），不能解释为规模收益，更可能是 A0 checkpoint 端点波动；E030 的 no_prefix 主导（Δno_prefix +2.832 > Δown +0.911）与 E034（Δown +2.266 > Δno_prefix +1.747）方向相反，但两档均未解决前缀条件化（B 的 no_prefix 仍优于 own）。不默认化、不自动扩步；下一步优先处理 A0 s6800 端点异常/前缀条件化与 SPT 源消费机制诊断，暂不进入 1300 步；之后考虑图像 masked-region 生成任务与任务上下文（prompt）分离。
+
+---
+
+<a id="sec-2.2.315"></a>
+## §2.2.315 图像接地的文本补全（grounded prefix→suffix）：条件信息分解、源必要性与共享 reader 加权（DEV；数学推导 + Lean `GroundedTextCompletion.lean`；已实现 opt-in 默认关闭；CPU 测试通过；A815 前置数据审计 `go_gi_present`；E041 预注册已写（未运行）；不改默认）
+
+**状态与动机。** DEV 候选；已按本节实现 opt-in 字段 `grounded_text_comp_weight`（默认 0 完全旁路，不改旧路径/默认）并通过 CPU 工具级测试；未预注册、未训练。E040 确认无图像 `text_comp`（`text_comp_weight=0.5, ratio=0.5`）显著改善 P013 v2 纯文本 prefix→suffix 端点（s6800 own CE A0 10.154→B 5.593，A0−B +4.561 [4.487,4.635]；`prefix_usage_gain` gap A0 −2.635→B +0.256，差 +2.890），但 T2I/CM 未改善。直接原因是 `text_comp` 只调用 `model.text_online(q_S)` + `model.text_decoder`（`training/losses.py` L2332-2346，`source_is_text=True`），没有任何图像源通路；P013 v2 文本端点同样只用 `text_online` + `text_decoder`（`gen_endpoints_v2.py::_score_query`），其 `no_prefix`/`donor` 只替换文本前缀，不含图像。因此 E040 只能证明无图像前缀补全有效，不能证明图像接地（grounding）。
+
+本节回答下一候选任务（E041 前置门禁）的数学问题：**若把 prefix→suffix 补全改为经现有 `txt_from_img`（CrossModalReader）读取干净图像 token 的 grounded completion，它能带来什么额外信息、何时退化为无图像补全/捷径、以及与现有 I2T `cross_txt` 共享 reader 时的加权干扰边界是什么？** 不重开已关闭的 decoder source 损失族，不声称 T2I/CM 或生成质量收益，不改默认。
+
+### 1. 任务与形式化
+
+对文本 content 位 $c_1..c_n$（`semantic_t`），固定比例 $\kappa\in(0,1)$，$k=\lfloor\kappa n\rfloor$：前缀 $P=c_1..c_k$ 可见，后缀 $S=c_{k+1}..c_n$ 在 query 中替换为 `mask_id`，得 $q_S$。与 §2.2.314 的无图像补全不同，grounded completion 再读取干净图像源 $Z_I=E_I(I)$（`img_tokens`，无 mask），经现有 reader
+$$
+Z_g=R_\theta(Z_q,Z_I),\qquad Z_q=E_T(q_S),\qquad R_\theta=\texttt{txt\_from\_img}\ (\text{CrossModalReader}),
+$$
+再由 decoder 输出 $p_\theta(x_i\mid q_S,I)=D_\theta(Z_g)_i$。损失为
+$$
+\mathcal{L}_{\mathrm{ground}}(\theta)=\mathbb{E}_{(I,P,S)}\Big[\frac{1}{|S|}\sum_{i\in S}-\log p_\theta(x_i\mid q_S,I)\Big],
+\qquad
+\mathcal{L}_{\mathrm{total}}=\mathcal{L}_{\mathrm{base}}+w_c\mathcal{L}_{\mathrm{comp}}+w_g\mathcal{L}_{\mathrm{ground}},
+$$
+$w_g\ge0$ 为 opt-in 权重（默认 0），$w_c$ 为既有 `text_comp_weight`（默认 0）。实现上复用 `text_online`、`txt_from_img`、`text_decoder`，不新增参数；图像源与 I2T `cross_txt` 相同（`losses.py` L2424 `_txt_cross_source_i = img_tokens`，L2437-2439 `q_valid=valid_t, source_valid=valid_i`）。
+
+信息论形式化（Lean `GroundedTextCompletion.lean`）：设 $(S,P,I)$ 为有限字母表 $\iota\times\kappa\times\gamma$ 上的联合分布 $P(s,p,i)$（非负、总和 1），边缘 $q(s,p)=\sum_i P$、$q(s,i)=\sum_p P$、$q(s,p,i)$；条件熵复用 `Shannon.condEntropyYX`：
+$$
+H(S\mid P),\quad H(S\mid P,I),\quad H(S\mid I),\quad H(S).
+$$
+定义四个信息增益：
+$$
+G_I:=I(S;I\mid P)=H(S\mid P)-H(S\mid P,I),\quad
+G_P:=I(S;P\mid I)=H(S\mid I)-H(S\mid P,I),
+$$
+$$
+G_T:=I(S;P)=H(S)-H(S\mid P),\quad G_I^{(0)}:=I(S;I)=H(S)-H(S\mid I).
+$$
+这里把单个后缀位置的 token 作为 $S$；多位置 CE 按位置平均，由线性性同一分解逐位置成立；跨位置依赖、前缀/后缀长度分布与模型参数化不在本节形式化范围内。
+
+### 2. 命题 G1：条件信息分解与源必要性判据（Lean G1a–G1d）
+
+- **G1a（非负）**：$G_I,G_P,G_T,G_I^{(0)}\ge0$。Lean `gainI_nonneg`、`gainP_nonneg`、`gainText_nonneg`、`gainImg_nonneg`、`gains_nonneg`（$G_I,G_P$ 由 coarsening 丢弃 $I$ / $P$ 得；$G_T,G_I^{(0)}$ 由 `mutualInformation_nonneg` 得）。
+- **G1b（链式法则）**：$I(S;P,I)=G_T+G_I=G_I^{(0)}+G_P$。Lean `gain_chain_rules`。因此
+  $$
+  H(S\mid P)=H(S\mid P,I)+G_I,\qquad H(S\mid I)=H(S\mid P,I)+G_P.
+  $$
+  ⇒ grounded completion 相对 ungrounded completion 的总体最优 CE 地板下降量至多为 $G_I$；相对 image-only 地板下降量至多为 $G_P$。
+- **G1c（接地增益 = 期望条件 KL，源必要性判据）**：严格正分布（$\forall s,p,i,\ P(s,p,i)>0$）下
+  $$
+  G_I=\sum_{p,i} q(p,i)\,\mathrm{KL}\big(p_{S\mid p,i}\,\|\,p_{S\mid p}\big),\qquad
+  q(p,i)=\sum_s P(s,p,i),
+  $$
+  其中 $p_{S\mid p,i}(s)=P(s,p,i)/q(p,i)$、$p_{S\mid p}(s)=\frac{\sum_i P(s,p,i)}{\sum_{s',i}P(s',p,i)}$。Lean `gainI_eq_sum_fiberKL`、`klWeight`、`klWeight_nonneg`。于是
+  $$
+  G_I=0\iff \forall p,i,\ p_{S\mid p,i}=p_{S\mid p}
+  $$
+  （`gainI_eq_zero_iff_cond_equal`、`fiberKL_eq_zero_iff`）：**图像在给定前缀下不改变后缀条件分布时，grounded completion 相对 ungrounded 没有总体增益**；反之若存在正概率 $(p,i)$ 使条件分布不同，则 $G_I>0$（`gainI_pos_of_cond_diff`）。若 $P(s,p,i)=p_{S\mid p}(s)\,q(p,i)$（$S$ 与 $I$ 在给定 $P$ 下条件独立），则 $G_I=0$（`gainI_eq_zero_of_cond_indep`）。
+- **G1d（有限 witness）**：`strictWitness`（$\iota=\gamma=\mathrm{Fin}\,2,\ \kappa=\mathrm{Unit}$，$P(s,\cdot,i)=3/8$ 若 $s=i$ 否则 $1/8$）满足 $G_I>0$（`strictWitness_gainI_pos`）；`nullWitness`（$2\times1\times2$ 均匀 $1/4$）满足 $G_I=0$（`nullWitness_gainI_zero`）。
+
+**端点对应（P013 v2 与 grounded 端点）**：
+- $H(S\mid P)$ 是无图像补全 `text_comp` 与 P013 v2 文本 own CE 的最优地板；P013 v2 的 `prefix_usage_gain = CE_no_prefix − CE_own` 与 `donor_prefix − own` 在最优预测器下都对应 $G_T=I(S;P)$（纯文本，无图像；donor 前缀独立时地板为 $H(S)$）。
+- $H(S\mid P,I)$ 是 grounded completion 的最优地板；需要**新增 grounded 文本端点**（同 $q_S$，经 `text_online`→`txt_from_img`→`text_decoder`）才能观测 $G_I$：own image 与 donor image 的 CE 差（donor 图像与 $(S,P)$ 独立时）在最优预测器下等于 $H(S\mid P)-H(S\mid P,I)=G_I$；grounded 的 no-prefix（全 content mask + own image）与 own 的差对应 $G_P$。P013 v2 纯文本端点本身不含图像，不能作为图像接地的判据。
+
+### 3. 命题 G2：条件 CE 地板与忽略图像退化（Lean G2a–G2b）
+
+- **G2a（条件 CE 地板）**：对联合 $P:\iota\times\kappa\to\mathbb R$ 与严格正归一预测器 $q(k,\cdot)$，定义 `condCE P q = ∑_k marginalY P k · maskedCE(condDistYX P k)(q k)`；则 `condCE P (condDistYX P) = condEntropyYX P`（`condCE_at_true`），且 `condEntropyYX P ≤ condCE P q`（`condEntropyYX_le_condCE`）。故
+  $$
+  \inf_q \mathcal{L}_{\mathrm{comp}}(q)=H(S\mid P),\qquad
+  \inf_q \mathcal{L}_{\mathrm{ground}}(q)=H(S\mid P,I).
+  $$
+- **G2b（忽略图像 = 前缀捷径）**：若 grounded 预测器忽略图像，即 $q(s\mid p,i)=q_0(s\mid p)$，则对任意同 $(S,P)$ 边缘的图像耦合，grounded CE 恰等于 ungrounded CE（`grounded_ignore_equals_ungrounded`）。因此：
+  1. 其风险 $\ge H(S\mid P)=H(S\mid P,I)+G_I$；若 $G_I>0$，严格高于 grounded 地板（`image_ignoring_ge_floor`）；
+  2. 对任意 donor 图像，own/donor CE 相同 ⇒ **donor−own 图像特异性差为 0**。E040 的 ungrounded `text_comp` 正是这种无图像通路；因此 E041 的主门不能只看 own CE 或纯文本 `prefix_usage_gain`（它们可被前缀先验解释），必须要求 grounded 图像特异性（grounded donor−own 或 T2I/CM 源使用）上升。
+
+### 4. 命题 G3：共享 reader 残差的加权二次风险与干扰（Lean G3a–G3f）
+
+grounded completion 与 I2T `cross_txt` 共享同一个 `txt_from_img` reader（`losses.py` L2437 与计划 grounded 分支），故两者的图像特异位移在同一残差步 $u$ 上竞争。设 I2T 权重 $w_x>0$、grounded 权重 $w_g\ge0$、锚任务（要求 $u=0$ 的恒等/正则项）权重 $w_0\ge0$，风险代理
+$$
+F(u)=w_0 u^2+w_x\big(r_x+(u-d_x)^2\big)+w_g\big(r_g+(u-d_g)^2\big),
+$$
+其中 $r_x,r_g\ge0$ 为各自不可约条件熵地板，$d_x,d_g$ 为 I2T / grounded 所需的图像特异 reader 位移（$d_g$ 可视为 $\sqrt{G_I}$ 型的标量代理，$d_g=0$ 对应 $G_I=0$ 的零接地情形）。令 $W=w_0+w_x+w_g$。
+
+- **G3a（配方差）**：$W\ne0$ 时
+  $$
+  F(u)=W(u-u^\star)^2+w_x r_x+w_g r_g+\frac{w_0w_x d_x^2+w_0w_g d_g^2+w_xw_g(d_x-d_g)^2}{W},
+  \qquad u^\star=\frac{w_x d_x+w_g d_g}{W}.
+  $$
+  Lean `G3_weighted_decomp`。取 $w_0=1,w_x=0,w_g=w,d_g=d,r_g=r_{\min}$ 即退化为 §2.2.314 L-D 的 $u^2+w(r_{\min}+(u-d)^2)$。
+- **G3b（唯一最优）**：$W>0$ 时 $F(u)-F(u^\star)=W(u-u^\star)^2\ge0$，$u^\star$ 唯一最小。Lean `G3_weighted_opt`、`G3_weighted_opt_nonneg`。
+- **G3c（残差闭式，$w_0=0$）**：grounded 任务残差误差 $(u^\star-d_g)^2=\frac{w_x^2(d_x-d_g)^2}{(w_x+w_g)^2}$，I2T 残差误差 $(u^\star-d_x)^2=\frac{w_g^2(d_g-d_x)^2}{(w_x+w_g)^2}$。Lean `G3_grounded_residual`、`G3_i2t_residual`。
+- **G3d（权重单调与共享干扰）**：$w_x>0,\ d_x\ne d_g$ 时，增大 $w_g$ 严格降低 grounded 残差误差（`G3_grounded_residual_decreases`），同时严格提高 I2T 残差误差（`G3_i2t_residual_increases`）；冲突项 $w_xw_g(d_x-d_g)^2/W$ 在 $d_x=d_g$ 时为 0（`G3_aligned_step`：此时 $u^\star=d_x$ 与 $w_g$ 无关）。⇒ grounded completion 与 I2T 位移不一致时必然对 I2T 产生干扰代价，必须用 I2T CM-P/CM-NP 守卫限制 $w_g$；位移一致时无冲突但额外收益只来自数据覆盖/正则（本节不证）。
+- **G3e（共享步单调）**：$w_0=0,\ w_x>0,\ d_x<d_g$ 时 $u^\star=\frac{w_xd_x+w_gd_g}{w_x+w_g}$ 随 $w_g$ 严格递增，从 $d_x$（$w_g=0$）趋向 $d_g$。Lean `G3_step_monotone`。
+- **G3f（零接地干扰）**：$d_g=0$ 时 $u^\star=\frac{w_xd_x}{w_x+w_g}$；$d_x>0$ 时 $|u^\star|$ 随 $w_g$ 严格缩小（`G3_null_grounding_shrinks_step`），把共享 reader 拉向 0，I2T 残差误差 $\frac{w_g^2d_x^2}{(w_x+w_g)^2}$ 增大。⇒ 若训练数据的后缀在给定前缀下几乎不由图像决定（$G_I\approx0$），grounded completion 不仅无益还会干扰 I2T；E041 前必须先做数据审计/grounded donor 差基线，确认 $G_I>0$。
+- **与无图像 `text_comp` 的关系**：`text_comp` 路径没有 $Z_I$，在代理中 $\partial\mathcal{L}_{\mathrm{comp}}/\partial u=0$，不能直接移动 reader 残差 $u$ 或产生图像特异性；E040 的 own CE/prefix_usage_gain 改善落在 $H(S\mid P)$/$G_T$，与 T2I/CM 未改善一致（这是结构边界，不是 Lean 定理）。
+
+### 5. 实现映射与边界
+
+- **已实现配置（opt-in，默认关闭）**：`model/optin/config.py` 新增 `grounded_text_comp_weight: float = 0.0`、`grounded_text_comp_ratio: float = 0.5`；`model/config.py` 校验权重有限非负、ratio $\in(0,1)$；`training/optin/cli.py` 新增 `--grounded-text-comp-weight/--grounded-text-comp-ratio` 并接入 `optin_config_kwargs`；`training/train.py` resume 覆盖白名单补两字段；`training/tracking.py` 新增 `trunk_grounded_text_comp` 组（stats/parts/contrib）。默认 0 完全旁路，旧 ckpt/旧路径不变。`text_comp_weight` 保持独立，可同时开启作对照/守卫。
+- **已实现前向接线**：`training/losses.py` L2353-2376 在 `text_comp` 之后独立构造 grounded 分支（因 `grounded_text_comp_ratio` 可与 `text_comp_ratio` 不同）：`_gtcomp_suffix` 由 `semantic_t` 按 `floor(n_c*ratio)` 切分，`_gtcomp_q = txt.masked_fill(_gtcomp_suffix, mask_id)`，`_gtcomp_z = text_online(_gtcomp_q, pad_id=pad_id, semantic_mask=_enc_sem_mask)`，`_gtcomp_read = model.txt_from_img(_gtcomp_z, img_tokens, q_valid=valid_t, source_valid=valid_i)`，`recon_txt_ground, _, _ = text_reconstruction_loss(model.text_decoder, _gtcomp_read, txt, pad_id, source_is_text=False, valid=valid_t, loss_valid=_gtcomp_suffix)`；`base["grounded_text_comp"] = w_g * text_gate * recon_txt_ground` 并计入 total；`parts["grounded_text_comp"] = recon_txt_ground * ladder["decoder"]`；`stats` 记录 `grounded_text_comp_ce` / `grounded_text_comp_suffix_tokens`；`gate_factor` 与 `contrib` 对账键 `grounded_text_comp` 已加入。
+- **源与 query**：源为干净在线图像 token `img_tokens`（与 I2T `cross_txt` 的 `_txt_cross_source_i` 初始值一致），query 为前缀可见、后缀 masked 的文本 token（与 `text_comp`/P013 v2 一致）；reader 使用 `q_valid=valid_t, source_valid=valid_i`；decoder `source_is_text=False`。不新增参数、不新增 EMA/状态；`txt_from_img` 已由 I2T 训练。
+- **后缀边界**：$n_c=0$（无 content）时 suffix 为空，`loss_valid` 空走既有精确零旁路；$n_c=1$ 时 $k=0$，前缀为空，任务退化为「图像条件后缀 CE」（此时 $G_P$ 不可估但 $G_I$ 仍可估）；$n_c\ge2$ 时前缀与后缀均非空。$\kappa\in(0,1)$ 保证 $0\le k<n_c$。
+- **小 batch / 累积 / DDP / resume**：逐样本独立分割，无 batch 统计；B=1/g=1 与 B=1/g=4 均逐 microbatch 计算后缀 token 均值，再按现有累积口径等权平均各 microbatch（与 `text_comp` 相同，非全窗口 token 加权；跨 microbatch 后缀数不等时是设计口径而非恒等式）；B>1 行间独立；DDP 无新状态；resume 无新 RNG（`masked_fill` 确定性），新字段默认 0 保持旧行为。
+- **Z 连续性与训练/推理分离**：mask 替换在 token 空间，reader/decoder 输入输出 $Z$ 保持连续，无量化瓶颈；`L_ground` 仅训练期损失，推理不写 `memory_bank`、不依赖历史统计；grounded 端点评测可复用与训练相同的 query/reader/decoder 路径，训练-评测协议对齐（区别于 `cross_txt` 的随机散点 mask）。
+- **梯度可达性**：`L_ground` 对 `text_online`（query）、`txt_from_img`（reader 交叉注意力 qkv/out/mlp）、`text_decoder`（cross/head）以及经 `img_tokens` 的 `image_online` 有梯度；若 `source_valid` 全 false 或 reader 残差输出恒 0，则 $Z_g=Z_q$、无图像梯度，退化为 G2b 的忽略图像捷径；需在实现测试中确认 `w_g>0` 时 `img_tokens`/reader 参数梯度非零（有限）。
+- **替代方案比较**：
+  1. 无图像 `text_comp`（E040）：只训练 $G_T$/$H(S\mid P)$，无图像通路；保留作守卫/对照，不能替代 grounded 任务。
+  2. 现有 I2T `cross_txt`：有图像源，但 query 是随机散点 mask、CE 只在被替换位计；与 prefix→suffix 评测协议不一致，也不提供连续前缀→后缀监督；与 grounded 共享 reader 产生 G3 干扰。
+  3. `cross_text_dense_ce` / all-mask query：all-mask 去掉前缀，只测 $H(S\mid I)$（$G_P$ 不可估）；dense CE 监督全有效位，均不匹配补全协议。
+  4. 为 grounded 任务单独建 reader/decoder：无必要的新参数与状态，且失去与评测路径的完全同构；复用 `txt_from_img`+`text_decoder` 代价小，代价是 G3 共享干扰需监控。
+  5. SPT / Flow：grounded completion 不经过 SPT/Flow；本节不对 SPT 位移或 Flow 生成做任何声称。
+- **规模与代价（三档）**：`w_g=0` 零额外计算。`w_g>0` 时新增一次文本编码器前向（$L_T$）、一次 reader 交叉注意力（$O(L_TL_I d)$，现有 `CrossModalReader` 走 SDPA）、一次 decoder 前向/CE；tiny/small CPU 秒级；0.3B–7B 与 7B+ 均按同一路径缩放，bf16/AMP 与既有梯度检查点可用，显存额外 $O(BL_Td)$ 激活（远小于图像侧），不新增参数/优化器/EMA 状态，仅当 `w_g>0` 启用。
+- **验证与证伪计划（实现后 + E041 预注册）**：
+  - Lean：本节文件 `lake env lean` 与 `lake build` 通过；核心定理 `#print axioms` 仅 `[propext, Classical.choice, Quot.sound]`。
+  - CPU tiny 测试：`dev/common/test_grounded_text_comp_loss.py` 7 项通过（默认关闭无键/统计；opt-in parts/stats/contrib 对账与 `loss_scope` 隔离 total=w·CE；图像源敏感性；B=1/B=2、空 content、单 content（$n_c=1,k=0$）、legacy 无 condition mask；与 `text_comp` 共存；config 校验；CLI 接线）；旧 `dev/common/test_text_comp_loss.py` 4 项回归通过；`scripts/check_repo_hygiene.py` 通过。B=1/g=1、B=1/g=4 累积路径沿用同一逐 microbatch 均值口径，未新增训练循环逻辑。
+  - E041 前置数据审计（A815 已完成，`go_gi_present`）：只读审计 aligned single-caption 数据的 $G_I$ / donor-image 特异性（`experiments/2026-12-28_a815-grounded-gi-donor-specificity-audit/`）。① 数据级多 caption 词法重叠（model-free）：训练 29k 图 ratio 0.5 的 `suffix_only` 覆盖率 own .4974 vs donor .0389，增益 **+0.4585 [+0.4548,+0.4621]**（正例率 .831）；detail957 957 条 **+0.3510 [+0.3337,+0.3679]**（.817）；ratio 0.33/0.67 方向一致。② 独立 SigLIP2 配对 own/donor 图像对齐：detail957 `margin_suffix` **+1.0747 [+0.8910,+1.2628]**（own>donor .635）、`margin_full−margin_prefix` **+1.3219 [+1.1610,+1.4864]**；训练样本 256 `+1.0200 [+0.6688,+1.3794]` / `+0.5567 [+0.3552,+0.7638]`；ratio 0.33 更强。③ JEPA grounded 端点基线（E036 B s6600，未用 grounded completion 训练）：detail957 ratio 0.5 content_mask `donor−own` **+0.2119 [+0.1970,+0.2269]**（正例率 .848）、`zero−own` +0.2004、同位置 `np_donor−np_own` +0.2391，reader Δ 2.066/cos .586；训练样本 256 `donor−own` +0.2694 [+0.2323,+0.3106]；A0 detail `donor−own` +0.2218 但 `zero−own` −0.0164（B 已能正向利用 own image）。按 G3f 不停止，可进入 E041 预注册（本轮不训练、不预注册 E041、不改默认）。风险：detail957 标注 detail 源词 ratio 0.5 时 81.6% 落在 prefix、ratio 0.33 时 suffix 占 33.6%；按位置分层 suffix 图像特异性仍正（JEPA `donor−own` prefix +0.2108 / suffix +0.2176；SigLIP `margin_suffix` prefix +1.0456 / suffix +1.1789）⇒ E041 评测应同时报告 ratio 0.5 与 0.33。边界：$G_I$ 未数值识别（D/S 为操作性证据）；`ce_np_own` 为全 content 位 CE，与 suffix 位 `ce_own` 不同位置，`np_own−own` 不作 prefix 增益/门；detail957 非严格 held-out；SigLIP2 截断率 .001/0。
+  - E041 预注册已写（未运行）：`experiments/2026-12-28_e041-grounded-text-comp-aligned-single-caption-s200/prereg.md`（冻结 SHA 见 `raw/prereg_freeze.json`）。基座 E036 B s6600（SHA `4a330ad2c01eb74cd9b02f455492c84a84427c666a504a618324ce3236ff65c1`）；A 臂 `w_g=0`（与 E040 B s6800 做 code-drift 核对，|Δown CE|≤0.1）vs B 臂 `w_g=0.5, ratio=0.5`，两臂均保持 `text_comp_weight=0.5, ratio=0.5`；从 s6600 续训到 s6800（+200 步，两段 100+100，`--schedule-steps 300`、B=1/g=4/seed42）。端点：新增 grounded 文本端点（own CE、donor−own、zero−own、同 suffix 位置 `np_donor−np_own`、`prefix_gain_grounded = np_own − own`；detail957 957 条 ratio 0.5 主 / 0.33 敏感性，content_mask 主口径 + baseline；train256 描述性）；P013 v2 纯文本 own CE 与 `prefix_usage_gain` 作守卫；P011 T2I own/donor−own；I2T CM-P/CM-NP 守卫；图像 mse_self/mse_prior；checkpoint grid s6700/s6800。判定：G1 grounded own CE（A0−B>0 且 CI 下界>0，top1_B≥A0）；G2 grounded `donor−own` 相对 A0 提升且 B>0（源必要性主门；G2b 同位置 np_donor−np_own 辅助）；G3 grounded prefix gain 相对 A0 提升且 B>0；guards+health+grid。证伪：若 G1 过但 G2 不过且 T2I/CM 不升，判为前缀捷径（G2b），停止不默认化；若 I2T 守卫退化超阈值，判为共享 reader 干扰（G3d），停止；不默认 `w_g`、不自动扩步、不声称生成质量或 SPT 机制解决。
+
+### 6. Lean 形式化清单（2026-12-28）
+
+`lean-math/LeanMath/InfoTheory/GroundedTextCompletion.lean`（已注册 `LeanMath.lean`）：`gainI_nonneg`、`gainP_nonneg`、`gainText_nonneg`、`gainImg_nonneg`、`gains_nonneg`、`gain_chain_rules`、`gainI_eq_sum_fiberKL`、`gainI_eq_zero_iff_cond_equal`、`gainI_pos_of_cond_diff`、`gainI_eq_zero_of_cond_indep`、`strictWitness_gainI_pos`、`nullWitness_gainI_zero`、`condCE_at_true`、`condEntropyYX_le_condCE`、`grounded_ignore_equals_ungrounded`、`image_ignoring_ge_floor`、`G3_weighted_decomp`、`G3_weighted_opt`、`G3_weighted_opt_nonneg`、`G3_grounded_residual`、`G3_i2t_residual`、`G3_grounded_residual_decreases`、`G3_i2t_residual_increases`、`G3_step_monotone`、`G3_aligned_step`、`G3_null_grounding_shrinks_step`；`lake env lean` 与 `lake build` 通过；无 `sorry`/`axiom`。
+
+---
+
+<a id="sec-2.2.316"></a>
+## §2.2.316 四能力任务组成、显式任务上下文与部分对齐（DEV；数学推导 + Lean `FourTaskComposition.lean`；只读审计 A816；不改默认、未预注册）
+
+**状态与动机。** DEV 候选分析，未实现、未预注册、不改默认。A816 冻结四能力协议与基线（`experiments/2026-12-28_a816-four-capability-scorecard-audit/`）：T2T（E040 `text_comp`）已成立；I2T 有 CM-P/CM-NP 与 grounded 基线（E041 运行中）；T2I P011 `donor−own` 仅 +0.00484（源使用弱）；I2I 无任务/端点。§2.2.313 已证恒等任务下 SPT 步 0 唯一最优，§2.2.314/315 给出 `text_comp` / `grounded_text_comp` 的加权混合。本节把任务组成推广到四能力任务元组，并形式化三个与 Architecture §2.3/§2.6 和 A814 直接相关的边界：① 四能力位移不同，显式任务上下文（prompt/instruction 槽）分离严格降低共享步风险；② 部分对齐 mask 只约束可预测/共享坐标，对不可预测坐标逐样本 point MSE 在新样本上期望风险为条件均值的 2 倍；③ SPT 步长 sigmoid 参数化在负饱和区斜率指数消失。
+
+### 1. 四能力任务元组与加权二次风险
+
+任务元组 $\tau=(Z_0,c_\tau,R(c_\tau),m,\text{spt\_active})$（对应 `docs/z-state-path-transport.md` §7.1 与 `docs/z-trajectory-robotics.md` §5）；`output_modality` 与 `spt_active` 解耦。把四能力在共享主干上的条件变换统一写成逐坐标残差步 $u$，任务 $\tau$ 的目标位移 $d_\tau$、权重 $w_\tau\ge0$：
+- **I2T 图生文**：$d_{\mathrm{I2T}}=0$（读出/对齐，无输运）；
+- **T2T 文生文**：$d_{\mathrm{T2T}}\neq0$（prefix→suffix / 指令改写）；
+- **T2I 文生图**：$d_{\mathrm{T2I}}\neq0$（text Z→image Z 目标区域）；
+- **I2I 图生图**：$d_{\mathrm{I2I}}\neq0$（image Z→编辑/补全后的 image Z）。
+
+共享步风险 $R_{\mathrm{sh}}(u)=\sum_\tau w_\tau (u-d_\tau)^2$；门控风险 $R_{\mathrm{g}}(u_\tau)=\sum_\tau w_\tau (u_\tau-d_\tau)^2$。
+
+**命题（Lean `FourTaskComposition.lean`）**：
+- **L-E1（加权方差分解）**：$W=\sum_\tau w_\tau\neq0$、$\bar d=(\sum_\tau w_\tau d_\tau)/W$ 时
+  $R_{\mathrm{sh}}(u)=W(u-\bar d)^2+\sum_\tau w_\tau(d_\tau-\bar d)^2$。Lean `L_E1_shared_decomp`。
+- **L-E2（最优共享步）**：$u^\star=\bar d$，最小风险 $\sum_\tau w_\tau(d_\tau-\bar d)^2$，任意步差 $W(u-\bar d)^2$。Lean `L_E2_shared_opt`。
+- **L-E3（门控最优）**：权重非负时 $R_{\mathrm g}\ge0$，$u_\tau=d_\tau$ 达 0；0 风险 ⇒ 所有正权重任务 $u_\tau=d_\tau$。Lean `L_E3_gated_opt`。
+- **L-E4/L-E5（上下文分离严格更优）**：门控增益 = 加权方差 $\ge0$；若两个正权重任务位移不同，则方差严格 >0 且共享步最小风险 >0，而门控风险 =0。Lean `L_E4_gating_gain`、`L_E5_context_gain_strict`。
+- **与 §2.2.313 L-B/L-C 的关系**：把恒等任务（$d=0$）与变换任务（$d$）代入即退化为 $u^\star=\rho d$、增益 $\rho(1-\rho)d^2$；本节是四能力/多任务推广，直接说明四类任务混合训练时必须用显式任务上下文（prompt/instruction 槽）区分，否则共享步折中各任务位移并产生正残差风险。
+
+### 2. 部分对齐 mask 与不可预测坐标
+
+设坐标集 $\kappa$，mask $m:\kappa\to\{\text{true},\text{false}\}$，目标 $z$，预测 $u$。定义
+$R_{\mathrm{full}}(u)=\sum_i(u_i-z_i)^2$、$R_{\mathrm{mask}}(u)=\sum_{i:m_i=\text{true}}(u_i-z_i)^2$、$R_{\mathrm{unmask}}(u)=\sum_{i:m_i=\text{false}}(u_i-z_i)^2$。
+
+- **L-F1**：$R_{\mathrm{full}}=R_{\mathrm{mask}}+R_{\mathrm{unmask}}$。Lean `L_F1_full_decomp`。
+- **L-F2**：$R_{\mathrm{mask}}$ 只依赖 mask 位预测；未 mask 坐标自由。Lean `L_F2_masked_independent`。
+- **L-F3**：$R_{\mathrm{full}}=0\iff u=z$（逐坐标）。Lean `L_F3_full_zero_iff`。
+- **L-F4/L-F5**：对称两点噪声 $z_\omega=\mu\pm\sigma$ 等概率；任意预测 $u$ 的期望风险 $\mathbb E(u-z)^2=(u-\mu)^2+\sigma^2$；$u=\mu$ 唯一最小，最小风险 $\sigma^2$。Lean `L_F4_mean_opt`、`L_F5_mean_min_unique`。
+- **L-F6/L-F7**：逐样本 point matching（$u=z_\omega$）对新独立样本的期望风险 $2\sigma^2$；$\sigma\neq0$ 时严格大于条件均值风险 $\sigma^2$。Lean `L_F6_point_match_risk`、`L_F7_point_match_worse`。
+- **解释**：对条件不可预测的坐标，把 $Z$ 对齐/重建到单个样本的 point MSE 会在新样本上付出双倍方差；只约束可预测/共享位的 masked 目标（Architecture §2.3/§2.6 的部分对齐与区域终点）不强制 $Z$ 携带不可预测细节，未约束位由 decoder 先验/随机性补全。本节只给目标设计边界，不声称现有重建损失已实现 partial alignment。
+
+### 3. SPT 步长 sigmoid 饱和边界
+
+`step_head` 参数化 $\delta(r)=\delta_{\min}+(\delta_{\max}-\delta_{\min})\sigma(r)$，$\sigma(r)=1/(1+e^{-r})=e^r/(1+e^r)$。
+- **L-G1**：$r\le0$ 时 $\sigma(r)(1-\sigma(r))\le e^r$。Lean `L_G1_sigmoid_slope_bound`。
+- 因而 $\partial\delta/\partial r=(\delta_{\max}-\delta_{\min})\sigma(1-\sigma)\le(\delta_{\max}-\delta_{\min})e^r$；A814 的 `raw_step≈−11` ⇒ 斜率约 $10^{-5}$ 量级，步长对 `raw_step` 的梯度被指数压死。**修复方向（未实现、需独立预注册）**：换非饱和参数化（直接有界/无界步长参数并加步长约束）或把初始化放在 σ≈0.5 附近并配 `path_cost` 调节；不能仅调 `step_min` 重试。
+
+### 4. 实现映射与边界
+
+- 本节只给任务组成/目标/参数化的数学边界，不改模型、损失、默认；`output_modality`/`spt_active` 已在数据层解析（`data_prepare/hf_datasets.py`），loss/model 未使用。
+- **已证**：有限任务集的加权方差分解、最优共享步、门控最优与增益；mask 分解与 masked 损失独立性；两点噪声下条件均值 vs point matching 风险；sigmoid 负饱和斜率界。
+- **未证**：SGD 有限步可达最优；真实四能力任务分布满足加权二次代理；任务上下文（prompt 槽）在现有 reader/decoder 中可学并真正门控；partial alignment 的 masked 目标能改善四能力端点或 source usage；SPT 步长修复后的实际位移/生成质量；反塌缩或 B=1 稳定性。
+- **规模与代价**：本节只改任务/目标设计，不改模型结构；显式任务 prompt 只占 condition 槽（现有 `text_len=64` 预算内）；非恒等任务（如 `image_comp`）需新增一次图像编码器/decoder 前向（成本按三档说明）；B=1/g=4 逐样本可估，无 batch 统计。
+- **下一步（均需独立预注册）**：① E041 结果并入 A816 scorecard；② I2I 最小任务 `image_comp`（图像 masked-region completion，复用 `image_online`+`image_decoder`，masked-region MSE）opt-in 实现 + CPU 测试 + 100 步 screen；③ 显式四类任务 prompt 分离（单独一变量）；④ SPT 步长参数化修复（单独一变量）；⑤ 多 seed + held-out 泛化门禁。
+
+### 5. Lean 形式化清单（2026-12-28）
+
+`lean-math/LeanMath/Reasoning/FourTaskComposition.lean`（已注册 `LeanMath.lean`）：`L_E1_shared_decomp`、`L_E2_shared_opt`、`L_E3_gated_opt`、`L_E4_gating_gain`、`L_E5_context_gain_strict`、`L_F1_full_decomp`、`L_F2_masked_independent`、`L_F3_full_zero_iff`、`L_F4_mean_opt`、`L_F5_mean_min_unique`、`L_F6_point_match_risk`、`L_F7_point_match_worse`、`L_G1_sigmoid_slope_bound`；`lake env lean` 与 `lake build LeanMath.Reasoning.FourTaskComposition` 通过；核心定理 `#print axioms` 仅 `[propext, Classical.choice, Quot.sound]`；无 `sorry`/`axiom`。
+
+---
+
+<a id="sec-2.2.317"></a>
+## §2.2.317 图像 masked-region 补全（I2I）任务：加权混合与端点（DEV；数学推导 + Lean `FourTaskComposition.lean` I1；opt-in 已实现、默认关闭、未预注册训练）
+
+**状态与动机。** DEV 候选，已按 opt-in 实现（`image_comp_weight` 默认 0、`image_comp_ratio` 默认 0.5；`training/optin/image_comp.py`、`training/losses.py` 分支、`training/tracking.py`、CLI 接线；CPU 测试 `dev/common/test_image_comp_loss.py` 7 项通过）；未预注册、未训练、不改默认。A816 冻结协议显示 I2I 是四能力中唯一无任务/无端点的一项（仅 self-recon `.0504` / prior `.0841`）。本节给出最小非恒等 I2I 任务——图像 masked-region completion（block mask ratio 0.5，`image_online(mask=...)` → `image_decoder` → masked-region MSE）——的加权风险与端点边界。
+
+### 1. 任务定义（与代码对应）
+
+输入图像 $I$，2D patch 网格 $N=H/p \times W/p$；固定比例 $\kappa\in(0,1)$ 的随机块 mask $m\in\{0,1\}^N$（`block_mask_patches`，True=掩）；query $I_q=\text{mask\_patch}(I,m)$（mask 位替换为 `mask_token`，位置嵌入保留）；$Z_q=E_I(I_q)$（`image_online(img, mask=m)`）；$\hat I=R_I(Z_q)$（`image_decoder`）；目标 $I$ 经 `normalize_image_target`。masked-region MSE（`pixel_mean` 口径；`patch_sum_mean` 先对每个 mask patch 的 $C\times p\times p$ 求和再对 mask patch 平均）：
+$$\mathcal L_{\text{icomp}}(Z_q)=\frac{\sum_{i\in m}(\hat I_i-I_i)^2}{|m|\cdot C}.$$
+总损失新增 $w_{\text{icomp}}\cdot g_{\text{image}}\cdot\mathcal L_{\text{icomp}}$（`base["image_comp"]`）；`w=0` 时完全旁路（无前向/无键）。
+
+### 2. 数学边界
+
+- **masked 风险 = 部分对齐**：逐坐标记 $z_i$ 目标、$u_i$ 预测；$R_{\text{full}}=R_{\text{mask}}+R_{\text{unmask}}$（§2.2.316 L-F1）；$R_{\text{mask}}$ 与未 mask 坐标无关（L-F2）。因此未 mask 的可见像素不贡献梯度；可见上下文必须经 encoder/共享主干进入 $Z_q$ 才能降低 mask 位损失，不能直接抄未 mask 像素。
+- **与 self-recon 的加权混合**：self-recon 位移 $d=0$、权重 $w_s$；image_comp 位移 $d$（可见上下文→mask 位目标）、权重 $w_c$，含不可约细节方差 $r_{\min}$（§2.2.316 L-F4–F7 的 $\sigma^2$）。风险 $w_s u^2+w_c(r_{\min}+(u-d)^2)$。
+  - **I1（Lean `I1_image_comp_opt`）**：最优步 $u^\star=\frac{w_c}{w_s+w_c}d$，最小风险 $r_{\min}w_c+\frac{w_s w_c}{w_s+w_c}d^2$；$w_s,w_c,r_{\min}\ge0$ 时非负（Lean `I1_image_comp_min_nonneg`）。
+  - 与 §2.2.314 L-D2/L-D3 同构：$w_c>0$ 时 $u^\star$ 离开 0；若 $d\ne0$ 或 $r_{\min}>0$，最小风险严格 >0；仅调大 $w_c$ 不能消除 $r_{\min}$。
+- **端点协议（A816 draft）**：固定 block mask ratio 0.5；条件 own visible context / zero context / shuffle context；指标 `masked_mse_own`、`masked_mse_zero`、`masked_mse_shuffle`、`masked_mse_mean_image`、`own−zero`、`own−shuffle`。端点只测确定性 decoder 的 masked 区域保真，不代表生成质量/语义。
+- **与 T2I 的区别**：mask 位目标由同图可见上下文决定（同模态可预测/私有内容），`zero/shuffle` 对照检验可见上下文是否被使用；这是同模态上下文任务，但同样属于非恒等条件变换，可检验 decoder 对 Z 内容的依赖。
+
+### 3. 实现映射、规模与代价
+
+- 复用 `image_online`/`image_decoder`，**无新参数**；每步新增一次图像 encoder + 一次 image decoder 前向（0.3b $L_I=256$；B=1/g=4 成本约 +一次图像前向/反向，需在 100 步 screen 实测步时）。
+- 小 batch：B=1/g=4 可估；block mask 逐样本生成，无 batch 统计；`image_recon_reduction` 两种口径均兼容。
+- opt-in 默认关闭：`image_comp_weight=0.0` 时不导入 helper、不新增 stats/parts/contrib 键；resume 仅在本轮显式传参时覆盖 cfg。
+- CPU 测试：`dev/common/test_image_comp_loss.py`（7 项通过）：masked MSE 只依赖 mask 位、两种 reduction 口径、默认关闭无键、opt-in parts/stats/contrib 对账与 backward 有限梯度、B=2、config 校验、CLI 接线。
+
+### 4. 边界与未证
+
+- **已证**：mask 分解与 masked 损失对未 mask 坐标独立（L-F1/F2）；加权混合最优步与最小风险非负（I1/I1b）；两点噪声下 point matching 双倍方差（L-F4–F7）。
+- **未证**：SGD 有限步可达 $u^\star$；真实图像分布满足加权二次代理；`image_comp` 能改善 I2I 端点（需 P 探针 + 预注册 screen）；对 T2I/I2T/T2T 的迁移；反塌缩/B=1 稳定性；masked-region 端点与训练分布（随机块）之间的匹配；生成质量/语义。
+- **下一步（均需独立预注册）**：① E041 结果并入 A816 scorecard；② P 探针验证 `image_masked_region_completion` 端点（用当前 ckpt，只读）；③ E042 预注册 + 100 步 screen（A0 vs B，从 E036/E040 B s6800 或 E041 B s6800 续训，`image_comp_weight=0.5`、ratio=0.5；门 = I2I masked-region own−zero/own−shuffle + guards + health）；④ 显式四类任务 prompt 分离（单独一变量）；⑤ SPT 步长参数化修复（单独一变量）；⑥ 多 seed + held-out 泛化门禁。
+
+### 5. Lean 形式化清单（2026-12-28 追加）
+
+`FourTaskComposition.lean` 新增 `I1_image_comp_opt`、`I1_image_comp_min_nonneg`；`lake build` 通过；`#print axioms` 仅 `[propext, Classical.choice, Quot.sound]`。
+
+---
+
+<a id="sec-2.2.318"></a>
+## §2.2.318 提示词上下文混合（prompt choices + prompt drop）作为任务上下文分布混合（DEV；数学推导 + Lean `FourTaskComposition.lean` H1；仅 manifest 数据配置、默认关闭、未预注册训练）
+
+**状态与动机。** E041 grounded 训练使 I2T grounded 端点显著提升（own CE 5.599→5.455、`donor−own` .214→.375、`prefix_gain` −.024→+.187），但 I2T CM-NP `P1_dspec_ce` 从 1.056 降到 .879（Δ −.177 > .15 guard 阈值），CM-NP own CE +0.407；CM-P/CM-NP 的 query 均为全 mask，但 CM-P 序列含 prompt token 槽（34 个 mask），CM-NP 为 prompt 丢弃后的较短序列（30 个 mask）。E041 B 训练全程固定可见 prompt `"Describe this image."`，使共享 text decoder 依赖 prompt/前缀上下文；CM-NP 的 prompt-less 布局成为分布外。本候选只改训练 manifest 的 `chat_template`：`user_prompt_choices`（多个 prompt 措辞）+ `user_prompt_drop_prob`（以概率 $w$ 丢弃 prompt 文本），不改变模型结构/损失公式/默认配置；对应 A809 之后「只加 prompt 多样性（不按 p_cross 分层）」的下一步（E038 因 p_cross 分层循环性被拒，纯 prompt 多样性仍可保留）。
+
+### 1. 任务上下文混合的标量风险模型
+
+把 prompt 保留上下文与 prompt 丢弃上下文记为两个任务 $u\in\{p,d\}$，其目标位移分别为 $a,b$；共享步 $s$ 在混合权重 $w\in[0,1]$（prompt 丢弃概率，数据层 `user_prompt_drop_prob=w`）下的加权二次风险为
+$$R_w(s)=(1-w)(s-a)^2+w(s-b)^2.$$
+
+- **H1（Lean `H1_prompt_mix_opt`）**：配方分解
+$$R_w(s)=\big(s-((1-w)a+wb)\big)^2+w(1-w)(a-b)^2,$$
+  故最优共享步 $s^\star=(1-w)a+wb$，最小混合风险 $w(1-w)(a-b)^2$。
+- **H1b（Lean `H1_prompt_mix_risks`）**：在 $s^\star$ 处，prompt 上下文风险为 $w^2(a-b)^2$、drop 上下文风险为 $(1-w)^2(a-b)^2$。
+- **H1c（Lean `H1_prompt_mix_total_le`）**：$w\in[0,1]$ 时最小混合总风险 $w(1-w)(a-b)^2\le(a-b)^2$，即加入正权重 drop 上下文后，混合风险不超过纯 prompt 上下文在 drop 任务上的风险。
+- **H1d（Lean `H1_prompt_drop_risk_le`）**：drop 上下文风险 $(1-w)^2(a-b)^2\le(a-b)^2$；$w>0$ 时严格下降，代价是 prompt 上下文风险 $w^2(a-b)^2$（$w=0.25$ 时 drop 风险保留 56.25%、prompt 风险 6.25%）。
+- 该模型与 §2.2.316 L-E1/L-E2 同构（两任务加权二次风险），也与 §2.2.317 I1 同构（混合权重下的最优步与最小风险）。
+
+### 2. 与 CM-P / CM-NP 的对应和解释
+
+- CM-NP query 为 prompt 丢弃布局（30 个 mask）；E041 B 训练固定 prompt 可见 → 其共享 decoder 在无 prompt 布局上偏移。按 H1c/H1d，以 $w>0$ 的 prompt-drop 混合训练，可把 drop 布局风险从 $O((a-b)^2)$ 降到 $O((1-w)^2(a-b)^2)$；代价为 prompt 布局的 $O(w^2(a-b)^2)$。
+- `user_prompt_choices` 同时在多个措辞间混合（多个 prompt 上下文 $a_1,\dots,a_m$），按 L-E2 最优共享步为加权平均，降低对单一固定 prompt 的过拟合；CM-P 保留 prompt 槽位、CM-NP 丢弃 prompt 槽位，两者均由混合分布覆盖。
+- 模型可通过输入 token（是否含 prompt token、序列长度/位置）区分上下文；因此该数据混合是上下文条件分布覆盖，不是新结构或新损失项。
+
+### 3. 实现映射、规模与代价
+
+- 数据层已支持：`data_prepare/hf_datasets.py` 的 `user_prompt_choices`（`prompt_rng = random.Random(seed+401)` 确定性逐样本采样）与 `user_prompt_drop_prob`（同 rng 确定性判定），`normalize_caption_spec` 透传 `chat_template`；仅需新 manifest asset，**无模型/损失/参数改动**，默认 manifest 不变（默认关闭）。
+- 小 batch：B=1/g=4 兼容；prompt 丢弃缩短序列（约 4 token），不引入 batch 统计；GPU 友善（无新算子）。
+- 训练/评测口径：screen 采用与 E041/E042 相同确定性数据流 seed42 与冻结端点；prompt 混合只影响训练样本的 `txt` token 序列，评估端点保持固定（CM-P/CM-NP、grounded detail957、P013 v2、P011、image/health）。
+
+### 4. 边界与未证
+
+- **已证**：两上下文加权二次风险分解与最优步（H1/H1b）；混合总风险与 drop 风险上界（H1c/H1d）。
+- **未证**：真实模型/数据满足标量位移代理；$a\ne b$ 的符号与幅度；prompt 混合能否修复 CM-NP guard 且不损 grounded 增益；多 prompt 措辞的泛化收益；对 T2I/T2T/I2I 的迁移；B=1 稳定性。需 100 步配对 screen 与多 seed/heldout 验证，不默认化。
+- **与已关闭方向的边界**：只做数据 prompt 分布混合，不做 p_cross 分层（E038 已拒）、不做 CE/margin 源使用损失、不改 decoder/结构。
+- **下一步**：E043 预注册（E036 B s6600→s6700，A0=text_comp 0.5+grounded 0.5 固定 prompt，B=A0+prompt 混合 manifest `user_prompt_choices`+`user_prompt_drop_prob=0.25`；主门 CM-NP own CE/dspec_ce 恢复、guard grounded/P013/T2I/image/health）。
+
+### 5. Lean 形式化清单（2026-12-28 追加）
+
+`FourTaskComposition.lean` 新增 `H1_prompt_mix_opt`、`H1_prompt_mix_risks`、`H1_prompt_mix_total_le`、`H1_prompt_drop_risk_le`；`lake build LeanMath.Reasoning.FourTaskComposition` 通过；`#print axioms` 仅 `[propext, Classical.choice, Quot.sound]`。
+
+<a id="sec-2.2.319"></a>
+## §2.2.319 SPT 步长参数化修复：线性步长 + 盒约束软惩罚（DEV；2026-12-28）
+
+### 1. 问题与推导
+
+SPT 单步更新 $z_{k+1}=z_k+\delta_k v_\theta(z_k,c,k)$，当前默认参数化
+$$\delta_k=s_{\min}+(s_{\max}-s_{\min})\,\sigma(r_k),\qquad \sigma(r)=1/(1+e^{-r}),$$
+其中 $r_k$ 为 `step_head` 输出。对 $r\le 0$，由 §2.2.316 L-G1（Lean `L_G1_sigmoid_slope_bound`）
+$$\frac{\partial\delta}{\partial r}=(s_{\max}-s_{\min})\sigma(r)(1-\sigma(r))\le (s_{\max}-s_{\min})e^r.$$
+A814 读数 `raw_step≈-11`、`σ'≈4e-5`、`z0_alpha≈0.995–1`：路径代价把 $r$ 推向负饱和区后，任务梯度对步长的响应指数衰减，步长锁死在 $s_{\min}=0.01$（E043 A0/B tb `spt_step_mean≈0.01001`、`spt_disp_rmse≈0.00113`）。
+
+**候选修复**：线性步长参数化 + 盒约束软惩罚（opt-in，默认仍为 sigmoid）：
+$$\delta_k=r_k,\qquad P_{\text{box}}(r)=\big(\max(0,s_{\min}-r)\big)^2+\big(\max(0,r-s_{\max})\big)^2,$$
+总损失加 $\lambda_{\text{box}}P_{\text{box}}$；初始化 `step_head` bias 为盒中点 $(s_{\min}+s_{\max})/2$。由 Lean `SptStepParam`：
+
+- **L-G2a（`L_G2_linear_step_unit`）**：$\delta(r+1)-\delta(r)=1$，线性参数对 `raw_step` 响应恒为 1，不存在 sigmoid 饱和导致的梯度消失。
+- **L-G2b（`L_G2_linear_inside_box_zero`）**：$s_{\min}\le r\le s_{\max}$ 时 $P_{\text{box}}(r)=0$，盒内无失真。
+- **L-G2c（`L_G2_box_penalty_descent`）**：$s_{\min}\le s_{\max}$ 且 $r<s_{\min}$ 时，取 $\varepsilon=(s_{\min}-r)/2>0$，有 $P_{\text{box}}(r+\varepsilon)<P_{\text{box}}(r)$，即盒外惩罚梯度不消失，步长被推向盒内。
+
+与 L-G1 对照：sigmoid 在负饱和区斜率 $\le e^r$ 指数衰减；线性+盒惩罚在盒外保持严格下降方向，盒内斜率恒 1。注意：盒约束是软约束而非硬投影；线性参数下步长可能暂时越界，由 $\lambda_{\text{box}}$ 拉回，需在 screen 中监控 `spt_step_mean`/`spt_disp_rmse`/health。
+
+### 2. 实现映射、规模与代价
+
+- `model/optin/spt.py`：`SPTStatePath(..., step_param="sigmoid")`；`step_param="linear"` 时 `step_head` bias 初始化 $(s_{\min}+s_{\max})/2$，`delta = raw_step`（不再过 sigmoid），其余方向/门控/停止路径不变。
+- `model/config.py`：新增 `spt_step_param: str = "sigmoid"`（仅允许 `sigmoid|linear`）、`spt_step_box_penalty: float = 0.0`；`training/optin/cli.py` 新增同名 CLI 参数；`model/jepa.py` 传入 `SPTStatePath`。
+- `training/losses.py`：当 `spt_on` 且 `spt_step_box_penalty>0` 时，对 `spt_out["step_sizes"]`（形状 $[K,B]$）计算盒惩罚均值并加到 SPT aux；`spt_stats` 记录 `spt_step_box_penalty`。默认 `spt_step_param="sigmoid"`、`spt_step_box_penalty=0.0`，旧路径逐位不变（无新参数、无新算子）。
+- 小 batch：B=1/g=4 兼容；惩罚为逐标量均值，不引入 batch 统计；GPU 友善（无新算子）。
+- CPU 测试：默认 sigmoid 路径不变；linear 初始化在盒中点；linear 下 `delta=raw_step` 的响应与盒惩罚正/零/越界值；旧 SPT 测试全过。
+
+### 3. 未证与下一步
+
+- **已证**：线性参数响应恒 1（L-G2a）、盒内惩罚 0（L-G2b）、盒外向盒内移动严格降惩罚（L-G2c）；sigmoid 饱和界（L-G1 既有）。
+- **未证**：线性+盒惩罚在真实训练中能否让 SPT 脱离恒等、是否改善 I2T/T2I 源使用、$\lambda_{\text{box}}$ 取值与稳定性；软约束是否足以防止步长越界；B=1 训练稳定性。
+- **下一步（E044 预注册设计）**：E036 B s6600→s6700 100 步，A0 = E043 A0 同配置（text_comp 0.5 + grounded 0.5 固定 prompt，E043 A0 raw 已证代码漂移 exact），B = A0 + `--spt-step-param linear --spt-step-box-penalty 1.0`；主门：B `spt_step_mean` 脱离 0.01001、`spt_disp_rmse` > A0、health/guards；观察 I2T CM-P/CM-NP、grounded、P013、T2I/image 是否不退化（不默认化、不扩步）。
+
+### 4. Lean 形式化清单（2026-12-28 追加）
+
+`FourTaskComposition.lean` 新增 `SptStepParam` 节：`L_G2_linear_step_unit`、`L_G2_linear_inside_box_zero`、`L_G2_box_penalty_descent`；`lake build LeanMath.Reasoning.FourTaskComposition` 通过；`#print axioms` 仅 `[propext, Classical.choice, Quot.sound]`。
+
+<a id="sec-2.2.319"></a>
+## §2.2.319 SPT 步长参数化修复：线性步长 + 盒约束软惩罚（DEV；2026-12-28）
+
+### 1. 问题与推导
+
+SPT 单步更新 $z_{k+1}=z_k+\delta_k v_\theta(z_k,c,k)$，当前默认参数化
+$$\delta_k=s_{\min}+(s_{\max}-s_{\min})\,\sigma(r_k),\qquad \sigma(r)=1/(1+e^{-r}),$$
+其中 $r_k$ 为 `step_head` 输出。对 $r\le 0$，由 §2.2.316 L-G1（Lean `L_G1_sigmoid_slope_bound`）
+$$\frac{\partial\delta}{\partial r}=(s_{\max}-s_{\min})\sigma(r)(1-\sigma(r))\le (s_{\max}-s_{\min})e^r.$$
+A814 读数 `raw_step≈-11`、`σ'≈4e-5`、`z0_alpha≈0.995–1`：路径代价把 $r$ 推向负饱和区后，任务梯度对步长的响应指数衰减，步长锁死在 $s_{\min}=0.01$（E043 A0/B tb `spt_step_mean≈0.01001`、`spt_disp_rmse≈0.00113`）。
+
+**候选修复**：线性步长参数化 + 盒约束软惩罚（opt-in，默认仍为 sigmoid）：
+$$\delta_k=r_k,\qquad P_{\text{box}}(r)=\big(\max(0,s_{\min}-r)\big)^2+\big(\max(0,r-s_{\max})\big)^2,$$
+总损失加 $\lambda_{\text{box}}P_{\text{box}}$；初始化 `step_head` bias 为盒中点 $(s_{\min}+s_{\max})/2$。由 Lean `SptStepParam`：
+
+- **L-G2a（`L_G2_linear_step_unit`）**：$\delta(r+1)-\delta(r)=1$，线性参数对 `raw_step` 响应恒为 1，不存在 sigmoid 饱和导致的梯度消失。
+- **L-G2b（`L_G2_linear_inside_box_zero`）**：$s_{\min}\le r\le s_{\max}$ 时 $P_{\text{box}}(r)=0$，盒内无失真。
+- **L-G2c（`L_G2_box_penalty_descent`）**：$s_{\min}\le s_{\max}$ 且 $r<s_{\min}$ 时，取 $\varepsilon=(s_{\min}-r)/2>0$，有 $P_{\text{box}}(r+\varepsilon)<P_{\text{box}}(r)$，即盒外惩罚梯度不消失，步长被推向盒内。
+
+与 L-G1 对照：sigmoid 在负饱和区斜率 $\le e^r$ 指数衰减；线性+盒惩罚在盒外保持严格下降方向，盒内斜率恒 1。注意：盒约束是软约束而非硬投影；线性参数下步长可能暂时越界，由 $\lambda_{\text{box}}$ 拉回，需在 screen 中监控 `spt_step_mean`/`spt_disp_rmse`/health。
+
+### 2. 实现映射、规模与代价
+
+- `model/optin/spt.py`：`SPTStatePath(..., step_param="sigmoid")`；`step_param="linear"` 时 `step_head` bias 初始化 $(s_{\min}+s_{\max})/2$，`delta = raw_step`（不再过 sigmoid），其余方向/门控/停止路径不变。
+- `model/config.py`：新增 `spt_step_param: str = "sigmoid"`（仅允许 `sigmoid|linear`）、`spt_step_box_penalty: float = 0.0`；`training/optin/cli.py` 新增同名 CLI 参数；`model/jepa.py` 传入 `SPTStatePath`。
+- `training/losses.py`：当 `spt_on` 且 `spt_step_box_penalty>0` 时，对 `spt_out["step_sizes"]`（形状 $[K,B]$）计算盒惩罚均值并加到 SPT aux；`spt_stats` 记录 `spt_step_box_penalty`。默认 `spt_step_param="sigmoid"`、`spt_step_box_penalty=0.0`，旧路径逐位不变（无新参数、无新算子）。
+- 小 batch：B=1/g=4 兼容；惩罚为逐标量均值，不引入 batch 统计；GPU 友善（无新算子）。
+- CPU 测试：默认 sigmoid 路径不变；linear 初始化在盒中点；linear 下 `delta=raw_step` 的响应与盒惩罚正/零/越界值；旧 SPT 测试全过。
+
+### 3. 未证与下一步
+
+- **已证**：线性参数响应恒 1（L-G2a）、盒内惩罚 0（L-G2b）、盒外向盒内移动严格降惩罚（L-G2c）；sigmoid 饱和界（L-G1 既有）。
+- **未证**：线性+盒惩罚在真实训练中能否让 SPT 脱离恒等、是否改善 I2T/T2I 源使用、$\lambda_{\text{box}}$ 取值与稳定性；软约束是否足以防止步长越界；B=1 训练稳定性。
+- **下一步（E044 预注册设计）**：E036 B s6600→s6700 100 步，A0 = E043 A0 同配置（text_comp 0.5 + grounded 0.5 固定 prompt，E043 A0 raw 已证代码漂移 exact），B = A0 + `--spt-step-param linear --spt-step-box-penalty 1.0`；主门：B `spt_step_mean` 脱离 0.01001、`spt_disp_rmse` > A0、health/guards；观察 I2T CM-P/CM-NP、grounded、P013、T2I/image 是否不退化（不默认化、不扩步）。
+
+### 4. Lean 形式化清单（2026-12-28 追加）
+
+`FourTaskComposition.lean` 新增 `SptStepParam` 节：`L_G2_linear_step_unit`、`L_G2_linear_inside_box_zero`、`L_G2_box_penalty_descent`；`lake build LeanMath.Reasoning.FourTaskComposition` 通过；`#print axioms` 仅 `[propext, Classical.choice, Quot.sound]`。
+
+<a id="sec-2.2.320"></a>
+## §2.2.320 将 SPT 路径用于 T2I `img_from_txt` 跨模态路径（DEV；2026-12-28）
+
+### 1. 任务与路径定义
+
+T2I 任务（§2.2.316 四能力任务元组中的文→图）：文本源 $c_t$（文本 token 序列，`_ti_src_t`，valid `_ti_src_t_valid`），图像目标 $Z_I\in\mathbb{R}^{P\times D}$（$P$ 为 patch 数），基线 reader 路径
+$$Z_I^{\text{reader}}=\mathrm{img\_from\_txt}(Z_q^{\text{img}},c_t),\qquad Z_q^{\text{img}}=\mathrm{image\_online}(\text{all-mask image}).$$
+当前 E036 B s6600 的 T2I 端点 P011 own MSE≈0.0742、donor−own≈0.00518，P018 生成图 caption 语义 own−donor≈+0.0003（CI 跨 0），说明 T2I 跨模态路径未有效消费文本源。
+
+候选（opt-in `spt_apply_img_cross`）：把 §2.2.319 的同一 SPT 路径也用于 T2I：
+$$Z_I^{(0)}=Z_q^{\text{img}}\ \text{或}\ Z_I^{\text{reader}}\ (\text{auto 时按 }z_0\text{ gate 凸组合}),\qquad
+Z_I^{(k+1)}=Z_I^{(k)}+\delta_k\,v_\theta(Z_I^{(k)},c_t,k),\quad k=0,\dots,K-1,$$
+其中 $\delta_k$ 与 I2T 共享同一 `step_head`（linear 时 $\delta_k=r_k$，盒软惩罚 $P_{\text{box}}$ 同时施加于两条路径的步长），条件读取器以文本 token 为 source、图像 patch 为 target；端点 $Z_I^{(K)}$ 经 `image_decoder` 得重建 MSE，路径代价按 `spt_path_cost_weight` 加到 SPT aux（图像路径另加盒惩罚）。默认 `spt_apply_img_cross=False` 时旧 T2I 路径逐位不变。
+
+### 2. 标量风险命题与 Lean
+
+设端点标量风险为 $R(u)=r_0+(u-d)^2$（$u$ 为路径总位移，$d$ 为朝向图像目标的理想位移，$r_0$ 为不可约项；与 §2.2.316 L-E2 标量形式同构）。由 Lean `T2ISpt`：
+
+- **L-T2I-1（`L_T2I_shared_step_opt`）**：对任意 $r_0,d,u\in\mathbb{R}$，$R(d)\le R(u)$，即最优总位移 $u^*=d$；配合 §2.2.319 L-G2a（线性步长响应恒 1，无饱和锁死）与 L-G2b/c（盒内无失真、盒外严格下降），SPT 具备在 T2I 路径上学习非零输运位移的参数化条件。
+
+未证边界：标量模型不证真实高维 $v_\theta$ 能对齐 $d$；共享 `step_head` 在 I2T/T2I 两路径间可能存在任务冲突（由 §2.2.316 L-E 加权共享步分解给出方差代价，门控/上下文分离可能必要）；T2I 端点 MSE 与 caption 语义（P018）之间的鸿沟仍未解决；soft box 不保证步长不越界。
+
+### 3. 实现映射与代价
+
+- `model/optin/config.py`：新增 `spt_apply_img_cross: bool = False`；`training/optin/cli.py` 新增 `--spt-apply-img-cross`；`training/train.py` 将其加入 resume 的 SPT 字段覆盖集合。
+- `training/losses.py`：`spt_on` 且 `spt_apply_img_cross` 时，在文本 SPT 调用后用同一 `model.spt` 对 `img_cross_q`（或 `img_cross_z`，取决于 `spt_input_mode`）与文本源 `_ti_src_t` 执行 SPT，覆盖 `img_cross_z` 并重算 `image_decoder`/`recon_img_cross`；图像路径路径代价与盒惩罚加入 `spt_aux_val`，`spt_stats` 记录 `spt_img_step_mean`、`spt_img_disp_rmse`、`spt_img_path_cost`、`spt_img_step_box_penalty`。
+- 规模与代价：新增前向/反向仅一次 SPT（K=4 步）+ 一次 `image_decoder` 重算（T2I 路径原有 decoder 调用被覆盖前会先算一次，实际多一次 decoder 前向；可在后续 screen 前优化为先判断 flag 再解码，当前 opt-in 默认关不增加旧路径成本）；B=1/g=4 兼容，无 batch 统计，GPU 友善。
+- CPU 测试：`tests/test_spt_state_path.py` 新增 `test_apply_img_cross_optin_smoke`：默认关闭不产生 `spt_img_*` 统计；开启后前向/反向有限、统计键存在、SPT 梯度有限。
+- 状态：**仅 opt-in 实现，未预注册实验**；是否启用取决于 E044（linear+box）的 SPT 激活结果；若 E044 激活通过，下一步以 E044 B 配置 + `--spt-apply-img-cross` 作为单变量 screen（另行预注册），不默认化。
+
+### 4. Lean 形式化清单（2026-12-28 追加）
+
+`FourTaskComposition.lean` 新增 `T2ISpt` 节：`L_T2I_shared_step_opt`；`lake build LeanMath.Reasoning.FourTaskComposition` 通过；`#print axioms` 仅 `[propext, Classical.choice, Quot.sound]`。
+
+<a id="sec-2.2.320"></a>
+## §2.2.320 将 SPT 路径用于 T2I `img_from_txt` 跨模态路径（DEV；2026-12-28）
+
+### 1. 任务与路径定义
+
+T2I 任务（§2.2.316 四能力任务元组中的文→图）：文本源 $c_t$（文本 token 序列，`_ti_src_t`，valid `_ti_src_t_valid`），图像目标 $Z_I\in\mathbb{R}^{P\times D}$（$P$ 为 patch 数），基线 reader 路径
+$$Z_I^{\text{reader}}=\mathrm{img\_from\_txt}(Z_q^{\text{img}},c_t),\qquad Z_q^{\text{img}}=\mathrm{image\_online}(\text{all-mask image}).$$
+当前 E036 B s6600 的 T2I 端点 P011 own MSE≈0.0742、donor−own≈0.00518，P018 生成图 caption 语义 own−donor≈+0.0003（CI 跨 0），说明 T2I 跨模态路径未有效消费文本源。
+
+候选（opt-in `spt_apply_img_cross`）：把 §2.2.319 的同一 SPT 路径也用于 T2I：
+$$Z_I^{(0)}=Z_q^{\text{img}}\ \text{或}\ Z_I^{\text{reader}}\ (\text{auto 时按 }z_0\text{ gate 凸组合}),\qquad
+Z_I^{(k+1)}=Z_I^{(k)}+\delta_k\,v_\theta(Z_I^{(k)},c_t,k),\quad k=0,\dots,K-1,$$
+其中 $\delta_k$ 与 I2T 共享同一 `step_head`（linear 时 $\delta_k=r_k$，盒软惩罚 $P_{\text{box}}$ 同时施加于两条路径的步长），条件读取器以文本 token 为 source、图像 patch 为 target；端点 $Z_I^{(K)}$ 经 `image_decoder` 得重建 MSE，路径代价按 `spt_path_cost_weight` 加到 SPT aux（图像路径另加盒惩罚）。默认 `spt_apply_img_cross=False` 时旧 T2I 路径逐位不变。
+
+### 2. 标量风险命题与 Lean
+
+设端点标量风险为 $R(u)=r_0+(u-d)^2$（$u$ 为路径总位移，$d$ 为朝向图像目标的理想位移，$r_0$ 为不可约项；与 §2.2.316 L-E2 标量形式同构）。由 Lean `T2ISpt`：
+
+- **L-T2I-1（`L_T2I_shared_step_opt`）**：对任意 $r_0,d,u\in\mathbb{R}$，$R(d)\le R(u)$，即最优总位移 $u^*=d$；配合 §2.2.319 L-G2a（线性步长响应恒 1，无饱和锁死）与 L-G2b/c（盒内无失真、盒外严格下降），SPT 具备在 T2I 路径上学习非零输运位移的参数化条件。
+
+未证边界：标量模型不证真实高维 $v_\theta$ 能对齐 $d$；共享 `step_head` 在 I2T/T2I 两路径间可能存在任务冲突（由 §2.2.316 L-E 加权共享步分解给出方差代价，门控/上下文分离可能必要）；T2I 端点 MSE 与 caption 语义（P018）之间的鸿沟仍未解决；soft box 不保证步长不越界。
+
+### 3. 实现映射与代价
+
+- `model/optin/config.py`：新增 `spt_apply_img_cross: bool = False`；`training/optin/cli.py` 新增 `--spt-apply-img-cross`；`training/train.py` 将其加入 resume 的 SPT 字段覆盖集合。
+- `training/losses.py`：`spt_on` 且 `spt_apply_img_cross` 时，在文本 SPT 调用后用同一 `model.spt` 对 `img_cross_q`（或 `img_cross_z`，取决于 `spt_input_mode`）与文本源 `_ti_src_t` 执行 SPT，覆盖 `img_cross_z` 并重算 `image_decoder`/`recon_img_cross`；图像路径路径代价与盒惩罚加入 `spt_aux_val`，`spt_stats` 记录 `spt_img_step_mean`、`spt_img_disp_rmse`、`spt_img_path_cost`、`spt_img_step_box_penalty`。
+- 规模与代价：新增前向/反向仅一次 SPT（K=4 步）+ 一次 `image_decoder` 重算（T2I 路径原有 decoder 调用被覆盖前会先算一次，实际多一次 decoder 前向；可在后续 screen 前优化为先判断 flag 再解码，当前 opt-in 默认关不增加旧路径成本）；B=1/g=4 兼容，无 batch 统计，GPU 友善。
+- CPU 测试：`tests/test_spt_state_path.py` 新增 `test_apply_img_cross_optin_smoke`：默认关闭不产生 `spt_img_*` 统计；开启后前向/反向有限、统计键存在、SPT 梯度有限。
+- 状态：**仅 opt-in 实现，未预注册实验**；是否启用取决于 E044（linear+box）的 SPT 激活结果；若 E044 激活通过，下一步以 E044 B 配置 + `--spt-apply-img-cross` 作为单变量 screen（另行预注册），不默认化。
+
+### 4. Lean 形式化清单（2026-12-28 追加）
+
+`FourTaskComposition.lean` 新增 `T2ISpt` 节：`L_T2I_shared_step_opt`；`lake build LeanMath.Reasoning.FourTaskComposition` 通过；`#print axioms` 仅 `[propext, Classical.choice, Quot.sound]`。
+
+<a id="sec-2.2.321"></a>
+## §2.2.321 E044 诊断：带符号线性路径代价 + 软盒惩罚的负步长平衡（DEV；2026-12-28）
+
+### 1. 问题与推导
+
+E044（linear 步长 `delta=raw_step` + 盒软惩罚 λ=1.0 + 既有 `spt_path_cost_weight=0.01`）训练 100 步后：
+` spt_step_mean(last10)=−0.000600`（min −0.0598，max 0.1299）、`spt_disp_rmse=0.001318`、`spt_path_cost(last10)=−0.002401`（min −0.239）。原因不是线性响应失效，而是 `spt_loss` 的路径代价是**带符号**的
+$$C(\delta)=w\sum_{k}\delta_k,\qquad w=\text{path\_cost\_weight}=0.01,$$
+负步长会降低路径代价；盒软惩罚 $P_{\text{box}}$ 只是二次软约束。对标量单步目标
+$$F(\delta)=w\,\delta+\lambda P_{\text{box}}(\delta),\qquad P_{\text{box}}(\delta)=\max(0,s_{\min}-\delta)^2+\max(0,\delta-s_{\max})^2,$$
+在 $\delta<s_{\min}$ 区域 $F(\delta)=w\delta+\lambda(s_{\min}-\delta)^2$，驻点
+$$\delta^\* = s_{\min}-\frac{w}{2\lambda}.$$
+当 $w=4\times0.01=0.04$、$\lambda=1$、$s_{\min}=0.01$ 时，$\delta^\*=0.01-0.02=-0.01<0$；即**带符号线性路径代价与软盒惩罚的平衡点在盒外（甚至为负）**，线性步长会被路径代价推离盒内并奖励负步长。由 Lean `L-G3_signed_cost_soft_box_min`：对任意 $w>0,\lambda>0,s_{\min}\le s_{\max}$，$F(\delta^\*)\le F(\delta)$ 对所有 $\delta\in\mathbb{R}$ 成立。
+
+**修复方向**：移除带符号路径代价（`spt_path_cost_weight=0`）或将其改为非负/铰链形式（如 $|{\delta}|$ 或仅对超出预算的部分惩罚），并保留线性步长 + 盒软惩罚/硬约束；本次先以“移除带符号路径代价”作为单变量候选（E045 设计），因为盒惩罚本身在盒内为 0、初始 bias 在盒中点，移除路径代价后不存在把步长推向 0/负的线性力，任务梯度可在盒内学习非恒等步长。
+
+### 2. 实现与边界
+
+- 无需改代码即可测试候选：`--spt-step-param linear --spt-step-box-penalty 1.0 --spt-path-cost-weight 0.0`（E044 已实现 linear/box 参数化；仅改路径代价权重）。
+- 未证：移除路径代价后任务梯度是否足以让 SPT 脱离恒等；步长可能越出盒（软约束）或停在 $s_{\min}$；路径无成本可能变长；仍需 E045 预注册 screen 验证。
+- 长期更稳方案（未实现、需另立数学门）：非负步长参数化（如非负线性/硬投影 + 直通梯度）或路径代价改为非负铰链/绝对值，并保留盒内惩罚；须避免重新引入 sigmoid 饱和（§2.2.319 L-G1）。
+
+### 3. Lean 形式化清单（2026-12-28 追加）
+
+`FourTaskComposition.lean` 新增 `SptPathCost` 节：`L_G3_signed_cost_soft_box_min`；`lake build LeanMath.Reasoning.FourTaskComposition` 通过；`#print axioms` 仅 `[propext, Classical.choice, Quot.sound]`。
+
+<a id="sec-2.2.321"></a>
+## §2.2.321 E044 诊断：带符号线性路径代价 + 软盒惩罚的负步长平衡（DEV；2026-12-28）
+
+### 1. 问题与推导
+
+E044（linear 步长 `delta=raw_step` + 盒软惩罚 λ=1.0 + 既有 `spt_path_cost_weight=0.01`）训练 100 步后：
+` spt_step_mean(last10)=−0.000600`（min −0.0598，max 0.1299）、`spt_disp_rmse=0.001318`、`spt_path_cost(last10)=−0.002401`（min −0.239）。原因不是线性响应失效，而是 `spt_loss` 的路径代价是**带符号**的
+$$C(\delta)=w\sum_{k}\delta_k,\qquad w=\text{path\_cost\_weight}=0.01,$$
+负步长会降低路径代价；盒软惩罚 $P_{\text{box}}$ 只是二次软约束。对标量单步目标
+$$F(\delta)=w\,\delta+\lambda P_{\text{box}}(\delta),\qquad P_{\text{box}}(\delta)=\max(0,s_{\min}-\delta)^2+\max(0,\delta-s_{\max})^2,$$
+在 $\delta<s_{\min}$ 区域 $F(\delta)=w\delta+\lambda(s_{\min}-\delta)^2$，驻点
+$$\delta^\* = s_{\min}-\frac{w}{2\lambda}.$$
+当 $w=4\times0.01=0.04$、$\lambda=1$、$s_{\min}=0.01$ 时，$\delta^\*=0.01-0.02=-0.01<0$；即**带符号线性路径代价与软盒惩罚的平衡点在盒外（甚至为负）**，线性步长会被路径代价推离盒内并奖励负步长。由 Lean `L-G3_signed_cost_soft_box_min`：对任意 $w>0,\lambda>0,s_{\min}\le s_{\max}$，$F(\delta^\*)\le F(\delta)$ 对所有 $\delta\in\mathbb{R}$ 成立。
+
+**修复方向**：移除带符号路径代价（`spt_path_cost_weight=0`）或将其改为非负/铰链形式（如 $|{\delta}|$ 或仅对超出预算的部分惩罚），并保留线性步长 + 盒软惩罚/硬约束；本次先以“移除带符号路径代价”作为单变量候选（E045 设计），因为盒惩罚本身在盒内为 0、初始 bias 在盒中点，移除路径代价后不存在把步长推向 0/负的线性力，任务梯度可在盒内学习非恒等步长。
+
+### 2. 实现与边界
+
+- 无需改代码即可测试候选：`--spt-step-param linear --spt-step-box-penalty 1.0 --spt-path-cost-weight 0.0`（E044 已实现 linear/box 参数化；仅改路径代价权重）。
+- 未证：移除路径代价后任务梯度是否足以让 SPT 脱离恒等；步长可能越出盒（软约束）或停在 $s_{\min}$；路径无成本可能变长；仍需 E045 预注册 screen 验证。
+- 长期更稳方案（未实现、需另立数学门）：非负步长参数化（如非负线性/硬投影 + 直通梯度）或路径代价改为非负铰链/绝对值，并保留盒内惩罚；须避免重新引入 sigmoid 饱和（§2.2.319 L-G1）。
+
+### 3. Lean 形式化清单（2026-12-28 追加）
+
+`FourTaskComposition.lean` 新增 `SptPathCost` 节：`L_G3_signed_cost_soft_box_min`；`lake build LeanMath.Reasoning.FourTaskComposition` 通过；`#print axioms` 仅 `[propext, Classical.choice, Quot.sound]`。
+
+<a id="sec-2.2.322"></a>
+## §2.2.322 T2I cross-MSE 权重与任务尺度失衡（DEV；2026-12-28）
+
+### 1. 问题
+
+E046 B（linear+box+path_cost0+apply_img_cross）中 T2I SPT 已激活（`spt_img_step_mean` last10 .1453、`spt_img_disp_rmse` 1.5202），但 P011 own MSE 仅从 E045 B 的 .076827 降到 .076794（配对 −3.26e−5 [−5.41e−5,−1.05e−5]），`donor−own` +.003223→+.003280（+5.65e−5 [2.91e−5,8.48e−5]），增益统计显著但绝对量极小。训练日志（E046 step 6650/6675）中 `cross_img≈0.036` 而 `cross_txt≈3.74`：T2I 重建 MSE 量级 ~O(10^-2)，文本 CE 量级 ~O(5)，共用 `cross_weight=0.5` 时 T2I 有效梯度远小于 I2T，T2I 路径学习被尺度压制。
+
+### 2. 加权共享步推导与 Lean
+
+设两任务（I2T=1，T2I=2）共享步 $u$ 的标量风险 $R(u)=w_1(u-d_1)^2+w_2(u-d_2)^2$（§2.2.316 L-E1/E2）。最优共享步
+$$u^\*=\frac{w_1d_1+w_2d_2}{w_1+w_2}.$$
+由 Lean `L_E6_t2i_weight_shift`：若 $w_1,w_2>0$ 且 $d_1<d_2$，则提高 T2I 权重 $w_2\to w_2+1$ 严格使 $u^\*$ 向 $d_2$ 移动。因此把 T2I 重建权重独立为 `cross_img_weight`（默认 `None`=沿用 `cross_weight`，旧行为逐位不变）并提高到 `5.0`（10×）是尺度补偿候选：在保持 I2T 权重不变时把共享梯度拉向 T2I；同时可能牺牲 I2T，需以 grounded/CM/P013 guards 约束。
+
+### 3. 实现映射与代价
+
+- `model/config.py`：新增 `cross_img_weight: float | None = None`；`training/train.py` 新增 `--cross-img-weight` 并传入 `build_config`；`training/losses.py` 的 `cross` 项仅把 `recon_img_cross` 系数改为 `cross_img_weight if not None else cross_weight`（文本 `cross_txt` 路径不变）。
+- 默认 `None` 不改变任何旧配置；B=1/g=4 兼容，无新增参数/前向，GPU 友善。
+- CPU 测试：默认 None 与 `cross_weight` 等价；设为 5.0 时前向/反向有限且 `cross` 分项随系数线性变化（在固定模型下比较 parts）。
+
+### 4. 未证边界
+
+加权标量推导只证共享步位移方向，不证真实高维 T2I 重建/语义改善或 I2T 不退化；P018 语义（caption 可区分性）是否随像素 MSE 改善仍未知；权重 5.0 是单点 screen，不默认化、不网格调参。
+
+### 5. Lean 形式化清单（2026-12-28 追加）
+
+`FourTaskComposition.lean` 新增 `CrossWeight` 节：`L_E6_t2i_weight_shift`；构建通过，`#print axioms` 仅 `[propext, Classical.choice, Quot.sound]`。
+
+<a id="sec-2.2.322"></a>
+## §2.2.322 T2I cross-MSE 权重与任务尺度失衡（DEV；2026-12-28）
+
+### 1. 问题
+
+E046 B（linear+box+path_cost0+apply_img_cross）中 T2I SPT 已激活（`spt_img_step_mean` last10 .1453、`spt_img_disp_rmse` 1.5202），但 P011 own MSE 仅从 E045 B 的 .076827 降到 .076794（配对 −3.26e−5 [−5.41e−5,−1.05e−5]），`donor−own` +.003223→+.003280（+5.65e−5 [2.91e−5,8.48e−5]），增益统计显著但绝对量极小。训练日志（E046 step 6650/6675）中 `cross_img≈0.036` 而 `cross_txt≈3.74`：T2I 重建 MSE 量级 ~O(10^-2)，文本 CE 量级 ~O(5)，共用 `cross_weight=0.5` 时 T2I 有效梯度远小于 I2T，T2I 路径学习被尺度压制。
+
+### 2. 加权共享步推导与 Lean
+
+设两任务（I2T=1，T2I=2）共享步 $u$ 的标量风险 $R(u)=w_1(u-d_1)^2+w_2(u-d_2)^2$（§2.2.316 L-E1/E2）。最优共享步
+$$u^\*=\frac{w_1d_1+w_2d_2}{w_1+w_2}.$$
+由 Lean `L_E6_t2i_weight_shift`：若 $w_1,w_2>0$ 且 $d_1<d_2$，则提高 T2I 权重 $w_2\to w_2+1$ 严格使 $u^\*$ 向 $d_2$ 移动。因此把 T2I 重建权重独立为 `cross_img_weight`（默认 `None`=沿用 `cross_weight`，旧行为逐位不变）并提高到 `5.0`（10×）是尺度补偿候选：在保持 I2T 权重不变时把共享梯度拉向 T2I；同时可能牺牲 I2T，需以 grounded/CM/P013 guards 约束。
+
+### 3. 实现映射与代价
+
+- `model/config.py`：新增 `cross_img_weight: float | None = None`；`training/train.py` 新增 `--cross-img-weight` 并传入 `build_config`；`training/losses.py` 的 `cross` 项仅把 `recon_img_cross` 系数改为 `cross_img_weight if not None else cross_weight`（文本 `cross_txt` 路径不变）。
+- 默认 `None` 不改变任何旧配置；B=1/g=4 兼容，无新增参数/前向，GPU 友善。
+- CPU 测试：默认 None 与 `cross_weight` 等价；设为 5.0 时前向/反向有限且 `cross` 分项随系数线性变化（在固定模型下比较 parts）。
+
+### 4. 未证边界
+
+加权标量推导只证共享步位移方向，不证真实高维 T2I 重建/语义改善或 I2T 不退化；P018 语义（caption 可区分性）是否随像素 MSE 改善仍未知；权重 5.0 是单点 screen，不默认化、不网格调参。
+
+### 5. Lean 形式化清单（2026-12-28 追加）
+
+`FourTaskComposition.lean` 新增 `CrossWeight` 节：`L_E6_t2i_weight_shift`；构建通过，`#print axioms` 仅 `[propext, Classical.choice, Quot.sound]`。
+
+<a id="sec-2.2.323"></a>
+## §2.2.323 T2T caption rewrite 任务：双 caption 分隔 + 边界 suffix mask（DEV；2026-12-28）
+
+### 1. 任务与数据构造
+
+现有 P013 text_comp 仅做单 caption 的 prefix→suffix 补全；用户目标的文生文泛化需要显式的文本改写/指令任务。候选（E048）：
+- 数据 manifest：`text_selection="concat"`、`caption_separator="\n\n"`、`caption_k_choices=[2]`（同一图的 2 条 caption 随机取 2，保持原顺序）；SigLIP2 tokenizer 中 `"\n\n"` 为单 token **109**（已本地验证；chat template 的单个 `"\n"` 是 108，不冲突）。
+- 训练 query：保留 chat template 条件段与第一条 caption A + 分隔 token 109，把 109 之后（不含 109）的语义 token（caption B）替换为 mask_id；CE 只在 caption B 位计算（`text_comp_split_token_id=109`，默认 -1 时仍按 `text_comp_ratio` 切分，旧行为逐位不变）。该路径只用 `text_online → text_decoder`（纯文本源→目标），不读图像私有旁路；图像分支仍按原 JEPA/recon 训练。
+- 评测：新建 `t2t_rewrite_endpoint.py`，用 detail957 的 `source_caption`（原句）与 `caption`（detail 改写目标句）拼成 `source\n\ntarget`，同一模板与分隔 token 109 mask 目标，比较 own prefix、donor prefix（循环下一条 source_caption）与 no-prefix（仅 prompt）下的目标 CE/top1；主门为 own CE < donor CE（源特异性）且 own CE < no-prefix CE（源使用），配对 bootstrap CI。
+
+### 2. 标量风险与 Lean
+
+T2T 端点标量风险 $R(u)=r_0+(u-d)^2$（$u$ 为文本路径总位移，$d$ 为从 caption A 到 caption B 的目标位移；与 §2.2.316 L-E2 / §2.2.320 L-T2I-1 同构）。Lean `T2TRewrite` 节 `L_T2T_rewrite_opt` 证明 $R(d)\le R(u)$（最优位移 $u^\*=d$）；分隔 token 边界 mask 的定义保证目标位与源前缀位不相交且分隔符本身不进入 CE。
+
+### 3. 实现映射与代价
+
+- `model/optin/config.py`：新增 `text_comp_split_token_id: int = -1`；`training/optin/cli.py` 新增 `--text-comp-split-token-id`；`training/train.py` resume 显式覆盖 tuple 加入该字段；`model/config.py` 校验 `>= -1`；`training/losses.py` text_comp 在 `>=0` 时用 `hit.cumsum>0 & txt!=split_id` 构造 suffix。
+- 默认 -1 不改变任何旧配置；无新增参数/前向；B=1/g=4 兼容，GPU 友善。
+- CPU 测试：`tests/test_spt_state_path.py::test_text_comp_split_token_id_suffix_mask`：默认 ratio 下 suffix tokens=2；split id=5 时 suffix tokens=1（分隔符不计入），前向/反向有限；9 passed。
+- 未证边界：L-T2T-1 只证标量最优位移，不证 caption A→B 高维改写可学或语义正确；`caption_k_choices=[2]` 随机配对可能把两条近义 caption 配对（改写信号弱），detail957 改写对是受控变体；训练 100 步 screen 非默认化；不重开已关闭方向。
+
+### 4. Lean 形式化清单（2026-12-28 追加）
+
+`FourTaskComposition.lean` 新增 `T2TRewrite` 节：`L_T2T_rewrite_opt`；构建通过，`#print axioms` 仅 `[propext, Classical.choice, Quot.sound]`。
+
+<a id="sec-2.2.323"></a>
+## §2.2.323 T2T caption rewrite 任务：双 caption 分隔 + 边界 suffix mask（DEV；2026-12-28）
+
+### 1. 任务与数据构造
+
+现有 P013 text_comp 仅做单 caption 的 prefix→suffix 补全；用户目标的文生文泛化需要显式的文本改写/指令任务。候选（E048）：
+- 数据 manifest：`text_selection="concat"`、`caption_separator="\n\n"`、`caption_k_choices=[2]`（同一图的 2 条 caption 随机取 2，保持原顺序）；SigLIP2 tokenizer 中 `"\n\n"` 为单 token **109**（已本地验证；chat template 的单个 `"\n"` 是 108，不冲突）。
+- 训练 query：保留 chat template 条件段与第一条 caption A + 分隔 token 109，把 109 之后（不含 109）的语义 token（caption B）替换为 mask_id；CE 只在 caption B 位计算（`text_comp_split_token_id=109`，默认 -1 时仍按 `text_comp_ratio` 切分，旧行为逐位不变）。该路径只用 `text_online → text_decoder`（纯文本源→目标），不读图像私有旁路；图像分支仍按原 JEPA/recon 训练。
+- 评测：新建 `t2t_rewrite_endpoint.py`，用 detail957 的 `source_caption`（原句）与 `caption`（detail 改写目标句）拼成 `source\n\ntarget`，同一模板与分隔 token 109 mask 目标，比较 own prefix、donor prefix（循环下一条 source_caption）与 no-prefix（仅 prompt）下的目标 CE/top1；主门为 own CE < donor CE（源特异性）且 own CE < no-prefix CE（源使用），配对 bootstrap CI。
+
+### 2. 标量风险与 Lean
+
+T2T 端点标量风险 $R(u)=r_0+(u-d)^2$（$u$ 为文本路径总位移，$d$ 为从 caption A 到 caption B 的目标位移；与 §2.2.316 L-E2 / §2.2.320 L-T2I-1 同构）。Lean `T2TRewrite` 节 `L_T2T_rewrite_opt` 证明 $R(d)\le R(u)$（最优位移 $u^\*=d$）；分隔 token 边界 mask 的定义保证目标位与源前缀位不相交且分隔符本身不进入 CE。
+
+### 3. 实现映射与代价
+
+- `model/optin/config.py`：新增 `text_comp_split_token_id: int = -1`；`training/optin/cli.py` 新增 `--text-comp-split-token-id`；`training/train.py` resume 显式覆盖 tuple 加入该字段；`model/config.py` 校验 `>= -1`；`training/losses.py` text_comp 在 `>=0` 时用 `hit.cumsum>0 & txt!=split_id` 构造 suffix。
+- 默认 -1 不改变任何旧配置；无新增参数/前向；B=1/g=4 兼容，GPU 友善。
+- CPU 测试：`tests/test_spt_state_path.py::test_text_comp_split_token_id_suffix_mask`：默认 ratio 下 suffix tokens=2；split id=5 时 suffix tokens=1（分隔符不计入），前向/反向有限；9 passed。
+- 未证边界：L-T2T-1 只证标量最优位移，不证 caption A→B 高维改写可学或语义正确；`caption_k_choices=[2]` 随机配对可能把两条近义 caption 配对（改写信号弱），detail957 改写对是受控变体；训练 100 步 screen 非默认化；不重开已关闭方向。
+
+### 4. Lean 形式化清单（2026-12-28 追加）
+
+`FourTaskComposition.lean` 新增 `T2TRewrite` 节：`L_T2T_rewrite_opt`；构建通过，`#print axioms` 仅 `[propext, Classical.choice, Quot.sound]`。
+
+<a id="sec-2.2.324"></a>
+## §2.2.324 LN 中心化与激活邻接归一化的宽度、信息代价（DEV；仅引理候选登记，未实现/未预注册）
+
+### 1. 来源、问题与非目标
+
+外部文献 Ni et al., *Activation-Adjacent Layer Normalization: Effects on Approximation Power*（ICLR 2027，arXiv:2610.21527v2）比较把 LN/RMSNorm 紧邻激活插入后的浅层网络与未归一化 width-$N$ 单隐层 MLP。其核心结论是：LN/RMSNorm 依赖输入、推理时仍是非线性，插入激活前后会改变函数类并带来显式宽度代价；LN 的中心化比 RMSNorm 的尺度归一化多付代价。
+
+本节只登记可复用的引理候选、信息代价边界与证明路线，**不实现、不改默认** `core_norm_kind="layernorm"`、不预注册训练，也不把外部逼近定理直接当作本仓库训练收益、反塌缩或对齐证据。
+
+### 2. 定义与模式
+
+对 $h\in\mathbb R^d$，令 $\mu(h)=d^{-1}\mathbf 1_d^\top h$，$P_d=I_d-d^{-1}\mathbf 1_d\mathbf 1_d^\top$。精确（无 $\epsilon$）归一化定义为
+\[
+\mathrm{RMSN}(h)=\frac{\sqrt d\,h}{\|h\|}\ (h\ne 0),\qquad
+\mathrm{LN}(h)=\mathrm{RMSN}(P_d h)\quad(\text{零向量或零方差取 }0).
+\]
+本仓库实现另有 $\epsilon>0$ 与 affine 参数：`layernorm` 有逐维 weight/bias，`scalar_rms` 单标量 gain，`rms` 逐维 gain、无 bias（见 §2.2.302）。论文分析不覆盖 $\epsilon$、残差连接与有限精度。记
+\[
+\mathcal{AN}_{\mathrm{Norm}}(\phi)=\{x\mapsto W_2\,\mathrm{Norm}(\phi(W_1x+b_1))+b_2\},\qquad
+\mathcal{PN}_{\mathrm{Norm}}(\phi)=\{x\mapsto W_2\,\phi(\mathrm{Norm}(W_1x+b_1))+b_2\},
+\]
+分别为激活后归一化（AN）与激活前归一化（PN）；$\mathrm{Norm}$ 可取 RMSNorm 或 LN，并可带或不带 affine 参数。
+
+### 3. 引理候选
+
+**L1（中心化—尺度分解与信息核；待 Lean 形式化）。**
+
+1. $\mathrm{LN}=\mathrm{RMSN}\circ P_d$；$P_d^\top=P_d=P_d^2$，$P_d\mathbf 1_d=0$，$\ker P_d=\operatorname{span}\{\mathbf 1_d\}$，$\operatorname{rank}(P_d)=d-1$（$d\ge 1$）。
+2. $\mathrm{LN}(h+c\mathbf 1_d)=\mathrm{LN}(h)$ 对任意 $c$ 精确成立，且对 $\epsilon>0$ 与 affine $\gamma,\beta$ 仍成立（中心化与方差对平移不变）；$\mathrm{RMSN}(ch)=\mathrm{RMSN}(h)$（$c>0$）仅在 $\epsilon=0$ 时精确成立，$\epsilon>0$ 时只是近似。含义：LN 丢弃逐 token 均值方向，RMSNorm 丢弃逐 token 幅度。
+3. 对 token 矩阵 $X\in\mathbb R^{L\times d}$，无 affine/无 $\epsilon$ 的逐 token LN 为 $X\mapsto XP_d$，由 Sylvester 秩不等式与 $\dim\ker P_d=1$ 有
+   \[
+   \operatorname{rank}(X)-\operatorname{rank}(XP_d)\le 1.
+   \]
+   它只做逐 token 投影，不含跨 token/batch 统计，$B=1$ 有定义；秩下降至多 1 不等于反塌缩保证，也不能替代反塌缩损失。
+4. 证明路线：直接代数展开；已形式化于 `lean-math/scratch/NormalizationWidthBounds.lean`（无 `sorry`，已通过 `lake env lean` 编译验证；未导入根构建），对应 `layerNorm_eq_rmsNorm_center`、`center_idempotent`、`layerNorm_mean_shift_invariant`、`rmsNorm_scale_invariant`、`rank_center_drop_le_one` 等。
+
+**L2（正交帧协变边界；与现有 Lean 对接）。**
+
+- 对 $Q\in O(d)$，标量 gain RMSNorm 满足 $\mathrm{RMSN}(Qh)=Q\,\mathrm{RMSN}(h)$（对应现有 `ScalarFrameTrunk.rms_norm_eps_covariant` / `scalar_gain_covariant` 的 $\epsilon$ 边界）；LN 一般不具备该协变性，因为 $QP_d\ne P_dQ$，除非 $Q\mathbf 1_d=\pm\mathbf 1_d$（即 $Q$ 保持 $\operatorname{span}\{\mathbf 1_d\}$）。
+- 2 维见证：$h=(1,0)$、$Q=\mathrm{rot90}$（$Q(x,y)=(-y,x)$）。$P_2h=(\tfrac12,-\tfrac12)$，故 $\mathrm{LN}(h)=(1,-1)$；$\mathrm{LN}(Qh)=(-1,1)$，而 $Q\,\mathrm{LN}(h)=(1,1)$，两者不等。这把现有 `ScalarFrameTrunk.layer_norm_not_covariant` 的结构来源定位到中心化投影 $P_d$；候选 Lean 连接命题 `ln_not_covariant_from_center_proj`（待实现）。
+
+**L3（有限宽度障碍与宽度代价）。**
+
+- **结构版（本仓库待证）**：若 $h\ne0$，则 $\|\mathrm{RMSN}(h)\|_2=\sqrt d$ 且 $|\mathrm{RMSN}(h)_i|\le\sqrt d$；$\mathrm{LN}(h)$ 零均值且范数为 $\sqrt d$，故 $|\mathrm{LN}(h)_i|\le\sqrt{d-1}$。因此对阈值激活 $\phi_c(t)=\max(0,t-c)$：
+  - 若 $c\ge\sqrt d$，任意无 affine 的 RMS-PN 网络的全部隐藏激活为零，网络退化为常数 $b_2$；
+  - 若 $c\ge\sqrt{d-1}$，任意无 affine 的 LN-PN 网络的全部隐藏激活为零，网络退化为常数 $b_2$；
+  - 而未归一化 width-$d$ 网络可在紧集上取非恒定值（取 $W_1,b_1$ 使前激活越过阈值）。对固定阈值 $c$，这给出有限宽度屏障：RMS-PN 在 $d\le c^2$、LN-PN 在 $d\le c^2+1$ 时全部隐藏激活为零。证明路线：坐标界由范数/零均值约束与 Cauchy–Schwarz 给出；Lean 候选 `rms_coord_bound`、`ln_coord_bound`、`shifted_relu_pn_constant`（待实现）。
+- **外部宽度结论（论文定理；待本仓库独立复核/Lean 化，不直接作为训练结论）**：对 width-$N$ 目标 MLP，RMSNorm-AN 对连续无界激活需 $N+1$（误差 $O(M^{-2})$），一般连续非常数激活需 $N+r$（误差 $O(1/r)$）；LN-AN 对应 $N+2$（误差 $O(M^{-1})$）与 $N+2r$。RMSNorm-PN 带 affine 参数或无 affine 但 $\phi$ 一次正齐次时需 $N+1$，一般连续激活需 $N+r$（误差趋于 0，Lipschitz 时 $O(1/r)$）；LN-PN 对应 $N+2$ 与 $N+2r$。宽度下界 $N+1$（RMSNorm）与 $N+2$（LN）在固定 ReLU（AN/PN）和 tanh（affine PN）下最坏情况最优。解释：RMSNorm 只需稳定尺度（一个额外坐标/复制坐标），LN 的中心化需要额外一个坐标或一对对称坐标；这是函数类/逼近代价，不是优化、$B=1$ 稳定性或反塌缩收益。
+
+### 4. 信息代价与架构边界
+
+- 默认主干（`model/encoder.py`）是 Pre-LN（可选 Post-LN），MLP 为 `Linear→GELU→Linear`；归一化位于 block 入口/残差和，**不紧邻激活**，因此论文的 AN/PN 有限宽度障碍不直接作用于默认结构。
+- 若未来考虑在激活邻接处加 norm（如 GELU 后 norm）或切换 `layernorm|scalar_rms|rms`，必须按本节显式记录宽度与信息代价：GELU 连续且无界但非一次正齐次，无 affine PN 落入 $N+r$ / $N+2r$ 分支，带 affine 才可用 $N+1$ / $N+2$；LN 去掉逐 token 均值方向、RMSNorm 去掉逐 token 幅度，可能丢弃语义/不确定性信息，并可能掩盖 pre-norm 幅值塌缩（与 §2.2.302 R3、C655 V-RMSNorm 源尺度敏感度下降、C169 pre/post-LN 警告一致；不声称这些观察由本节定理因果解释）。
+- LN/RMSNorm 在推理时仍是输入相关非线性，不能像固定统计 BN 折进仿射层；其统计为逐 token、无 batch 依赖，$B=1/g=4$ 兼容。本节只登记数学候选，不改代码、不新增参数/前向、不改变默认。
+
+### 5. 验证、否定条件与未证边界
+
+- **待办**：先将 L1–L3 结构版以 Lean 在 `lean-math/LeanMath/Encoder/ScalarFrameTrunk.lean`（或新 `NormalizationApproximation.lean`）形式化，要求无 `sorry`/`admit`/新公理；再决定是否把外部宽度定理作为引用或独立证明。
+- **未证**：论文的完整宽度结论、深度/残差/$\epsilon$/affine 版本在本仓库模型上的对应；L1 的精确尺度不变性在 $\epsilon>0$ 下失效，L3 坐标界需按具体 $\epsilon$ 重算；不证明训练收益、语义对齐、反塌缩或 $B=1$ 收敛。
+- **否定/停止条件**：若 Lean 化发现结构版在 $\epsilon>0$ 或 affine 下不成立，则只保留相应近似/条件版本；若未来提出激活邻接 norm 候选，未经预注册与 $B=1/g=4$ 对照不得默认化；不得用宽度增广（增加通道）作为部署修复或默认化理由。
+- **文献边界**：论文为浅层 MLP、精确归一化、紧集分析，明确不含残差、数值稳定项与有限精度；深度扩展要求目标模块 Lipschitz 且误差常数可随深度增长；其宽度增广是存在性构造，不是可部署配方。
+
+### 6. 对 Transformer 宽度下限的推导（2026-12-29 追加）
+
+**设定与宽度口径。** 记 Transformer 残差/模型宽度为 $d$，MLP 隐层宽度为 $m=r d$（`model/config.py` 默认 `mlp_ratio=4.0`，故 $m=4d$）；论文的 $N$ 为目标 width-$N$ 单隐层 MLP 的隐层宽度。以下推导区分两类结论：激活邻接归一化（AN/PN）的有限宽度下界，以及 Pre-LN/Post-LN 中 LN 中心化带来的结构性下界；均不改变默认结构或代码。
+
+#### 6.1 激活邻接归一化的 MLP 隐层宽度下限
+
+取 MLP 激活 $\phi=\mathrm{GELU}$：连续、无界（上界无穷）、非常数、非一次正齐次，且在 $[0,\infty)$ 严格递增，因此满足论文 Prop 7.2/7.3 与 L3 的条件。由论文 Prop 7.2/7.3 与 L3：
+
+- **AN（激活后归一化）**：RMSNorm 需 $m\ge N+1$，LN 需 $m\ge N+2$；对无界连续 $\phi$ 与上界匹配（误差分别 $O(M^{-2})$、$O(M^{-1})$），为最坏情况紧界。
+- **PN + affine**（本仓库 `layernorm`/`rms`/`scalar_rms` 均有 affine 或 gain）：RMSNorm 需 $m\ge N+1$，LN 需 $m\ge N+2$；GELU 在 $[0,\infty)$ 严格递增，Prop 7.3 下界适用，与论文上界匹配（误差 $O(M^{-2})$）。
+- **PN 无 affine、一般连续激活**：下界仍为 $m\ge N+1$（RMSNorm）/ $N+2$（LN）；上界为 $N+r$ / $N+2r$（Lipschitz 时误差 $O(1/r)$）。下界与上界之间的 gap 论文未解决。
+- **PN 无 affine + 阈值激活 $\phi_c(t)=\max(0,t-c)$**（整数 $c$）：由 L3，若 $m\le c^2$（RMS-PN）或 $m\le c^2+1$（LN-PN），全部隐藏激活为零、网络退化为常数 $b_2$，故任意非恒定目标要求 $m\ge c^2+1$（RMS）/ $c^2+2$（LN）；与目标宽度下界合并得
+  \[
+  m\ge \max(N+1,c^2+1)\ \text{(RMS)},\qquad
+  m\ge \max(N+2,c^2+2)\ \text{(LN)}.
+  \]
+  affine 参数可消除该阈值障碍（论文 Thm 5.1/Prop 6.2），回到 $N+1/N+2$。
+
+#### 6.2 折算到 Transformer 残差宽度 $d$
+
+令 $m=r d$。由 6.1 得
+\[
+d_{\min}^{\mathrm{RMS}}=\left\lceil\frac{N+1}{r}\right\rceil,\qquad
+d_{\min}^{\mathrm{LN}}=\left\lceil\frac{N+2}{r}\right\rceil,\qquad
+d_{\min}^{\mathrm{plain}}=\left\lceil\frac{N}{r}\right\rceil.
+\]
+反过来，给定宽度 $d$，激活邻接归一化后能保证覆盖的最大目标隐层宽度为
+\[
+N_{\max}^{\mathrm{RMS}}=r d-1,\qquad N_{\max}^{\mathrm{LN}}=r d-2,
+\]
+而普通 MLP 为 $r d$。默认 $r=4$、$N=4k+s$ 时：
+
+| $s=N\bmod 4$ | 普通 MLP | 激活邻接 RMSNorm | 激活邻接 LN |
+|---|---:|---:|---:|
+| 0 | $k$ | $k+1$ | $k+1$ |
+| 1 | $k+1$ | $k+1$ | $k+1$ |
+| 2 | $k+1$ | $k+1$ | $k+1$ |
+| 3 | $k+1$ | $k+1$ | $k+2$ |
+
+即 RMSNorm 相对普通 MLP 只在 $N\equiv0\pmod 4$ 时多 1 个残差宽度单位；LN 在 $N\equiv0$ 或 $3\pmod 4$ 时多 1；LN 相对 RMSNorm 只在 $N\equiv3\pmod 4$ 时多 1。一般 $r$ 下，LN 与 RMSNorm 的残差宽度差为 1 当且仅当 $N+1\equiv0\pmod r$。阈值分支为
+\[
+d_{\min}^{\mathrm{RMS}}=\left\lceil\frac{\max(N+1,c^2+1)}{r}\right\rceil,\qquad
+d_{\min}^{\mathrm{LN}}=\left\lceil\frac{\max(N+2,c^2+2)}{r}\right\rceil.
+\]
+对整数 $c$，$c^2\bmod4\in\{0,1\}$，故 $r=4$ 时 $c^2+1,c^2+2$ 不跨 4 的倍数，阈值主导分支中 LN 多出的 1 个隐层单位被 `mlp_ratio=4` 吸收，残差宽度与 RMSNorm 相同。例：$c=10$ 时 $m\ge101/102$、$d\ge26$；$c=32$ 时 $m\ge1025/1026$、$d\ge257$；$c=100$ 时 $d\ge2501$。
+
+当前 preset 的具体数字（$d$ 为共同 Z 宽度，$m=4d$）：
+
+- `0.3b`：$d=256,m=1024$；激活邻接归一化后保证目标宽度从 1024 降到 1023（RMSNorm）或 1022（LN）；覆盖 $N=1024$ 需 $d\ge257$。
+- `1b`：$d=512,m=2048$；$N_{\max}=2047/2046$；覆盖 $N=2048$ 需 $d\ge513$。
+- `3b`：$d=768,m=3072$；$N_{\max}=3071/3070$。
+- `7b`：$d=1024,m=4096$；$N_{\max}=4095/4094$。
+
+**前提边界。** 若目标本身要求残差宽度至少等于输入/输出维度（例如论文 Prop 7.1 的 $\mathbb R^N\to\mathbb R^N$ 恒等映射必须 $d\ge N$），则 $d\ge N$ 已大于 $\lceil(N+2)/r\rceil$，激活邻接归一化的 $+1/+2$ 隐层成本不会继续抬高残差宽度下限；它真正起作用的是目标输入/输出维度 $D\ll N$、且目标隐层宽度接近或超过 MLP 扩展容量 $r d$ 的情形。
+
+#### 6.3 Pre-LN / Post-LN 与 LN 中心化的结构性宽度下限（来自 L1/L2）
+
+1. **Pre-LN + LN 的逐 token 平移不变性。** 由 L1，$\mathrm{LN}(x+c\mathbf1_d)=\mathrm{LN}(x)$ 对任意 $c$ 成立（$\epsilon>0$、affine 下仍成立）。Pre-LN block 的 attention/MLP 都只读 $\mathrm{LN}(x)$，故对逐 token 平移 $x_t\to x_t+c_t\mathbf1_d$ 不敏感；残差只把 $c_t\mathbf1_d$ 线性传下去，末端 `TransformerEncoder.norm` 若也是 LN 则将其完全消掉。对 $d$ 维核心输入本身，任意深度/宽度都有 $T(x_t+c_t\mathbf1_d)=T(x_t)$。因此依赖逐 token 均值方向的 target（如 width-$N$ MLP 在 $\mathbf1_d$ 方向有非线性分量）在当前 $d$ 维状态空间内无法由 Pre-LN+LN+末端 LN 表示；绕开需改用非中心化 norm（`scalar_rms`/`rms`）、去掉末端 LN，或把状态宽度扩到 $d+1$ 并用输入投影把 $\mathbf1_d$ 移出 LN 核方向。
+2. **末端 LN 的输入相关秩上限。** 由 L1，$\mathrm{LN}$ 的中心化投影 $P_d$ 核为 $\operatorname{span}\{\mathbf1_d\}$；带 affine 时输出为 $\beta+\gamma\odot\mathrm{RMSN}(P_d h)$，输入相关部分仍在 $\gamma\odot H_0$ 这个 $d-1$ 维子空间内（$\beta$ 只提供常数偏移）。因此 Post-LN 或任意末端 LN 的输出（对 token 矩阵，中心化后的 token 差异秩 $\le d-1$）输入相关秩至多为 $d-1$；表示输入相关秩为 $D$ 的目标（如 $D$ 维满秩线性映射）必须
+   \[
+   d\ge D+1.
+   \]
+   若模型宽度固定为 $d=D$ 则不可能精确表示，残差宽度至少多 1；加宽不会恢复缺失的输入相关均值方向。
+3. **Pre-LN/Post-LN + RMSNorm 的尺度约束。** RMSNorm 不中心化，均值方向可进入 attention/MLP，故无上述均值方向零空间；但 L1 表明它丢弃逐 token 幅度，L3 坐标界只对无 affine 情形成立。单 block、线性输入嵌入下 Pre-LN RMSNorm 输出形如 $x+h(x/\|x\|)$，在固定射线上关于径向尺度是线性的，故径向非线性 target 不能靠加宽解决；末端 RMSNorm 把输出范数固定在 $\sqrt d$（乘以固定 gain），要求输出范数随输入变化的目标在任意宽度下都不能精确表示。多 block/attention 可改变径向依赖，但这些引理不提供对应有限宽度下界。
+4. **正交帧边界（L2）。** `scalar_rms` 与正交帧 $Q\in O(d)$ 交换；LN 因 $QP_d\ne P_dQ$ 一般不交换；逐维 gain 的 `rms` 也不交换。若目标要求 $O(d)$ 帧等变，加宽不能消除 LN 中心化或逐维 gain 带来的各向异性；这属于结构选择代价，不是宽度下限。
+5. **$\epsilon$/affine 边界。** L1 的秩下降 $\le1$ 只对无 affine/无 $\epsilon$ 的纯中心化投影成立；affine $\beta$ 可把秩恢复至 $d$，但输入相关部分仍位于 $d-1$ 维子空间。L3 坐标界在 $\epsilon>0$ 下仍以非严格不等式成立（$\|\mathrm{RMSN}_\epsilon(h)\|_2\le\sqrt d$、$\mathrm{LN}_\epsilon$ 零均值且范数 $\le\sqrt d$），但 affine 的 $\beta$/逐维 gain 会破坏零均值或坐标上界；阈值屏障只适用于无 affine 情形。
+
+#### 6.4 深度扩展与完整 Transformer 边界
+
+- 论文 Prop 7.4 的深度扩展逐模块进行：若 Transformer 有 $L$ 个 block，每个 block 的 MLP 子层若使用激活邻接归一化逼近宽度 $N_l$ 的目标模块，则每个 block 需 $m_l\ge N_l+1$（RMSNorm）/ $N_l+2$（LN）；统一宽度 $d$ 需满足
+  \[
+  d\ge\max_l\left\lceil\frac{N_l+1}{r}\right\rceil
+  \quad\text{或}\quad
+  d\ge\max_l\left\lceil\frac{N_l+2}{r}\right\rceil .
+  \]
+  深度不能抵消逐模块的 $+1/+2$；误差常数随深度经 Lipschitz 传播增长。论文宽度下界只对浅层 normalized MLP 证明，深层能否以深度换宽度仍未证明。
+- **完整 Transformer 的边界。** 论文下界针对单个 normalized MLP；若 attention 分支非零或残差旁路参与目标计算，attention 的 softmax/跨 token 混合可能提供额外表达力，完整 block 的宽度下界需要额外假设。上述结论应理解为：对 MLP 子层（或 attention 旁路取零/目标由 MLP 子层承担）的条件性下界，以及 Pre/Post-LN 的结构性约束。
+- **对当前默认配置的结论。** 当前 `TransformerBlock` 是 Pre-LN（可选 Post-LN），MLP 为 `Linear→GELU→Linear`，没有激活邻接归一化，故论文的 $m\ge N+1/N+2$ 隐层宽度下界**不直接适用于当前默认模型**，当前 MLP 仍按普通 width-$4d$ 容量计算。已经生效的是 LN 中心化的均值方向/秩约束（默认 `core_norm_kind="layernorm"` 且 `TransformerEncoder` 末端有 norm），以及切换 `scalar_rms`/`rms` 时的帧协变与尺度边界。若未来把 norm 紧邻 GELU 插入，应优先采用带 affine/gain 的实现（当前 `layernorm`/`rms`/`scalar_rms` 均有 affine 或 gain，可避开 L3 阈值屏障），并按 6.2 表把保证隐层宽度从 $4d$ 下调为 $4d-1$（RMSNorm）或 $4d-2$（LN），或按目标 $N$ 提高残差宽度；无 affine norm 搭配阈值激活时还需满足 $m\ge c^2+1/c^2+2$。
+- **`qk_norm` 的边界。** 逐头 RMSNorm 作用于 Q/K 是注意力头维度 $h$ 上的尺度归一化，不是激活邻接归一化；L3 只给出逐头坐标界，不产生 $+1/+2$ 的隐层宽度下界。
+
+#### 6.5 Lean 草稿与外部定理边界
+
+已验证的 Lean 4 草稿：`lean-math/scratch/NormalizationWidthBounds.lean`（无 `sorry`/`admit`/新公理，已通过 `lake env lean scratch/NormalizationWidthBounds.lean` 编译验证；位于 `scratch/`，未导入根构建）。对应定理包括：`layerNorm_eq_rmsNorm_center`、`center_sum_eq_zero`、`center_idempotent`、`layerNorm_mean_shift_invariant`、`rmsNorm_scale_invariant`、`rank_center_drop_le_one`、`rmsNorm_orthogonal_covariant`、`layerNorm_not_covariant_2d`、`rmsNorm_coord_bound`、`layerNorm_coord_bound`、`shiftedRelu_zero_of_coord_bound`、`rms_pn_constant_of_sqrt_le`、`ln_pn_constant_of_sqrt_le`、`residual_width_lb_rms`、`residual_width_lb_ln`、`ln_minus_rms_residual_gap`、`preLn_ln_block_mean_shift_equivariant`、`preLn_ln_output_mean_shift_invariant`、`preLn_rms_radial_linear`、`post_ln_rank_bound`、`post_ln_width_lb`、`center_matrix_rank`。论文 Prop 7.1–7.4 与 Thm 4.1–6.1 等外部宽度定理仍需本仓库独立复核/Lean 化，文件中仅以注释保留接口；本节不声称训练收益、收敛、反塌缩或默认变更。
+
+<a id="sec-2.2.325"></a>
+## §2.2.325 图文双模态的模态无关统一训练协议（P1+P3，DEV；数学推导 + Lean `UnifiedTaskProtocol.lean`；未实现、未预注册、不改默认）
+
+**状态与动机。** 目标是探索模态无关的统一训练协议：当前 `training/losses.py::forward_losses` 与 `model/jepa.py` 仍硬编码 image/text 与各自任务分支；JEPA、自重建、跨模态 CE/MSE、cross_pred、text_comp/grounded/image_comp 等作为独立项组装。本节给出 **P1 统一条件预测任务代数 + P3 声明式模态/任务接口** 的协议设计与有限代数草案，为未来音频等新模态接入提供统一入口；**只统一任务定义、掩码/目标空间与执行接口，不强行统一不同目标空间的度量**，不改默认、不包含 SPT/Flow/反塌缩新机制。本节与 §2.2.14.17“可统一的是执行接口，而不是直接统一目标”一致，并复用 §2.2.316/§2.2.16 与 `MaskedJepaLoss` 的已有 Lean 结论。
+
+### 1. P3 声明式接口
+
+**`ModalitySpec`**（每个模态一个声明）：
+- `id`：模态标识（当前 `image`/`text`，未来可加 `audio` 等）；
+- `encoder` / `target_encoder`：厚接口在线/EMA 目标前端，输出 `Z_m∈R^{L_m×d}` 与 `valid_m`；
+- `decoder`：只读共同 Z 及其同维派生状态，输出观测或发射分布；不得读取 encoder 的 Z 前 hidden、中间激活、输入 embedding、外部塔特征或 K/V cache；
+- `tokenization`：离散 tokenizer 或连续 patch/codec，及 pad/mask/valid 协议；
+- `target_spaces`：`z`（潜变量预测，EMA stop-grad 目标）与 `obs`（观测解码），各带 loss adapter；
+- `loss_adapters`：`cosine` / `ce` / `mse` 等逐位置非负损失 `(pred, target, active) -> ℓ_i`；
+- `corruption`：block/span mask、噪声或恒等，只作用于输入侧；
+- `condition_slots`：condition/content/control 槽位定义；固定模板 control 只作传输封装，不作语义内容；
+- `metadata`：位置、valid、时间、噪声尺度等非内容控制。
+
+**`TaskSpec`**（每个任务一个声明）：
+\[
+\tau=(S_\tau,t_\tau,\omega_\tau,q_\tau,a_\tau,\ell_\tau,w_\tau,C_\tau,\mathrm{mode}_\tau),
+\]
+其中 \(S_\tau\) 为带可见掩码的源模态集，\(t_\tau\) 为目标模态，\(\omega_\tau\in\{z,obs\}\) 为目标空间，\(q_\tau\) 为目标 query 可见状态，\(a_\tau\) 为监督掩码，\(C_\tau\) 为条件槽，\(\mathrm{mode}_\tau\in\{\text{reconstruct},\text{predict}\}\)，\(w_\tau\ge0\) 为显式权重（可含现有课程/模态门控系数）。
+
+硬约束：
+- `predict` 模式下，被监督目标位置 \(A_\tau=\{i:a_{\tau,i}=1\}\) 不得出现在任何输入可见位（源流与目标 query 均不可见）；`reconstruct` 模式才允许同观测经 Z 恒等重建，二者必须显式标记、分开评价（Architecture §2.6）。
+- 源长度与目标长度独立；缺失模态显式记录为 absent/all-pad，不用零张量冒充内容；空源走显式零消息/query-only 路径，不把 pad 当内容。
+- 条件槽 \(C_\tau\) 只通过 token 级槽位进入共同 Z，与监督集 \(A_\tau\) 不交，不进入响应 CE/跨模态对齐目标。
+- 权重与 loss adapter 显式声明，不做隐式跨空间换算或自动学习；反塌缩/谱/锚点/健康正则保留为任务和之外的共享 regularizer，公式不变。
+
+**`SampleSpec`**：`streams`、`valid`、可选 `content_mask`/`condition_mask`/`alignment_mask`、`presence`/`time` 元数据。
+
+**执行流程**：解析 microbatch 的 `TaskSpec` 列表 → 源/query 可见流经 online encoder 与共享核心得 Z（`z` 目标经 EMA target encoder，stop-grad）→ `space=z` 用 predictor/reader 预测目标 Z；`space=obs` 用目标模态 decoder 从 Z 读出观测 → 按 active mask 做任务内 masked mean，再乘任务权重求和；空 active 集返回精确 0；日志记录每任务/每模态 active 计数；不引入跨样本统计，B=1 与任意梯度累积沿用现有口径。
+
+**Legacy 兼容**：`unified_protocol` 默认关闭；关闭时 `forward_losses` 旧路径逐位不变。开启 `legacy_image_text` 任务包时，现有项按任务映射：
+- `img_jepa`/`txt_jepa`：同模态掩码上下文 → `z`，cosine，权重 `jepa_weight`；
+- `img_recon`/`txt_recon`：同模态 Z → `obs`，MSE/CE，权重 `recon_weight`；
+- `i2t_gen`：图像源（+ 可选文本 query/条件槽）→ 文本 `obs` CE，权重 `cross_txt_weight`（None 时 `cross_weight`）；
+- `t2i_gen`：文本源 → 图像 `obs` MSE，权重 `cross_img_weight`（None 时 `cross_weight`）；
+- `cross_pred`：另一模态源 → 目标 `z` cosine，权重 `cross_mask_weight`（layered/legacy 归一化保持原语义）；
+- 可选 `text_comp`/`grounded_text_comp`/`t2t_rewrite`（文本 `obs` CE）与 `image_comp`（图像 `obs` MSE）作为额外 `TaskSpec`，默认权重 0 不激活。
+
+### 2. P1 统一目标代数
+
+设模态集合 \(\mathcal M\)，模态 \(m\) 的位置集 \(P_m\)、观测 \(x_m\)、有效位 \(v_m:P_m\to\{0,1\}\)，编码输出 \(Z_m\in\mathbb R^{L_m\times d}\)。对任务 \(\tau\)，令 \(A_\tau=\{i:a_{\tau,i}=1\}\)、\(N_\tau=|A_\tau|\)。任务损失与总损失：
+\[
+\bar\ell_\tau=\begin{cases}
+\dfrac{1}{N_\tau}\sum_{i\in A_\tau}\ell_{\tau,i}, & N_\tau>0,\\[4pt]
+0, & N_\tau=0,
+\end{cases}
+\qquad
+L=\sum_\tau w_\tau\bar\ell_\tau
+=\underbrace{\sum_{\omega_\tau=z}w_\tau\bar\ell_\tau}_{L^{(z)}}
++\underbrace{\sum_{\omega_\tau=obs}w_\tau\bar\ell_\tau}_{L^{(obs)}}.
+\]
+\(\ell_{\tau,i}\) 在 `z` 空间为逐位置 cosine 类损失（如 \(1-\cos(\hat z_i,z_i)\)，目标 stop-grad），在 `obs` 空间为 CE/MSE 等观测损失；**一个任务只属于一个目标空间**，不在 \(L_\tau\) 内混合两个空间。不同目标空间只做显式加权和，权重是配置/预注册系数，不是可学习单位换算。
+
+**归一化口径。** 协议默认“任务内 masked mean → 按任务权重求和”。按权重归一化的嵌套任务均值与 token 加权均值定义为
+\[
+\bar L_{\mathrm{nest}}=\frac{\sum_\tau w_\tau\bar\ell_\tau}{\sum_\tau w_\tau},\qquad
+L_{\mathrm{tok}}=\frac{\sum_\tau w_\tau\sum_{i\in A_\tau}\ell_{\tau,i}}{\sum_\tau w_\tau N_\tau}.
+\]
+当所有 active 计数 \(N_\tau=c\ne0\) 时二者相等；计数不等时一般不等（如 \(N=(1,100)\)、任务均值 \((0,1)\)、权重 1：嵌套均值 \(1/2\)，token 加权 \(100/101\)）。协议总损失 \(L=W\bar L_{\mathrm{nest}}\)（\(W=\sum_\tau w_\tau\)）与归一化均值只差给定权重下的常数；图像 256 token 与文本约 20 token 的不平衡下，嵌套口径避免图像 token 数稀释文本任务。改变归约口径须显式配置并预注册。
+
+### 3. 数学推导与 Lean 命题（`UnifiedTaskProtocol.lean`）
+
+**已证（有限集合/有限和/掩码代数）**：
+- **U1**：`U1_congr_on_active`（active 集相同则任务损失相同）、`U1_empty_zero`（空目标显式 0）、`U1_count_pos`（存在 active 则计数为正）；复用 `MaskedJepaLoss.maskedMean`/`all_invalid_zero`/`targetCount_pos_of_exists`。
+- **U2**：`U2_total_nonneg`（非负权重与非负逐位置损失 ⇒ 总损失非负）、`U2_total_eq_zero_iff`（正权重下总损失为 0 iff 各 active 位置损失为 0）；辅助 `taskLoss_nonneg`、`taskLoss_eq_zero_iff`。
+- **U3**：`U3_space_additive`（按 Bool 空间标签拆分：`totalLoss = spacePart p + spacePart (!p)`，对应 \(L=L^{(z)}+L^{(obs)}\)；某空间无任务时该项为 0）。
+- **U4**：`U4_equal_counts`（所有计数同为 \(c\ne0\) 时按权重归一化的嵌套任务均值 = token 加权均值）、`U4_unequal_counts_witness`（计数 1/100 时 1/2 ≠ 100/101）；协议总损失与归一化均值相差 \(W\) 倍。
+- **U5**：`U5_multi_stream_mask_independent`、`U5_multi_stream_encoder_independent`（多流输入在未 mask 可见位相同则 mask 后输入相同，确定性 encoder 输出相同）；推广 `SharedZAlgebra.applyMask_independent_of_target_labels` 到多模态流。预测模式下当监督位被 mask/移除（不在输入可见位）时，监督标签不进入前向输入；不覆盖随机 dropout/RNG。
+- **U6**：`U6_predict_disjoint`（`predict` 模式 `LeakFree` ⇒ 监督位不在可见位）、`U6_mode_witness`（`Fin 1` 上 `reconstruct` 允许重叠而 `predict` 不允许，证明两模式必须区分）。
+- **U7**：`U7_context_gain_strict`（复用 `FourTaskComposition.L_E5_context_gain_strict`：两个正权重任务位移不同时，显式任务上下文严格降低共享步风险）、`U7_condition_not_supervised`（条件槽与监督集不交的定义推论）。
+- **U8**：`U8_all_tasks_empty_zero`（所有任务 active 集为空时总损失为 0）。
+- **U9**：`U9_equal_counts_microbatch_eq_global`、`U9_unequal_counts_witness`（复用 `MaskedJepaLoss` 的等计数/不等计数梯度累积命题）；B=1 有定义来自损失定义只含逐样本位置/任务权重、无 batch 统计，属于定义性事实，仍需实现测试验证空源/空目标路径。
+- **U10**：`U10_legacy_regroup`（任务分组重排不改变总损失）、`U10_add_task_decomp`（`Option τ` 新增任务只增加自身项）、`U10_old_tasks_invariant`（旧任务项不变）；对应协议层新增模态不改写不引用它的旧任务定义/掩码/损失/权重。
+
+**复用既有 Lean**：`MaskedJepaLoss.lean`（active/maskedMean/空集/计数/累积）、`SharedZAlgebra.lean`（M4 mask 独立性、M3 梯度线性）、`FourTaskComposition.lean`（L-E1–L-E5 任务组成与上下文）、`MultiModalPairNormalization.lean`（source/target 平均与计数不等 witness）、`ConditionSegmentProtocol.lean`（条件槽/内容槽互斥与零权重槽，设计边界引用）。
+
+**未证边界**：
+- 不证优化动力学、SGD 可达、收敛、跨模态对齐、反塌缩、生成质量、T2I 语义、源特异性或新模态自动迁移收益；
+- U5 不覆盖随机 encoder/dropout、真实 attention/SSM kernel 数值或空源消息实现；U6 不证重建/生成质量；U7 是有限二次代理，不证上下文可学；U10 只保证协议层旧任务项不被改写，不保证共享参数训练后旧模态输出逐位不变，也不保证新模态在无配对/同步/任务数据时能自动对齐；
+- 协议不解决当前最大问题（四能力源特异性与 T2I 语义生成）；它只提供统一任务接口与可对照实验基础。
+
+### 4. 规模、代价与下一步
+
+- 本节只改协议定义/数学与 Lean，不改模型结构、损失默认、训练入口；无新增参数/前向，B=1/g=4 兼容，GPU 友善性取决于后续 opt-in 实现（按任务执行共享 encoder/decoder，不引入两两模态专属结构或 batch 统计）。
+- 下一步（均需独立门禁/预注册）：① 如需落地，先实现默认关闭的 `unified_protocol` 与 `legacy_image_text` 任务包，CPU 测试验证关闭时旧路径逐位不变、开启 legacy 包时总损失分项一致、B=1/g=4、空源/空目标/缺失模态、保存恢复与有限梯度；② 数学/Lean/CPU 过门后再预注册 GPU 100 步 screen（同 init/数据/seed，沿用 P013/P011/P018/CM 与健康 guards，不改默认）；③ 仅新增一个合成第三模态 `ModalitySpec` 做 dry-run，验证协议层旧任务不变性，再考虑真实音频数据与对齐验收（hypotheses §4.2/§4.6 G1–G5）。
+
+### 5. Lean 形式化清单（2026-12-29）
+
+`lean-math/LeanMath/Reasoning/UnifiedTaskProtocol.lean`（已注册 `LeanMath.lean`）：
+`U1_congr_on_active`、`U1_empty_zero`、`U1_count_pos`、`U2_total_nonneg`、`U2_total_eq_zero_iff`、`U3_space_additive`、`U4_equal_counts`、`U4_unequal_counts_witness`、`U5_multi_stream_mask_independent`、`U5_multi_stream_encoder_independent`、`U6_predict_disjoint`、`U6_mode_witness`、`U7_context_gain_strict`、`U7_condition_not_supervised`、`U8_all_tasks_empty_zero`、`U9_equal_counts_microbatch_eq_global`、`U9_unequal_counts_witness`、`U10_legacy_regroup`、`U10_add_task_decomp`、`U10_old_tasks_invariant`。
+验证：单文件 `lake env lean LeanMath/Reasoning/UnifiedTaskProtocol.lean` 通过；`lake build LeanMath.Reasoning.UnifiedTaskProtocol` 与全量 `lake build` 通过；核心定理 `#print axioms` 仅 `[propext, Classical.choice, Quot.sound]`（`U6_mode_witness` 仅 `propext`）；无 `sorry`/`admit`/新公理。
+
+<a id="sec-2.2.324"></a>
+## §2.2.324 T2T 混合单/双 caption 数据 + split 缺省回退 ratio mask（DEV；2026-12-28）
+
+### 1. 问题与任务定义
+
+E048（§2.2.323）证明双 caption `\n\n`(token 109) 分隔 + 109 后 suffix mask 的 T2T rewrite 任务可在 100 步内学成（源特异性 +.387、源使用 +.654，CI 远离 0），但用双 caption 数据整体替换原单 caption 数据改变了文本输入分布，导致 grounded I2T own CE +.525、CM-P 分支 own +.337、P013 prefix_usage_gain 塌到 ~0。候选修复（E049）：
+- manifest 同时保留两类训练源：单 caption 源（`text_selection="random"`，保持 A0 协议）与双 caption 源（`text_selection="concat"`、`caption_separator="\n\n"`、`caption_k_choices=[2]`），按权重混合（例如 0.5/0.5）；每个样本仍只产出一个图文对。
+- text_comp split mask 增加缺省回退：若样本语义 token 中出现 `text_comp_split_token_id`，suffix 取分隔 token 之后（不含分隔符）；否则回退到旧的 `text_comp_ratio` 前缀切分（单 caption 样本逐位保持旧行为，双 caption 样本走 rewrite）。
+- 其余训练配置（SPT linear/box/path0/apply_img_cross、grounded/text_comp 权重）与 E046 B 一致；A0=E046 B raw；主门同时要求新 T2T 端点通过（own<donor、own<no-prefix 配对 CI）且 grounded/CM/P013/image/T2I guards 保持。
+
+### 2. 标量风险与 Lean
+
+设单 caption 任务目标位移 `ds`（权重 `1-w`）、双 caption rewrite 任务目标位移 `dd`（权重 `w`），共享步 `u` 的加权二次风险：
+`L_mix(u) = (1-w)(u-ds)^2 + w(u-dd)^2 = (u - ((1-w)ds + w dd))^2 + w(1-w)(ds-dd)^2`；最优共享步 `u* = (1-w)ds + w dd`，最小风险 `w(1-w)(ds-dd)^2`。因此混合数据把共享路径拉向两任务加权平均，既保留单 caption 任务梯度又给 rewrite 任务梯度；`w∈[0,1]` 时最小风险不超过两目标差平方。
+
+回退逻辑的非空性：当样本无分隔 token 时使用 ratio mask，前缀数 `k = floor(n·ρ)`；在 `0<ρ<1` 且 `n≥1` 时 `k<n`，suffix 数 `n-k>0`，不会出现空 CE（避免单 caption 样本 text_comp 损失为 0）。
+
+Lean `T2TMixed` 节：
+- `L_T2T_mixed_opt`：混合风险分解与最优步；
+- `L_T2T_mixed_total_le`：`w∈[0,1]` 时最小风险 ≤ `(ds-dd)^2`；
+- `L_T2T_fallback_suffix_pos`：`k<n` 时 `n-k>0`。
+
+### 3. 实现映射与代价
+
+- 数据：新建 mixed manifest（两个 train spec 同 parquet，weight 0.5/0.5；eval spec 保持单 caption 协议）；不新增模型参数。
+- `training/losses.py`：`text_comp_split_token_id>=0` 时同时计算 `_tcomp_split_suffix` 与 `_tcomp_ratio_suffix`，按样本 `has_sep = _tcomp_hit.any(dim=1, keepdim=True)` 选择 `torch.where(has_sep, split_suffix, ratio_suffix)`；`text_comp_suffix_tokens` 统计两种样本总 suffix 数。
+- 默认 `text_comp_split_token_id=-1` 时逐位不变；CPU 测试：split=109 含分隔符走 split；无分隔符样本回退 ratio 且 suffix 非空；混合 manifest loader smoke（可选）。
+- 代价：与 E048 相同（无新增参数/前向）；B=1/g=4 兼容，GPU 友善。
+- 未证边界：L-T2T-2/3 只证标量混合风险，不证高维单/双 caption 任务梯度不冲突；L-T2T-4 只证 ratio 回退 suffix 非空，不证混合比例 0.5/0.5 最优或 grounded 完全恢复；E049 仍是 100 步单 seed screen，不默认化。
+
+### 4. Lean 形式化清单（2026-12-28 追加）
+
+`FourTaskComposition.lean` 新增 `T2TMixed` 节：`L_T2T_mixed_opt`、`L_T2T_mixed_total_le`、`L_T2T_fallback_suffix_pos`；`lake build LeanMath.Reasoning.FourTaskComposition` 通过，`#print axioms` 仅 `[propext, Classical.choice, Quot.sound]`（fallback 仅 `[propext, Quot.sound]`）。
+
+<a id="sec-2.2.324"></a>
+## §2.2.324 T2T 混合单/双 caption 数据 + split 缺省回退 ratio mask（DEV；2026-12-28）
+
+### 1. 问题与任务定义
+
+E048（§2.2.323）证明双 caption `\n\n`(token 109) 分隔 + 109 后 suffix mask 的 T2T rewrite 任务可在 100 步内学成（源特异性 +.387、源使用 +.654，CI 远离 0），但用双 caption 数据整体替换原单 caption 数据改变了文本输入分布，导致 grounded I2T own CE +.525、CM-P 分支 own +.337、P013 prefix_usage_gain 塌到 ~0。候选修复（E049）：
+- manifest 同时保留两类训练源：单 caption 源（`text_selection="random"`，保持 A0 协议）与双 caption 源（`text_selection="concat"`、`caption_separator="\n\n"`、`caption_k_choices=[2]`），按权重混合（例如 0.5/0.5）；每个样本仍只产出一个图文对。
+- text_comp split mask 增加缺省回退：若样本语义 token 中出现 `text_comp_split_token_id`，suffix 取分隔 token 之后（不含分隔符）；否则回退到旧的 `text_comp_ratio` 前缀切分（单 caption 样本逐位保持旧行为，双 caption 样本走 rewrite）。
+- 其余训练配置（SPT linear/box/path0/apply_img_cross、grounded/text_comp 权重）与 E046 B 一致；A0=E046 B raw；主门同时要求新 T2T 端点通过（own<donor、own<no-prefix 配对 CI）且 grounded/CM/P013/image/T2I guards 保持。
+
+### 2. 标量风险与 Lean
+
+设单 caption 任务目标位移 `ds`（权重 `1-w`）、双 caption rewrite 任务目标位移 `dd`（权重 `w`），共享步 `u` 的加权二次风险：
+`L_mix(u) = (1-w)(u-ds)^2 + w(u-dd)^2 = (u - ((1-w)ds + w dd))^2 + w(1-w)(ds-dd)^2`；最优共享步 `u* = (1-w)ds + w dd`，最小风险 `w(1-w)(ds-dd)^2`。因此混合数据把共享路径拉向两任务加权平均，既保留单 caption 任务梯度又给 rewrite 任务梯度；`w∈[0,1]` 时最小风险不超过两目标差平方。
+
+回退逻辑的非空性：当样本无分隔 token 时使用 ratio mask，前缀数 `k = floor(n·ρ)`；在 `0<ρ<1` 且 `n≥1` 时 `k<n`，suffix 数 `n-k>0`，不会出现空 CE（避免单 caption 样本 text_comp 损失为 0）。
+
+Lean `T2TMixed` 节：
+- `L_T2T_mixed_opt`：混合风险分解与最优步；
+- `L_T2T_mixed_total_le`：`w∈[0,1]` 时最小风险 ≤ `(ds-dd)^2`；
+- `L_T2T_fallback_suffix_pos`：`k<n` 时 `n-k>0`。
+
+### 3. 实现映射与代价
+
+- 数据：新建 mixed manifest（两个 train spec 同 parquet，weight 0.5/0.5；eval spec 保持单 caption 协议）；不新增模型参数。
+- `training/losses.py`：`text_comp_split_token_id>=0` 时同时计算 `_tcomp_split_suffix` 与 `_tcomp_ratio_suffix`，按样本 `has_sep = _tcomp_hit.any(dim=1, keepdim=True)` 选择 `torch.where(has_sep, split_suffix, ratio_suffix)`；`text_comp_suffix_tokens` 统计两种样本总 suffix 数。
+- 默认 `text_comp_split_token_id=-1` 时逐位不变；CPU 测试：split=109 含分隔符走 split；无分隔符样本回退 ratio 且 suffix 非空；混合 manifest loader smoke（可选）。
+- 代价：与 E048 相同（无新增参数/前向）；B=1/g=4 兼容，GPU 友善。
+- 未证边界：L-T2T-2/3 只证标量混合风险，不证高维单/双 caption 任务梯度不冲突；L-T2T-4 只证 ratio 回退 suffix 非空，不证混合比例 0.5/0.5 最优或 grounded 完全恢复；E049 仍是 100 步单 seed screen，不默认化。
+
+### 4. Lean 形式化清单（2026-12-28 追加）
+
+`FourTaskComposition.lean` 新增 `T2TMixed` 节：`L_T2T_mixed_opt`、`L_T2T_mixed_total_le`、`L_T2T_fallback_suffix_pos`；`lake build LeanMath.Reasoning.FourTaskComposition` 通过，`#print axioms` 仅 `[propext, Classical.choice, Quot.sound]`（fallback 仅 `[propext, Quot.sound]`）。

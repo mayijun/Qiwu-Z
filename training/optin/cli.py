@@ -71,6 +71,12 @@ def add_optin_arguments(parser):
     parser.add_argument("--spt-mlp-ratio", type=float, default=None)
     parser.add_argument("--spt-step-min", type=float, default=None)
     parser.add_argument("--spt-step-max", type=float, default=None)
+    parser.add_argument("--spt-step-param", choices=["sigmoid", "linear"], default=None,
+                        help="DEV §2.2.319 步长参数化：sigmoid=旧路径（默认）；linear=delta=raw_step+盒惩罚")
+    parser.add_argument("--spt-step-box-penalty", type=float, default=None,
+                        help="DEV §2.2.319 线性步长盒约束软惩罚权重（默认 0）")
+    parser.add_argument("--spt-apply-img-cross", action="store_true", default=None,
+                        help="DEV §2.2.320 将同一 SPT 路径用于 T2I img_from_txt 跨模态路径（默认关）")
     parser.add_argument("--spt-stop-threshold", type=float, default=None)
     parser.add_argument("--spt-gate-enabled",
                         type=lambda s: s.lower() in ("1", "true", "yes"), default=None)
@@ -154,6 +160,18 @@ def add_optin_arguments(parser):
                         help="文本 prefix→suffix 补全任务损失权重（默认 0=关闭）")
     parser.add_argument("--text-comp-ratio", type=float, default=None,
                         help="可见前缀占 content token 比例（默认 0.5）")
+    parser.add_argument("--text-comp-split-token-id", type=int, default=None,
+                        help="DEV §2.2.323：text_comp 分隔 token id（>=0 mask 其后 token；-1=ratio）")
+    # —— DEV §2.2.315 图像接地文本补全任务（grounded prefix→suffix，默认关闭）——
+    parser.add_argument("--grounded-text-comp-weight", type=float, default=None,
+                        help="图像接地 prefix→suffix 补全损失权重（默认 0=关闭）")
+    parser.add_argument("--grounded-text-comp-ratio", type=float, default=None,
+                        help="图像接地补全可见前缀占 content token 比例（默认 0.5）")
+    # —— DEV §2.2.317 图像 masked-region 补全（I2I，默认关闭）——
+    parser.add_argument("--image-comp-weight", type=float, default=None,
+                        help="图像 masked-region 补全任务损失权重（默认 0=关闭）")
+    parser.add_argument("--image-comp-ratio", type=float, default=None,
+                        help="图像块 mask 比例（默认 0.5）")
 
 
 def optin_config_kwargs(args, _scon_ids=(), _scon_prior=(), _scon_bias=(), _wp_holdout=()):
@@ -195,6 +213,9 @@ def optin_config_kwargs(args, _scon_ids=(), _scon_prior=(), _scon_bias=(), _wp_h
         spt_mlp_ratio=getattr(args, "spt_mlp_ratio", None),
         spt_step_min=getattr(args, "spt_step_min", None),
         spt_step_max=getattr(args, "spt_step_max", None),
+        spt_step_param=getattr(args, "spt_step_param", None),
+        spt_step_box_penalty=getattr(args, "spt_step_box_penalty", None),
+        spt_apply_img_cross=getattr(args, "spt_apply_img_cross", None),
         spt_stop_threshold=getattr(args, "spt_stop_threshold", None),
         spt_gate_enabled=(None if getattr(args, "spt_gate_enabled", None) is None
                           else bool(args.spt_gate_enabled)),
@@ -258,4 +279,9 @@ def optin_config_kwargs(args, _scon_ids=(), _scon_prior=(), _scon_bias=(), _wp_h
             else bool(args.predictability_residual_stopgrad)),
         text_comp_weight=getattr(args, "text_comp_weight", None),
         text_comp_ratio=getattr(args, "text_comp_ratio", None),
+        text_comp_split_token_id=getattr(args, "text_comp_split_token_id", None),
+        grounded_text_comp_weight=getattr(args, "grounded_text_comp_weight", None),
+        grounded_text_comp_ratio=getattr(args, "grounded_text_comp_ratio", None),
+        image_comp_weight=getattr(args, "image_comp_weight", None),
+        image_comp_ratio=getattr(args, "image_comp_ratio", None),
     )

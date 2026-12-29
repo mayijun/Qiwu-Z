@@ -5,7 +5,7 @@
 > **相关实验方向**：[数据、评测与实验协议审计](../../docs/experiments/experiment-index/data-eval-protocol.md) · [语义对齐、坐标帧与跨模态对应](../../docs/experiments/experiment-index/alignment-coordinate.md)
 > **相关功能页**：[语义对齐、坐标帧与源接口](alignment-coordinate.md) · [谱势反塌缩与谱健康](anticollapse-spectral.md) · [记忆系统、M̄ 与矩统计](memory-moments.md) · [Decoder、源消费、Flow Matching 与生成](decoder-flow.md)
 > 返回 [功能索引](README.md) · [math.md](../../math.md) · [全量章节路由](../section-index.md) · [现行契约](../current-contract.md)
-> 共 **38** 条（现行 0 / DEV 19 / 归档 18 / 混合 0）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
+> 共 **41** 条（现行 0 / DEV 22 / 归档 18 / 混合 0）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
 
 | 章节 | 功能 / 主题（检索关键词） | 状态 | Lean 证明（lean-math） |
 |---|---|---|---|
@@ -51,3 +51,7 @@
 | [§2.2.312](../dev.md#sec-2.2.312) | 可预测性分层训练目标（PSO-Loss v1）：冻结熵增益三层权重 $a=p_{\mathrm{cross}}$、$b=(1-p_{\mathrm{cross}})p_{\mathrm{same}}$、$r=(1-p_{\mathrm{cross}})(1-p_{\mathrm{same}})$；共享跨模态 CE 按 $a$ 加权、自重建 $Z$ 梯度按 $1-r$ 掩码、残差只训 decoder 先验；条件受控源使用主门（CM/CV×prompt、own−donor/own−q、$R^2(\mu)$、MDE/守卫）；Lean L1–L10；未实现/未预注册/不改默认 | DEV | [PredictabilityStratifiedObjective.lean](../../lean-math/LeanMath/InfoTheory/PredictabilityStratifiedObjective.lean) |
 | [§2.2.313](../dev.md#sec-2.2.313) | 任务组成与四能力支持（DEV 分析）：恒等任务下 SPT 步 0 唯一最优、混合比例 ρ 下最优步 ρΔ、任务上下文门控必要性（L-A/L-B/L-C）；四能力任务支持的必要条件；只读审计 A809；Lean `TaskCompositionSpt.lean`；不改默认/未预注册 | DEV | [TaskCompositionSpt.lean](../../lean-math/LeanMath/Reasoning/TaskCompositionSpt.lean) |
 | [§2.2.314](../dev.md#sec-2.2.314) | 文本补全任务（prefix→suffix）加权混合：恒等+补全最优残差步 w·d/(1+w)、最小风险 w·rmin+w·d²/(1+w)、门控增益与权重单调性（L-D1–L-D5）；P013 端点依据；opt-in 默认关闭；E029/E030 screen 通过；Lean `TaskCompositionSpt.lean` | DEV | [TaskCompositionSpt.lean](../../lean-math/LeanMath/Reasoning/TaskCompositionSpt.lean) |
+| [§2.2.315](../dev.md#sec-2.2.315) | 图像接地文本补全（grounded prefix→suffix）：条件信息分解 G_I=I(S;I\|P)、G_P=I(S;P\|I)、G_T=I(S;P)；G_I=0 iff 图像不改变后缀条件分布（期望 KL 判据）；条件 CE 地板与忽略图像退化（donor−own=0）；共享 reader 加权风险配方差/最优步/权重单调/零接地干扰；已实现 opt-in 默认关闭（CPU 测试通过）、未预注册、不改默认；Lean `GroundedTextCompletion.lean` | DEV | [GroundedTextCompletion.lean](../../lean-math/LeanMath/InfoTheory/GroundedTextCompletion.lean) |
+| [§2.2.316](../dev.md#sec-2.2.316) | 四能力任务组成、显式任务上下文与部分对齐：加权方差分解/门控增益（L-E1–E5）、partial alignment mask 与两点噪声 point-MSE 双倍方差（L-F1–F7）、SPT 步长 sigmoid 饱和斜率界（L-G1）；Lean `FourTaskComposition.lean` 15 条；只读 A816；不改默认、未预注册 | DEV | [FourTaskComposition.lean](../../lean-math/LeanMath/Reasoning/FourTaskComposition.lean) |
+| [§2.2.317](../dev.md#sec-2.2.317) | 图像 masked-region 补全（I2I）：masked 风险与不可约细节方差 rmin；与 self-recon 加权混合最优步 u*=wc/(ws+wc)d、最小风险 rmin·wc + ws·wc/(ws+wc)·d²（Lean I1/I1b）；opt-in 默认关闭、未预注册训练 | DEV | [FourTaskComposition.lean](../../lean-math/LeanMath/Reasoning/FourTaskComposition.lean) |
+| [§2.2.318](../dev.md#sec-2.2.318) | 提示词上下文混合（prompt choices + prompt drop）：两上下文加权二次风险分解 s*=(1-w)a+wb、混合风险 w(1-w)(a-b)²、drop 风险 (1-w)²(a-b)²（Lean H1–H1d）；仅数据层 manifest、默认关闭 | DEV | [FourTaskComposition.lean](../../lean-math/LeanMath/Reasoning/FourTaskComposition.lean) |

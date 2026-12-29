@@ -96,6 +96,7 @@ import LeanMath.InfoTheory.PooledTapMismatch
 import LeanMath.InfoTheory.CanonicalHeadRank
 import LeanMath.InfoTheory.TokenContentDistill
 import LeanMath.InfoTheory.ConsumerRiskSpectrum
+import LeanMath.InfoTheory.GroundedTextCompletion
 
 -- 反塌缩：二阶族
 import LeanMath.AntiCollapse.SecondOrder.AntiCollapse
@@ -406,6 +407,8 @@ import LeanMath.Reasoning.SourceReRead
 import LeanMath.Reasoning.SptAutoZ0
 import LeanMath.Reasoning.PgsaNrsSptInterface
 import LeanMath.Reasoning.TaskCompositionSpt
+import LeanMath.Reasoning.FourTaskComposition
+import LeanMath.Reasoning.UnifiedTaskProtocol
 
 -- 阶段三·解码 / 生成
 import LeanMath.Decoder.ImageReconReduction

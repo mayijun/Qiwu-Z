@@ -2333,10 +2333,21 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     _tcomp_w = float(getattr(cfg, "text_comp_weight", 0.0) or 0.0)
     if _tcomp_w > 0.0:
         _tcomp_ratio = float(getattr(cfg, "text_comp_ratio", 0.5))
+        _tcomp_split_id = int(getattr(cfg, "text_comp_split_token_id", -1))
         _tcomp_cnt = semantic_t.to(dtype=torch.long).cumsum(dim=1)
         _tcomp_n = _tcomp_cnt[:, -1:].to(dtype=torch.float32)
         _tcomp_k = torch.floor(_tcomp_n * _tcomp_ratio).to(dtype=_tcomp_cnt.dtype)
-        _tcomp_suffix = semantic_t & (_tcomp_cnt > _tcomp_k)
+        _tcomp_ratio_suffix = semantic_t & (_tcomp_cnt > _tcomp_k)
+        if _tcomp_split_id >= 0:
+            # DEV §2.2.323：T2T rewrite，分隔 token 之后（不含分隔符）为目标 suffix；
+            # DEV §2.2.324：无分隔 token 的单 caption 样本回退 ratio 前缀切分。
+            _tcomp_hit = semantic_t & (txt == _tcomp_split_id)
+            _tcomp_hit_cum = _tcomp_hit.to(dtype=torch.long).cumsum(dim=1)
+            _tcomp_split_suffix = semantic_t & (_tcomp_hit_cum > 0) & (txt != _tcomp_split_id)
+            _tcomp_has_sep = _tcomp_hit.any(dim=1, keepdim=True)
+            _tcomp_suffix = torch.where(_tcomp_has_sep, _tcomp_split_suffix, _tcomp_ratio_suffix)
+        else:
+            _tcomp_suffix = _tcomp_ratio_suffix
         _tcomp_q = txt.masked_fill(_tcomp_suffix, mask_id)
         _tcomp_z, _ = model.text_online(
             _tcomp_q, pad_id=pad_id, semantic_mask=_enc_sem_mask)
@@ -2349,6 +2360,46 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     else:
         _tcomp_ce_val = None
         _tcomp_tok_val = 0.0
+
+    # —— DEV §2.2.315 图像接地文本补全（grounded prefix→suffix，opt-in；默认 weight=0 完全旁路）——
+    _gtcomp_w = float(getattr(cfg, "grounded_text_comp_weight", 0.0) or 0.0)
+    if _gtcomp_w > 0.0:
+        _gtcomp_ratio = float(getattr(cfg, "grounded_text_comp_ratio", 0.5))
+        _gtcomp_cnt = semantic_t.to(dtype=torch.long).cumsum(dim=1)
+        _gtcomp_n = _gtcomp_cnt[:, -1:].to(dtype=torch.float32)
+        _gtcomp_k = torch.floor(_gtcomp_n * _gtcomp_ratio).to(dtype=_gtcomp_cnt.dtype)
+        _gtcomp_suffix = semantic_t & (_gtcomp_cnt > _gtcomp_k)
+        _gtcomp_q = txt.masked_fill(_gtcomp_suffix, mask_id)
+        _gtcomp_z, _ = model.text_online(
+            _gtcomp_q, pad_id=pad_id, semantic_mask=_enc_sem_mask)
+        _gtcomp_read = model.txt_from_img(
+            _gtcomp_z, img_tokens, q_valid=valid_t, source_valid=valid_i)
+        recon_txt_ground, _, _ = text_reconstruction_loss(
+            model.text_decoder, _gtcomp_read, txt, pad_id, source_is_text=False,
+            valid=valid_t, loss_valid=_gtcomp_suffix,
+        )
+        _gtcomp_ce_val = float(recon_txt_ground.detach().float())
+        _gtcomp_tok_val = float(_gtcomp_suffix.sum().detach().float())
+    else:
+        _gtcomp_ce_val = None
+        _gtcomp_tok_val = 0.0
+
+    # —— DEV §2.2.317 图像 masked-region 补全（I2I，opt-in；默认 weight=0 完全旁路）——
+    _icomp_w = float(getattr(cfg, "image_comp_weight", 0.0) or 0.0)
+    if _icomp_w > 0.0:
+        from training.optin.image_comp import masked_image_reconstruction_mse
+        _icomp_ratio = float(getattr(cfg, "image_comp_ratio", 0.5))
+        _icomp_mask = block_mask_patches(
+            img.shape[0], cfg.n_patches, _icomp_ratio, device)
+        _icomp_z, _ = model.image_online(img, mask=_icomp_mask)
+        _icomp_pred = model.image_decoder(_icomp_z, valid=valid_i)
+        recon_img_comp = masked_image_reconstruction_mse(
+            cfg, _icomp_pred, img, _icomp_mask)
+        _icomp_mse_val = float(recon_img_comp.detach().float())
+        _icomp_patch_val = float(_icomp_mask.sum().detach().float())
+    else:
+        _icomp_mse_val = None
+        _icomp_patch_val = 0.0
 
     # —— 跨模态重建：目标 query + 源 token 的 CrossModalReader，再解码 ——
     # 图像目标使用全 mask query，不能靠可见图像上下文绕过文本源；位置嵌入与
@@ -2508,6 +2559,25 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
             online_stats=_spt_online_stats)
         txt_cross_z = spt_out["z_final"]
         spt_z0 = spt_out.get("z0_eff", spt_z0)
+        _spt_img_out = None
+        if bool(getattr(cfg, "spt_apply_img_cross", False)):
+            # DEV §2.2.320：同一 SPT 路径用于 T2I（文本源 c -> 图像目标 Z）；
+            # 默认关闭，不改变既有 T2I 路径。
+            if _spt_input == "reader":
+                _img_z0, _img_z0_alt = img_cross_z, None
+            elif _spt_input == "query":
+                _img_z0, _img_z0_alt = img_cross_q, None
+            else:
+                _img_z0, _img_z0_alt = img_cross_q, img_cross_z
+            _spt_img_out = _spt_mod(
+                _img_z0, c=_ti_src_t, steps=_spt_k,
+                source_valid=_ti_src_t_valid, target_valid=valid_i,
+                z0_alt=_img_z0_alt, pgsa_bundle=_spt_bundle,
+                metric=_spt_metric, metric_mode=_spt_metric_mode,
+                online_stats=_spt_online_stats)
+            img_cross_z = _spt_img_out["z_final"]
+            img_cross = model.image_decoder(img_cross_z, valid=valid_i)
+            recon_img_cross = image_reconstruction_mse(cfg, img_cross, img)
     if _gen_point == "predictor":
         c302_cm_read_t = txt_cross_z
         c302_pred_t = model.predictor(c302_cm_read_t)
@@ -2593,12 +2663,47 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         spt_aux_val = (
             _spt_comps["total"] - _spt_comps["endpoint"]
             + _spt_ep_w * _spt_comps["endpoint"])
+        # DEV §2.2.319：线性步长盒约束软惩罚（默认 0 完全旁路；仅 step_param=linear 时有意义）。
+        _spt_box_w = float(getattr(cfg, "spt_step_box_penalty", 0.0) or 0.0)
+        _spt_box_val = 0.0
+        _spt_box_fn = None
+        if _spt_box_w > 0.0:
+            from training.optin.spt_losses import spt_step_box_penalty as _spt_box_fn
+            _box = _spt_box_fn(
+                spt_out["step_sizes"],
+                float(getattr(cfg, "spt_step_min", 0.0)),
+                float(getattr(cfg, "spt_step_max", 1.0)))
+            spt_aux_val = spt_aux_val + _spt_box_w * _box
+            _spt_box_val = float(_box.detach().float())
+        _spt_img_stats = {}
+        if _spt_img_out is not None:
+            _img_ss = _spt_img_out["step_sizes"]
+            _img_path_w = float(getattr(cfg, "spt_path_cost_weight", 0.0) or 0.0)
+            _img_path_cost = _img_ss.sum(dim=0).mean() * _img_path_w
+            _img_box_val = 0.0
+            if _spt_box_fn is not None:
+                _img_box = _spt_box_fn(
+                    _img_ss,
+                    float(getattr(cfg, "spt_step_min", 0.0)),
+                    float(getattr(cfg, "spt_step_max", 1.0)))
+                spt_aux_val = spt_aux_val + _spt_box_w * _img_box
+                _img_box_val = float(_img_box.detach().float())
+            spt_aux_val = spt_aux_val + _img_path_cost
+            _spt_img_stats["spt_img_path_cost"] = float(_img_path_cost.detach().float())
+            _spt_img_stats["spt_img_step_box_penalty"] = _img_box_val
+            with torch.no_grad():
+                _spt_img_stats["spt_img_step_mean"] = float(_img_ss.detach().float().mean())
+                _spt_img_stats["spt_img_disp_rmse"] = float(
+                    (_spt_img_out["z_final"].detach().float()
+                     - _img_z0.detach().float()).pow(2).mean().sqrt())
         spt_stats = {
             "spt_loss": float(spt_aux_val.detach().float()),
             "spt_endpoint": float(_spt_comps["endpoint"].detach().float()),
             "spt_path_cost": float(_spt_comps["path_cost"].detach().float()),
             "spt_path_energy": float(_spt_comps["path_energy"].detach().float()),
             "spt_gate_loss": float(_spt_comps["gate"].detach().float()),
+            "spt_step_box_penalty": _spt_box_val,
+            **_spt_img_stats,
         }
         with torch.no_grad():
             spt_stats["spt_gate_mean"] = float(
@@ -2641,6 +2746,12 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     if _tcomp_ce_val is not None:
         stats["text_comp_ce"] = _tcomp_ce_val
         stats["text_comp_suffix_tokens"] = _tcomp_tok_val
+    if _gtcomp_ce_val is not None:
+        stats["grounded_text_comp_ce"] = _gtcomp_ce_val
+        stats["grounded_text_comp_suffix_tokens"] = _gtcomp_tok_val
+    if _icomp_mse_val is not None:
+        stats["image_comp_mse"] = _icomp_mse_val
+        stats["image_comp_masked_patches"] = _icomp_patch_val
     if _tcm is not None and full_diagnostics:
         _cond_tokens = _tcm.sum()
         _valid_tokens = _sem_valid_pre.sum().clamp_min(1)
@@ -3434,7 +3545,13 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         "recon": cfg.recon_weight * mscale(recon_img_self, recon_txt_self),
         **({"text_comp": _tcomp_w * text_gate * recon_txt_comp}
            if _tcomp_w > 0.0 else {}),
-        "cross": (cfg.cross_weight * image_gate * recon_img_cross
+        **({"grounded_text_comp": _gtcomp_w * text_gate * recon_txt_ground}
+           if _gtcomp_w > 0.0 else {}),
+        **({"image_comp": _icomp_w * image_gate * recon_img_comp}
+           if _icomp_w > 0.0 else {}),
+        "cross": ((getattr(cfg, "cross_img_weight", None)
+                   if getattr(cfg, "cross_img_weight", None) is not None
+                   else cfg.cross_weight) * image_gate * recon_img_cross
                   + float((getattr(cfg, "predictability_shared_weight", 0.5)
                            if _pso_on else
                            (getattr(cfg, "cross_txt_weight", None)
@@ -3545,6 +3662,8 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         base["jepa"]
         + base["recon"]
         + base.get("text_comp", 0.0)
+        + base.get("grounded_text_comp", 0.0)
+        + base.get("image_comp", 0.0)
         + base["cross"]
         + world * (
             base["token_spectral"]
@@ -3592,6 +3711,10 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         "recon_txt": recon_txt_self * _ladder["decoder"],
         **({"text_comp": recon_txt_comp * _ladder["decoder"]}
            if _tcomp_w > 0.0 else {}),
+        **({"grounded_text_comp": recon_txt_ground * _ladder["decoder"]}
+           if _gtcomp_w > 0.0 else {}),
+        **({"image_comp": recon_img_comp * _ladder["decoder"]}
+           if _icomp_w > 0.0 else {}),
         "cross_img": recon_img_cross * _ladder["cross"],
         "cross_txt": recon_txt_cross * _ladder["cross"],
         **({"spt": spt_aux_val} if spt_on else {}),
@@ -4031,6 +4154,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         # 图像与文本，这里保留总损失的组合键，便于逐项求和与总 loss 对账。
         gate_factor = {
             "jepa": 1.0, "recon": 1.0, "cross": 1.0, "text_comp": 1.0,
+            "grounded_text_comp": 1.0, "image_comp": 1.0,
             "spt": 1.0,
             "pgsa_nrs": 1.0,
             "native_pool": 1.0,

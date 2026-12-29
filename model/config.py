@@ -247,6 +247,8 @@ class _TrunkConfig:
     # C96：文本 target 的跨模态 CE 独立权重；None=沿用 cross_weight（旧行为）。
     # 图像 target 的 cross-MSE 始终使用 cross_weight。仅用于尺度/稳定性实验。
     cross_txt_weight: float | None = None
+    # 图像 target 的跨模态 MSE 独立权重；None=沿用 cross_weight（旧行为）。
+    cross_img_weight: float | None = None
     # 跨模态读取的目标 query 语义：False=沿用本模态随机掩码上下文；
     # True=目标侧所有有效位置替换为 mask，去除可见本模态答案捷径。
     # 当前作用于文本→图像 CE；cross_mask=True 时也作用于双向 cross_pred。
@@ -1114,6 +1116,22 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
         raise ValueError("text_comp_weight 必须为有限非负数")
     if not math.isfinite(_tcomp_r) or not (0.0 < _tcomp_r < 1.0):
         raise ValueError("text_comp_ratio 必须在 (0,1)")
+    if int(getattr(cfg, "text_comp_split_token_id", -1)) < -1:
+        raise ValueError("text_comp_split_token_id 必须 >= -1")
+    # DEV §2.2.315 图像接地文本补全（grounded prefix→suffix，opt-in，默认关闭）。
+    _gtcomp_w = float(getattr(cfg, "grounded_text_comp_weight", 0.0) or 0.0)
+    _gtcomp_r = float(getattr(cfg, "grounded_text_comp_ratio", 0.5))
+    if not math.isfinite(_gtcomp_w) or _gtcomp_w < 0.0:
+        raise ValueError("grounded_text_comp_weight 必须为有限非负数")
+    if not math.isfinite(_gtcomp_r) or not (0.0 < _gtcomp_r < 1.0):
+        raise ValueError("grounded_text_comp_ratio 必须在 (0,1)")
+    # DEV §2.2.317 图像 masked-region 补全（I2I，opt-in，默认关闭）。
+    _icomp_w = float(getattr(cfg, "image_comp_weight", 0.0) or 0.0)
+    _icomp_r = float(getattr(cfg, "image_comp_ratio", 0.5))
+    if not math.isfinite(_icomp_w) or _icomp_w < 0.0:
+        raise ValueError("image_comp_weight 必须为有限非负数")
+    if not math.isfinite(_icomp_r) or not (0.0 < _icomp_r < 1.0):
+        raise ValueError("image_comp_ratio 必须在 (0,1)")
     if bool(getattr(cfg, "text_tower_segment", False)) and str(
             getattr(cfg, "text_frontend", "patch")) != "siglip2_text":
         raise ValueError(

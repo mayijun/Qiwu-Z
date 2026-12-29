@@ -27,3 +27,4 @@
 | [§2.15.9](../dev.md#sec-2.15.9) | 自适应变长槽位：保留完整 token、Mmax 候选 + 每样本 Kb/slot_valid、离散选择边界、Z 重构覆盖与 capacity_cap 回退、P/U 监督、成本与… | DEV | — |
 | [§2.2.299](../dev.md#sec-2.2.299) | 通用多相机/可变基线接入：相机观测为同一视觉模态的变长集合，不用离散 eye/camera ID；任意条件索引 C 下两通道只差正交旋转，跨视角配对统一全局规范；未实现/未预注册 | DEV | [GeometryAgnosticViewAlignment.lean](../../lean-math/LeanMath/Encoder/GeometryAgnosticViewAlignment.lean) |
 | [§2.2.300](../dev.md#sec-2.2.300) | GGA Phase 0 多相机接入：相对位姿/时间条件规范不变、变长视角集合置换等变；共享 Z 同状态预测器仅退化为规范旋转；评测协议草案；未实现/未预注册 | DEV | [GeometryConditionedViewFusion.lean](../../lean-math/LeanMath/Encoder/GeometryConditionedViewFusion.lean) |
+| [§2.2.325](../dev.md#sec-2.2.325) | 模态无关统一训练协议（P1+P3）：未来音频等新模态通过新增 `ModalitySpec` 与 `TaskSpec` 接入，不改引擎；协议层新增任务只增加自身项、不引用新模态的旧任务定义/掩码/损失/权重不变（U10）；仍不保证自动对齐或无配对迁移 | DEV | [UnifiedTaskProtocol.lean](../../lean-math/LeanMath/Reasoning/UnifiedTaskProtocol.lean) |

@@ -12,6 +12,7 @@ from training.optin.spt_losses import (
     spt_gate_loss,
     spt_loss,
     spt_region_residual,
+    spt_step_box_penalty,
 )
 
 
@@ -251,6 +252,165 @@ class SPTStatePathTests(unittest.TestCase):
         loss_b, _, _ = model_b(img, txt, pad_id=0, mask_id=10, step=1,
                                total_steps=10, diagnostics=False)
         self.assertTrue(torch.equal(loss_a, loss_b))
+
+    def test_linear_step_param_unit_response_and_box_penalty(self):
+        # DEV §2.2.319 L-G2：linear 步长 = raw_step（斜率恒 1，无 sigmoid 饱和），
+        # 初始化 bias 在盒中点；盒惩罚盒内 0、盒外二次正。
+        spt = self._spt(gate_enabled=False, step_min=0.1, step_max=0.8,
+                        step_param="linear")
+        self.assertEqual(spt.step_param, "linear")
+        self.assertAlmostEqual(float(spt.step_head[-1].bias), 0.45, places=6)
+        z0 = torch.randn(1, 3, 8)
+        valid = torch.ones(1, 3, dtype=torch.bool)
+        out = spt(z0, c=None, steps=2, target_valid=valid)
+        self.assertTrue(torch.isfinite(out["z_final"]).all())
+        # raw_step = bias（weight=0）⇒ delta = 0.45；gate off ⇒ 无门控缩放。
+        torch.testing.assert_close(
+            out["step_sizes"], torch.full_like(out["step_sizes"], 0.45),
+            atol=1e-6, rtol=1e-6)
+        # 单位响应：bias +0.1 ⇒ step_sizes +0.1（线性斜率 1）。
+        with torch.no_grad():
+            spt.step_head[-1].bias.add_(0.1)
+        out2 = spt(z0, c=None, steps=2, target_valid=valid)
+        torch.testing.assert_close(
+            out2["step_sizes"], torch.full_like(out2["step_sizes"], 0.55),
+            atol=1e-6, rtol=1e-6)
+        # 盒惩罚：盒内 0；越界二次正；越界后对 raw_step 梯度非零。
+        inside = torch.tensor([0.1, 0.45, 0.8])
+        self.assertAlmostEqual(float(spt_step_box_penalty(inside, 0.1, 0.8)), 0.0)
+        outside = torch.tensor([-0.1, 1.0, 0.45])
+        pen = spt_step_box_penalty(outside, 0.1, 0.8)
+        self.assertGreater(float(pen), 0.0)
+        spt.zero_grad()
+        z = torch.tensor([[[0.0] * 8]], requires_grad=True)
+        o = spt(z, c=None, steps=1, target_valid=torch.ones(1, 1, dtype=torch.bool))
+        (o["step_sizes"].sum() + 10.0 * spt_step_box_penalty(
+            o["step_sizes"], 0.1, 0.8)).backward()
+        self.assertIsNotNone(spt.step_head[-1].bias.grad)
+        self.assertTrue(torch.isfinite(spt.step_head[-1].bias.grad).all())
+        # reset_step_head 回到盒中点；默认 sigmoid 行为不变。
+        spt.reset_step_head()
+        self.assertAlmostEqual(float(spt.step_head[-1].bias), 0.45, places=6)
+        default_spt = self._spt()
+        self.assertEqual(default_spt.step_param, "sigmoid")
+        self.assertAlmostEqual(float(default_spt.step_head[-1].bias), 0.0, places=6)
+
+    def test_apply_img_cross_optin_smoke(self):
+        # DEV §2.2.320：spt_apply_img_cross 默认关闭；开启后 T2I 路径也走同一 SPT，
+        # 前向/反向有限且统计键独立。
+        img = torch.randn(1, 3, 16, 16)
+        txt = torch.tensor([[1, 4, 5, 2, 0, 0]])
+        cfg_off = _tiny_cfg(
+            spt_enabled=True, spt_input_mode="auto", spt_max_steps=3,
+            spt_depth=1, spt_step_param="linear", spt_step_box_penalty=1.0,
+            spt_gate_enabled=False)
+        self.assertFalse(cfg_off.spt_apply_img_cross)
+        torch.manual_seed(0)
+        model_off = MultimodalJEPA(cfg_off, 11)
+        model_off.train()
+        total_off, _, stats_off = model_off(
+            img, txt, pad_id=0, mask_id=10, step=1, total_steps=10,
+            diagnostics=False)
+        self.assertTrue(torch.isfinite(total_off))
+        self.assertNotIn("spt_img_step_mean", stats_off)
+
+        cfg_on = _tiny_cfg(
+            spt_enabled=True, spt_input_mode="auto", spt_max_steps=3,
+            spt_depth=1, spt_step_param="linear", spt_step_box_penalty=1.0,
+            spt_apply_img_cross=True, spt_gate_enabled=False)
+        torch.manual_seed(0)
+        model_on = MultimodalJEPA(cfg_on, 11)
+        model_on.train()
+        total_on, parts, stats_on = model_on(
+            img, txt, pad_id=0, mask_id=10, step=1, total_steps=10,
+            diagnostics=False)
+        self.assertTrue(torch.isfinite(total_on))
+        self.assertIn("spt_img_step_mean", stats_on)
+        self.assertIn("spt_img_disp_rmse", stats_on)
+        self.assertIn("spt_img_step_box_penalty", stats_on)
+        self.assertIn("spt", parts)
+        total_on.backward()
+        grads = [p.grad for p in model_on.spt.parameters() if p.grad is not None]
+        self.assertTrue(grads)
+        self.assertTrue(all(bool(torch.isfinite(g).all()) for g in grads))
+
+    def test_cross_img_weight_optin_default_and_override(self):
+        # DEV §2.2.322：cross_img_weight 默认 None=沿用 cross_weight；
+        # 显式权重只改 T2I 重建系数，前向/反向有限。
+        img = torch.randn(1, 3, 16, 16)
+        txt = torch.tensor([[1, 4, 5, 2, 0, 0]])
+        cfg_default = _tiny_cfg(cross_weight=0.5)
+        self.assertIsNone(cfg_default.cross_img_weight)
+        torch.manual_seed(0)
+        m_default = MultimodalJEPA(cfg_default, 11)
+        m_default.train()
+        total_d, parts_d, _ = m_default(
+            img, txt, pad_id=0, mask_id=10, step=1, total_steps=10,
+            diagnostics=False)
+        self.assertTrue(torch.isfinite(total_d))
+        self.assertIn("cross_img", parts_d)
+
+        cfg_explicit = _tiny_cfg(cross_weight=0.5, cross_img_weight=0.5)
+        torch.manual_seed(0)
+        m_explicit = MultimodalJEPA(cfg_explicit, 11)
+        m_explicit.train()
+        total_e, parts_e, _ = m_explicit(
+            img, txt, pad_id=0, mask_id=10, step=1, total_steps=10,
+            diagnostics=False)
+        torch.testing.assert_close(parts_d["cross_img"], parts_e["cross_img"])
+        torch.testing.assert_close(total_d, total_e)
+
+        cfg_up = _tiny_cfg(cross_weight=0.5, cross_img_weight=5.0)
+        torch.manual_seed(0)
+        m_up = MultimodalJEPA(cfg_up, 11)
+        m_up.train()
+        total_u, parts_u, _ = m_up(
+            img, txt, pad_id=0, mask_id=10, step=1, total_steps=10,
+            diagnostics=False)
+        self.assertTrue(torch.isfinite(total_u))
+        self.assertAlmostEqual(cfg_up.cross_img_weight, 5.0)
+        self.assertGreater(float(total_u), float(total_d))
+        total_u.backward()
+        self.assertTrue(all(bool(torch.isfinite(p.grad).all())
+                            for p in m_up.parameters() if p.grad is not None))
+
+    def test_text_comp_split_token_id_suffix_mask(self):
+        # DEV §2.2.323：split_token_id>=0 时 suffix 仅取分隔 token 之后（不含分隔符）
+        # 的语义 token；默认 -1 仍按 ratio 切分。
+        img = torch.randn(1, 3, 16, 16)
+        txt = torch.tensor([[1, 4, 5, 2, 0, 0]])  # 非 pad=4 个 token，token id=5 在位置 2
+        cfg_ratio = _tiny_cfg(text_comp_weight=0.5, text_comp_ratio=0.5)
+        self.assertEqual(cfg_ratio.text_comp_split_token_id, -1)
+        torch.manual_seed(0)
+        m_ratio = MultimodalJEPA(cfg_ratio, 11)
+        m_ratio.train()
+        total_r, _, stats_r = m_ratio(
+            img, txt, pad_id=0, mask_id=10, step=1, total_steps=10,
+            diagnostics=False)
+        self.assertTrue(torch.isfinite(total_r))
+        self.assertAlmostEqual(float(stats_r["text_comp_suffix_tokens"]), 2.0)
+
+        cfg_split = _tiny_cfg(text_comp_weight=0.5, text_comp_split_token_id=5)
+        self.assertEqual(cfg_split.text_comp_split_token_id, 5)
+        torch.manual_seed(0)
+        m_split = MultimodalJEPA(cfg_split, 11)
+        m_split.train()
+        total_s, _, stats_s = m_split(
+            img, txt, pad_id=0, mask_id=10, step=1, total_steps=10,
+            diagnostics=False)
+        self.assertTrue(torch.isfinite(total_s))
+        # 分隔符之后仅剩位置 3 的 token 2；分隔符自身不进入 suffix。
+        self.assertAlmostEqual(float(stats_s["text_comp_suffix_tokens"]), 1.0)
+        total_s.backward()
+        self.assertTrue(all(bool(torch.isfinite(p.grad).all())
+                            for p in m_split.parameters() if p.grad is not None))
+        # DEV §2.2.324：无分隔 token 的样本回退 ratio mask（suffix 非空且=2）。
+        txt_no_sep = torch.tensor([[1, 4, 3, 2, 0, 0]])
+        total_f, _, stats_f = m_split(
+            img, txt_no_sep, pad_id=0, mask_id=10, step=1, total_steps=10,
+            diagnostics=False)
+        self.assertTrue(torch.isfinite(total_f))
+        self.assertAlmostEqual(float(stats_f["text_comp_suffix_tokens"]), 2.0)
 
 
 if __name__ == "__main__":

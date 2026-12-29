@@ -875,6 +875,14 @@ def real_batch_iterator(args, tokenizer, pad_id, text_len, image_size,
     user_prompt_drop_prob = float(user_prompt_drop_prob or 0.0)
     if not 0.0 <= user_prompt_drop_prob <= 1.0:
         raise ValueError("user_prompt_drop_prob 必须在 [0,1]")
+    user_prompt_choices = None
+    if isinstance(chat_template, dict):
+        _raw_choices = chat_template.get("user_prompt_choices")
+        if _raw_choices is not None:
+            if (not isinstance(_raw_choices, (list, tuple)) or not _raw_choices
+                    or any(not isinstance(x, str) for x in _raw_choices)):
+                raise ValueError("user_prompt_choices 必须是非空字符串列表")
+            user_prompt_choices = tuple(_raw_choices)
     length_choices = (tuple(int(x) for x in length_choices)
                       if length_choices else None)
     if length_choices is not None and any(
@@ -902,10 +910,14 @@ def real_batch_iterator(args, tokenizer, pad_id, text_len, image_size,
                     img = _decode_stream_image(
                         raw_img, getattr(ds, "features", {}).get(args.image_key))
                     _msg_template = chat_template
-                    if (user_prompt_drop_prob > 0.0
-                            and prompt_rng.random() < user_prompt_drop_prob):
+                    if user_prompt_choices:
                         _msg_template = (dict(chat_template)
                                          if isinstance(chat_template, dict) else {})
+                        _msg_template["user_prompt"] = prompt_rng.choice(user_prompt_choices)
+                    if (user_prompt_drop_prob > 0.0
+                            and prompt_rng.random() < user_prompt_drop_prob):
+                        _msg_template = (dict(_msg_template)
+                                         if isinstance(_msg_template, dict) else {})
                         _msg_template["user_prompt"] = ""
                     _render_len = (int(length_rng.choice(length_choices))
                                    if length_choices else int(text_len))
@@ -1444,6 +1456,14 @@ def _make_stream(ds, image_key, text_key, tokenizer, pad_id, text_len, image_siz
     user_prompt_drop_prob = float(user_prompt_drop_prob or 0.0)
     if not 0.0 <= user_prompt_drop_prob <= 1.0:
         raise ValueError("user_prompt_drop_prob 必须在 [0,1]")
+    user_prompt_choices = None
+    if isinstance(chat_template, dict):
+        _raw_choices = chat_template.get("user_prompt_choices")
+        if _raw_choices is not None:
+            if (not isinstance(_raw_choices, (list, tuple)) or not _raw_choices
+                    or any(not isinstance(x, str) for x in _raw_choices)):
+                raise ValueError("user_prompt_choices 必须是非空字符串列表")
+            user_prompt_choices = tuple(_raw_choices)
     length_choices = (tuple(int(x) for x in length_choices)
                       if length_choices else None)
     if length_choices is not None:
@@ -1507,10 +1527,14 @@ def _make_stream(ds, image_key, text_key, tokenizer, pad_id, text_len, image_siz
                         if not text:
                             continue
                         _msg_template = chat_template
-                        if (user_prompt_drop_prob > 0.0
-                                and prompt_rng.random() < user_prompt_drop_prob):
+                        if user_prompt_choices:
                             _msg_template = (dict(chat_template)
                                              if isinstance(chat_template, dict) else {})
+                            _msg_template["user_prompt"] = prompt_rng.choice(user_prompt_choices)
+                        if (user_prompt_drop_prob > 0.0
+                                and prompt_rng.random() < user_prompt_drop_prob):
+                            _msg_template = (dict(_msg_template)
+                                             if isinstance(_msg_template, dict) else {})
                             _msg_template["user_prompt"] = ""
                         messages = caption_chat_messages(text, _msg_template)
                     row_spt_active = None

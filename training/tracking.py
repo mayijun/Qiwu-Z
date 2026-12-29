@@ -109,6 +109,20 @@ TRUNK_GROUPS: tuple[TrackingGroup, ...] = (
         enabled=lambda c: _num(c, "text_comp_weight") > 0.0,
     ),
     TrackingGroup(
+        "trunk_grounded_text_comp",
+        stats=("grounded_text_comp_ce", "grounded_text_comp_suffix_tokens"),
+        parts=("grounded_text_comp",),
+        contrib=("grounded_text_comp",),
+        enabled=lambda c: _num(c, "grounded_text_comp_weight") > 0.0,
+    ),
+    TrackingGroup(
+        "trunk_image_comp",
+        stats=("image_comp_mse", "image_comp_masked_patches"),
+        parts=("image_comp",),
+        contrib=("image_comp",),
+        enabled=lambda c: _num(c, "image_comp_weight") > 0.0,
+    ),
+    TrackingGroup(
         "trunk_geometry_core",
         stats=(
             "z_std_img", "z_std_txt", "cross_cos_sim", "txt_acc",

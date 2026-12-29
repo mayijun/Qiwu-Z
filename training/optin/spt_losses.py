@@ -438,3 +438,13 @@ def spt_loss(
             "id": id_loss,
         }
     return total
+
+
+def spt_step_box_penalty(step_sizes, step_min, step_max):
+    """DEV §2.2.319：线性步长的盒约束软惩罚（盒内 0，盒外二次；默认权重 0 旁路）。"""
+    smin = float(step_min)
+    smax = float(step_max)
+    return (
+        torch.relu(smin - step_sizes).pow(2)
+        + torch.relu(step_sizes - smax).pow(2)
+    ).mean()

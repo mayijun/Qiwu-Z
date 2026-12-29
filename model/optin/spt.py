@@ -222,6 +222,7 @@ class SPTStatePath(nn.Module):
         max_steps=4,
         step_min=0.05,
         step_max=1.0,
+        step_param="sigmoid",
         stop_threshold=0.5,
         gate_enabled=True,
         gate_temperature=1.0,
@@ -243,6 +244,8 @@ class SPTStatePath(nn.Module):
             raise ValueError("SPTStatePath max_steps 必须 >=1")
         if not (0.0 <= float(step_min) <= float(step_max)):
             raise ValueError("SPTStatePath 需要 0 <= step_min <= step_max")
+        if str(step_param) not in ("sigmoid", "linear"):
+            raise ValueError("SPTStatePath step_param 仅支持 sigmoid|linear")
         if not (0.0 <= float(stop_threshold) <= 1.0):
             raise ValueError("SPTStatePath stop_threshold 必须在 [0,1]")
         if float(gate_temperature) <= 0.0:
@@ -253,6 +256,7 @@ class SPTStatePath(nn.Module):
         self.max_steps = max_steps
         self.step_min = float(step_min)
         self.step_max = float(step_max)
+        self.step_param = str(step_param)
         self.stop_threshold = float(stop_threshold)
         self.grad_checkpoint = bool(grad_checkpoint)
         self.gate_enabled = bool(gate_enabled)
@@ -300,8 +304,7 @@ class SPTStatePath(nn.Module):
         nn.init.zeros_(self.direction_head.bias)
 
         self.step_head = nn.Sequential(nn.SiLU(), nn.Linear(dim, 1))
-        nn.init.zeros_(self.step_head[-1].weight)
-        nn.init.zeros_(self.step_head[-1].bias)
+        self.reset_step_head()
 
         self.stop_head = nn.Sequential(nn.SiLU(), nn.Linear(dim, 1))
         nn.init.zeros_(self.stop_head[-1].weight)
@@ -355,6 +358,16 @@ class SPTStatePath(nn.Module):
             )
             nn.init.zeros_(self.soft_mod_head[-1].weight)
             nn.init.constant_(self.soft_mod_head[-1].bias, float(soft_mod_init_bias))
+
+    def reset_step_head(self):
+        """DEV §2.2.319：按当前 step_param 重置步长头（sigmoid bias=0；linear bias=盒中点）。"""
+        nn.init.zeros_(self.step_head[-1].weight)
+        if self.step_param == "linear":
+            nn.init.constant_(
+                self.step_head[-1].bias,
+                0.5 * (self.step_min + self.step_max))
+        else:
+            nn.init.zeros_(self.step_head[-1].bias)
 
     def _compute_gate(self, z0, c, target_valid_bool, source_valid):
         b = z0.shape[0]
@@ -588,7 +601,11 @@ class SPTStatePath(nn.Module):
                 soft_mod_steps.append(soft_mod)
             pooled = _masked_token_mean(h, target_valid_bool)
             raw_step = self.step_head(pooled).squeeze(-1)
-            delta = self.step_min + (self.step_max - self.step_min) * torch.sigmoid(raw_step)
+            if self.step_param == "linear":
+                # DEV §2.2.319 L-G2：线性步长，斜率恒 1，盒约束由 loss 软惩罚施加。
+                delta = raw_step
+            else:
+                delta = self.step_min + (self.step_max - self.step_min) * torch.sigmoid(raw_step)
             stop_logit = self.stop_head(pooled).squeeze(-1)
             # 门控关闭（门控概率/外部 active=0）时步长与路径能量严格为 0。
             delta = delta * gate_eff

@@ -495,15 +495,18 @@ def euler_sample(velocity, z_0, n_steps, projection=None, solver="euler", c=None
     b = z_0.size(0)
     z = z_0
     dt = 1.0 / max(1, n_steps)
+    # 复用同一时间张量，避免每步分配新张量（也便于 CUDA Graph 复用输入地址）。
+    t = torch.empty((b,), device=device)
+    t_aux = torch.empty_like(t)
 
-    def _eval(z_t, t):
+    def _eval(z_t, t_val):
         # source_valid=None 时不新增关键字，兼容旧的三参数 velocity / 测试替身。
         if source_valid is None:
-            return velocity(z_t, t, c=c)
-        return velocity(z_t, t, c=c, source_valid=source_valid)
+            return velocity(z_t, t_val, c=c)
+        return velocity(z_t, t_val, c=c, source_valid=source_valid)
 
     for i in range(n_steps):
-        t = torch.full((b,), i * dt, device=device)
+        t.fill_(i * dt)
         if solver == "euler":
             v = _eval(z, t)
             if projection is not None:
@@ -513,7 +516,8 @@ def euler_sample(velocity, z_0, n_steps, projection=None, solver="euler", c=None
             k1 = _eval(z, t)
             if projection is not None:
                 k1 = projection(k1)
-            k2 = _eval(z + 0.5 * k1 * dt, t + 0.5 * dt)
+            t_aux.fill_((i + 0.5) * dt)
+            k2 = _eval(z + 0.5 * k1 * dt, t_aux)
             if projection is not None:
                 k2 = projection(k2)
             z = z + k2 * dt
@@ -521,7 +525,8 @@ def euler_sample(velocity, z_0, n_steps, projection=None, solver="euler", c=None
             k1 = _eval(z, t)
             if projection is not None:
                 k1 = projection(k1)
-            k2 = _eval(z + k1 * dt, t + dt)
+            t_aux.fill_((i + 1) * dt)
+            k2 = _eval(z + k1 * dt, t_aux)
             if projection is not None:
                 k2 = projection(k2)
             z = z + 0.5 * (k1 + k2) * dt

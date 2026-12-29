@@ -169,13 +169,19 @@ def predict_masked_image(model, image, mask_ratio, block_mask=False):
     device = image.device
     B = image.size(0)
     n_patches = cfg.n_patches
-    img_tokens, valid_i = model.image_online(image)
     mask = (block_mask_patches(B, n_patches, mask_ratio, device) if block_mask
             else mask_patches(B, n_patches, mask_ratio, device))   # [B,N] bool
-    img_ctx, _ = model.image_online(image, mask=mask)
-    img_pred = model.predictor(img_ctx)
-    # 被掩位置→预测；可见位置→保留干净编码（预测器在掩码上下文上对可见位的输出不可靠）
-    z_complete = torch.where(mask.unsqueeze(-1), img_pred, img_tokens)
+    # 干净编码与掩码编码合并成一次 B×2 前向：clean 行 patch mask 全 False，
+    # 与不传 mask 语义一致；单样本补全也能吃满 GPU 并省掉一次 kernel launch。
+    pair_images = torch.cat([image, image], dim=0)
+    pair_mask = torch.cat([torch.zeros_like(mask), mask], dim=0)
+    pair_tokens, pair_valid = model.image_online(pair_images, mask=pair_mask)
+    img_tokens, img_ctx = pair_tokens.chunk(2, dim=0)
+    valid_i = pair_valid[:B]
+    # 预测器是逐 token MLP，只需算被掩位置；可见位置保留干净编码（预测器在
+    # 掩码上下文上对可见位的输出不可靠）。
+    z_complete = img_tokens.clone()
+    z_complete[mask] = model.predictor(img_ctx[mask])
     decoded = model.image_decoder(z_complete, valid=valid_i)
     return denormalize_image(cfg, decoded, clamp=True), mask
 
@@ -189,14 +195,17 @@ def predict_masked_text(model, ids, pad_id, mask_id, mask_ratio):
     """
     device = ids.device
     B, L = ids.shape
-    txt_tokens, valid_t = model.text_online(ids, pad_id=pad_id)
     rand = torch.rand(B, L, device=device)
     mask = (rand < mask_ratio) & (ids != pad_id)                   # pad 位不掩
-    txt_masked = ids.clone()
-    txt_masked[mask] = mask_id
-    txt_ctx, _ = model.text_online(txt_masked, pad_id=pad_id)
-    txt_pred = model.predictor(txt_ctx)
-    z_complete = torch.where(mask.unsqueeze(-1), txt_pred, txt_tokens)
+    txt_masked = ids.masked_fill(mask, mask_id)
+    # 干净编码与掩码编码合并成一次 B×2 前向，避免两次独立编码。
+    pair_ids = torch.cat([ids, txt_masked], dim=0)
+    pair_tokens, pair_valid = model.text_online(pair_ids, pad_id=pad_id)
+    txt_tokens, txt_ctx = pair_tokens.chunk(2, dim=0)
+    valid_t = pair_valid[:B]
+    # 预测器逐 token MLP，只计算被掩位置；可见位置保留干净编码。
+    z_complete = txt_tokens.clone()
+    z_complete[mask] = model.predictor(txt_ctx[mask])
     logits = model.text_decoder(z_complete, valid=valid_t)
     return logits.argmax(-1), mask
 
