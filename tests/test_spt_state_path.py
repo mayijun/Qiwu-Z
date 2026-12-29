@@ -8,6 +8,7 @@ import torch.nn.functional as F
 from model.config import build_config, config_from_checkpoint
 from model.jepa import MultimodalJEPA
 from model.optin.spt import SPTStatePath
+from training.losses import text_reconstruction_loss
 from training.optin.spt_losses import (
     spt_gate_loss,
     spt_loss,
@@ -369,7 +370,7 @@ class SPTStatePathTests(unittest.TestCase):
             diagnostics=False)
         self.assertTrue(torch.isfinite(total_u))
         self.assertAlmostEqual(cfg_up.cross_img_weight, 5.0)
-        self.assertGreater(float(total_u), float(total_d))
+        self.assertGreater(float(total_u.detach()), float(total_d.detach()))
         total_u.backward()
         self.assertTrue(all(bool(torch.isfinite(p.grad).all())
                             for p in m_up.parameters() if p.grad is not None))
@@ -411,6 +412,125 @@ class SPTStatePathTests(unittest.TestCase):
             diagnostics=False)
         self.assertTrue(torch.isfinite(total_f))
         self.assertAlmostEqual(float(stats_f["text_comp_suffix_tokens"]), 2.0)
+
+    def test_text_comp_two_view_primary_isolates_target(self):
+        # DEV §2.2.325：标准损失只用 109 前主视图；仅 109 之后 token 不同的样本
+        # 在 text_comp_weight=0 时标准损失必须完全一致（target B 不泄漏）。
+        img = torch.randn(1, 3, 16, 16)
+        cfg = _tiny_cfg(text_comp_weight=0.0, text_comp_split_token_id=5)
+        torch.manual_seed(0)
+        m_a = MultimodalJEPA(cfg, 11)
+        m_a.train()
+        torch.manual_seed(0)
+        m_b = MultimodalJEPA(cfg, 11)
+        m_b.train()
+        torch.manual_seed(1)
+        total_a, _, _ = m_a(
+            img, torch.tensor([[1, 4, 5, 2, 0, 0]]), pad_id=0, mask_id=10,
+            step=1, total_steps=10, diagnostics=False)
+        torch.manual_seed(1)
+        total_b, _, _ = m_b(
+            img, torch.tensor([[1, 4, 5, 3, 0, 0]]), pad_id=0, mask_id=10,
+            step=1, total_steps=10, diagnostics=False)
+        self.assertTrue(torch.isfinite(total_a))
+        self.assertAlmostEqual(float(total_a.detach()), float(total_b.detach()),
+                               places=6)
+
+    def test_t2t_freeze_rewrite_decoder_stopgrad_boundary(self):
+        # DEV §2.2.326：冻结 decoder 参数时 rewrite CE 仍对输入 Z 有梯度，
+        # 但 decoder 参数自身无梯度；配置 flag 默认 False、opt-in True 可前向/反向。
+        cfg0 = _tiny_cfg()
+        self.assertFalse(cfg0.t2t_freeze_rewrite_decoder)
+        cfg = _tiny_cfg(text_comp_weight=0.5, text_comp_split_token_id=5,
+                        t2t_freeze_rewrite_decoder=True)
+        self.assertTrue(cfg.t2t_freeze_rewrite_decoder)
+        torch.manual_seed(0)
+        m = MultimodalJEPA(cfg, 11)
+        z = torch.randn(1, 6, cfg.dim, requires_grad=True)
+        for p in m.text_decoder.parameters():
+            p.requires_grad_(False)
+        loss, _, _ = text_reconstruction_loss(
+            m.text_decoder, z, torch.tensor([[1, 4, 2, 0, 0, 0]]), 0,
+            source_is_text=True, valid=torch.ones(1, 6, dtype=torch.bool),
+            loss_valid=torch.tensor([[False, False, True, True, False, False]]))
+        loss.backward()
+        self.assertIsNotNone(z.grad)
+        self.assertTrue(bool(torch.isfinite(z.grad).all()))
+        self.assertTrue(all(p.grad is None for p in m.text_decoder.parameters()))
+
+        torch.manual_seed(0)
+        m2 = MultimodalJEPA(cfg, 11)
+        m2.train()
+        img = torch.randn(1, 3, 16, 16)
+        total, _, _ = m2(
+            img, torch.tensor([[1, 4, 5, 2, 0, 0]]), pad_id=0, mask_id=10,
+            step=1, total_steps=10, diagnostics=False)
+        self.assertTrue(torch.isfinite(total))
+        total.backward()
+        self.assertTrue(any(p.grad is not None and bool(torch.isfinite(p.grad).all())
+                            for p in m2.text_online.parameters()))
+
+    def test_t2t_rewrite_adapter_zero_init_and_stopgrad(self):
+        # DEV §2.2.327：零初始化残差适配器恒等；detach 输入阻断 encoder 梯度、
+        # 仅适配器参数接收梯度；默认 False 不创建适配器。
+        cfg_off = _tiny_cfg()
+        self.assertFalse(cfg_off.t2t_rewrite_adapter)
+        torch.manual_seed(0)
+        m_off = MultimodalJEPA(cfg_off, 11)
+        self.assertIsNone(m_off.t2t_adapter)
+
+        cfg = _tiny_cfg(text_comp_weight=0.5, text_comp_split_token_id=5,
+                        t2t_freeze_rewrite_decoder=True, t2t_rewrite_adapter=True)
+        self.assertTrue(cfg.t2t_rewrite_adapter)
+        torch.manual_seed(0)
+        m = MultimodalJEPA(cfg, 11)
+        self.assertIsNotNone(m.t2t_adapter)
+        self.assertTrue(bool((m.t2t_adapter.weight == 0).all()))
+        self.assertTrue(bool((m.t2t_adapter.bias == 0).all()))
+        z = torch.randn(1, 6, cfg.dim, requires_grad=True)
+        z_det = z.detach()
+        out = z_det + m.t2t_adapter(z_det)
+        torch.testing.assert_close(out, z_det)
+        out.sum().backward()
+        self.assertIsNone(z.grad)
+        self.assertIsNotNone(m.t2t_adapter.weight.grad)
+        self.assertTrue(bool(torch.isfinite(m.t2t_adapter.weight.grad).all()))
+
+        torch.manual_seed(0)
+        m2 = MultimodalJEPA(cfg, 11)
+        m2.train()
+        img = torch.randn(1, 3, 16, 16)
+        total, _, _ = m2(
+            img, torch.tensor([[1, 4, 5, 2, 0, 0]]), pad_id=0, mask_id=10,
+            step=1, total_steps=10, diagnostics=False)
+        self.assertTrue(torch.isfinite(total))
+        total.backward()
+        self.assertTrue(any(p.grad is not None and bool(torch.isfinite(p.grad).all())
+                            for p in m2.t2t_adapter.parameters()))
+
+    def test_t2t_keep_primary_text_comp_dual_branch(self):
+        # DEV §2.2.328：双 caption 样本同时保留主视图 ratio text_comp（suffix=1）
+        # + rewrite suffix（suffix=1），统计 suffix_tokens=2；默认 False 仅 rewrite=1。
+        img = torch.randn(1, 3, 16, 16)
+        txt = torch.tensor([[1, 4, 5, 2, 0, 0]])
+        cfg_base = _tiny_cfg(text_comp_weight=0.5, text_comp_split_token_id=5,
+                             t2t_freeze_rewrite_decoder=True, t2t_rewrite_adapter=True)
+        self.assertFalse(cfg_base.t2t_keep_primary_text_comp)
+        cfg_dual = _tiny_cfg(text_comp_weight=0.5, text_comp_split_token_id=5,
+                             t2t_freeze_rewrite_decoder=True, t2t_rewrite_adapter=True,
+                             t2t_keep_primary_text_comp=True)
+        self.assertTrue(cfg_dual.t2t_keep_primary_text_comp)
+        for cfg, expect in ((cfg_base, 1.0), (cfg_dual, 2.0)):
+            torch.manual_seed(0)
+            m = MultimodalJEPA(cfg, 11)
+            m.train()
+            total, _, stats = m(img, txt, pad_id=0, mask_id=10, step=1,
+                                total_steps=10, diagnostics=False)
+            self.assertTrue(torch.isfinite(total))
+            self.assertAlmostEqual(float(stats["text_comp_suffix_tokens"]), expect)
+            total.backward()
+            self.assertTrue(any(p.grad is not None and bool(torch.isfinite(p.grad).all())
+                                for p in m.parameters()))
 
 
 if __name__ == "__main__":

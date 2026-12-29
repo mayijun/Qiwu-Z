@@ -570,4 +570,105 @@ theorem L_T2T_fallback_suffix_pos (n k : ℕ) (hk : k < n) :
 
 end T2TMixed
 
+section T2TTwoView
+
+/-- L-T2T-5：双视图分解的集合层面恒等式——若标准主视图目标集 `A` 与改写目标集
+`B` 不相交，则并集逐位置风险之和等于两者之和（§2.2.325）。 -/
+theorem L_T2T_two_view_sum_disjoint {α : Type*} [DecidableEq α] (A B : Finset α)
+    (r : α → ℝ) (hdisj : Disjoint A B) :
+    ∑ i ∈ A ∪ B, r i = (∑ i ∈ A, r i) + (∑ i ∈ B, r i) := by
+  exact Finset.sum_union hdisj
+
+/-- L-T2T-6：标准主视图风险（位移 `ds`，权重 1）与改写风险（位移 `dr`，权重 `λ`）
+的加权分解；最优共享步 `u* = (ds + λ dr)/(1+λ)`，最小风险
+`λ/(1+λ) (ds-dr)^2`（§2.2.325）。 -/
+theorem L_T2T_two_view_opt (ds dr lam u : ℝ) (hlam : 1 + lam ≠ 0) :
+    (u - ds) ^ 2 + lam * (u - dr) ^ 2
+      = (1 + lam) * (u - (ds + lam * dr) / (1 + lam)) ^ 2
+        + lam / (1 + lam) * (ds - dr) ^ 2 := by
+  field_simp [hlam]
+  ring
+
+/-- L-T2T-7：`λ ≥ 0` 时双视图最小风险非负。 -/
+theorem L_T2T_two_view_min_nonneg (ds dr lam : ℝ) (hlam : 0 ≤ lam)
+    (hden : 1 + lam ≠ 0) :
+    0 ≤ lam / (1 + lam) * (ds - dr) ^ 2 := by
+  have hden_pos : 0 < 1 + lam := by linarith
+  have hq : 0 ≤ lam / (1 + lam) := div_nonneg hlam (le_of_lt hden_pos)
+  exact mul_nonneg hq (sq_nonneg (ds - dr))
+
+end T2TTwoView
+
+section T2TDecoderFreeze
+
+/-- L-T2T-8：rewrite 分支对 decoder 参数 `θ` 做 stop-grad 时，标量风险
+`(u - y)^2`（`u` 为 encoder 输出）对 `θ` 的偏导恒为 0（§2.2.326）。 -/
+theorem L_T2T_decoder_freeze_theta (u y θ : ℝ) :
+    HasDerivAt (fun _ : ℝ => (u - y) ^ 2) 0 θ := by
+  simpa using hasDerivAt_const θ ((u - y) ^ 2)
+
+/-- L-T2T-9：同一 stop-grad 边界不阻断 encoder 输出 `u` 的梯度：
+`d/du (u-y)^2 = 2(u-y)`（§2.2.326）。 -/
+theorem L_T2T_decoder_freeze_u (u y : ℝ) :
+    HasDerivAt (fun x : ℝ => (x - y) ^ 2) (2 * (u - y)) u := by
+  have h1 : HasDerivAt (fun x : ℝ => x - y) 1 u := by
+    simpa using (hasDerivAt_id u).sub_const y
+  have h2 : HasDerivAt (fun x : ℝ => (x - y) ^ 2)
+      (2 * (u - y) ^ (2 - 1) * 1) u := h1.pow 2
+  simpa [pow_one] using h2
+
+/-- L-T2T-10：`u = y` 时 encoder 梯度为 0（不动点）；`u ≠ y` 时梯度非零。 -/
+theorem L_T2T_decoder_freeze_u_zero_iff (u y : ℝ) :
+    2 * (u - y) = 0 ↔ u = y := by
+  constructor
+  · intro h; linarith
+  · intro h; simp [h]
+
+end T2TDecoderFreeze
+
+section T2TAdapter
+
+/-- L-T2T-11：零初始化残差适配器 `z' = z + w*z` 在 `w=0` 时为恒等（§2.2.327）。 -/
+theorem L_T2T_adapter_zero_init (z : ℝ) : z + 0 * z = z := by ring
+
+/-- L-T2T-12：适配器参数 `w` 的 rewrite 风险梯度为 `2(z+wz-y)z`；`w=0` 时
+`2(z-y)z`，一般非零，故适配器可学（§2.2.327）。 -/
+theorem L_T2T_adapter_w_grad (z y w : ℝ) :
+    HasDerivAt ((fun w' : ℝ => z + w' * z - y) ^ 2)
+      (2 * (z + w * z - y) * z) w := by
+  have h1 : HasDerivAt (fun w' : ℝ => z + w' * z - y) z w := by
+    have h := (hasDerivAt_id w).mul_const z
+    simpa using (h.const_add z).sub_const y
+  have h2 := h1.pow 2
+  simpa [pow_one] using h2
+
+/-- L-T2T-13：标准单 caption 损失不经过适配器，对适配器参数 `w` 的导数为 0
+（无干扰，§2.2.327）。 -/
+theorem L_T2T_adapter_std_independent (s w : ℝ) :
+    HasDerivAt (fun _ : ℝ => s) 0 w := by
+  simpa using hasDerivAt_const w s
+
+end T2TAdapter
+
+section T2TDualTextComp
+
+/-- L-T2T-14：双 caption 样本同时保留主视图 ratio text_comp 时，标准主视图梯度
+`d/dz ((z-ds)^2 + c) = 2(z-ds)` 不受附加 rewrite 常数 `c` 影响（§2.2.328）。 -/
+theorem L_T2T_dual_primary_grad (z ds c : ℝ) :
+    HasDerivAt (fun x : ℝ => (x - ds) ^ 2 + c) (2 * (z - ds)) z := by
+  have h1 : HasDerivAt (fun x : ℝ => x - ds) 1 z := by
+    simpa using (hasDerivAt_id z).sub_const ds
+  have h2 : HasDerivAt (fun x : ℝ => (x - ds) ^ 2) (2 * (z - ds) ^ (2 - 1) * 1) z :=
+    h1.pow 2
+  have h3 := h2.add_const c
+  simpa [pow_one] using h3
+
+/-- L-T2T-15：标准主视图损失对 rewrite adapter 参数 `w` 的导数为 0（辅助
+rewrite 不污染标准路径，§2.2.328）。 -/
+theorem L_T2T_dual_rewrite_std_independent (s w : ℝ) :
+    HasDerivAt (fun _ : ℝ => s) 0 w := by
+  simpa using hasDerivAt_const w s
+
+end T2TDualTextComp
+
 end FourTaskComposition

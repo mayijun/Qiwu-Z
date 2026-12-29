@@ -32376,3 +32376,277 @@ Lean `T2TMixed` 节：
 ### 4. Lean 形式化清单（2026-12-28 追加）
 
 `FourTaskComposition.lean` 新增 `T2TMixed` 节：`L_T2T_mixed_opt`、`L_T2T_mixed_total_le`、`L_T2T_fallback_suffix_pos`；`lake build LeanMath.Reasoning.FourTaskComposition` 通过，`#print axioms` 仅 `[propext, Classical.choice, Quot.sound]`（fallback 仅 `[propext, Quot.sound]`）。
+
+<a id="sec-2.2.325"></a>
+## §2.2.325 双 caption 样本的双视图分解：单 caption 主视图标准损失 + 完整视图 T2T rewrite（DEV；2026-12-28）
+
+### 1. 问题与任务定义
+
+E049（§2.2.324）单/双 caption 50/50 混合 + fallback 仍使 grounded own CE +.3556、CM-P 分支 own +.1668、CM-NP 分支 own +.2517（均越门），说明只要双 caption 样本参与全部标准损失（text self-recon/JEPA/cross/grounded/CM），target caption B 就会通过共享文本表征改变单 caption I2T/CM 行为。候选 E050：
+- 双 caption 样本（含分隔 token 109）构造两个视图：
+  - **主视图（primary view）**：仅保留 109 之前的 caption A（109 及之后位置置 pad），供所有标准损失（recon/JEPA/cross/grounded/CM/image/T2I 等）使用，分布与 A0 单 caption 一致；
+  - **改写视图（rewrite view）**：完整 `A\n\nB`（109 分隔），仅 `text_comp` 使用：query 保留 A+109、mask 109 之后的目标 B，CE 只在 B 位（不含 109）。
+- 无 109 的单 caption 样本两视图相同，走旧 ratio mask（与 §2.2.324 fallback 一致）；默认 `text_comp_split_token_id=-1` 不改变任何旧行为。
+- A0=E046 B raw；manifest 用 E048 双 caption（或混合）均可；主门同时要求 T2T 端点双门通过且 grounded/CM/P013/image/T2I guards 保持。
+
+### 2. 掩码不相交与风险分解
+
+主视图语义 mask 只含 109 之前 token；改写 suffix mask 只含 109 之后 token；二者在 token 位置集合上不相交（109 自身两者都不含）。因此并集逐位置 CE 之和 = 主视图 CE + 改写 CE，target B 不会进入标准语义损失。
+
+标量风险：主视图任务目标位移 `ds`（权重 1）、改写任务目标位移 `dr`（权重 `λ`）：
+`(u-ds)^2 + λ(u-dr)^2 = (1+λ)(u - (ds+λ dr)/(1+λ))^2 + λ/(1+λ)(ds-dr)^2`；最优共享步 `u* = (ds+λ dr)/(1+λ)`，`λ≥0` 时最小风险非负。与 §2.2.324 混合风险形式一致，但本节的“混合”发生在同一双 caption 样本的两个视图，而不是两个样本分布，因此主视图分布与 A0 单 caption 对齐。
+
+Lean `T2TTwoView` 节：
+- `L_T2T_two_view_sum_disjoint`：`Disjoint A B → ∑_{A∪B} r = ∑_A r + ∑_B r`（两视图目标集不相交）；
+- `L_T2T_two_view_opt`：双视图加权二次风险分解与最优共享步；
+- `L_T2T_two_view_min_nonneg`：`λ≥0` 最小风险非负。
+
+### 3. 实现映射与代价
+
+- `training/losses.py`：在 forward 开头保存完整 `txt/valid/semantic`（含 special/alignment mask）；当 `text_comp_split_token_id>=0` 时对含该 token 的样本构造主视图（109 及之后置 pad）替换标准路径输入 `txt/valid_t/semantic_t`；`text_comp` 块改用完整视图构造 split suffix（无 109 样本回退 ratio）。grounded_text_comp 与所有标准损失自动使用主视图。
+- 无新增参数/前向（仅额外一次 text_online/decoder 用于 text_comp 完整视图，原 E048/E049 已有）；B=1/g=4 兼容，GPU 友善。
+- CPU 测试：`test_text_comp_split_token_id_suffix_mask` 保留 split/fallback；新增双视图不泄漏测试（`text_comp_weight=0` 时两个仅 109 之后 token 不同的样本标准损失完全一致）；运行 pytest。
+- 未证边界：L-T2T-5/6 只证掩码集合不相交与标量分解，不证共享编码器下标准任务与 rewrite 任务高维梯度无干扰；主视图用 caption A（非随机单 caption）可能有位置偏差；E050 仍是 100 步单 seed screen，不默认化。
+
+### 4. Lean 形式化清单（2026-12-28 追加）
+
+`FourTaskComposition.lean` 新增 `T2TTwoView` 节：`L_T2T_two_view_sum_disjoint`、`L_T2T_two_view_opt`、`L_T2T_two_view_min_nonneg`；`lake build` 通过，`#print axioms` 仅 `[propext, Classical.choice, Quot.sound]`。
+
+<a id="sec-2.2.325"></a>
+## §2.2.325 双 caption 样本的双视图分解：单 caption 主视图标准损失 + 完整视图 T2T rewrite（DEV；2026-12-28）
+
+### 1. 问题与任务定义
+
+E049（§2.2.324）单/双 caption 50/50 混合 + fallback 仍使 grounded own CE +.3556、CM-P 分支 own +.1668、CM-NP 分支 own +.2517（均越门），说明只要双 caption 样本参与全部标准损失（text self-recon/JEPA/cross/grounded/CM），target caption B 就会通过共享文本表征改变单 caption I2T/CM 行为。候选 E050：
+- 双 caption 样本（含分隔 token 109）构造两个视图：
+  - **主视图（primary view）**：仅保留 109 之前的 caption A（109 及之后位置置 pad），供所有标准损失（recon/JEPA/cross/grounded/CM/image/T2I 等）使用，分布与 A0 单 caption 一致；
+  - **改写视图（rewrite view）**：完整 `A\n\nB`（109 分隔），仅 `text_comp` 使用：query 保留 A+109、mask 109 之后的目标 B，CE 只在 B 位（不含 109）。
+- 无 109 的单 caption 样本两视图相同，走旧 ratio mask（与 §2.2.324 fallback 一致）；默认 `text_comp_split_token_id=-1` 不改变任何旧行为。
+- A0=E046 B raw；manifest 用 E048 双 caption（或混合）均可；主门同时要求 T2T 端点双门通过且 grounded/CM/P013/image/T2I guards 保持。
+
+### 2. 掩码不相交与风险分解
+
+主视图语义 mask 只含 109 之前 token；改写 suffix mask 只含 109 之后 token；二者在 token 位置集合上不相交（109 自身两者都不含）。因此并集逐位置 CE 之和 = 主视图 CE + 改写 CE，target B 不会进入标准语义损失。
+
+标量风险：主视图任务目标位移 `ds`（权重 1）、改写任务目标位移 `dr`（权重 `λ`）：
+`(u-ds)^2 + λ(u-dr)^2 = (1+λ)(u - (ds+λ dr)/(1+λ))^2 + λ/(1+λ)(ds-dr)^2`；最优共享步 `u* = (ds+λ dr)/(1+λ)`，`λ≥0` 时最小风险非负。与 §2.2.324 混合风险形式一致，但本节的“混合”发生在同一双 caption 样本的两个视图，而不是两个样本分布，因此主视图分布与 A0 单 caption 对齐。
+
+Lean `T2TTwoView` 节：
+- `L_T2T_two_view_sum_disjoint`：`Disjoint A B → ∑_{A∪B} r = ∑_A r + ∑_B r`（两视图目标集不相交）；
+- `L_T2T_two_view_opt`：双视图加权二次风险分解与最优共享步；
+- `L_T2T_two_view_min_nonneg`：`λ≥0` 最小风险非负。
+
+### 3. 实现映射与代价
+
+- `training/losses.py`：在 forward 开头保存完整 `txt/valid/semantic`（含 special/alignment mask）；当 `text_comp_split_token_id>=0` 时对含该 token 的样本构造主视图（109 及之后置 pad）替换标准路径输入 `txt/valid_t/semantic_t`；`text_comp` 块改用完整视图构造 split suffix（无 109 样本回退 ratio）。grounded_text_comp 与所有标准损失自动使用主视图。
+- 无新增参数/前向（仅额外一次 text_online/decoder 用于 text_comp 完整视图，原 E048/E049 已有）；B=1/g=4 兼容，GPU 友善。
+- CPU 测试：`test_text_comp_split_token_id_suffix_mask` 保留 split/fallback；新增双视图不泄漏测试（`text_comp_weight=0` 时两个仅 109 之后 token 不同的样本标准损失完全一致）；运行 pytest。
+- 未证边界：L-T2T-5/6 只证掩码集合不相交与标量分解，不证共享编码器下标准任务与 rewrite 任务高维梯度无干扰；主视图用 caption A（非随机单 caption）可能有位置偏差；E050 仍是 100 步单 seed screen，不默认化。
+
+### 4. Lean 形式化清单（2026-12-28 追加）
+
+`FourTaskComposition.lean` 新增 `T2TTwoView` 节：`L_T2T_two_view_sum_disjoint`、`L_T2T_two_view_opt`、`L_T2T_two_view_min_nonneg`；`lake build` 通过，`#print axioms` 仅 `[propext, Classical.choice, Quot.sound]`。
+
+<a id="sec-2.2.326"></a>
+## §2.2.326 T2T rewrite 分支 decoder stop-grad：保 decoder 先验、仅 encoder 学 rewrite（DEV；2026-12-28）
+
+### 1. 问题与任务定义
+
+E050（§2.2.325）双视图分解恢复了 grounded（+.041 ≤+.05）与 CM-P 分支（−.004），T2T 主门更强（usage +.882），CM-NP shared dspec 大幅改善（1.124→.944），但 **P013 prior_all +.530 越 +.5 门**、**CM-NP 分支 own +.984 越 +.15 门**：两个失败都在无前缀/无 prompt 的 decoder 先验模式，指向 rewrite 分支（完整 A+109+B，target B）对 text_decoder 参数的梯度改变了 decoder 先验。候选 E051：
+- 在 rewrite 分支（`text_comp_split_token_id>=0` 且双视图主视图激活）对 `model.text_decoder` 参数做 stop-grad（前向时临时 `requires_grad_(False)`，finally 恢复）：decoder 权重不接收 rewrite CE 梯度，但 Z→logits 仍可微，梯度继续流向 `_tcomp_z`/text_encoder；
+- 单 caption 标准损失（含单 caption 样本的 ratio text_comp、text self-recon、grounded）仍正常更新 decoder；decoder 先验由 A0 同分布单 caption 任务保持；
+- 其余配置/manifest 与 E050 B 完全一致（混合 single 0.5 + double 0.5、双视图主视图、SPT linear/box/path0/apply_img_cross）；新增 opt-in `t2t_freeze_rewrite_decoder: bool = False`（默认关闭，旧行为逐位不变）。
+- A0=E046 B raw；主门仍为 T2T 端点双门 + grounded/CM/P013/image/T2I guards。
+
+### 2. 梯度边界与 Lean
+
+标量模型：rewrite 风险 `R(u, θ) = (u - y)^2`，`u` 为 encoder 输出，`θ` 为 decoder 参数。对 `θ` 做 stop-grad 时 `∂R/∂θ = 0`（风险不显式依赖 `θ`，decoder 权重不更新）；对 `u` 的梯度 `∂R/∂u = 2(u-y)` 仍存在，`u=y` 时为 0（不动点），`u≠y` 时非零，encoder 仍可学习把 rewrite query 映射到 decoder 可解码的 Z。与标准分支相加后：`∇_θ L_total = ∇_θ L_std`（decoder 只由标准单 caption 损失更新），`∇_u L_total = ∇_u L_std + ∇_u L_rewrite`（encoder 同时学标准与 rewrite）。
+
+Lean `T2TDecoderFreeze` 节：
+- `L_T2T_decoder_freeze_theta`：`HasDerivAt (fun θ => (u-y)^2) 0 θ`（stop-grad 对 decoder 参数导数为 0）；
+- `L_T2T_decoder_freeze_u`：`HasDerivAt (fun u => (u-y)^2) (2(u-y)) u`（encoder 梯度保留）；
+- `L_T2T_decoder_freeze_u_zero_iff`：`2(u-y)=0 ↔ u=y`。
+
+### 3. 实现映射与代价
+
+- `model/optin/config.py` 新增 `t2t_freeze_rewrite_decoder: bool = False`；`training/optin/cli.py` 新增 `--t2t-freeze-rewrite-decoder`（store_true）；`training/train.py` resume 显式覆盖 tuple 加入该字段；`experiments/.../inspect_cfg` 记录。
+- `training/losses.py` text_comp rewrite 分支：若 `t2t_freeze_rewrite_decoder` 且 split 主视图激活，临时关闭 `model.text_decoder.parameters()` 的 `requires_grad`，调用 `text_reconstruction_loss` 后恢复；其他分支不变。
+- 无新增参数/模块；只多一次参数属性切换；B=1/g=4 兼容，GPU 友善。
+- CPU 测试：新增 `test_t2t_freeze_rewrite_decoder_optin`：tiny 模型 split id 激活 + freeze True 前向/反向有限；另测冻结 decoder 参数时 `text_reconstruction_loss` 对输入 Z 仍有梯度（stop-grad 不阻断 encoder 路径）；默认 False 旧行为。
+- 未证边界：L-T2T-8/9/10 只证标量偏导与梯度边界，不证高维 rewrite 在 decoder 冻结下仍可学或 CM-NP 分支完全恢复；decoder 冻结可能限制 rewrite 生成风格；E051 仍是 100 步单 seed screen，不默认化。
+
+### 4. Lean 形式化清单（2026-12-28 追加）
+
+`FourTaskComposition.lean` 新增 `T2TDecoderFreeze` 节：`L_T2T_decoder_freeze_theta`、`L_T2T_decoder_freeze_u`、`L_T2T_decoder_freeze_u_zero_iff`；`lake build` 通过，`#print axioms` 仅 `[propext, Classical.choice, Quot.sound]`。
+
+<a id="sec-2.2.326"></a>
+## §2.2.326 T2T rewrite 分支 decoder stop-grad：保 decoder 先验、仅 encoder 学 rewrite（DEV；2026-12-28）
+
+### 1. 问题与任务定义
+
+E050（§2.2.325）双视图分解恢复了 grounded（+.041 ≤+.05）与 CM-P 分支（−.004），T2T 主门更强（usage +.882），CM-NP shared dspec 大幅改善（1.124→.944），但 **P013 prior_all +.530 越 +.5 门**、**CM-NP 分支 own +.984 越 +.15 门**：两个失败都在无前缀/无 prompt 的 decoder 先验模式，指向 rewrite 分支（完整 A+109+B，target B）对 text_decoder 参数的梯度改变了 decoder 先验。候选 E051：
+- 在 rewrite 分支（`text_comp_split_token_id>=0` 且双视图主视图激活）对 `model.text_decoder` 参数做 stop-grad（前向时临时 `requires_grad_(False)`，finally 恢复）：decoder 权重不接收 rewrite CE 梯度，但 Z→logits 仍可微，梯度继续流向 `_tcomp_z`/text_encoder；
+- 单 caption 标准损失（含单 caption 样本的 ratio text_comp、text self-recon、grounded）仍正常更新 decoder；decoder 先验由 A0 同分布单 caption 任务保持；
+- 其余配置/manifest 与 E050 B 完全一致（混合 single 0.5 + double 0.5、双视图主视图、SPT linear/box/path0/apply_img_cross）；新增 opt-in `t2t_freeze_rewrite_decoder: bool = False`（默认关闭，旧行为逐位不变）。
+- A0=E046 B raw；主门仍为 T2T 端点双门 + grounded/CM/P013/image/T2I guards。
+
+### 2. 梯度边界与 Lean
+
+标量模型：rewrite 风险 `R(u, θ) = (u - y)^2`，`u` 为 encoder 输出，`θ` 为 decoder 参数。对 `θ` 做 stop-grad 时 `∂R/∂θ = 0`（风险不显式依赖 `θ`，decoder 权重不更新）；对 `u` 的梯度 `∂R/∂u = 2(u-y)` 仍存在，`u=y` 时为 0（不动点），`u≠y` 时非零，encoder 仍可学习把 rewrite query 映射到 decoder 可解码的 Z。与标准分支相加后：`∇_θ L_total = ∇_θ L_std`（decoder 只由标准单 caption 损失更新），`∇_u L_total = ∇_u L_std + ∇_u L_rewrite`（encoder 同时学标准与 rewrite）。
+
+Lean `T2TDecoderFreeze` 节：
+- `L_T2T_decoder_freeze_theta`：`HasDerivAt (fun θ => (u-y)^2) 0 θ`（stop-grad 对 decoder 参数导数为 0）；
+- `L_T2T_decoder_freeze_u`：`HasDerivAt (fun u => (u-y)^2) (2(u-y)) u`（encoder 梯度保留）；
+- `L_T2T_decoder_freeze_u_zero_iff`：`2(u-y)=0 ↔ u=y`。
+
+### 3. 实现映射与代价
+
+- `model/optin/config.py` 新增 `t2t_freeze_rewrite_decoder: bool = False`；`training/optin/cli.py` 新增 `--t2t-freeze-rewrite-decoder`（store_true）；`training/train.py` resume 显式覆盖 tuple 加入该字段；`experiments/.../inspect_cfg` 记录。
+- `training/losses.py` text_comp rewrite 分支：若 `t2t_freeze_rewrite_decoder` 且 split 主视图激活，临时关闭 `model.text_decoder.parameters()` 的 `requires_grad`，调用 `text_reconstruction_loss` 后恢复；其他分支不变。
+- 无新增参数/模块；只多一次参数属性切换；B=1/g=4 兼容，GPU 友善。
+- CPU 测试：新增 `test_t2t_freeze_rewrite_decoder_optin`：tiny 模型 split id 激活 + freeze True 前向/反向有限；另测冻结 decoder 参数时 `text_reconstruction_loss` 对输入 Z 仍有梯度（stop-grad 不阻断 encoder 路径）；默认 False 旧行为。
+- 未证边界：L-T2T-8/9/10 只证标量偏导与梯度边界，不证高维 rewrite 在 decoder 冻结下仍可学或 CM-NP 分支完全恢复；decoder 冻结可能限制 rewrite 生成风格；E051 仍是 100 步单 seed screen，不默认化。
+
+### 4. Lean 形式化清单（2026-12-28 追加）
+
+`FourTaskComposition.lean` 新增 `T2TDecoderFreeze` 节：`L_T2T_decoder_freeze_theta`、`L_T2T_decoder_freeze_u`、`L_T2T_decoder_freeze_u_zero_iff`；`lake build` 通过，`#print axioms` 仅 `[propext, Classical.choice, Quot.sound]`。
+
+<a id="sec-2.2.327"></a>
+## §2.2.327 T2T rewrite 零初始化残差适配器：完全隔离 rewrite 梯度（DEV；2026-12-28）
+
+### 1. 问题与任务定义
+
+E051（§2.2.326）decoder stop-grad 修复了 E050 的 P013 prior_all（+.530→+.279 pass）、P013 prefix_gain（.332 高于 A0）与 CM-NP 分支 own（+.984→+.369 改善），T2T 主门保持（specificity +.449、usage +.741），但 grounded own +.0532 窄越 +.05、CM-NP 分支 own +.369 仍越 +.15：此时 rewrite 分支只剩 **text_encoder 梯度**改变共享编码器。候选 E052：
+- 新增 opt-in 残差适配器 `z' = z + A(z)`，`A` 为 `dim→dim` 线性层，权重与偏置**零初始化**（初始恒等）；默认关闭（`t2t_rewrite_adapter=False`），旧行为逐位不变；
+- rewrite 分支：对 `text_online` 输出 `_tcomp_z` 做 detach（阻断 encoder 梯度），再经适配器 `z' = z + A(z)`，decoder 参数冻结（沿用 §2.2.326 stop-grad）→ rewrite CE 只更新适配器参数；标准单 caption 任务不经过适配器，正常更新 encoder/decoder；
+- T2T 端点（rewrite query 含分隔 token 109）在 `text_online` 输出后应用同一适配器；单 caption 任务/端点不应用适配器。
+- A0=E046 B raw；manifest/其余配置与 E051 B 相同；主门仍为 T2T 双门 + grounded/CM/P013/image/T2I guards。
+
+### 2. 梯度隔离与 Lean
+
+设 encoder 输出 `z`，适配器参数 `w`（标量模型 `A_w(z)=w z`），rewrite 风险 `R(w)=(z + w z - y)^2`（`z` 已 detach，作为常量）：
+- `w=0` 时 `z'=z`（恒等，初始等价 A0 路径）；
+- `∂R/∂w = 2(z+wz-y) z`，在 `w=0` 为 `2(z-y)z`（一般非零，适配器可学）；
+- 标准单 caption 损失 `S(z)` 不经过适配器，`∂S/∂w = 0`；rewrite 对 encoder 梯度被 detach 阻断为 0、对 decoder 梯度被冻结为 0。
+因此总梯度：`∇_{encoder} L = ∇_{encoder} L_std`、`∇_{decoder} L = ∇_{decoder} L_std`、`∇_w L = ∇_w L_rewrite`；标准表征/先验完全由单 caption 任务决定，rewrite 仅学一个连续 Z 残差映射，不引入噪声/离散码本，decoder 仍只读 Z'。
+
+Lean `T2TAdapter` 节：
+- `L_T2T_adapter_zero_init`：`z + 0*z = z`（零初始化恒等）；
+- `L_T2T_adapter_w_grad`：`HasDerivAt ((fun w' => z + w'*z - y)^2) (2*(z+w*z-y)*z) w`（适配器参数梯度非零，可学）；
+- `L_T2T_adapter_std_independent`：`HasDerivAt (fun _ => s) 0 w`（标准损失不依赖适配器参数）。
+
+### 3. 实现映射与代价
+
+- `model/optin/config.py` 新增 `t2t_rewrite_adapter: bool = False`；`training/optin/cli.py` 新增 `--t2t-rewrite-adapter`；`training/train.py` resume 显式覆盖 tuple 加入该字段。
+- `model/jepa.py`：当 `t2t_rewrite_adapter=True` 构造 `self.t2t_adapter = nn.Linear(cfg.dim, cfg.dim)` 且 weight/bias 零初始化；旧 checkpoint 无该模块时在 `load_state_dict_for_restore` 的 `allowed_missing` 放行 `t2t_adapter.`（仅模块存在时）；`state_dict_for_save` 自动包含。
+- `training/losses.py` rewrite 分支：`_tcomp_z_det = _tcomp_z.detach()`；若适配器存在 `_tcomp_z_rew = _tcomp_z_det + model.t2t_adapter(_tcomp_z_det)`，否则原路径；decoder 冻结在 adapter 启用时强制开启（或由 `t2t_freeze_rewrite_decoder` 控制；E052 两者均 True）。
+- `experiments/.../t2t_rewrite_endpoint.py`：rewrite query 的 `text_online` 输出后若模型有 `t2t_adapter` 且 cfg 开启，则 `z = z + model.t2t_adapter(z)`；own/donor/no-prefix 三个 rewrite query 都应用。
+- 代价：新增 `dim^2+dim` 参数（0.3B 档 dim≈? 线性层 <1M），无新增前向（只一次线性层）；B=1/g=4 兼容，GPU 友善；checkpoint 增加 adapter 权重。
+- CPU 测试：新增 `test_t2t_rewrite_adapter_zero_init_and_stopgrad`：adapter 零初始化时 `z + adapter(z) == z`；detach 输入后 `z.grad is None` 且 adapter 参数有梯度；tiny 模型 opt-in forward/backward 有限；默认 False 不创建 adapter。
+- 未证边界：L-T2T-11/12/13 只证标量恒等/梯度/标准独立性，不证高维线性适配器容量足以学会 caption rewrite 或 T2T 端点通过；适配器只作用于 rewrite query，可能与标准单 caption 表示分布略有差异；E052 仍是 100 步单 seed screen，不默认化。
+
+### 4. Lean 形式化清单（2026-12-28 追加）
+
+`FourTaskComposition.lean` 新增 `T2TAdapter` 节：`L_T2T_adapter_zero_init`、`L_T2T_adapter_w_grad`、`L_T2T_adapter_std_independent`；`lake build` 通过，`#print axioms` 仅 `[propext, Classical.choice, Quot.sound]`。
+
+<a id="sec-2.2.327"></a>
+## §2.2.327 T2T rewrite 零初始化残差适配器：完全隔离 rewrite 梯度（DEV；2026-12-28）
+
+### 1. 问题与任务定义
+
+E051（§2.2.326）decoder stop-grad 修复了 E050 的 P013 prior_all（+.530→+.279 pass）、P013 prefix_gain（.332 高于 A0）与 CM-NP 分支 own（+.984→+.369 改善），T2T 主门保持（specificity +.449、usage +.741），但 grounded own +.0532 窄越 +.05、CM-NP 分支 own +.369 仍越 +.15：此时 rewrite 分支只剩 **text_encoder 梯度**改变共享编码器。候选 E052：
+- 新增 opt-in 残差适配器 `z' = z + A(z)`，`A` 为 `dim→dim` 线性层，权重与偏置**零初始化**（初始恒等）；默认关闭（`t2t_rewrite_adapter=False`），旧行为逐位不变；
+- rewrite 分支：对 `text_online` 输出 `_tcomp_z` 做 detach（阻断 encoder 梯度），再经适配器 `z' = z + A(z)`，decoder 参数冻结（沿用 §2.2.326 stop-grad）→ rewrite CE 只更新适配器参数；标准单 caption 任务不经过适配器，正常更新 encoder/decoder；
+- T2T 端点（rewrite query 含分隔 token 109）在 `text_online` 输出后应用同一适配器；单 caption 任务/端点不应用适配器。
+- A0=E046 B raw；manifest/其余配置与 E051 B 相同；主门仍为 T2T 双门 + grounded/CM/P013/image/T2I guards。
+
+### 2. 梯度隔离与 Lean
+
+设 encoder 输出 `z`，适配器参数 `w`（标量模型 `A_w(z)=w z`），rewrite 风险 `R(w)=(z + w z - y)^2`（`z` 已 detach，作为常量）：
+- `w=0` 时 `z'=z`（恒等，初始等价 A0 路径）；
+- `∂R/∂w = 2(z+wz-y) z`，在 `w=0` 为 `2(z-y)z`（一般非零，适配器可学）；
+- 标准单 caption 损失 `S(z)` 不经过适配器，`∂S/∂w = 0`；rewrite 对 encoder 梯度被 detach 阻断为 0、对 decoder 梯度被冻结为 0。
+因此总梯度：`∇_{encoder} L = ∇_{encoder} L_std`、`∇_{decoder} L = ∇_{decoder} L_std`、`∇_w L = ∇_w L_rewrite`；标准表征/先验完全由单 caption 任务决定，rewrite 仅学一个连续 Z 残差映射，不引入噪声/离散码本，decoder 仍只读 Z'。
+
+Lean `T2TAdapter` 节：
+- `L_T2T_adapter_zero_init`：`z + 0*z = z`（零初始化恒等）；
+- `L_T2T_adapter_w_grad`：`HasDerivAt ((fun w' => z + w'*z - y)^2) (2*(z+w*z-y)*z) w`（适配器参数梯度非零，可学）；
+- `L_T2T_adapter_std_independent`：`HasDerivAt (fun _ => s) 0 w`（标准损失不依赖适配器参数）。
+
+### 3. 实现映射与代价
+
+- `model/optin/config.py` 新增 `t2t_rewrite_adapter: bool = False`；`training/optin/cli.py` 新增 `--t2t-rewrite-adapter`；`training/train.py` resume 显式覆盖 tuple 加入该字段。
+- `model/jepa.py`：当 `t2t_rewrite_adapter=True` 构造 `self.t2t_adapter = nn.Linear(cfg.dim, cfg.dim)` 且 weight/bias 零初始化；旧 checkpoint 无该模块时在 `load_state_dict_for_restore` 的 `allowed_missing` 放行 `t2t_adapter.`（仅模块存在时）；`state_dict_for_save` 自动包含。
+- `training/losses.py` rewrite 分支：`_tcomp_z_det = _tcomp_z.detach()`；若适配器存在 `_tcomp_z_rew = _tcomp_z_det + model.t2t_adapter(_tcomp_z_det)`，否则原路径；decoder 冻结在 adapter 启用时强制开启（或由 `t2t_freeze_rewrite_decoder` 控制；E052 两者均 True）。
+- `experiments/.../t2t_rewrite_endpoint.py`：rewrite query 的 `text_online` 输出后若模型有 `t2t_adapter` 且 cfg 开启，则 `z = z + model.t2t_adapter(z)`；own/donor/no-prefix 三个 rewrite query 都应用。
+- 代价：新增 `dim^2+dim` 参数（0.3B 档 dim≈? 线性层 <1M），无新增前向（只一次线性层）；B=1/g=4 兼容，GPU 友善；checkpoint 增加 adapter 权重。
+- CPU 测试：新增 `test_t2t_rewrite_adapter_zero_init_and_stopgrad`：adapter 零初始化时 `z + adapter(z) == z`；detach 输入后 `z.grad is None` 且 adapter 参数有梯度；tiny 模型 opt-in forward/backward 有限；默认 False 不创建 adapter。
+- 未证边界：L-T2T-11/12/13 只证标量恒等/梯度/标准独立性，不证高维线性适配器容量足以学会 caption rewrite 或 T2T 端点通过；适配器只作用于 rewrite query，可能与标准单 caption 表示分布略有差异；E052 仍是 100 步单 seed screen，不默认化。
+
+### 4. Lean 形式化清单（2026-12-28 追加）
+
+`FourTaskComposition.lean` 新增 `T2TAdapter` 节：`L_T2T_adapter_zero_init`、`L_T2T_adapter_w_grad`、`L_T2T_adapter_std_independent`；`lake build` 通过，`#print axioms` 仅 `[propext, Classical.choice, Quot.sound]`。
+
+<a id="sec-2.2.328"></a>
+## §2.2.328 双 caption 样本双 text_comp：主视图 ratio 标准补全 + 完整视图 adapter rewrite（DEV；2026-12-28）
+
+### 1. 问题与任务定义
+
+E052（§2.2.327）残差适配器隔离 rewrite 后，grounded（+.0479 ≤+.05）、P013（own 5.707/prefix .275/prior 5.858）、CM-P（+.0007）、image/T2I 全过，T2T 主门通过（specificity +.412、usage +.514），仅 CM-NP 分支 own +.337 越 +.15。E052 中双 caption 样本（50%）的 text_comp 槽位被 rewrite adapter 占用，标准 prefix→suffix 文本补全频率从 A0 的 100% 降到 50%；CM-NP 分支 own（无 prompt 文本补全）退化与频率减半一致。候选 E053：
+- 双 caption 样本（含 109、双视图激活）**同时**计算两个 text_comp 损失：
+  1. **主视图 ratio text_comp**：用主视图（109 前单 caption A）按 `text_comp_ratio` 切 prefix→suffix，标准 `text_online → text_decoder`（与 A0 同权重，更新 encoder/decoder）；
+  2. **完整视图 rewrite text_comp**：用完整 A+109+B，query 保留 A+109、mask 109 后 B，经 detach encoder + 零初始化 adapter + 冻结 decoder（§2.2.327），只更新 adapter；
+- 单 caption 样本（无 109）只算 ratio text_comp（旧行为）；`text_comp` 总损失为两者之和（都乘现有 `text_comp_weight`）；默认新增 flag `t2t_keep_primary_text_comp=False` 时逐位保持 E052 行为。
+- 其余配置/manifest 与 E052 B 相同；A0=E046 B raw；主门仍为 T2T 双门 + grounded/CM/P013/image/T2I guards。
+
+### 2. 目标集与梯度
+
+主视图 ratio suffix 只位于 caption A 内（109 之前）；rewrite suffix 只位于 109 之后（caption B）；两 suffix 目标集不相交（分隔符不属于任一）。标准主视图损失 `S(z)` 不依赖 adapter 参数 `w`；rewrite 损失 `R(w)` 的 encoder 输入已 detach、decoder 冻结，只依赖 `w`。因此 `∇_z (S + R) = ∇_z S`（主视图标准梯度不被 rewrite 常数/辅助项污染），`∇_w (S + R) = ∇_w R`（adapter 只学 rewrite）；标准 text_comp 频率在所有样本上恢复 100%，与 A0 对齐。
+
+Lean `T2TDualTextComp` 节：
+- `L_T2T_dual_primary_grad`：`HasDerivAt (fun z => (z-ds)^2 + c) (2(z-ds)) z`（附加 rewrite 常数不改变主视图梯度）；
+- `L_T2T_dual_rewrite_std_independent`：`HasDerivAt (fun _ => s) 0 w`（标准损失对 adapter 参数导数为 0）。
+
+### 3. 实现映射与代价
+
+- `model/optin/config.py` 新增 `t2t_keep_primary_text_comp: bool = False`；`training/optin/cli.py` 新增 `--t2t-keep-primary-text-comp`；`training/train.py` resume 显式覆盖 tuple 加入该字段。
+- `training/losses.py` text_comp 块：当 split 主视图激活且 `t2t_keep_primary_text_comp` 为 True 时，额外计算主视图 ratio 分支（标准 encoder/decoder，不冻结），与 rewrite adapter 分支相加为 `recon_txt_comp`；统计取两者平均 CE 与总 suffix token 数；默认 False 完全保持旧路径。
+- 无新增参数/模块；多一次主视图 text_online/decoder 前向（仅双 caption 样本，B=1/g=4 可承受）；GPU 友善。
+- CPU 测试：新增 `test_t2t_keep_primary_text_comp_dual_branch`：tiny 模型 split id + adapter + keep_primary True 前向/反向有限；统计 `text_comp_suffix_tokens` 等于主视图 ratio suffix + rewrite suffix 之和；默认 False 与 E052 行为一致（suffix tokens 仅 rewrite）；运行 pytest。
+- 未证边界：L-T2T-14/15 只证标量主视图梯度与 adapter 独立性，不证 CM-NP 分支完全恢复或双 text_comp 权重/梯度比例最优；主视图与 rewrite 共用 encoder 输出但 rewrite detach；E053 仍是 100 步单 seed screen，不默认化。
+
+### 4. Lean 形式化清单（2026-12-28 追加）
+
+`FourTaskComposition.lean` 新增 `T2TDualTextComp` 节：`L_T2T_dual_primary_grad`、`L_T2T_dual_rewrite_std_independent`；`lake build` 通过，`#print axioms` 仅 `[propext, Classical.choice, Quot.sound]`。
+
+<a id="sec-2.2.328"></a>
+## §2.2.328 双 caption 样本双 text_comp：主视图 ratio 标准补全 + 完整视图 adapter rewrite（DEV；2026-12-28）
+
+### 1. 问题与任务定义
+
+E052（§2.2.327）残差适配器隔离 rewrite 后，grounded（+.0479 ≤+.05）、P013（own 5.707/prefix .275/prior 5.858）、CM-P（+.0007）、image/T2I 全过，T2T 主门通过（specificity +.412、usage +.514），仅 CM-NP 分支 own +.337 越 +.15。E052 中双 caption 样本（50%）的 text_comp 槽位被 rewrite adapter 占用，标准 prefix→suffix 文本补全频率从 A0 的 100% 降到 50%；CM-NP 分支 own（无 prompt 文本补全）退化与频率减半一致。候选 E053：
+- 双 caption 样本（含 109、双视图激活）**同时**计算两个 text_comp 损失：
+  1. **主视图 ratio text_comp**：用主视图（109 前单 caption A）按 `text_comp_ratio` 切 prefix→suffix，标准 `text_online → text_decoder`（与 A0 同权重，更新 encoder/decoder）；
+  2. **完整视图 rewrite text_comp**：用完整 A+109+B，query 保留 A+109、mask 109 后 B，经 detach encoder + 零初始化 adapter + 冻结 decoder（§2.2.327），只更新 adapter；
+- 单 caption 样本（无 109）只算 ratio text_comp（旧行为）；`text_comp` 总损失为两者之和（都乘现有 `text_comp_weight`）；默认新增 flag `t2t_keep_primary_text_comp=False` 时逐位保持 E052 行为。
+- 其余配置/manifest 与 E052 B 相同；A0=E046 B raw；主门仍为 T2T 双门 + grounded/CM/P013/image/T2I guards。
+
+### 2. 目标集与梯度
+
+主视图 ratio suffix 只位于 caption A 内（109 之前）；rewrite suffix 只位于 109 之后（caption B）；两 suffix 目标集不相交（分隔符不属于任一）。标准主视图损失 `S(z)` 不依赖 adapter 参数 `w`；rewrite 损失 `R(w)` 的 encoder 输入已 detach、decoder 冻结，只依赖 `w`。因此 `∇_z (S + R) = ∇_z S`（主视图标准梯度不被 rewrite 常数/辅助项污染），`∇_w (S + R) = ∇_w R`（adapter 只学 rewrite）；标准 text_comp 频率在所有样本上恢复 100%，与 A0 对齐。
+
+Lean `T2TDualTextComp` 节：
+- `L_T2T_dual_primary_grad`：`HasDerivAt (fun z => (z-ds)^2 + c) (2(z-ds)) z`（附加 rewrite 常数不改变主视图梯度）；
+- `L_T2T_dual_rewrite_std_independent`：`HasDerivAt (fun _ => s) 0 w`（标准损失对 adapter 参数导数为 0）。
+
+### 3. 实现映射与代价
+
+- `model/optin/config.py` 新增 `t2t_keep_primary_text_comp: bool = False`；`training/optin/cli.py` 新增 `--t2t-keep-primary-text-comp`；`training/train.py` resume 显式覆盖 tuple 加入该字段。
+- `training/losses.py` text_comp 块：当 split 主视图激活且 `t2t_keep_primary_text_comp` 为 True 时，额外计算主视图 ratio 分支（标准 encoder/decoder，不冻结），与 rewrite adapter 分支相加为 `recon_txt_comp`；统计取两者平均 CE 与总 suffix token 数；默认 False 完全保持旧路径。
+- 无新增参数/模块；多一次主视图 text_online/decoder 前向（仅双 caption 样本，B=1/g=4 可承受）；GPU 友善。
+- CPU 测试：新增 `test_t2t_keep_primary_text_comp_dual_branch`：tiny 模型 split id + adapter + keep_primary True 前向/反向有限；统计 `text_comp_suffix_tokens` 等于主视图 ratio suffix + rewrite suffix 之和；默认 False 与 E052 行为一致（suffix tokens 仅 rewrite）；运行 pytest。
+- 未证边界：L-T2T-14/15 只证标量主视图梯度与 adapter 独立性，不证 CM-NP 分支完全恢复或双 text_comp 权重/梯度比例最优；主视图与 rewrite 共用 encoder 输出但 rewrite detach；E053 仍是 100 步单 seed screen，不默认化。
+
+### 4. Lean 形式化清单（2026-12-28 追加）
+
+`FourTaskComposition.lean` 新增 `T2TDualTextComp` 节：`L_T2T_dual_primary_grad`、`L_T2T_dual_rewrite_std_independent`；`lake build` 通过，`#print axioms` 仅 `[propext, Classical.choice, Quot.sound]`。

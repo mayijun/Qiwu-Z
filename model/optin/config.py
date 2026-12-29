@@ -54,6 +54,28 @@ class OptInConfig:
     pgsa_nrs_semantic_rank: int = 16
     pgsa_nrs_noise_rank: int = 8
     pgsa_nrs_update_every: int = 10
+    # Fiber-preserving extensions (opt-in; default 0 keeps legacy shrink path
+    # bitwise unchanged): match/floor noise-share and penalize semantic-fiber
+    # coupling proxy (documented in docs/z-spt-submersion-noise-session.md).
+    pgsa_nrs_fiber_target_weight: float = 0.0
+    pgsa_nrs_fiber_target_share: float = 0.05
+    pgsa_nrs_fiber_noncollapse_weight: float = 0.0
+    pgsa_nrs_fiber_floor_share: float = 0.02
+    pgsa_nrs_coupling_weight: float = 0.0
+    # Definition E0 endogenous metric head (opt-in; default off/identity).
+    pgsa_nrs_metric_head_enabled: bool = False
+    pgsa_nrs_metric_head_hidden: int = 32
+    pgsa_nrs_metric_head_cond_max: float = 100.0
+    pgsa_nrs_metric_head_stopgrad_inputs: bool = True
+    # Shared-noise semantic invariance (opt-in; default off).
+    pgsa_nrs_invariance_weight: float = 0.0
+    pgsa_nrs_invariance_noise_scale: float = 0.1
+    pgsa_nrs_invariance_stopgrad_target: bool = True
+    pgsa_nrs_invariance_mse_weight: float = 1.0
+    pgsa_nrs_invariance_cos_weight: float = 1.0
+    pgsa_nrs_invariance_image_weight: float = 1.0
+    pgsa_nrs_invariance_text_weight: float = 1.0
+    pgsa_nrs_invariance_text_logit_weight: float = 0.1
 
     # —— DEV §2.2.312 PSO-Loss v1（A1a：仅共享 CE 软熵增益加权；默认关闭）——
     # 权重来自冻结离线 manifest（按 image_path 对齐 semantic content 位置），
@@ -75,6 +97,12 @@ class OptInConfig:
     text_comp_ratio: float = 0.5
     # DEV §2.2.323：>=0 时 text_comp 以该分隔 token 后的内容为 suffix（T2T rewrite），-1=ratio。
     text_comp_split_token_id: int = -1
+    # DEV §2.2.326：rewrite 分支对 text_decoder 参数 stop-grad（仅 encoder 学 rewrite）。
+    t2t_freeze_rewrite_decoder: bool = False
+    # DEV §2.2.327：rewrite 分支零初始化残差适配器（仅 adapter 更新，隔离 encoder/decoder）。
+    t2t_rewrite_adapter: bool = False
+    # DEV §2.2.328：双 caption 样本同时保留主视图 ratio text_comp（恢复标准频率 100%）。
+    t2t_keep_primary_text_comp: bool = False
 
     # —— DEV §2.2.315 图像接地文本补全（grounded prefix→suffix，opt-in；默认关闭）——
     # 同 text_comp 的 query/suffix，但经 txt_from_img 读取干净图像 token img_tokens；

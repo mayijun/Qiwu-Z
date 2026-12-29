@@ -817,7 +817,23 @@ class MultimodalJEPA(nn.Module):
                 semantic_rank=int(getattr(cfg, "pgsa_nrs_semantic_rank", 16)),
                 noise_rank=int(getattr(cfg, "pgsa_nrs_noise_rank", 8)),
                 update_every=int(getattr(cfg, "pgsa_nrs_update_every", 10)),
+                metric_head_enabled=bool(getattr(
+                    cfg, "pgsa_nrs_metric_head_enabled", False)),
+                metric_head_hidden=int(getattr(
+                    cfg, "pgsa_nrs_metric_head_hidden", 32)),
+                metric_head_cond_max=float(getattr(
+                    cfg, "pgsa_nrs_metric_head_cond_max", 100.0)),
+                metric_head_stopgrad_inputs=bool(getattr(
+                    cfg, "pgsa_nrs_metric_head_stopgrad_inputs", True)),
             )
+        # DEV §2.2.327：rewrite 分支零初始化残差适配器。注册顺序必须位于
+        # __init__ 最末尾，使新参数处于 model.parameters() 尾部（旧 ckpt resume
+        # 时 optimizer 前缀保留逻辑依赖该顺序）。
+        self.t2t_adapter = None
+        if bool(getattr(cfg, "t2t_rewrite_adapter", False)):
+            self.t2t_adapter = nn.Linear(cfg.dim, cfg.dim)
+            nn.init.zeros_(self.t2t_adapter.weight)
+            nn.init.zeros_(self.t2t_adapter.bias)
 
     def _reset_ac_buffer(self):
         """清空本 optimizer step 的 M̄ window 与只读诊断缓冲。
@@ -1545,6 +1561,10 @@ class MultimodalJEPA(nn.Module):
             # DEV §2.2.198：M4 cross-attn 是 opt-in 新模块；旧 ckpt 没有这些参数时从
             # 初始化开始，开启后由训练学习（关闭时模块不存在，不影响旧路径）。
             allowed_missing += ("text_decoder.source_cross_attn.",)
+        if getattr(self, "t2t_adapter", None) is not None:
+            # DEV §2.2.327：零初始化残差适配器是 opt-in 新模块；旧 ckpt 没有参数时
+            # 从零初始化开始（初始恒等）。
+            allowed_missing += ("t2t_adapter.",)
         def _allowed_new_ssm_readout(key):
             # C282：旧 ckpt 没有 cd_rms 的 c_proj/d/gamma；它们使用零门控初始化。
             # 仅当前结构确实为 cd_rms 时放行，不能吞掉其他缺失张量。

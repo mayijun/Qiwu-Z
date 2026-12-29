@@ -1409,6 +1409,31 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
     _pgsa_sr = int(_pgsa_get("pgsa_nrs_semantic_rank", 16))
     _pgsa_nr = int(_pgsa_get("pgsa_nrs_noise_rank", 8))
     _pgsa_every = int(_pgsa_get("pgsa_nrs_update_every", 10))
+    _pgsa_fiber_target_w = float(_pgsa_get("pgsa_nrs_fiber_target_weight", 0.0))
+    _pgsa_fiber_target_share = float(_pgsa_get("pgsa_nrs_fiber_target_share", 0.05))
+    _pgsa_fiber_nc_w = float(_pgsa_get("pgsa_nrs_fiber_noncollapse_weight", 0.0))
+    _pgsa_fiber_floor_share = float(_pgsa_get("pgsa_nrs_fiber_floor_share", 0.02))
+    _pgsa_coupling_w = float(_pgsa_get("pgsa_nrs_coupling_weight", 0.0))
+    _pgsa_metric_head_enabled = bool(_pgsa_get("pgsa_nrs_metric_head_enabled", False))
+    _pgsa_metric_head_hidden = int(_pgsa_get("pgsa_nrs_metric_head_hidden", 32))
+    _pgsa_metric_head_cond_max = float(
+        _pgsa_get("pgsa_nrs_metric_head_cond_max", 100.0))
+    _pgsa_metric_head_stopgrad = bool(
+        _pgsa_get("pgsa_nrs_metric_head_stopgrad_inputs", True))
+    _pgsa_inv_w = float(_pgsa_get("pgsa_nrs_invariance_weight", 0.0))
+    _pgsa_inv_scale = float(_pgsa_get("pgsa_nrs_invariance_noise_scale", 0.1))
+    _pgsa_inv_stopgrad = bool(
+        _pgsa_get("pgsa_nrs_invariance_stopgrad_target", True))
+    _pgsa_inv_mse_w = float(
+        _pgsa_get("pgsa_nrs_invariance_mse_weight", 1.0))
+    _pgsa_inv_cos_w = float(
+        _pgsa_get("pgsa_nrs_invariance_cos_weight", 1.0))
+    _pgsa_inv_img_w = float(
+        _pgsa_get("pgsa_nrs_invariance_image_weight", 1.0))
+    _pgsa_inv_txt_w = float(
+        _pgsa_get("pgsa_nrs_invariance_text_weight", 1.0))
+    _pgsa_inv_txt_logit_w = float(
+        _pgsa_get("pgsa_nrs_invariance_text_logit_weight", 0.1))
     for _pgsa_name, _pgsa_val in (
             ("pgsa_nrs_align_weight", _pgsa_align_w),
             ("pgsa_nrs_noise_weight", _pgsa_noise_w),
@@ -1416,7 +1441,20 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
             ("pgsa_nrs_lambda", _pgsa_lambda),
             ("pgsa_nrs_ema_decay", _pgsa_decay),
             ("pgsa_nrs_gamma", _pgsa_gamma),
-            ("pgsa_nrs_gate_ema_beta", _pgsa_beta)):
+            ("pgsa_nrs_gate_ema_beta", _pgsa_beta),
+            ("pgsa_nrs_fiber_target_weight", _pgsa_fiber_target_w),
+            ("pgsa_nrs_fiber_target_share", _pgsa_fiber_target_share),
+            ("pgsa_nrs_fiber_noncollapse_weight", _pgsa_fiber_nc_w),
+            ("pgsa_nrs_fiber_floor_share", _pgsa_fiber_floor_share),
+            ("pgsa_nrs_coupling_weight", _pgsa_coupling_w),
+            ("pgsa_nrs_metric_head_cond_max", _pgsa_metric_head_cond_max),
+            ("pgsa_nrs_invariance_weight", _pgsa_inv_w),
+            ("pgsa_nrs_invariance_noise_scale", _pgsa_inv_scale),
+            ("pgsa_nrs_invariance_mse_weight", _pgsa_inv_mse_w),
+            ("pgsa_nrs_invariance_cos_weight", _pgsa_inv_cos_w),
+            ("pgsa_nrs_invariance_image_weight", _pgsa_inv_img_w),
+            ("pgsa_nrs_invariance_text_weight", _pgsa_inv_txt_w),
+            ("pgsa_nrs_invariance_text_logit_weight", _pgsa_inv_txt_logit_w)):
         if not math.isfinite(_pgsa_val):
             raise ValueError(f"{_pgsa_name} 必须为有限数")
     if _pgsa_align_w < 0.0 or _pgsa_noise_w < 0.0:
@@ -1425,6 +1463,30 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
         raise ValueError("pgsa_nrs_gate_c 必须 >0")
     if not (0.0 <= _pgsa_lambda <= 1.0):
         raise ValueError("pgsa_nrs_lambda 必须在 [0,1]")
+    if _pgsa_fiber_target_w < 0.0 or _pgsa_fiber_nc_w < 0.0 or _pgsa_coupling_w < 0.0:
+        raise ValueError(
+            "pgsa_nrs_fiber_target_weight/fiber_noncollapse_weight/coupling_weight 必须 >=0")
+    if not (0.0 <= _pgsa_fiber_target_share <= 1.0):
+        raise ValueError("pgsa_nrs_fiber_target_share 必须在 [0,1]")
+    if not (0.0 <= _pgsa_fiber_floor_share <= 1.0):
+        raise ValueError("pgsa_nrs_fiber_floor_share 必须在 [0,1]")
+    if _pgsa_metric_head_hidden < 1:
+        raise ValueError("pgsa_nrs_metric_head_hidden 必须 >=1")
+    if _pgsa_metric_head_cond_max <= 1.0:
+        raise ValueError("pgsa_nrs_metric_head_cond_max 必须 >1")
+    if _pgsa_inv_w < 0.0 or _pgsa_inv_scale < 0.0:
+        raise ValueError(
+            "pgsa_nrs_invariance_weight/noise_scale 必须 >=0")
+    if _pgsa_inv_mse_w < 0.0 or _pgsa_inv_cos_w < 0.0:
+        raise ValueError(
+            "pgsa_nrs_invariance_mse_weight/cos_weight 必须 >=0")
+    if (_pgsa_inv_img_w < 0.0 or _pgsa_inv_txt_w < 0.0
+            or _pgsa_inv_txt_logit_w < 0.0):
+        raise ValueError(
+            "pgsa_nrs_invariance_image_weight/text_weight/text_logit_weight 必须 >=0")
+    if (_pgsa_metric_head_enabled or _pgsa_inv_w > 0.0) and not _pgsa_on:
+        raise ValueError(
+            "pgsa_nrs_metric_head_enabled/invariance_weight 要求 pgsa_nrs_enabled=True")
     if _pgsa_anneal < 0:
         raise ValueError("pgsa_nrs_anneal_steps 必须 >=0")
     if not (0.0 < _pgsa_decay <= 1.0):

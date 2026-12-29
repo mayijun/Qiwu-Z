@@ -3,10 +3,14 @@
 > **关注问题**：训练目标与损失设计：JEPA/重建/cross-pred/CE/margin/对比/InfoNCE/HSIC/蒸馏/辅助损失、损失权重/课程/PAC/正则项/多目标调度与目标形式诊断。
 > **相关方向**：[Decoder 源消费、reader 与源条件通路](decoder-source.md)、[反塌缩、表示几何与谱健康](anticollapse-geometry.md)、[训练、优化器、调度与恢复](training-optimizer.md)、[读出、线性探针与检索/语义测量](readout-probe.md)
 > 返回 [方向索引](README.md) · [实验文档索引](../../../Experiments.md)
-> 共 **59** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
+> 共 **63** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
 
 | 日期 | 实验 | 标题/简报 | 状态/裁决 | 其他方向 |
 |---|---|---|---|---|
+| 2026-12-28 | [E052](../../../experiments/2026-12-28_e052-t2t-rewrite-adapter-screen-s100/README.md) | [E] E052 T2T rewrite 零初始化残差适配器 100 步 screen | `screen_fail_guards_or_i2t_degraded`（不默认化）：T2T PASS（own 5.9964、specificity +.4124、usage +.5137）；grounded +.0479、P013 全 pass、CM-P +.0007；仅 CM-NP 分支 own +.3370 FAIL | [数据/评测](data-eval-protocol.md) |
+| 2026-12-28 | [E051](../../../experiments/2026-12-28_e051-t2t-decoder-freeze-screen-s100/README.md) | [E] E051 T2T rewrite 分支 decoder stop-grad 100 步 screen | `screen_fail_guards_or_i2t_degraded`（不默认化）：T2T PASS（own 5.8912、specificity +.4485、usage +.7415）；P013 全 pass（prefix .3324、prior 5.9549）；CM-P 保持；但 grounded own +.0532 窄越、CM-NP 分支 own +.3685 FAIL | [数据/评测](data-eval-protocol.md) |
+| 2026-12-28 | [E050](../../../experiments/2026-12-28_e050-t2t-two-view-screen-s100/README.md) | [E] E050 T2T 双视图分解 100 步 screen | `screen_fail_guards_or_i2t_degraded`（不默认化）：T2T PASS（own 5.5566、specificity +.4233、usage +.8824）；grounded pass +.0409、CM-P 分支 −.0036、CM-NP shared dspec .944 改善；但 P013 prior_all +.5299、CM-NP 分支 own +.9844 FAIL | [数据/评测](data-eval-protocol.md) |
+| 2026-12-28 | [E049](../../../experiments/2026-12-28_e049-t2t-mixed-manifest-screen-s100/README.md) | [E] E049 T2T 混合单/双 caption + split 缺省回退 100 步 screen | `screen_fail_guards_or_i2t_degraded`（不默认化）：T2T PASS（own 5.6208、specificity +.4128、usage +.6363）；grounded +.3556、CM-P own +.1668、CM-NP own +.2517 仍退化；P013 prefix .1642、T2I/image 改善 | [数据/评测](data-eval-protocol.md) |
 | 2026-12-28 | [E048](../../../experiments/2026-12-28_e048-t2t-rewrite-screen-s100/README.md) | [E] E048 T2T caption rewrite 100 步 screen | `screen_fail_guards_or_i2t_degraded`（不默认化）：T2T 主门 PASS（own 5.5217、specificity +.3866、usage +.6537；n=941；受控 edit）；但 grounded own +.5251、CM-P 分支 own +.3368、P013 prefix_gain −.0005；双 caption 替换单 caption 分布有害 | [数据/评测](data-eval-protocol.md) |
 | 2026-12-28 | [E045](../../../experiments/2026-12-28_e045-spt-linear-nopathcost-screen-s100/README.md) | [E] E045 SPT linear+box+path_cost=0 100 步 screen | `screen_pass_spt_active_with_i2t_gain`（mixed caveat，不默认化）：text SPT step .1993/disp .02371；grounded own −.0167；CM-NP branch own +.3648 退化 | [数据/评测](data-eval-protocol.md) |
 | 2026-12-28 | [E046](../../../experiments/2026-12-28_e046-t2i-spt-imgcross-screen-s100/README.md) | [E] E046 T2I SPT `img_from_txt` 100 步 screen | `screen_pass_t2i_spt_gain`（增益极小，不默认化）：T2I own −3.26e−5、donor−own +5.65e−5；img SPT step .1453/disp 1.5202；CM-NP branch own −.2716；guards pass | [数据/评测](data-eval-protocol.md) |

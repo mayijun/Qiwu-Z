@@ -5,7 +5,7 @@
 > **相关实验方向**：[训练、优化器、调度与恢复](../../docs/experiments/experiment-index/training-optimizer.md) · [数据、评测与实验协议审计](../../docs/experiments/experiment-index/data-eval-protocol.md) · [损失目标、蒸馏与训练目标设计](../../docs/experiments/experiment-index/loss-objective.md)
 > **相关功能页**：[损失目标、跨模态 CE、对比与蒸馏](loss-objective.md) · [推理、算子谱系、时间轴与反馈](reasoning-operator.md) · [损失与跨模态诊断（§2.2.16 C 系列及证据）](loss-diagnostics.md) · [语义对齐、坐标帧与源接口](alignment-coordinate.md)
 > 返回 [功能索引](README.md) · [math.md](../../math.md) · [全量章节路由](../section-index.md) · [现行契约](../current-contract.md)
-> 共 **38** 条（现行 3 / DEV 32 / 归档 3 / 混合 0）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
+> 共 **42** 条（现行 3 / DEV 36 / 归档 3 / 混合 0）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
 
 | 章节 | 功能 / 主题（检索关键词） | 状态 | Lean 证明（lean-math） |
 |---|---|---|---|
@@ -52,3 +52,6 @@
 | [§2.2.323](../dev.md#sec-2.2.323) | T2T caption rewrite：双 caption `\n\n`(token 109) 分隔 + `text_comp_split_token_id` 边界 suffix mask；新端点 detail957 source→target 改写；Lean L-T2T-1 | DEV | [FourTaskComposition.lean](../../lean-math/LeanMath/Reasoning/FourTaskComposition.lean) |
 | [§2.2.324](../dev.md#sec-2.2.324) | T2T 混合单/双 caption manifest + `text_comp_split_token_id` 缺省回退 ratio mask；单 caption 保持旧行为；Lean L-T2T-2/3/4 | DEV | [FourTaskComposition.lean](../../lean-math/LeanMath/Reasoning/FourTaskComposition.lean) |
 | [§2.2.325](../dev.md#sec-2.2.325) | 模态无关统一训练协议接口（P3）：`ModalitySpec`（encoder/decoder/target_spaces/loss_adapters/condition_slots）+ `TaskSpec`（source/target/space/mask/weight/mode）；legacy 映射与默认关闭；B=1/g=4、空源/空目标；Lean U1–U10 | DEV | [UnifiedTaskProtocol.lean](../../lean-math/LeanMath/Reasoning/UnifiedTaskProtocol.lean) |
+| [§2.2.326](../dev.md#sec-2.2.326) | rewrite 分支 text_decoder 参数 stop-grad（`t2t_freeze_rewrite_decoder` opt-in 默认 False）；decoder 只由标准单 caption 损失更新，encoder 保留 rewrite 梯度；Lean L-T2T-8/9/10 | DEV | [FourTaskComposition.lean](../../lean-math/LeanMath/Reasoning/FourTaskComposition.lean) |
+| [§2.2.327](../dev.md#sec-2.2.327) | rewrite 零初始化残差适配器（`t2t_rewrite_adapter` opt-in 默认 False）；detach encoder + freeze decoder，仅 adapter 更新；T2T 端点应用 adapter；Lean L-T2T-11/12/13 | DEV | [FourTaskComposition.lean](../../lean-math/LeanMath/Reasoning/FourTaskComposition.lean) |
+| [§2.2.328](../dev.md#sec-2.2.328) | 双 caption 双 text_comp：主视图 ratio 标准补全（恢复 A0 100% 频率）+ 完整视图 adapter rewrite；`t2t_keep_primary_text_comp` opt-in 默认 False；Lean L-T2T-14/15 | DEV | [FourTaskComposition.lean](../../lean-math/LeanMath/Reasoning/FourTaskComposition.lean) |

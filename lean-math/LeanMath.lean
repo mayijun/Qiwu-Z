@@ -409,6 +409,7 @@ import LeanMath.Reasoning.PgsaNrsSptInterface
 import LeanMath.Reasoning.TaskCompositionSpt
 import LeanMath.Reasoning.FourTaskComposition
 import LeanMath.Reasoning.UnifiedTaskProtocol
+import LeanMath.Reasoning.SptDetailResidual
 
 -- 阶段三·解码 / 生成
 import LeanMath.Decoder.ImageReconReduction

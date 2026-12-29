@@ -2579,7 +2579,20 @@ def main():
                 "pgsa_nrs_lambda", "pgsa_nrs_anneal_steps",
                 "pgsa_nrs_ema_decay", "pgsa_nrs_gamma",
                 "pgsa_nrs_gate_ema_beta", "pgsa_nrs_semantic_rank",
-                "pgsa_nrs_noise_rank", "pgsa_nrs_update_every"):
+                "pgsa_nrs_noise_rank", "pgsa_nrs_update_every",
+                "pgsa_nrs_fiber_target_weight", "pgsa_nrs_fiber_target_share",
+                "pgsa_nrs_fiber_noncollapse_weight", "pgsa_nrs_fiber_floor_share",
+                "pgsa_nrs_coupling_weight", "pgsa_nrs_metric_head_enabled",
+                "pgsa_nrs_metric_head_hidden", "pgsa_nrs_metric_head_cond_max",
+                "pgsa_nrs_metric_head_stopgrad_inputs",
+                "pgsa_nrs_invariance_weight",
+                "pgsa_nrs_invariance_noise_scale",
+                "pgsa_nrs_invariance_stopgrad_target",
+                "pgsa_nrs_invariance_mse_weight",
+                "pgsa_nrs_invariance_cos_weight",
+                "pgsa_nrs_invariance_image_weight",
+                "pgsa_nrs_invariance_text_weight",
+                "pgsa_nrs_invariance_text_logit_weight"):
             if _pgsa_field in cli_explicit_dests:
                 setattr(cfg, _pgsa_field, getattr(args, _pgsa_field))
         # DEV §2.2.312 PSO-Loss v1 A1a：仅损失标量/开关，不改权重形状；本轮显式传入时覆盖 resume cfg。
@@ -2597,7 +2610,9 @@ def main():
                 setattr(cfg, _pso_field, getattr(args, _pso_field))
         # DEV §2.2.314 文本补全任务（prefix→suffix）：仅损失标量，不改权重形状；
         # 本轮显式传入时覆盖 resume cfg。
-        for _tcomp_field in ("text_comp_weight", "text_comp_ratio", "text_comp_split_token_id"):
+        for _tcomp_field in ("text_comp_weight", "text_comp_ratio", "text_comp_split_token_id",
+                             "t2t_freeze_rewrite_decoder", "t2t_rewrite_adapter",
+                             "t2t_keep_primary_text_comp"):
             if _tcomp_field in cli_explicit_dests:
                 setattr(cfg, _tcomp_field, getattr(args, _tcomp_field))
         # DEV §2.2.315 图像接地文本补全（grounded prefix→suffix）：仅损失标量，
@@ -3031,12 +3046,16 @@ def main():
             print("[warn] 旧 checkpoint 缺少 velocity.sigma_embed：模型权重已迁移，"
                   "主优化器动量重新初始化，避免参数顺序/状态错位。")
         elif (getattr(raw, "spt", None) is not None
-              or getattr(raw, "block_source_attn", None) is not None):
+              or getattr(raw, "block_source_attn", None) is not None
+              or getattr(raw, "t2t_adapter", None) is not None):
             _new_pids = set()
             if getattr(raw, "spt", None) is not None:
                 _new_pids |= {id(p) for p in raw.spt.parameters() if p.requires_grad}
             if getattr(raw, "block_source_attn", None) is not None:
                 _new_pids |= {id(p) for p in raw.block_source_attn.parameters()
+                              if p.requires_grad}
+            if getattr(raw, "t2t_adapter", None) is not None:
+                _new_pids |= {id(p) for p in raw.t2t_adapter.parameters()
                               if p.requires_grad}
             _opt_mode = load_optimizer_state_for_resume(optimizer, _opt, _new_pids)
             if rank == 0:

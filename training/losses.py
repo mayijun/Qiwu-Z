@@ -1926,6 +1926,27 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                 "text_alignment_mask 形状必须与 valid_t 一致 "
                 f"{tuple(_semantic_pre.shape)}，收到 {tuple(_tam.shape)}")
         _semantic_pre = _semantic_pre & _tam
+    # DEV §2.2.325：双 caption 样本双视图分解。含分隔 token 的样本，标准损失
+    # 只使用分隔符之前的主视图（单 caption 分布）；完整 A+109+B 仅 text_comp
+    # rewrite 视图使用。默认 split_token_id=-1 或样本无分隔 token 时逐位不变。
+    _t2t_split_id_cfg = int(getattr(cfg, "text_comp_split_token_id", -1))
+    _t2t_full_txt = txt
+    _t2t_full_semantic = _semantic_pre
+    _t2t_full_valid = _sem_valid_pre
+    _t2t_primary_active = False
+    _t2t_keep = None
+    if _t2t_split_id_cfg >= 0:
+        _t2t_sep = _semantic_pre & (txt == _t2t_split_id_cfg)
+        _t2t_has_sep = _t2t_sep.any(dim=1, keepdim=True)
+        if bool(_t2t_has_sep.any()):
+            _t2t_before = _t2t_sep.to(dtype=torch.long).cumsum(dim=1) == 0
+            _t2t_keep = torch.where(_t2t_has_sep, _t2t_before,
+                                    torch.ones_like(_t2t_before))
+            _t2t_fill = int(pad_id) if pad_id is not None else 0
+            txt = torch.where(_t2t_keep, txt, torch.full_like(txt, _t2t_fill))
+            _semantic_pre = _t2t_full_semantic & _t2t_keep
+            _sem_valid_pre = _sem_valid_pre & _t2t_keep
+            _t2t_primary_active = True
     # DEV §4.1.19：条件段 mask（语义 prompt / format instruction / tool schema）。
     # 条件槽位进入 Z 并由 decoder 读取，但不进入响应 CE/语义对齐目标；
     # 与 text_alignment_mask（content 目标）必须互斥。
@@ -1939,6 +1960,8 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                 "text_condition_mask 形状必须与 valid_t 一致 "
                 f"{tuple(_semantic_pre.shape)}，收到 {tuple(_tcm.shape)}")
         _tcm = _tcm & _sem_valid_pre
+        if _t2t_keep is not None:
+            _tcm = _tcm & _t2t_keep
         if _tam is not None and bool((_tcm & _tam).any()):
             raise ValueError("text_condition_mask 与 text_alignment_mask 必须互斥")
     _cond_preserve = bool(
@@ -2237,6 +2260,20 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         pgsa_stats = dict(_pg["info"])
         _pgsa_bundle = _pg.get("bundle")
         _pgsa_online_stats = _pg.get("online_stats")
+        _inv_w = float(getattr(cfg, "pgsa_nrs_invariance_weight", 0.0) or 0.0)
+        if _inv_w > 0.0:
+            from model.optin.pgsa_invariance import (
+                shared_noise_semantic_invariance_loss,
+            )
+            _inv_raw, _inv_info = shared_noise_semantic_invariance_loss(
+                model, _pgsa_state, cfg, img_tokens, _pg_ai, valid_i,
+                txt_tokens=txt_tokens, txt_anchor=_pg_at,
+                valid_t=semantic_t, pad_id=pad_id)
+            _inv_term = _inv_w * _inv_raw
+            pgsa_nrs_val = pgsa_nrs_val + _inv_term
+            pgsa_stats.update(_inv_info)
+            pgsa_stats["pgsa_nrs_invariance_total"] = float(
+                _inv_term.detach().float())
 
     # —— good-view 目标（§3.18）：源视图为 crop/caption A，目标视图为
     # 完整图像/caption B；只服务 cross-pred，self-JEPA 与反塌缩仍用源视图。
@@ -2334,29 +2371,85 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     if _tcomp_w > 0.0:
         _tcomp_ratio = float(getattr(cfg, "text_comp_ratio", 0.5))
         _tcomp_split_id = int(getattr(cfg, "text_comp_split_token_id", -1))
-        _tcomp_cnt = semantic_t.to(dtype=torch.long).cumsum(dim=1)
+        if _tcomp_split_id >= 0 and _t2t_primary_active:
+            # DEV §2.2.325：rewrite 视图使用完整 A+109+B（标准路径用主视图）。
+            _tcomp_txt = _t2t_full_txt
+            _tcomp_sem = _t2t_full_semantic
+            _tcomp_valid_src = _t2t_full_valid
+            _tcomp_sem_mask = _t2t_full_semantic if _content_mask_active else None
+        else:
+            _tcomp_txt = txt
+            _tcomp_sem = semantic_t
+            _tcomp_valid_src = valid_t
+            _tcomp_sem_mask = _enc_sem_mask
+        _tcomp_cnt = _tcomp_sem.to(dtype=torch.long).cumsum(dim=1)
         _tcomp_n = _tcomp_cnt[:, -1:].to(dtype=torch.float32)
         _tcomp_k = torch.floor(_tcomp_n * _tcomp_ratio).to(dtype=_tcomp_cnt.dtype)
-        _tcomp_ratio_suffix = semantic_t & (_tcomp_cnt > _tcomp_k)
+        _tcomp_ratio_suffix = _tcomp_sem & (_tcomp_cnt > _tcomp_k)
         if _tcomp_split_id >= 0:
             # DEV §2.2.323：T2T rewrite，分隔 token 之后（不含分隔符）为目标 suffix；
             # DEV §2.2.324：无分隔 token 的单 caption 样本回退 ratio 前缀切分。
-            _tcomp_hit = semantic_t & (txt == _tcomp_split_id)
+            _tcomp_hit = _tcomp_sem & (_tcomp_txt == _tcomp_split_id)
             _tcomp_hit_cum = _tcomp_hit.to(dtype=torch.long).cumsum(dim=1)
-            _tcomp_split_suffix = semantic_t & (_tcomp_hit_cum > 0) & (txt != _tcomp_split_id)
+            _tcomp_split_suffix = (_tcomp_sem & (_tcomp_hit_cum > 0)
+                                   & (_tcomp_txt != _tcomp_split_id))
             _tcomp_has_sep = _tcomp_hit.any(dim=1, keepdim=True)
             _tcomp_suffix = torch.where(_tcomp_has_sep, _tcomp_split_suffix, _tcomp_ratio_suffix)
         else:
             _tcomp_suffix = _tcomp_ratio_suffix
-        _tcomp_q = txt.masked_fill(_tcomp_suffix, mask_id)
+        _tcomp_q = _tcomp_txt.masked_fill(_tcomp_suffix, mask_id)
         _tcomp_z, _ = model.text_online(
-            _tcomp_q, pad_id=pad_id, semantic_mask=_enc_sem_mask)
-        recon_txt_comp, _, _tcomp_valid = text_reconstruction_loss(
-            model.text_decoder, _tcomp_z, txt, pad_id, source_is_text=True,
-            valid=valid_t, loss_valid=_tcomp_suffix,
-        )
+            _tcomp_q, pad_id=pad_id, semantic_mask=_tcomp_sem_mask)
+        _tcomp_adapter = getattr(model, "t2t_adapter", None)
+        _tcomp_use_adapter = bool(
+            _tcomp_adapter is not None
+            and getattr(cfg, "t2t_rewrite_adapter", False)
+            and _tcomp_split_id >= 0 and _t2t_primary_active)
+        if _tcomp_use_adapter:
+            # DEV §2.2.327：detach encoder 输出，仅残差适配器接收 rewrite 梯度。
+            _tcomp_z_det = _tcomp_z.detach()
+            _tcomp_z_dec = _tcomp_z_det + _tcomp_adapter(_tcomp_z_det)
+        else:
+            _tcomp_z_dec = _tcomp_z
+        _tcomp_freeze_dec = bool(
+            getattr(cfg, "t2t_freeze_rewrite_decoder", False) or _tcomp_use_adapter
+        ) and _tcomp_split_id >= 0 and _t2t_primary_active
+        _tcomp_dec_params = list(model.text_decoder.parameters()) if _tcomp_freeze_dec else []
+        _tcomp_dec_req = [p.requires_grad for p in _tcomp_dec_params]
+        if _tcomp_freeze_dec:
+            for _p in _tcomp_dec_params:
+                _p.requires_grad_(False)
+        try:
+            recon_txt_comp, _, _tcomp_valid = text_reconstruction_loss(
+                model.text_decoder, _tcomp_z_dec, _tcomp_txt, pad_id, source_is_text=True,
+                valid=_tcomp_valid_src, loss_valid=_tcomp_suffix,
+            )
+        finally:
+            for _p, _r in zip(_tcomp_dec_params, _tcomp_dec_req):
+                _p.requires_grad_(_r)
         _tcomp_ce_val = float(recon_txt_comp.detach().float())
         _tcomp_tok_val = float(_tcomp_suffix.sum().detach().float())
+        if (bool(getattr(cfg, "t2t_keep_primary_text_comp", False))
+                and _tcomp_split_id >= 0 and _t2t_primary_active):
+            # DEV §2.2.328：双 caption 样本同时保留主视图 ratio text_comp（标准
+            # encoder/decoder，与 A0 同频率），与 rewrite adapter 分支相加。
+            _tcomp_p_cnt = semantic_t.to(dtype=torch.long).cumsum(dim=1)
+            _tcomp_p_n = _tcomp_p_cnt[:, -1:].to(dtype=torch.float32)
+            _tcomp_p_k = torch.floor(_tcomp_p_n * _tcomp_ratio).to(dtype=_tcomp_p_cnt.dtype)
+            _tcomp_p_suffix = semantic_t & (_tcomp_p_cnt > _tcomp_p_k)
+            _tcomp_p_q = txt.masked_fill(_tcomp_p_suffix, mask_id)
+            _tcomp_p_z, _ = model.text_online(
+                _tcomp_p_q, pad_id=pad_id, semantic_mask=_enc_sem_mask)
+            recon_txt_comp_p, _, _tcomp_p_valid = text_reconstruction_loss(
+                model.text_decoder, _tcomp_p_z, txt, pad_id, source_is_text=True,
+                valid=valid_t, loss_valid=_tcomp_p_suffix,
+            )
+            _tcomp_ce_p = float(recon_txt_comp_p.detach().float())
+            _tcomp_tok_p = float(_tcomp_p_suffix.sum().detach().float())
+            recon_txt_comp = recon_txt_comp_p + recon_txt_comp
+            _tcomp_valid = _tcomp_p_valid | _tcomp_valid
+            _tcomp_ce_val = 0.5 * (_tcomp_ce_p + _tcomp_ce_val)
+            _tcomp_tok_val = _tcomp_tok_p + _tcomp_tok_val
     else:
         _tcomp_ce_val = None
         _tcomp_tok_val = 0.0

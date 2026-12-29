@@ -132,6 +132,43 @@ def add_optin_arguments(parser):
     parser.add_argument("--pgsa-nrs-semantic-rank", type=int, default=None)
     parser.add_argument("--pgsa-nrs-noise-rank", type=int, default=None)
     parser.add_argument("--pgsa-nrs-update-every", type=int, default=None)
+    parser.add_argument("--pgsa-nrs-fiber-target-weight", type=float, default=None,
+                        help="PGSA-NRS fiber noise-share 目标匹配权重（默认 0，关闭）")
+    parser.add_argument("--pgsa-nrs-fiber-target-share", type=float, default=None,
+                        help="PGSA-NRS fiber noise-share 目标值（默认 0.05，仅权重>0 生效）")
+    parser.add_argument("--pgsa-nrs-fiber-noncollapse-weight", type=float, default=None,
+                        help="PGSA-NRS fiber 非塌缩下界惩罚权重（默认 0，关闭）")
+    parser.add_argument("--pgsa-nrs-fiber-floor-share", type=float, default=None,
+                        help="PGSA-NRS fiber noise-share 下界（默认 0.02）")
+    parser.add_argument("--pgsa-nrs-coupling-weight", type=float, default=None,
+                        help="PGSA-NRS semantic-fiber 耦合代理惩罚权重（默认 0，关闭）")
+    parser.add_argument("--pgsa-nrs-metric-head-enabled", action="store_true",
+                        default=None,
+                        help="启用定义 E0 的内生 G_theta 学习头（默认关闭）")
+    parser.add_argument("--pgsa-nrs-metric-head-hidden", type=int, default=None,
+                        help="G_theta 学习头隐藏维度（默认 32）")
+    parser.add_argument("--pgsa-nrs-metric-head-cond-max", type=float, default=None,
+                        help="G_theta 条件数上界（默认 100，必须 >1）")
+    parser.add_argument("--pgsa-nrs-metric-head-no-stopgrad", action="store_true",
+                        default=False,
+                        help="G_theta 头输入不 stop-grad（默认 stop-grad）")
+    parser.add_argument("--pgsa-nrs-invariance-weight", type=float, default=None,
+                        help="共享噪声语义不变性损失权重（默认 0，关闭）")
+    parser.add_argument("--pgsa-nrs-invariance-noise-scale", type=float, default=None,
+                        help="共享噪声注入 fiber 的尺度（默认 0.1）")
+    parser.add_argument("--pgsa-nrs-invariance-no-stopgrad-target",
+                        action="store_true", default=False,
+                        help="不变性损失目标 anchor 不 stop-grad")
+    parser.add_argument("--pgsa-nrs-invariance-mse-weight", type=float, default=None,
+                        help="不变性损失 MSE 分量权重（默认 1.0）")
+    parser.add_argument("--pgsa-nrs-invariance-cos-weight", type=float, default=None,
+                        help="不变性损失 cosine 分量权重（默认 1.0）")
+    parser.add_argument("--pgsa-nrs-invariance-image-weight", type=float, default=None,
+                        help="不变性损失图像往返分支权重（默认 1.0）")
+    parser.add_argument("--pgsa-nrs-invariance-text-weight", type=float, default=None,
+                        help="不变性损失文本往返分支权重（默认 1.0）")
+    parser.add_argument("--pgsa-nrs-invariance-text-logit-weight", type=float, default=None,
+                        help="文本分支 decoder logits KL 权重（默认 0.1）")
 
     # —— DEV §2.2.312 PSO-Loss v1 A1a（仅共享 CE 加权；默认关闭）——
     parser.add_argument("--predictability-stratified-loss",
@@ -162,6 +199,12 @@ def add_optin_arguments(parser):
                         help="可见前缀占 content token 比例（默认 0.5）")
     parser.add_argument("--text-comp-split-token-id", type=int, default=None,
                         help="DEV §2.2.323：text_comp 分隔 token id（>=0 mask 其后 token；-1=ratio）")
+    parser.add_argument("--t2t-freeze-rewrite-decoder", action="store_true", default=None,
+                        help="DEV §2.2.326：rewrite 分支对 text_decoder 参数 stop-grad")
+    parser.add_argument("--t2t-rewrite-adapter", action="store_true", default=None,
+                        help="DEV §2.2.327：rewrite 分支零初始化残差适配器（仅 adapter 更新）")
+    parser.add_argument("--t2t-keep-primary-text-comp", action="store_true", default=None,
+                        help="DEV §2.2.328：双 caption 样本同时保留主视图 ratio text_comp")
     # —— DEV §2.2.315 图像接地文本补全任务（grounded prefix→suffix，默认关闭）——
     parser.add_argument("--grounded-text-comp-weight", type=float, default=None,
                         help="图像接地 prefix→suffix 补全损失权重（默认 0=关闭）")
@@ -261,6 +304,43 @@ def optin_config_kwargs(args, _scon_ids=(), _scon_prior=(), _scon_bias=(), _wp_h
         pgsa_nrs_semantic_rank=getattr(args, "pgsa_nrs_semantic_rank", None),
         pgsa_nrs_noise_rank=getattr(args, "pgsa_nrs_noise_rank", None),
         pgsa_nrs_update_every=getattr(args, "pgsa_nrs_update_every", None),
+        pgsa_nrs_fiber_target_weight=getattr(
+            args, "pgsa_nrs_fiber_target_weight", None),
+        pgsa_nrs_fiber_target_share=getattr(
+            args, "pgsa_nrs_fiber_target_share", None),
+        pgsa_nrs_fiber_noncollapse_weight=getattr(
+            args, "pgsa_nrs_fiber_noncollapse_weight", None),
+        pgsa_nrs_fiber_floor_share=getattr(
+            args, "pgsa_nrs_fiber_floor_share", None),
+        pgsa_nrs_coupling_weight=getattr(args, "pgsa_nrs_coupling_weight", None),
+        pgsa_nrs_metric_head_enabled=(
+            True if getattr(args, "pgsa_nrs_metric_head_enabled", False)
+            else None),
+        pgsa_nrs_metric_head_hidden=getattr(
+            args, "pgsa_nrs_metric_head_hidden", None),
+        pgsa_nrs_metric_head_cond_max=getattr(
+            args, "pgsa_nrs_metric_head_cond_max", None),
+        pgsa_nrs_metric_head_stopgrad_inputs=(
+            False if getattr(args, "pgsa_nrs_metric_head_no_stopgrad", False)
+            else None),
+        pgsa_nrs_invariance_weight=getattr(
+            args, "pgsa_nrs_invariance_weight", None),
+        pgsa_nrs_invariance_noise_scale=getattr(
+            args, "pgsa_nrs_invariance_noise_scale", None),
+        pgsa_nrs_invariance_stopgrad_target=(
+            False if getattr(
+                args, "pgsa_nrs_invariance_no_stopgrad_target", False)
+            else None),
+        pgsa_nrs_invariance_mse_weight=getattr(
+            args, "pgsa_nrs_invariance_mse_weight", None),
+        pgsa_nrs_invariance_cos_weight=getattr(
+            args, "pgsa_nrs_invariance_cos_weight", None),
+        pgsa_nrs_invariance_image_weight=getattr(
+            args, "pgsa_nrs_invariance_image_weight", None),
+        pgsa_nrs_invariance_text_weight=getattr(
+            args, "pgsa_nrs_invariance_text_weight", None),
+        pgsa_nrs_invariance_text_logit_weight=getattr(
+            args, "pgsa_nrs_invariance_text_logit_weight", None),
         # DEV §2.2.312 PSO-Loss v1 A1a（默认关闭）
         predictability_stratified_loss=(
             None if getattr(args, "predictability_stratified_loss", None) is None
@@ -280,6 +360,9 @@ def optin_config_kwargs(args, _scon_ids=(), _scon_prior=(), _scon_bias=(), _wp_h
         text_comp_weight=getattr(args, "text_comp_weight", None),
         text_comp_ratio=getattr(args, "text_comp_ratio", None),
         text_comp_split_token_id=getattr(args, "text_comp_split_token_id", None),
+        t2t_freeze_rewrite_decoder=getattr(args, "t2t_freeze_rewrite_decoder", None),
+        t2t_rewrite_adapter=getattr(args, "t2t_rewrite_adapter", None),
+        t2t_keep_primary_text_comp=getattr(args, "t2t_keep_primary_text_comp", None),
         grounded_text_comp_weight=getattr(args, "grounded_text_comp_weight", None),
         grounded_text_comp_ratio=getattr(args, "grounded_text_comp_ratio", None),
         image_comp_weight=getattr(args, "image_comp_weight", None),
