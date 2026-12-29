@@ -3,10 +3,11 @@
 > **关注问题**：反塌缩与表示几何：PR/参与比、谱势/能量、有效秩/rank、尾塌/共模/方差/高阶/健康、token 几何与 dead dims、各类 PR 守卫（token/window/between-mean/FIFO）与几何门禁诊断。
 > **相关方向**：[Encoder、主干与池化/序列结构](encoder-trunk-pooling.md)、[损失目标、蒸馏与训练目标设计](loss-objective.md)、[训练、优化器、调度与恢复](training-optimizer.md)、[读出、线性探针与检索/语义测量](readout-probe.md)
 > 返回 [方向索引](README.md) · [实验文档索引](../../../Experiments.md)
-> 共 **59** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
+> 共 **60** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
 
 | 日期 | 实验 | 标题/简报 | 状态/裁决 | 其他方向 |
 |---|---|---|---|---|
+| 2026-12-29 | [E056](../../../experiments/2026-12-29_e056-pgsa-nrs-metric-active-floor-screen-s100/README.md) | [E] E056 PGSA-NRS 修正版 screen（float32 可微 G_theta 头 + 活跃 fiber floor + inv 归因臂） | `screen_pass_corrected_package_optin_noninferior`（不默认化）：G_theta absmax 0→.0164、floor gap .0507 全程绑定；new−legacy d497 `qc_ce +.0191`、`own_minus_q −.0416`（余量 .0084）、`sd_ce −.0418`；退化主要由 inv 驱动 | [损失目标][]、[数据/评测][] |
 | 2026-12-27 | [P008](../../../experiments/2026-12-27_p008-pgsa-decoder-jacobian-pullback-probe/README.md) | [P] PGSA-NRS 完整 decoder Jacobian 拉回只读探针（E008/E020 s4900 冻结特征） | 只读：完整非线性 decoder hidden 拉回 raw cond `4.1e4–3.3e6`，α=1e-3 后 `3.0e4–1.4e5`（cond_U `56–1902`）；anchor_avg pc_max `.878/.884`（trace resid `.520/.506`）、res_avg `.987/.985`（`.157/.132`），res_image `.998/.998`；图像完整拉回重叠远高于线性头代理 `.24/.31`；噪声份额 `.86/.83`、门控 `.232/.270`；不改默认/不宣称训练收益 | [语义对齐][]、[读出/探针][] |
 | 2026-12-27 | [P007](../../../experiments/2026-12-27_p007-pgsa-g-metric-probe/README.md) | [P] PGSA-NRS 分辨率度量 G_r 只读探针（E008/E020 s4900 val512 冻结特征） | 只读：C_anchor/C_res raw cond `8.0–8.3e4`/`1.05–1.13e6`，α=1e-3 阻尼后 `7.3e3–1.5e4`（dec_head_text `8.2e4`）；anchor_cov/prec 与 T 结构性零重叠；anchor_cond_prec pc_max `.41/.40`、res_cov `.74/.72`、res_prec `.80/.78`、dec_head_text `.9989`（trace residual `.014`）、dec_head_image `.24/.31`；不改默认 | [语义对齐][]、[读出/探针][] |
 | 2026-12-20 | [C794](../../../experiments/2026-12-20_c794-b1-psi-gate-multisplit/README.md) | [P] C794 B=1 Ψ_gate 三 split seed 本地复验 | `psi_gate_multisplit_pass`：3/3 seeds G0–G4 全 PASS；escape `.959/.983/.972`、effrank/r `+.105/+.106/+.102`、trace `.980/.983/.998` | [读出/探针][]、[记忆/矩][] |

@@ -196,6 +196,83 @@ class TestPgsaFiberExtensions(unittest.TestCase):
             build_config("tiny", pgsa_nrs_enabled=False,
                          pgsa_nrs_metric_head_enabled=True)
 
+    def test_metric_head_bf16_nonidentity_gradient_and_update(self):
+        """E053 bugfix 回归：bf16 权重下 G_theta 不得被误判为单位阵而零梯度。"""
+        from model.optin.geometry import is_identity_metric, metric_cosine
+
+        cfg = build_config(
+            "tiny",
+            **{
+                **self.base,
+                "pgsa_nrs_metric_head_enabled": True,
+                "pgsa_nrs_metric_head_hidden": 8,
+                "pgsa_nrs_metric_head_cond_max": 25.0,
+            })
+        st = PGSANRSState(
+            6, ema_decay=0.9, gamma=2.0, gate_ema_beta=0.9,
+            semantic_rank=2, noise_rank=2, update_every=1,
+            metric_head_enabled=True, metric_head_hidden=8,
+            metric_head_cond_max=25.0)
+        st.metric_head = st.metric_head.to(torch.bfloat16)
+        st.observe(self.img_anchor, self.txt_anchor,
+                   self.img_tokens, self.valid_i,
+                   self.txt_tokens, self.valid_t)
+        out = pgsa_nrs_loss(
+            st, cfg, self.img_anchor, self.txt_anchor,
+            self.img_tokens, self.valid_i,
+            self.txt_tokens, self.valid_t,
+            step=0, training=False)
+        info = out["info"]
+        self.assertGreater(info["pgsa_nrs_metric_dev_max"], 1e-4)
+        self.assertGreater(info["pgsa_nrs_metric_cond_max"], 1.0 + 1e-4)
+        self.assertEqual(info["pgsa_nrs_metric_out_weight_norm"], 0.0)
+        out["total"].backward()
+        wgrad = st.metric_head.out_proj.weight.grad
+        self.assertIsNotNone(wgrad)
+        self.assertTrue(bool(torch.isfinite(wgrad).all()))
+        self.assertGreater(float(wgrad.float().abs().sum()), 0.0)
+        # 一次更新后 out_proj.weight 必须离开零初始化。
+        with torch.no_grad():
+            st.metric_head.out_proj.weight.sub_(
+                wgrad * torch.tensor(0.5, dtype=wgrad.dtype))
+        m_after = st.metric_head(
+            self.img_anchor, self.txt_anchor,
+            img_tokens=self.img_tokens, valid_i=self.valid_i,
+            txt_tokens=self.txt_tokens, valid_t=self.valid_t)
+        self.assertTrue(isinstance(m_after, torch.Tensor))
+        md = torch.diagonal(m_after.detach().float(), dim1=-2, dim2=-1)
+        self.assertGreater(float((md - 1.0).abs().max()), 1e-4)
+        self.assertGreater(float(torch.diagonal(m_after.detach()).sum()), 0.0)
+
+        # requires_grad 的恒等度量也必须走可微通用分支。
+        g = torch.eye(6, requires_grad=True)
+        a, b = self.img_anchor.clone(), self.txt_anchor.clone()
+        self.assertFalse(is_identity_metric(g, 6))
+        cos = metric_cosine(a, b, metric=g)
+        cos.sum().backward()
+        self.assertIsNotNone(g.grad)
+        self.assertTrue(bool(torch.isfinite(g.grad).all()))
+        self.assertGreater(float(g.grad.abs().sum()), 0.0)
+
+    def test_fiber_floor_active_diagnostics(self):
+        cfg = build_config(
+            "tiny",
+            **{
+                **self.base,
+                "pgsa_nrs_fiber_noncollapse_weight": 1.0,
+                "pgsa_nrs_fiber_floor_share": 0.95,
+            })
+        st = self._state()
+        out = pgsa_nrs_loss(
+            st, cfg, self.img_anchor, self.txt_anchor,
+            self.img_tokens, self.valid_i,
+            self.txt_tokens, self.valid_t,
+            step=0, training=False)
+        info = out["info"]
+        self.assertEqual(info["pgsa_nrs_fiber_floor_active"], 1.0)
+        self.assertGreater(info["pgsa_nrs_fiber_floor_gap"], 0.0)
+        self.assertGreater(info["pgsa_nrs_fiber_noncollapse"], 0.0)
+
     def test_b1_gradients_finite(self):
         cfg = build_config(
             "tiny",

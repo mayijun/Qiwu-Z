@@ -1125,6 +1125,10 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
         raise ValueError("grounded_text_comp_weight 必须为有限非负数")
     if not math.isfinite(_gtcomp_r) or not (0.0 < _gtcomp_r < 1.0):
         raise ValueError("grounded_text_comp_ratio 必须在 (0,1)")
+    # DEV §2.2.330 无提示词 I2T 辅助（opt-in，默认 0 关闭）。
+    _ctnp_w = float(getattr(cfg, "cross_text_no_prompt_weight", 0.0) or 0.0)
+    if not math.isfinite(_ctnp_w) or _ctnp_w < 0.0:
+        raise ValueError("cross_text_no_prompt_weight 必须为有限非负数")
     # DEV §2.2.317 图像 masked-region 补全（I2I，opt-in，默认关闭）。
     _icomp_w = float(getattr(cfg, "image_comp_weight", 0.0) or 0.0)
     _icomp_r = float(getattr(cfg, "image_comp_ratio", 0.5))
@@ -1520,6 +1524,49 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
             raise ValueError(
                 "spt_use_online_stats 与旧 three_way_router/"
                 "private_reader/spt_use_pgsa_bundle 消融互斥")
+    # DEV §2.2.329：SPT 语义目标 + decoder 侧 fiber 细节流（opt-in；默认关闭）。
+    _spt_fiber_on = bool(getattr(cfg, "spt_fiber_decoder_enabled", False))
+    _spt_fiber_img_w = float(getattr(cfg, "spt_fiber_image_weight", 1.0))
+    _spt_fiber_txt_w = float(getattr(cfg, "spt_fiber_text_weight", 1.0))
+    _spt_fiber_depth = int(getattr(cfg, "spt_fiber_depth", 2))
+    _spt_fiber_heads = int(getattr(cfg, "spt_fiber_heads", 4))
+    _spt_fiber_mlp = float(getattr(cfg, "spt_fiber_mlp_ratio", 2.0))
+    _spt_fiber_floor = float(getattr(cfg, "spt_fiber_floor", 0.05))
+    _spt_fiber_nc = float(getattr(cfg, "spt_fiber_noncollapse_weight", 0.1))
+    _spt_fiber_steps = int(getattr(cfg, "spt_fiber_steps", 10))
+    for _fiber_name, _fiber_val in (
+            ("spt_fiber_image_weight", _spt_fiber_img_w),
+            ("spt_fiber_text_weight", _spt_fiber_txt_w),
+            ("spt_fiber_mlp_ratio", _spt_fiber_mlp),
+            ("spt_fiber_floor", _spt_fiber_floor),
+            ("spt_fiber_noncollapse_weight", _spt_fiber_nc)):
+        if not math.isfinite(_fiber_val):
+            raise ValueError(f"{_fiber_name} 必须为有限数")
+    if _spt_fiber_img_w < 0.0 or _spt_fiber_txt_w < 0.0:
+        raise ValueError("spt_fiber_image_weight/text_weight 必须 >=0")
+    if _spt_fiber_depth < 1:
+        raise ValueError("spt_fiber_depth 必须 >=1")
+    if _spt_fiber_heads < 1:
+        raise ValueError("spt_fiber_heads 必须 >=1")
+    if _spt_fiber_mlp <= 0.0:
+        raise ValueError("spt_fiber_mlp_ratio 必须 >0")
+    if _spt_fiber_floor < 0.0:
+        raise ValueError("spt_fiber_floor 必须 >=0")
+    if _spt_fiber_nc < 0.0:
+        raise ValueError("spt_fiber_noncollapse_weight 必须 >=0")
+    if _spt_fiber_steps < 1:
+        raise ValueError("spt_fiber_steps 必须 >=1")
+    _fiber_img_dim = (int(getattr(cfg, "vision_patch"))
+                      * int(getattr(cfg, "vision_patch"))
+                      * int(getattr(cfg, "image_channels", 3)))
+    if _spt_fiber_on:
+        if not bool(getattr(cfg, "spt_enabled", False)):
+            raise ValueError("spt_fiber_decoder_enabled=True 需要 spt_enabled=True")
+        if (int(cfg.dim) % _spt_fiber_heads != 0
+                or _fiber_img_dim % _spt_fiber_heads != 0):
+            raise ValueError(
+                "spt_fiber_heads 必须同时整除 cfg.dim"
+                f"({int(cfg.dim)}) 与图像 patch 输出维({_fiber_img_dim})")
     if _sem_pool:
         if (str(getattr(cfg, "image_frontend", "")) != "siglip2"
                 or str(getattr(cfg, "text_frontend", "")) != "siglip2_text"):

@@ -32650,3 +32650,207 @@ Lean `T2TDualTextComp` 节：
 ### 4. Lean 形式化清单（2026-12-28 追加）
 
 `FourTaskComposition.lean` 新增 `T2TDualTextComp` 节：`L_T2T_dual_primary_grad`、`L_T2T_dual_rewrite_std_independent`；`lake build` 通过，`#print axioms` 仅 `[propext, Classical.choice, Quot.sound]`。
+
+
+<a id="sec-2.2.329"></a>
+## §2.2.329 SPT 语义目标检查 + decoder 侧 fiber 细节流（DEV；2026-12-29）
+
+### 1. 问题与任务定义
+
+本机制承接 `docs/z-spt-submersion-noise-session.md` 的核心结论：共同 Z 理想无噪；生成不应把噪声注入 Z，也不应让 flow 经过无噪点 `(z*, 0)`；应先用 SPT 找到无噪语义目标 `z*`，再让 decoder 侧细节 fiber 从噪声流动并渲染细节。
+
+现有 SPT 实现（`model/optin/spt.py::SPTStatePath`）核对结论：符合“无噪语义目标”要求。
+- 状态路径为确定性无噪更新 `z_{k+1}=z_k+Δ_k v_θ(z_k,c,k)`，起点 `z0` 为 query/reader 的自动门控凸组合（`spt_input_mode=auto`），不采样高斯噪声；
+- 默认 `step_param="sigmoid"` 保持旧路径，`step_param="linear"` 为 `Δ_k=raw_step_k` 并配套盒约束软惩罚（§2.2.319）；无随机置零/噪声注入；
+- 训练主路径把 `spt_out["z_final"]` 作为跨模态语义目标 Z（文本 `txt_cross_z`/图像 `img_cross_z`）；因此 `z* := z_final` 可直接作为 decoder 侧语义 base。
+
+Decoder 算法采用黎曼淹没的乘积度量特例：ambient decoder state `x=(b,r)`，
+- base 投影 `b=z*`（SPT 无噪语义目标，整条细节流中固定不变）；
+- fiber 分量 `r` 只存在于 decoder 侧，不写回共享 Z、不向 Z 注入噪声、也不读 encoder 私有旁路；
+- fiber rectified flow 从高斯噪声 `r0~N(0,I)` 积分到细节目标 `r1`：
+  `r_t=(1-t)r0+t r1`，`v_φ(r_t,t,c=z*)→r1-r0`，中间路径加非塌缩惩罚；
+- 输出为既有语义 decoder 基线 `D_I(z*)` / `D_T(z*)` 与 fiber 残差读出之和；语义条件 `z*` 默认 detach。
+
+由此 flow 靠近语义纤维 `F_{z*}={ (z*,r) | r }`，而不是经过无噪点 `(z*,0)`。
+
+### 2. 数学目标与梯度边界
+
+设 `r_0~N(0,I)`、`t~U[0,1]`、`r_t=(1-t)r_0+t r_1`，fiber 训练目标：
+
+`L_fiber = E_t || v_φ(r_t,t,z*) - (r_1-r_0) ||^2 + λ_nc E_t [max(0, δ^2 - ||r_t||^2)]^2`，
+
+其中 `λ_nc = spt_fiber_noncollapse_weight`、`δ^2 = spt_fiber_floor`。与 `SptDetailResidual.lean` 对应：
+- L-DR-1/2/3 给出语义条件均值分解与残差零均值：细节残差 `y-m(z*)` 不改变语义基线均值；
+- L-DR-4：线性残差流 `(1-t)r0+t r1 + (1-t)(r1-r0) = r1`（Euler 一步端点精确）；
+- L-DR-5/6：独立噪声的 MSE 下界说明细节噪声必须与目标细节有相关性，不能只靠独立噪声；
+- L-DR-7/8/9 与 L-SPT-RN-4/5：到纤维的平方距离只依赖 base 投影：
+  `d^2((b,r),F_{z*})=(b-z*)^2`；当 `b=z*` 时 `d^2((z*,r),F_{z*})=0`，而到无噪点距离为 `||r||^2>0`（`r≠0`），
+  因此路径可以在语义纤维上携带非零细节，而不经过 `(z*,0)`；
+- 语义条件默认 `stopgrad_cond=True` 且目标纤维在 CFM 中 detach：细节损失只更新 fiber 速度场/投影，不反写共享 Z；`flow_loss` 也不把噪声写回 Z。
+
+具体模态映射（实现层）：
+- **图像**：fiber 维 `P = vision_patch^2 * image_channels`；目标 `r_1 = patchify(normalize_image_target(cfg, y)) - patchify(D_I(z*))`（detach），identity readout；解码 `base_image + unpatchify(r_hat)`。该目标是像素/结构语义基线解释不了的不可约细节残差。
+- **文本**：decoder hidden 维 `d=cfg.dim` 作为 fiber 维；设 `h_base = text_decoder(z*)`（hidden），`p_base = softmax(head(h_base).detach())`，`W = head.weight.detach()`，则目标细节 fiber 使用低秩词表残差在 hidden 空间的自然投影
+  `r_1 = W^T(e_y - p_base)`（detach，`e_y` 为 one-hot 目标 token）。它满足在基预测分布下 `E_{y~p_base}[r_1]=0`：对应 L-DR-3“细节残差零均值保持语义基线”；细节渲染为 `base_logits + W r_hat`（`readout_weight=W`）。这是 `d` 维 fiber 对 V 维 logits 残差的最小二乘方向近似；精确 V 维词表 fiber 的代价过高，列为未证/未实现边界。
+- **采样非塌缩**：默认仅训练时用非塌缩惩罚，并把 `min_fiber_energy`、`fiber_distance_sq=0`、`ambient_noiseless_sq=||r||^2` 作为诊断输出；`sample_fiber(enforce_floor=True)` 可选在每步积分后对有效 token 做径向重标（仅推理保护，不改训练目标）。
+
+### 3. 实现映射与代价
+
+新增 `model/optin/spt_fiber_decoder.py`（默认关闭）：
+- `SptFiberDecoder(semantic_dim, fiber_dim, out_dim, readout="linear|identity", ...)`：复用 `model/flow.py::VelocityField` 作 fiber 条件速度场；`flow_loss`（CFM + 非塌缩）、`sample_fiber`（Euler 积分 + 诊断）、`decode_image`、`decode_text`（支持 `readout_weight` 把 hidden fiber 映到 logits）、`fiber_geometry_metrics`（纤维距离恒等式诊断）；`readout="identity"` 时 fiber 直接作为输出残差，`readout="linear"` 为 head 零初始化的通用回退。
+- 配置（`model/optin/config.py`）：`spt_fiber_decoder_enabled=False`、`spt_fiber_image_weight=1.0`、`spt_fiber_text_weight=1.0`、`spt_fiber_depth=2`、`spt_fiber_heads=4`、`spt_fiber_mlp_ratio=2.0`、`spt_fiber_use_adaln=True`、`spt_fiber_grad_checkpoint=False`、`spt_fiber_stopgrad_cond=True`、`spt_fiber_floor=0.05`、`spt_fiber_noncollapse_weight=0.1`、`spt_fiber_steps=10`；`model/config.py` 校验 enabled 需 `spt_enabled=True`、heads 同时整除 `cfg.dim` 与图像 patch 输出维、权重/floor 有限非负。
+- CLI/resume：`training/optin/cli.py` 新增 `--spt-fiber-*` 参数；`training/train.py` 仅在显式传入时覆盖 resume cfg；`model/jepa.py` 在 `__init__` 末尾构建 `spt_fiber_image/text`（旧 ckpt 缺失键放入 `allowed_missing`，新参数加入 optimizer resume 的 `_new_pids`）。
+- 接线：`model/jepa.py` 仅 enabled 时建模块；`training/losses.py` 在 `spt_enabled=True` 路径用 `txt_cross_z` / `img_cross_z`（SPT `z_final`）作为 `z*`，计算图像/文本 fiber CFM 并加到总损失 `spt_fiber_image`/`spt_fiber_text`（统计键 `spt_fiber_*_loss/cfm/noncollapse/fiber_energy/target_fiber_energy/base_to_fiber_distance_sq`）；`text_reconstruction_loss(..., return_hidden=True)` 提供 hidden，默认参数不改变旧返回。
+- 代价（参数量，`depth=2, heads=4, mlp_ratio=2.0, use_adaln=True`）：`≈O((8·depth+O(1))·d_f^2)`；实测 tiny（d=64, P=192）图像 1.46M + 文本 0.16M；0.3b patch8（d=256, P=192）图像 1.50M + 文本 2.57M；0.3b_real SigLIP（d=256, P=768）图像 23.2M + 文本 2.57M；7b SigLIP（d=1024, P=768）图像 23.8M + 文本 40.9M。训练额外一次速度场前向（已有 decoder 前向复用）；推理额外 `spt_fiber_steps` 次速度场 Euler 调用；无 batch 统计，B=1/g=4 可运行，速度场内部使用 SDPA/AdaLN-Zero，支持 bf16/AMP/grad_checkpoint；GPU 友善。
+- CPU 测试：新增 `dev/common/test_spt_fiber_decoder.py` 9 项：CFM/非塌缩/stopgrad 边界、纤维距离恒等式与不经过无噪点、采样非塌缩与线性头零初始化、图像/文本 decode、SPT 确定性无噪路径、配置校验、tiny 模型 opt-in 前向/反向与默认关闭无 `spt_fiber` 参数（9/9 通过）。
+
+### 4. Lean 形式化清单与边界
+
+复用 `lean-math/LeanMath/Reasoning/SptDetailResidual.lean`（先前已注册/构建通过）：
+- `SptDetailResidual`：`L_DR_group_mse_decomp`、`L_DR_group_mean_optimal`、`L_DR_detail_mean_preserves_sem`、`L_DR_residual_flow_endpoint`、`L_DR_noise_mse_complete`、`L_DR_noise_opt_nonneg`、`L_DR_sqDistToFiber_eq_base`、`L_DR_fiber_base_zero_ambient_pos`、`L_DR_fiber_mem_and_ne_point`；
+- `OneillSubmersion`：`L_Oneill_A_antisymm`、`L_Oneill_A_term_nonneg`、`L_Oneill_A_term_eq_bracket`、`L_Oneill_heisenberg_formula`、`L_Oneill_heisenberg_formula_vertical`、`L_Oneill_heisenberg_values`；
+- `SptReverseConvergence`：`L_SPT_rev_rate_lt_one`、`L_SPT_rev_rate_oneill_lt_one`、`L_SPT_rev_recurrence_bound`、`L_SPT_rev_pow_tendsto_zero`、`L_SPT_rev_fiber_dist_identity`、`L_SPT_rev_fiber_dist_tendsto`、`L_SPT_rev_ou_cov_fixed`、`L_SPT_rev_ou_mean_tendsto`、`L_SPT_rev_ou_cov_tendsto`；
+- `SptEncoderEquivalence`：`L_ENC_base_right_inverse`、`L_ENC_not_full_inverse`、`L_ENC_exact_inverse_requires_fiber`、`L_ENC_shared_noise_no_leak`、`L_ENC_shared_noise_semantic_consistency`。
+验证命令：`cd lean-math && lake build LeanMath.Reasoning.SptDetailResidual`；全部 `#print axioms` 为标准 `[propext, Classical.choice, Quot.sound]`，无 sorry。
+
+边界：Lean 形式化的是标量/有限维局部模型、纤维距离恒等式、显式 Heisenberg O'Neill 见证与标量收敛，不是任意弯曲流形 ODE；实现采用乘积度量特例（O'Neill 耦合项为 0），未实现弯曲非乘积测地流。文本 fiber 采用 `W^T(e_y-p_base)` 的 d 维低秩方向和 detached `W` 渲染，不等价于精确 V 维词表残差；图像 fiber 为 patch 残差空间；默认全关、未预注册 100 步配对 screen，不默认化、不调参重试失败配方。
+
+
+<a id="sec-2.2.329"></a>
+## §2.2.329 SPT 语义目标检查 + decoder 侧 fiber 细节流（DEV；2026-12-29）
+
+### 1. 问题与任务定义
+
+本机制承接 `docs/z-spt-submersion-noise-session.md` 的核心结论：共同 Z 理想无噪；生成不应把噪声注入 Z，也不应让 flow 经过无噪点 `(z*, 0)`；应先用 SPT 找到无噪语义目标 `z*`，再让 decoder 侧细节 fiber 从噪声流动并渲染细节。
+
+现有 SPT 实现（`model/optin/spt.py::SPTStatePath`）核对结论：符合“无噪语义目标”要求。
+- 状态路径为确定性无噪更新 `z_{k+1}=z_k+Δ_k v_θ(z_k,c,k)`，起点 `z0` 为 query/reader 的自动门控凸组合（`spt_input_mode=auto`），不采样高斯噪声；
+- 默认 `step_param="sigmoid"` 保持旧路径，`step_param="linear"` 为 `Δ_k=raw_step_k` 并配套盒约束软惩罚（§2.2.319）；无随机置零/噪声注入；
+- 训练主路径把 `spt_out["z_final"]` 作为跨模态语义目标 Z（文本 `txt_cross_z`/图像 `img_cross_z`）；因此 `z* := z_final` 可直接作为 decoder 侧语义 base。
+
+Decoder 算法采用黎曼淹没的乘积度量特例：ambient decoder state `x=(b,r)`，
+- base 投影 `b=z*`（SPT 无噪语义目标，整条细节流中固定不变）；
+- fiber 分量 `r` 只存在于 decoder 侧，不写回共享 Z、不向 Z 注入噪声、也不读 encoder 私有旁路；
+- fiber rectified flow 从高斯噪声 `r0~N(0,I)` 积分到细节目标 `r1`：
+  `r_t=(1-t)r0+t r1`，`v_φ(r_t,t,c=z*)→r1-r0`，中间路径加非塌缩惩罚；
+- 输出为既有语义 decoder 基线 `D_I(z*)` / `D_T(z*)` 与 fiber 残差读出之和；语义条件 `z*` 默认 detach。
+
+由此 flow 靠近语义纤维 `F_{z*}={ (z*,r) | r }`，而不是经过无噪点 `(z*,0)`。
+
+### 2. 数学目标与梯度边界
+
+设 `r_0~N(0,I)`、`t~U[0,1]`、`r_t=(1-t)r_0+t r_1`，fiber 训练目标：
+
+`L_fiber = E_t || v_φ(r_t,t,z*) - (r_1-r_0) ||^2 + λ_nc E_t [max(0, δ^2 - ||r_t||^2)]^2`，
+
+其中 `λ_nc = spt_fiber_noncollapse_weight`、`δ^2 = spt_fiber_floor`。与 `SptDetailResidual.lean` 对应：
+- L-DR-1/2/3 给出语义条件均值分解与残差零均值：细节残差 `y-m(z*)` 不改变语义基线均值；
+- L-DR-4：线性残差流 `(1-t)r0+t r1 + (1-t)(r1-r0) = r1`（Euler 一步端点精确）；
+- L-DR-5/6：独立噪声的 MSE 下界说明细节噪声必须与目标细节有相关性，不能只靠独立噪声；
+- L-DR-7/8/9 与 L-SPT-RN-4/5：到纤维的平方距离只依赖 base 投影：
+  `d^2((b,r),F_{z*})=(b-z*)^2`；当 `b=z*` 时 `d^2((z*,r),F_{z*})=0`，而到无噪点距离为 `||r||^2>0`（`r≠0`），
+  因此路径可以在语义纤维上携带非零细节，而不经过 `(z*,0)`；
+- 语义条件默认 `stopgrad_cond=True` 且目标纤维在 CFM 中 detach：细节损失只更新 fiber 速度场/投影，不反写共享 Z；`flow_loss` 也不把噪声写回 Z。
+
+具体模态映射（实现层）：
+- **图像**：fiber 维 `P = vision_patch^2 * image_channels`；目标 `r_1 = patchify(normalize_image_target(cfg, y)) - patchify(D_I(z*))`（detach），identity readout；解码 `base_image + unpatchify(r_hat)`。该目标是像素/结构语义基线解释不了的不可约细节残差。
+- **文本**：decoder hidden 维 `d=cfg.dim` 作为 fiber 维；设 `h_base = text_decoder(z*)`（hidden），`p_base = softmax(head(h_base).detach())`，`W = head.weight.detach()`，则目标细节 fiber 使用低秩词表残差在 hidden 空间的自然投影
+  `r_1 = W^T(e_y - p_base)`（detach，`e_y` 为 one-hot 目标 token）。它满足在基预测分布下 `E_{y~p_base}[r_1]=0`：对应 L-DR-3“细节残差零均值保持语义基线”；细节渲染为 `base_logits + W r_hat`（`readout_weight=W`）。这是 `d` 维 fiber 对 V 维 logits 残差的最小二乘方向近似；精确 V 维词表 fiber 的代价过高，列为未证/未实现边界。
+- **采样非塌缩**：默认仅训练时用非塌缩惩罚，并把 `min_fiber_energy`、`fiber_distance_sq=0`、`ambient_noiseless_sq=||r||^2` 作为诊断输出；`sample_fiber(enforce_floor=True)` 可选在每步积分后对有效 token 做径向重标（仅推理保护，不改训练目标）。
+
+### 3. 实现映射与代价
+
+新增 `model/optin/spt_fiber_decoder.py`（默认关闭）：
+- `SptFiberDecoder(semantic_dim, fiber_dim, out_dim, readout="linear|identity", ...)`：复用 `model/flow.py::VelocityField` 作 fiber 条件速度场；`flow_loss`（CFM + 非塌缩）、`sample_fiber`（Euler 积分 + 诊断）、`decode_image`、`decode_text`（支持 `readout_weight` 把 hidden fiber 映到 logits）、`fiber_geometry_metrics`（纤维距离恒等式诊断）；`readout="identity"` 时 fiber 直接作为输出残差，`readout="linear"` 为 head 零初始化的通用回退。
+- 配置（`model/optin/config.py`）：`spt_fiber_decoder_enabled=False`、`spt_fiber_image_weight=1.0`、`spt_fiber_text_weight=1.0`、`spt_fiber_depth=2`、`spt_fiber_heads=4`、`spt_fiber_mlp_ratio=2.0`、`spt_fiber_use_adaln=True`、`spt_fiber_grad_checkpoint=False`、`spt_fiber_stopgrad_cond=True`、`spt_fiber_floor=0.05`、`spt_fiber_noncollapse_weight=0.1`、`spt_fiber_steps=10`；`model/config.py` 校验 enabled 需 `spt_enabled=True`、heads 同时整除 `cfg.dim` 与图像 patch 输出维、权重/floor 有限非负。
+- CLI/resume：`training/optin/cli.py` 新增 `--spt-fiber-*` 参数；`training/train.py` 仅在显式传入时覆盖 resume cfg；`model/jepa.py` 在 `__init__` 末尾构建 `spt_fiber_image/text`（旧 ckpt 缺失键放入 `allowed_missing`，新参数加入 optimizer resume 的 `_new_pids`）。
+- 接线：`model/jepa.py` 仅 enabled 时建模块；`training/losses.py` 在 `spt_enabled=True` 路径用 `txt_cross_z` / `img_cross_z`（SPT `z_final`）作为 `z*`，计算图像/文本 fiber CFM 并加到总损失 `spt_fiber_image`/`spt_fiber_text`（统计键 `spt_fiber_*_loss/cfm/noncollapse/fiber_energy/target_fiber_energy/base_to_fiber_distance_sq`）；`text_reconstruction_loss(..., return_hidden=True)` 提供 hidden，默认参数不改变旧返回。
+- 代价（参数量，`depth=2, heads=4, mlp_ratio=2.0, use_adaln=True`）：`≈O((8·depth+O(1))·d_f^2)`；实测 tiny（d=64, P=192）图像 1.46M + 文本 0.16M；0.3b patch8（d=256, P=192）图像 1.50M + 文本 2.57M；0.3b_real SigLIP（d=256, P=768）图像 23.2M + 文本 2.57M；7b SigLIP（d=1024, P=768）图像 23.8M + 文本 40.9M。训练额外一次速度场前向（已有 decoder 前向复用）；推理额外 `spt_fiber_steps` 次速度场 Euler 调用；无 batch 统计，B=1/g=4 可运行，速度场内部使用 SDPA/AdaLN-Zero，支持 bf16/AMP/grad_checkpoint；GPU 友善。
+- CPU 测试：新增 `dev/common/test_spt_fiber_decoder.py` 9 项：CFM/非塌缩/stopgrad 边界、纤维距离恒等式与不经过无噪点、采样非塌缩与线性头零初始化、图像/文本 decode、SPT 确定性无噪路径、配置校验、tiny 模型 opt-in 前向/反向与默认关闭无 `spt_fiber` 参数（9/9 通过）。
+
+### 4. Lean 形式化清单与边界
+
+复用 `lean-math/LeanMath/Reasoning/SptDetailResidual.lean`（先前已注册/构建通过）：
+- `SptDetailResidual`：`L_DR_group_mse_decomp`、`L_DR_group_mean_optimal`、`L_DR_detail_mean_preserves_sem`、`L_DR_residual_flow_endpoint`、`L_DR_noise_mse_complete`、`L_DR_noise_opt_nonneg`、`L_DR_sqDistToFiber_eq_base`、`L_DR_fiber_base_zero_ambient_pos`、`L_DR_fiber_mem_and_ne_point`；
+- `OneillSubmersion`：`L_Oneill_A_antisymm`、`L_Oneill_A_term_nonneg`、`L_Oneill_A_term_eq_bracket`、`L_Oneill_heisenberg_formula`、`L_Oneill_heisenberg_formula_vertical`、`L_Oneill_heisenberg_values`；
+- `SptReverseConvergence`：`L_SPT_rev_rate_lt_one`、`L_SPT_rev_rate_oneill_lt_one`、`L_SPT_rev_recurrence_bound`、`L_SPT_rev_pow_tendsto_zero`、`L_SPT_rev_fiber_dist_identity`、`L_SPT_rev_fiber_dist_tendsto`、`L_SPT_rev_ou_cov_fixed`、`L_SPT_rev_ou_mean_tendsto`、`L_SPT_rev_ou_cov_tendsto`；
+- `SptEncoderEquivalence`：`L_ENC_base_right_inverse`、`L_ENC_not_full_inverse`、`L_ENC_exact_inverse_requires_fiber`、`L_ENC_shared_noise_no_leak`、`L_ENC_shared_noise_semantic_consistency`。
+验证命令：`cd lean-math && lake build LeanMath.Reasoning.SptDetailResidual`；全部 `#print axioms` 为标准 `[propext, Classical.choice, Quot.sound]`，无 sorry。
+
+边界：Lean 形式化的是标量/有限维局部模型、纤维距离恒等式、显式 Heisenberg O'Neill 见证与标量收敛，不是任意弯曲流形 ODE；实现采用乘积度量特例（O'Neill 耦合项为 0），未实现弯曲非乘积测地流。文本 fiber 采用 `W^T(e_y-p_base)` 的 d 维低秩方向和 detached `W` 渲染，不等价于精确 V 维词表残差；图像 fiber 为 patch 残差空间；默认全关、未预注册 100 步配对 screen，不默认化、不调参重试失败配方。
+
+<a id="sec-2.2.330"></a>
+## §2.2.330 无提示词 I2T 辅助（cross_text no-prompt view，DEV；2026-12-29）
+
+### 1. 问题与任务定义
+
+E054（§2.2.328）恢复双 caption 样本主视图 ratio text_comp 后，T2T 双门（specificity +.4251、usage +.5113）、grounded（+.0422）、P013/image/T2I、CM-P 全过，但 CM-NP 分支 own 6.170→7.107（+0.9368）、shared dspec 1.124→.930（FAIL）；假设被证伪。E052（§2.2.327）是当前最接近通过的配方：adapter/freeze 隔离 rewrite 后，仅 CM-NP 分支 own +0.337 越 +0.15 门，shared dspec 1.049 仍过非劣。CM-P 与 CM-NP 的 query 均为全 mask，区别是 CM-P 序列含 prompt 条件 token（`semantic_prompt`，由 manifest `user_prompt` 渲染），CM-NP 为 prompt 丢弃布局（无 prompt token，序列更短）。E043 的 prompt 混合（choices + drop0.25）曾使 CM-NP own −0.605（donor −0.603，dspec 基本不变），但未恢复 dspec CI>0 且 CM-P own +0.167 窄越。
+
+E055 候选：在 E052 B 基础上增加 **无提示词 I2T 辅助损失**（opt-in `cross_text_no_prompt_weight=λ`，默认 0 完全旁路）：
+- 仅当 batch 提供 `text_condition_mask`（manifest `semantic_prompt` 条件段）且存在 prompt token 时启用；
+- 从当前 `txt` 中**移除**所有 condition prompt token（保持其余 token 相对顺序，尾部 padding），得到无 prompt 视图 `txt_np`（对应 CM-NP 序列布局）；保留原 `text_alignment_mask`/semantic mask/valid mask 同步重排；
+- query 使用全 mask（所有有效位置替换为 mask_id，与 `cross_text_all_mask_query` 一致，不含答案）；
+- 经同一 `text_online → txt_from_img(image source) → text_decoder` 重建 `txt_np`，CE 仅监督重排后的 caption 语义内容 token；
+- 辅助损失 `λ · CE_np` 加入 cross_text 总损失（外部仍乘现有 `cross_txt_weight`）；默认 λ=0 时逐位保持旧行为。
+- 不新增参数/模块；只增加一次 `text_online` + `txt_from_img` + `text_decoder` 前向（仅当 λ>0 且有 prompt），B=1/g=4 可承受；无 batch 统计，GPU 友善。
+
+### 2. 标量风险与梯度
+
+设同一 query 上下文在 prompt 保留任务上的二次风险为 `(x-a)^2`、在 prompt 丢弃（无 prompt）任务上的二次风险为 `(x-b)^2`；加入无 prompt 辅助后的总风险
+`L(x) = (x-a)^2 + λ (x-b)^2`。
+- 导数 `L'(x) = 2(x-a) + 2λ(x-b)`；
+- 最优解 `x* = (a + λ b)/(1+λ)`（λ≥0），满足 `L'(x*)=0`；
+- λ=0 时 `L'(x)=2(x-a)`，逐位退化为原 cross-text 梯度；
+- 辅助项非负（λ≥0 时 `λ(x-b)^2 ≥ 0`）。
+该辅助把 CM-NP 无 prompt 布局显式纳入共享 reader/decoder 训练目标，同时不改 grounded_text_comp 的固定 prompt 视图；与 E043 manifest 全局 prompt 混合不同，grounded/CM-P 的 prompt 数据分布保持不变。
+
+Lean `I2TNoPrompt` 节（`FourTaskComposition.lean`）：
+- `L_I2T_no_prompt_aux_zero_weight`：λ=0 时导数 `2(x-a)`；
+- `L_I2T_no_prompt_aux_nonneg`：λ≥0 时辅助项非负；
+- `L_I2T_no_prompt_aux_grad`：导数 `2(x-a)+2λ(x-b)`；
+- `L_I2T_no_prompt_aux_opt_zero`：`x*=(a+λb)/(1+λ)` 处一阶导为 0。
+
+### 3. 实现映射与边界
+
+- `model/optin/config.py`：`cross_text_no_prompt_weight: float = 0.0`；`model/config.py` 校验有限且 ≥0；`training/optin/cli.py`：`--cross-text-no-prompt-weight`；`training/train.py` resume 覆盖 tuple 加入该字段。
+- `training/losses.py` cross_text 块后：λ>0 且 `_tcm` 非空时，按 `~_tcm` 稳定重排构造 `txt_np`/`valid_np`/`semantic_np`/`sem_mask_np`（torch.gather/argsort，无 Python 循环），全 mask query 编码，经 `txt_from_img` 与 `text_decoder` 计算 CE，加入 `recon_txt_cross`；统计键 `cross_txt_no_prompt_ce`。
+- CPU 测试：新增 `test_cross_text_no_prompt_aux`：构造带 condition_mask 的 batch，λ=0 与 λ=0.25 均前向/反向有限；λ>0 时 `cross_txt_no_prompt_ce` 存在且有限；重排后 prompt 位置 token 不进入目标（验证 gather/valid/semantic）。
+- 未证边界：标量二次代理不证真实跨模态 reader 分布；辅助只监督 caption 内容 token，不保证 CM-NP dspec 提升；E055 仍需 100 步单 seed screen 预注册；不默认化、不扩步、不重试 E054 配方。
+
+<a id="sec-2.2.330"></a>
+## §2.2.330 无提示词 I2T 辅助（cross_text no-prompt view，DEV；2026-12-29）
+
+### 1. 问题与任务定义
+
+E054（§2.2.328）恢复双 caption 样本主视图 ratio text_comp 后，T2T 双门（specificity +.4251、usage +.5113）、grounded（+.0422）、P013/image/T2I、CM-P 全过，但 CM-NP 分支 own 6.170→7.107（+0.9368）、shared dspec 1.124→.930（FAIL）；假设被证伪。E052（§2.2.327）是当前最接近通过的配方：adapter/freeze 隔离 rewrite 后，仅 CM-NP 分支 own +0.337 越 +0.15 门，shared dspec 1.049 仍过非劣。CM-P 与 CM-NP 的 query 均为全 mask，区别是 CM-P 序列含 prompt 条件 token（`semantic_prompt`，由 manifest `user_prompt` 渲染），CM-NP 为 prompt 丢弃布局（无 prompt token，序列更短）。E043 的 prompt 混合（choices + drop0.25）曾使 CM-NP own −0.605（donor −0.603，dspec 基本不变），但未恢复 dspec CI>0 且 CM-P own +0.167 窄越。
+
+E055 候选：在 E052 B 基础上增加 **无提示词 I2T 辅助损失**（opt-in `cross_text_no_prompt_weight=λ`，默认 0 完全旁路）：
+- 仅当 batch 提供 `text_condition_mask`（manifest `semantic_prompt` 条件段）且存在 prompt token 时启用；
+- 从当前 `txt` 中**移除**所有 condition prompt token（保持其余 token 相对顺序，尾部 padding），得到无 prompt 视图 `txt_np`（对应 CM-NP 序列布局）；保留原 `text_alignment_mask`/semantic mask/valid mask 同步重排；
+- query 使用全 mask（所有有效位置替换为 mask_id，与 `cross_text_all_mask_query` 一致，不含答案）；
+- 经同一 `text_online → txt_from_img(image source) → text_decoder` 重建 `txt_np`，CE 仅监督重排后的 caption 语义内容 token；
+- 辅助损失 `λ · CE_np` 加入 cross_text 总损失（外部仍乘现有 `cross_txt_weight`）；默认 λ=0 时逐位保持旧行为。
+- 不新增参数/模块；只增加一次 `text_online` + `txt_from_img` + `text_decoder` 前向（仅当 λ>0 且有 prompt），B=1/g=4 可承受；无 batch 统计，GPU 友善。
+
+### 2. 标量风险与梯度
+
+设同一 query 上下文在 prompt 保留任务上的二次风险为 `(x-a)^2`、在 prompt 丢弃（无 prompt）任务上的二次风险为 `(x-b)^2`；加入无 prompt 辅助后的总风险
+`L(x) = (x-a)^2 + λ (x-b)^2`。
+- 导数 `L'(x) = 2(x-a) + 2λ(x-b)`；
+- 最优解 `x* = (a + λ b)/(1+λ)`（λ≥0），满足 `L'(x*)=0`；
+- λ=0 时 `L'(x)=2(x-a)`，逐位退化为原 cross-text 梯度；
+- 辅助项非负（λ≥0 时 `λ(x-b)^2 ≥ 0`）。
+该辅助把 CM-NP 无 prompt 布局显式纳入共享 reader/decoder 训练目标，同时不改 grounded_text_comp 的固定 prompt 视图；与 E043 manifest 全局 prompt 混合不同，grounded/CM-P 的 prompt 数据分布保持不变。
+
+Lean `I2TNoPrompt` 节（`FourTaskComposition.lean`）：
+- `L_I2T_no_prompt_aux_zero_weight`：λ=0 时导数 `2(x-a)`；
+- `L_I2T_no_prompt_aux_nonneg`：λ≥0 时辅助项非负；
+- `L_I2T_no_prompt_aux_grad`：导数 `2(x-a)+2λ(x-b)`；
+- `L_I2T_no_prompt_aux_opt_zero`：`x*=(a+λb)/(1+λ)` 处一阶导为 0。
+
+### 3. 实现映射与边界
+
+- `model/optin/config.py`：`cross_text_no_prompt_weight: float = 0.0`；`model/config.py` 校验有限且 ≥0；`training/optin/cli.py`：`--cross-text-no-prompt-weight`；`training/train.py` resume 覆盖 tuple 加入该字段。
+- `training/losses.py` cross_text 块后：λ>0 且 `_tcm` 非空时，按 `~_tcm` 稳定重排构造 `txt_np`/`valid_np`/`semantic_np`/`sem_mask_np`（torch.gather/argsort，无 Python 循环），全 mask query 编码，经 `txt_from_img` 与 `text_decoder` 计算 CE，加入 `recon_txt_cross`；统计键 `cross_txt_no_prompt_ce`。
+- CPU 测试：新增 `test_cross_text_no_prompt_aux`：构造带 condition_mask 的 batch，λ=0 与 λ=0.25 均前向/反向有限；λ>0 时 `cross_txt_no_prompt_ce` 存在且有限；重排后 prompt 位置 token 不进入目标（验证 gather/valid/semantic）。
+- 未证边界：标量二次代理不证真实跨模态 reader 分布；辅助只监督 caption 内容 token，不保证 CM-NP dspec 提升；E055 仍需 100 步单 seed screen 预注册；不默认化、不扩步、不重试 E054 配方。

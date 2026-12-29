@@ -834,6 +834,34 @@ class MultimodalJEPA(nn.Module):
             self.t2t_adapter = nn.Linear(cfg.dim, cfg.dim)
             nn.init.zeros_(self.t2t_adapter.weight)
             nn.init.zeros_(self.t2t_adapter.bias)
+        # DEV §2.2.329：SPT 语义目标 + decoder 侧 fiber 细节流解码器（opt-in，默认关闭）。
+        # 注册顺序位于 __init__ 最末尾，新参数处于 model.parameters() 尾部，
+        # 使旧 ckpt resume 的 optimizer 参数组前缀保持历史对应。
+        self.spt_fiber_image = None
+        self.spt_fiber_text = None
+        if bool(getattr(cfg, "spt_fiber_decoder_enabled", False)):
+            from model.image_recon import patch_output_dim
+            from model.optin.spt_fiber_decoder import SptFiberDecoder
+            _fiber_kw = dict(
+                readout="identity",
+                depth=int(getattr(cfg, "spt_fiber_depth", 2)),
+                heads=int(getattr(cfg, "spt_fiber_heads", 4)),
+                mlp_ratio=float(getattr(cfg, "spt_fiber_mlp_ratio", 2.0)),
+                use_adaln=bool(getattr(cfg, "spt_fiber_use_adaln", True)),
+                grad_checkpoint=bool(getattr(
+                    cfg, "spt_fiber_grad_checkpoint", False)),
+                stopgrad_cond=bool(getattr(
+                    cfg, "spt_fiber_stopgrad_cond", True)),
+                fiber_floor=float(getattr(cfg, "spt_fiber_floor", 0.05)),
+                noncollapse_weight=float(getattr(
+                    cfg, "spt_fiber_noncollapse_weight", 0.1)),
+                euler_steps=int(getattr(cfg, "spt_fiber_steps", 10)),
+            )
+            _img_fiber_dim = patch_output_dim(cfg)
+            self.spt_fiber_image = SptFiberDecoder(
+                cfg.dim, _img_fiber_dim, _img_fiber_dim, **_fiber_kw)
+            self.spt_fiber_text = SptFiberDecoder(
+                cfg.dim, cfg.dim, cfg.dim, **_fiber_kw)
 
     def _reset_ac_buffer(self):
         """清空本 optimizer step 的 M̄ window 与只读诊断缓冲。
@@ -1565,6 +1593,10 @@ class MultimodalJEPA(nn.Module):
             # DEV §2.2.327：零初始化残差适配器是 opt-in 新模块；旧 ckpt 没有参数时
             # 从零初始化开始（初始恒等）。
             allowed_missing += ("t2t_adapter.",)
+        if getattr(self, "spt_fiber_image", None) is not None:
+            # DEV §2.2.329：decoder 侧 fiber 细节流是 opt-in 新模块；旧 ckpt resume
+            # 时按构造初始化缺失参数。
+            allowed_missing += ("spt_fiber_image.", "spt_fiber_text.")
         def _allowed_new_ssm_readout(key):
             # C282：旧 ckpt 没有 cd_rms 的 c_proj/d/gamma；它们使用零门控初始化。
             # 仅当前结构确实为 cd_rms 时放行，不能吞掉其他缺失张量。

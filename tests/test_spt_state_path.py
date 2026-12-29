@@ -532,6 +532,33 @@ class SPTStatePathTests(unittest.TestCase):
             self.assertTrue(any(p.grad is not None and bool(torch.isfinite(p.grad).all())
                                 for p in m.parameters()))
 
+    def test_cross_text_no_prompt_aux(self):
+        # DEV §2.2.330：condition prompt token 被移除重排；λ=0 旁路，λ>0 产生
+        # 有限辅助 CE 与梯度；默认 flag 为 0.0。
+        img = torch.randn(1, 3, 16, 16)
+        txt = torch.tensor([[1, 4, 5, 2, 0, 0]])
+        cond = torch.tensor([[False, False, True, False, False, False]])
+        cfg0 = _tiny_cfg()
+        self.assertEqual(float(cfg0.cross_text_no_prompt_weight), 0.0)
+        cfg = _tiny_cfg(cross_text_no_prompt_weight=0.25)
+        self.assertAlmostEqual(float(cfg.cross_text_no_prompt_weight), 0.25)
+        outs = []
+        for c in (cfg0, cfg):
+            torch.manual_seed(0)
+            m = MultimodalJEPA(c, 11)
+            m.train()
+            total, _, stats = m(img, txt, pad_id=0, mask_id=10, step=1,
+                                total_steps=10, diagnostics=True,
+                                text_condition_mask=cond)
+            self.assertTrue(torch.isfinite(total))
+            total.backward()
+            self.assertTrue(any(p.grad is not None and bool(torch.isfinite(p.grad).all())
+                                for p in m.parameters()))
+            outs.append(stats.get("cross_txt_no_prompt_ce"))
+        self.assertIsNone(outs[0])
+        self.assertIsNotNone(outs[1])
+        self.assertTrue(float(outs[1]) == float(outs[1]) and outs[1] > 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

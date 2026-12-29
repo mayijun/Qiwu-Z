@@ -103,6 +103,24 @@ class OptInConfig:
     t2t_rewrite_adapter: bool = False
     # DEV §2.2.328：双 caption 样本同时保留主视图 ratio text_comp（恢复标准频率 100%）。
     t2t_keep_primary_text_comp: bool = False
+    # DEV §2.2.330：无提示词 I2T 辅助（移除 condition prompt token 后全 mask cross_text CE）。
+    cross_text_no_prompt_weight: float = 0.0
+
+    # —— DEV §2.2.329 SPT 语义目标 + decoder 侧 fiber 细节流（opt-in；默认关闭）——
+    # base 投影固定为无噪 SPT 目标 z*，细节噪声只在 decoder 侧 fiber 中流动；
+    # flow 靠近语义纤维 F_{z*}，不经过无噪点 (z*, 0)。默认关闭时不建参数/不改旧路径。
+    spt_fiber_decoder_enabled: bool = False
+    spt_fiber_image_weight: float = 1.0
+    spt_fiber_text_weight: float = 1.0
+    spt_fiber_depth: int = 2
+    spt_fiber_heads: int = 4
+    spt_fiber_mlp_ratio: float = 2.0
+    spt_fiber_use_adaln: bool = True
+    spt_fiber_grad_checkpoint: bool = False
+    spt_fiber_stopgrad_cond: bool = True
+    spt_fiber_floor: float = 0.05
+    spt_fiber_noncollapse_weight: float = 0.1
+    spt_fiber_steps: int = 10
 
     # —— DEV §2.2.315 图像接地文本补全（grounded prefix→suffix，opt-in；默认关闭）——
     # 同 text_comp 的 query/suffix，但经 txt_from_img 读取干净图像 token img_tokens；

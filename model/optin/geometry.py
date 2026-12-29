@@ -130,13 +130,20 @@ def _as_metric(metric, dim):
 
 
 def is_identity_metric(metric, dim=None, atol=1e-6):
-    """判断 metric 是否为 None / 单位阵（G_r=I 退化路径）。"""
+    """判断 metric 是否为 None / 单位阵（G_r=I 退化路径）。
+
+    可微的度量张量（requires_grad=True，如内生 `G_theta` 头输出）即使数值接近
+    单位阵也不走退化 shortcut，避免切断对度量参数的梯度；单位阵的数学等价性
+    由通用分支自然给出。
+    """
     if metric is None:
         return True
     if not torch.is_tensor(metric):
         metric = torch.as_tensor(metric)
     if metric.numel() == 0:
         return True
+    if bool(metric.requires_grad):
+        return False
     if metric.ndim < 2 or metric.shape[-1] != metric.shape[-2]:
         return False
     if dim is not None and int(metric.shape[-1]) != int(dim):
@@ -145,11 +152,20 @@ def is_identity_metric(metric, dim=None, atol=1e-6):
     return bool(torch.allclose(metric, eye.expand_as(metric), atol=float(atol), rtol=0.0))
 
 
+def _metric_promote(x, g):
+    """统一 x 与可微 metric 的计算 dtype（如 bf16 token × float32 G_theta）。"""
+    if g is not None and torch.is_tensor(g) and g.dtype != x.dtype:
+        dtype = torch.promote_types(x.dtype, g.dtype)
+        return x.to(dtype=dtype), g.to(dtype=dtype)
+    return x, g
+
+
 def apply_metric(x, metric=None):
     """沿最后一维应用度量矩阵：返回 ``x @ G``（单位阵时返回 x 本身）。"""
     g = _as_metric(metric, x.shape[-1])
     if g is None or is_identity_metric(g, x.shape[-1]):
         return x
+    x, g = _metric_promote(x, g)
     if g.ndim == 2:
         return torch.matmul(x, g)
     # [B,d,d] 与 [B,L,d]（或 [B,1,d,d]）
@@ -166,6 +182,8 @@ def metric_quad(x, metric=None):
     if is_identity_metric(metric, x.shape[-1]):
         return x.pow(2).sum(dim=-1)
     gx = apply_metric(x, metric)
+    if gx.dtype != x.dtype:
+        x = x.to(dtype=gx.dtype)
     return (x * gx).sum(dim=-1).clamp_min(0.0)
 
 

@@ -110,6 +110,30 @@ def add_optin_arguments(parser):
                         help="DEV §2.2.311 目标接口：消费 PGSA-NRS OnlineStats 的统一连续软调制（默认 False）")
     parser.add_argument("--spt-soft-mod-init-bias", type=float, default=None,
                         help="连续软调制头末层偏置初始化（默认 2.0）")
+    # —— DEV §2.2.329 SPT 语义目标 + decoder 侧 fiber 细节流（opt-in，默认关闭）——
+    parser.add_argument("--spt-fiber-decoder-enabled",
+                        type=lambda s: s.lower() in ("1", "true", "yes"),
+                        default=None,
+                        help="开启 SPT 语义目标 + decoder 侧 fiber 细节流（默认关闭）")
+    parser.add_argument("--spt-fiber-image-weight", type=float, default=None,
+                        help="图像 fiber 细节流损失权重（默认 1.0）")
+    parser.add_argument("--spt-fiber-text-weight", type=float, default=None,
+                        help="文本 fiber 细节流损失权重（默认 1.0）")
+    parser.add_argument("--spt-fiber-depth", type=int, default=None)
+    parser.add_argument("--spt-fiber-heads", type=int, default=None)
+    parser.add_argument("--spt-fiber-mlp-ratio", type=float, default=None)
+    parser.add_argument("--spt-fiber-use-adaln",
+                        type=lambda s: s.lower() in ("1", "true", "yes"),
+                        default=None)
+    parser.add_argument("--spt-fiber-grad-checkpoint",
+                        type=lambda s: s.lower() in ("1", "true", "yes"),
+                        default=None)
+    parser.add_argument("--spt-fiber-stopgrad-cond",
+                        type=lambda s: s.lower() in ("1", "true", "yes"),
+                        default=None)
+    parser.add_argument("--spt-fiber-floor", type=float, default=None)
+    parser.add_argument("--spt-fiber-noncollapse-weight", type=float, default=None)
+    parser.add_argument("--spt-fiber-steps", type=int, default=None)
 
     # —— DEV §2.2.307/§2.2.308/§2.2.309 PGSA-NRS（opt-in，默认关闭/不改旧路径）——
     parser.add_argument("--pgsa-nrs-enabled",
@@ -205,6 +229,8 @@ def add_optin_arguments(parser):
                         help="DEV §2.2.327：rewrite 分支零初始化残差适配器（仅 adapter 更新）")
     parser.add_argument("--t2t-keep-primary-text-comp", action="store_true", default=None,
                         help="DEV §2.2.328：双 caption 样本同时保留主视图 ratio text_comp")
+    parser.add_argument("--cross-text-no-prompt-weight", type=float, default=None,
+                        help="DEV §2.2.330：无提示词 I2T 辅助损失权重（默认 0 关闭）")
     # —— DEV §2.2.315 图像接地文本补全任务（grounded prefix→suffix，默认关闭）——
     parser.add_argument("--grounded-text-comp-weight", type=float, default=None,
                         help="图像接地 prefix→suffix 补全损失权重（默认 0=关闭）")
@@ -290,6 +316,29 @@ def optin_config_kwargs(args, _scon_ids=(), _scon_prior=(), _scon_bias=(), _wp_h
             None if getattr(args, "spt_use_online_stats", None) is None
             else bool(args.spt_use_online_stats)),
         spt_soft_mod_init_bias=getattr(args, "spt_soft_mod_init_bias", None),
+        # DEV §2.2.329 SPT 语义目标 + decoder 侧 fiber 细节流（默认关闭）
+        spt_fiber_decoder_enabled=(
+            None if getattr(args, "spt_fiber_decoder_enabled", None) is None
+            else bool(args.spt_fiber_decoder_enabled)),
+        spt_fiber_image_weight=getattr(
+            args, "spt_fiber_image_weight", None),
+        spt_fiber_text_weight=getattr(args, "spt_fiber_text_weight", None),
+        spt_fiber_depth=getattr(args, "spt_fiber_depth", None),
+        spt_fiber_heads=getattr(args, "spt_fiber_heads", None),
+        spt_fiber_mlp_ratio=getattr(args, "spt_fiber_mlp_ratio", None),
+        spt_fiber_use_adaln=(
+            None if getattr(args, "spt_fiber_use_adaln", None) is None
+            else bool(args.spt_fiber_use_adaln)),
+        spt_fiber_grad_checkpoint=(
+            None if getattr(args, "spt_fiber_grad_checkpoint", None) is None
+            else bool(args.spt_fiber_grad_checkpoint)),
+        spt_fiber_stopgrad_cond=(
+            None if getattr(args, "spt_fiber_stopgrad_cond", None) is None
+            else bool(args.spt_fiber_stopgrad_cond)),
+        spt_fiber_floor=getattr(args, "spt_fiber_floor", None),
+        spt_fiber_noncollapse_weight=getattr(
+            args, "spt_fiber_noncollapse_weight", None),
+        spt_fiber_steps=getattr(args, "spt_fiber_steps", None),
         # DEV §2.2.307/§2.2.308/§2.2.309 PGSA-NRS（默认关闭）
         pgsa_nrs_enabled=(None if getattr(args, "pgsa_nrs_enabled", None) is None
                           else bool(args.pgsa_nrs_enabled)),
@@ -363,6 +412,7 @@ def optin_config_kwargs(args, _scon_ids=(), _scon_prior=(), _scon_bias=(), _wp_h
         t2t_freeze_rewrite_decoder=getattr(args, "t2t_freeze_rewrite_decoder", None),
         t2t_rewrite_adapter=getattr(args, "t2t_rewrite_adapter", None),
         t2t_keep_primary_text_comp=getattr(args, "t2t_keep_primary_text_comp", None),
+        cross_text_no_prompt_weight=getattr(args, "cross_text_no_prompt_weight", None),
         grounded_text_comp_weight=getattr(args, "grounded_text_comp_weight", None),
         grounded_text_comp_ratio=getattr(args, "grounded_text_comp_ratio", None),
         image_comp_weight=getattr(args, "image_comp_weight", None),

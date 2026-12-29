@@ -263,7 +263,8 @@ def text_decoder_head_forward(decoder, hidden, grad_block=0.0):
 def text_reconstruction_loss(decoder, tokens, target_ids, pad_id, source_is_text=False,
                              valid=None, loss_valid=None, decoder_grad_block=0.0,
                              decoder_input_float=False, source_tokens=None,
-                             source_mask=None, decoder_h=None, loss_weights=None):
+                             source_mask=None, decoder_h=None, loss_weights=None,
+                             return_hidden=False):
     """文本逐位置 CE 的稀疏实现：默认只为非 pad 位置计算大词表 logits。
 
     返回 ``(loss, valid_logits, valid_mask)``。``valid_mask`` 是实际参与 CE 的
@@ -320,6 +321,8 @@ def text_reconstruction_loss(decoder, tokens, target_ids, pad_id, source_is_text
     logits = text_decoder_head_forward(decoder, valid_h, decoder_grad_block)
     if valid_h.numel() == 0:
         zero = logits.sum() * 0.0 + h.sum() * 0.0
+        if return_hidden:
+            return zero, logits, ce_valid, h
         return zero, logits, ce_valid
     if loss_weights is None:
         loss = F.cross_entropy(logits, target_ids[ce_valid])
@@ -328,6 +331,8 @@ def text_reconstruction_loss(decoder, tokens, target_ids, pad_id, source_is_text
         per = F.cross_entropy(logits, target_ids[ce_valid], reduction="none")
         denom = ce_valid.sum().to(device=logits.device, dtype=logits.dtype)
         loss = (per * w).sum() / denom.clamp_min(1.0)
+    if return_hidden:
+        return loss, logits, ce_valid, h
     return loss, logits, ce_valid
 
 
@@ -2709,14 +2714,28 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         _pso_weights, _pso_info = build_shared_weights(
             cfg, image_keys, cross_ce_targets, txt.shape[1], device)
         _pso_stats.update(_pso_info)
-    recon_txt_cross, cross_logits, cross_ce_valid = text_reconstruction_loss(
-        model.text_decoder, txt_cross_z, txt, pad_id,
-        source_is_text=False, valid=valid_t if _cross_decoder_valid else None,
-        loss_valid=cross_ce_targets,
-        decoder_grad_block=_cross_decoder_grad_block,
-        source_tokens=_ce_src, source_mask=_ce_src_mask,
-        decoder_h=_slot_h, loss_weights=_pso_weights,
-    )
+    _spt_fiber_on = bool(getattr(cfg, "spt_fiber_decoder_enabled", False))
+    if _spt_fiber_on:
+        recon_txt_cross, cross_logits, cross_ce_valid, _fiber_txt_h = (
+            text_reconstruction_loss(
+                model.text_decoder, txt_cross_z, txt, pad_id,
+                source_is_text=False, valid=valid_t if _cross_decoder_valid else None,
+                loss_valid=cross_ce_targets,
+                decoder_grad_block=_cross_decoder_grad_block,
+                source_tokens=_ce_src, source_mask=_ce_src_mask,
+                decoder_h=_slot_h, loss_weights=_pso_weights,
+                return_hidden=True,
+            ))
+    else:
+        _fiber_txt_h = None
+        recon_txt_cross, cross_logits, cross_ce_valid = text_reconstruction_loss(
+            model.text_decoder, txt_cross_z, txt, pad_id,
+            source_is_text=False, valid=valid_t if _cross_decoder_valid else None,
+            loss_valid=cross_ce_targets,
+            decoder_grad_block=_cross_decoder_grad_block,
+            source_tokens=_ce_src, source_mask=_ce_src_mask,
+            decoder_h=_slot_h, loss_weights=_pso_weights,
+        )
     if _pso_on:
         if bool(cross_ce_valid.any()):
             _pso_unweighted = F.cross_entropy(cross_logits, txt[cross_ce_valid])
@@ -2726,6 +2745,33 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         _pso_stats["predictability_cross_ce_unweighted"] = float(_pso_unweighted.detach().cpu())
         _pso_stats["predictability_shared_weight"] = float(
             getattr(cfg, "predictability_shared_weight", 0.5))
+    _cross_np_ce_val = None
+    _ctnp_w = float(getattr(cfg, "cross_text_no_prompt_weight", 0.0) or 0.0)
+    if _ctnp_w > 0.0 and _tcm is not None and bool(_tcm.any()):
+        # DEV §2.2.330：移除 condition prompt token 后重排为无 prompt 视图，
+        # 全 mask query + 图像源重建 caption 内容（对齐 CM-NP 布局）。
+        _np_keep = ~_tcm
+        _np_len = int(txt.size(1))
+        _np_idx = torch.arange(_np_len, device=device).unsqueeze(0).expand_as(txt)
+        _np_key = (~_np_keep).to(dtype=torch.long) * (_np_len + 1) + _np_idx
+        _np_order = torch.argsort(_np_key, dim=1, stable=True)
+        _np_txt = torch.gather(txt, 1, _np_order)
+        _np_valid = torch.gather(valid_t, 1, _np_order)
+        _np_sem = torch.gather(semantic_t, 1, _np_order)
+        _np_sem_mask = (torch.gather(_semantic_pre, 1, _np_order)
+                        if _content_mask_active else None)
+        _np_q = _np_txt.masked_fill(_np_valid, mask_id)
+        _np_ctx, _ = model.text_online(
+            _np_q, pad_id=pad_id, semantic_mask=_np_sem_mask)
+        _np_read = model.txt_from_img(
+            _np_ctx, _txt_cross_source_i,
+            q_valid=_np_valid, source_valid=_txt_cross_source_valid)
+        recon_np, _, _ = text_reconstruction_loss(
+            model.text_decoder, _np_read, _np_txt, pad_id, source_is_text=False,
+            valid=_np_valid, loss_valid=_np_sem,
+        )
+        _cross_np_ce_val = float(recon_np.detach().float())
+        recon_txt_cross = recon_txt_cross + _ctnp_w * recon_np
     if spt_on:
         # SPT aux（路径/能量/门控/恒等）；端点概率由上方 decoder CE 提供。
         from training.optin.spt_losses import spt_loss as _spt_loss
@@ -2815,6 +2861,85 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                     _spt_soft_mod.detach().float().mean())
                 spt_stats["spt_soft_mod_min"] = float(
                     _spt_soft_mod.detach().float().min())
+    # DEV §2.2.329：SPT 语义目标 z* 固定为 base，细节只在 decoder 侧 fiber 中流动。
+    # 图像 fiber 目标 = 像素 patch 残差；文本 fiber 目标 = detached LM head 梯度方向
+    # W^T(e_y - p_base)（hidden 空间零均值残差）。语义条件一律 detach，不写回共享 Z。
+    spt_fiber_image_val = torch.zeros((), device=device)
+    spt_fiber_text_val = torch.zeros((), device=device)
+    _spt_fiber_stats = {}
+    if _spt_fiber_on:
+        if not spt_on:
+            raise ValueError(
+                "spt_fiber_decoder_enabled=True 需要 spt_enabled=True（SPT 语义目标 z*）")
+        _fiber_img_mod = getattr(model, "spt_fiber_image", None)
+        _fiber_txt_mod = getattr(model, "spt_fiber_text", None)
+        if _fiber_img_mod is None or _fiber_txt_mod is None:
+            raise ValueError(
+                "spt_fiber_decoder_enabled=True 需要 model.spt_fiber_image/text")
+        from model.optin.spt_fiber_decoder import patchify_image as _patchify
+        _fiber_patch = int(getattr(cfg, "vision_patch"))
+        _fiber_img_target = _patchify(
+            normalize_image_target(cfg, img).detach(), _fiber_patch)
+        _fiber_img_base = _patchify(img_cross.detach(), _fiber_patch)
+        if _fiber_img_target.shape != _fiber_img_base.shape:
+            raise ValueError(
+                "图像 fiber target/base patch 形状不一致："
+                f"{tuple(_fiber_img_target.shape)} vs {tuple(_fiber_img_base.shape)}")
+        _fiber_img_res = _fiber_img_target - _fiber_img_base
+        _fimg_w = float(getattr(cfg, "spt_fiber_image_weight", 1.0) or 0.0)
+        _fimg_loss, _fimg_info = _fiber_img_mod.flow_loss(
+            img_cross_z, _fiber_img_res, valid=valid_i,
+            return_info=True)
+        spt_fiber_image_val = _fimg_w * _fimg_loss
+        _fiber_text_w = float(getattr(cfg, "spt_fiber_text_weight", 1.0) or 0.0)
+        _txt_head = getattr(getattr(model, "text_decoder", None), "head", None)
+        if _fiber_txt_h is None or _txt_head is None or not hasattr(_txt_head, "weight"):
+            raise ValueError(
+                "文本 fiber 细节流需要 text_decoder hidden 与 LM head.weight")
+        _fiber_w = _txt_head.weight.detach()
+        _fiber_txt_target = _fiber_txt_h.new_zeros(_fiber_txt_h.shape)
+        _fiber_txt_valid = cross_ce_valid.to(device=device, dtype=torch.bool)
+        if bool(_fiber_txt_valid.any()):
+            _fiber_ids = txt[_fiber_txt_valid].long()
+            _fiber_p = F.softmax(cross_logits.detach().float(), dim=-1)
+            if int(_fiber_p.size(-1)) != int(_fiber_w.size(0)):
+                raise ValueError(
+                    "文本 fiber LM head 词表维与 logits 不一致："
+                    f"{int(_fiber_w.size(0))} vs {int(_fiber_p.size(-1))}")
+            _fiber_delta = (
+                F.one_hot(_fiber_ids, int(_fiber_w.size(0))).to(_fiber_p.dtype)
+                - _fiber_p)
+            _fiber_txt_sel = (_fiber_delta @ _fiber_w.float()).to(
+                dtype=_fiber_txt_h.dtype)
+            _fiber_txt_target[_fiber_txt_valid] = _fiber_txt_sel
+        _ftxt_loss, _ftxt_info = _fiber_txt_mod.flow_loss(
+            txt_cross_z, _fiber_txt_target,
+            valid=_fiber_txt_valid, return_info=True)
+        spt_fiber_text_val = _fiber_text_w * _ftxt_loss
+        _spt_fiber_stats = {
+            "spt_fiber_image_valid": float(bool(valid_i.any())),
+            "spt_fiber_image_loss": float(_fimg_loss.detach().float()),
+            "spt_fiber_image_cfm": float(_fimg_info["cfm"].detach().float()),
+            "spt_fiber_image_noncollapse": float(
+                _fimg_info["noncollapse"].detach().float()),
+            "spt_fiber_image_fiber_energy": float(
+                _fimg_info["fiber_energy"].detach().float()),
+            "spt_fiber_image_target_fiber_energy": float(
+                _fimg_info["target_fiber_energy"].detach().float()),
+            "spt_fiber_image_base_to_fiber_distance_sq": float(
+                _fimg_info["base_to_fiber_distance_sq"].detach().float()),
+            "spt_fiber_text_valid": float(bool(_fiber_txt_valid.any())),
+            "spt_fiber_text_loss": float(_ftxt_loss.detach().float()),
+            "spt_fiber_text_cfm": float(_ftxt_info["cfm"].detach().float()),
+            "spt_fiber_text_noncollapse": float(
+                _ftxt_info["noncollapse"].detach().float()),
+            "spt_fiber_text_fiber_energy": float(
+                _ftxt_info["fiber_energy"].detach().float()),
+            "spt_fiber_text_target_fiber_energy": float(
+                _ftxt_info["target_fiber_energy"].detach().float()),
+            "spt_fiber_text_base_to_fiber_distance_sq": float(
+                _ftxt_info["base_to_fiber_distance_sq"].detach().float()),
+        }
     _pmpr_w = float(getattr(cfg, "pooled_mean_pr_weight", 0.0) or 0.0)
     _mbar_enabled = bool(getattr(getattr(model, "memory_bank", None), "enabled", False))
     _need_sequence_state = (
@@ -2863,6 +2988,8 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         stats["modality_drop_img_src_query_only"] = _mdrop_i_it_q
     if spt_stats:
         stats.update(spt_stats)
+    if _spt_fiber_stats:
+        stats.update(_spt_fiber_stats)
     if pgsa_stats:
         stats.update(pgsa_stats)
     if _pso_stats:
@@ -3271,6 +3398,8 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         stats["cross_txt_dense_ce"] = int(_dense_cross_ce)
         stats["cross_txt_content_only_ce"] = int(
             bool(getattr(cfg, "cross_text_content_only_ce", False)))
+        if _cross_np_ce_val is not None:
+            stats["cross_txt_no_prompt_ce"] = _cross_np_ce_val
     _esc_w = float(getattr(cfg, "escape_loss_weight", 0.0) or 0.0)
     _higher_w = float(getattr(cfg, "higher_order_weight", 0.0) or 0.0)
     _spec_kind = str(getattr(cfg, "spectral_reg", "none") or "none")
@@ -3652,6 +3781,8 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                             else cfg.cross_weight)))
                   * text_gate * recon_txt_cross),
         **({"spt": spt_aux_val} if spt_on else {}),
+        **({"spt_fiber_image": spt_fiber_image_val,
+            "spt_fiber_text": spt_fiber_text_val} if _spt_fiber_on else {}),
         **({"pgsa_nrs": pgsa_nrs_val} if _pgsa_on else {}),
         "native_pool": _np_w * native_pool_loss,
         **({"raw_teacher_mean": _rtm_w * raw_teacher_mean}
@@ -3777,6 +3908,8 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         + base["native_pool_residual"]
         + base.get("raw_teacher_mean", 0.0)
         + base.get("spt", 0.0)
+        + base.get("spt_fiber_image", 0.0)
+        + base.get("spt_fiber_text", 0.0)
         + base.get("pgsa_nrs", 0.0)
         + base.get("z_mean_energy_barrier", 0.0)
         + base["native_token"]
@@ -3811,6 +3944,8 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         "cross_img": recon_img_cross * _ladder["cross"],
         "cross_txt": recon_txt_cross * _ladder["cross"],
         **({"spt": spt_aux_val} if spt_on else {}),
+        **({"spt_fiber_image": spt_fiber_image_val,
+            "spt_fiber_text": spt_fiber_text_val} if _spt_fiber_on else {}),
         **({"pgsa_nrs": pgsa_nrs_val,
             "pgsa_nrs_align": pgsa_align_val,
             "pgsa_nrs_noise": pgsa_noise_val} if _pgsa_on else {}),
@@ -4249,6 +4384,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
             "jepa": 1.0, "recon": 1.0, "cross": 1.0, "text_comp": 1.0,
             "grounded_text_comp": 1.0, "image_comp": 1.0,
             "spt": 1.0,
+            "spt_fiber_image": 1.0, "spt_fiber_text": 1.0,
             "pgsa_nrs": 1.0,
             "native_pool": 1.0,
             "native_pool_residual": 1.0,

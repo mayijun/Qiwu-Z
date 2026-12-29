@@ -671,4 +671,50 @@ theorem L_T2T_dual_rewrite_std_independent (s w : ℝ) :
 
 end T2TDualTextComp
 
+section I2TNoPrompt
+
+/-- L-I2T-NP-1：无提示词辅助损失权重 `lam=0` 时，总目标导数逐位退化为原
+cross-text 目标 `2(x-a)`（§2.2.330 默认关闭不变）。 -/
+theorem L_I2T_no_prompt_aux_zero_weight (x a b : ℝ) :
+    HasDerivAt (fun y : ℝ => (y - a) ^ 2 + 0 * (y - b) ^ 2) (2 * (x - a)) x := by
+  have h1 : HasDerivAt (fun y : ℝ => y - a) 1 x := by
+    simpa using (hasDerivAt_id x).sub_const a
+  have h2 : HasDerivAt (fun y : ℝ => (y - a) ^ 2) (2 * (x - a) ^ (2 - 1) * 1) x :=
+    h1.pow 2
+  simpa [pow_one] using h2
+
+/-- L-I2T-NP-2：非负权重 `lam ≥ 0` 下无提示词辅助二次代理非负。 -/
+theorem L_I2T_no_prompt_aux_nonneg (x b lam : ℝ) (hlam : 0 ≤ lam) :
+    0 ≤ (x - b) ^ 2 * lam := mul_nonneg (sq_nonneg _) hlam
+
+/-- L-I2T-NP-3：总风险 `(x-a)^2 + lam (x-b)^2` 的导数。 -/
+theorem L_I2T_no_prompt_aux_grad (x a b lam : ℝ) :
+    HasDerivAt (fun y : ℝ => (y - a) ^ 2 + lam * (y - b) ^ 2)
+      (2 * (x - a) + 2 * lam * (x - b)) x := by
+  have h1 : HasDerivAt (fun y : ℝ => y - a) 1 x := by
+    simpa using (hasDerivAt_id x).sub_const a
+  have h2 : HasDerivAt (fun y : ℝ => (y - a) ^ 2) (2 * (x - a) ^ (2 - 1) * 1) x :=
+    h1.pow 2
+  have h3 : HasDerivAt (fun y : ℝ => y - b) 1 x := by
+    simpa using (hasDerivAt_id x).sub_const b
+  have h4 : HasDerivAt (fun y : ℝ => (y - b) ^ 2) (2 * (x - b) ^ (2 - 1) * 1) x :=
+    h3.pow 2
+  have h5 : HasDerivAt (fun y : ℝ => lam * (y - b) ^ 2) (lam * (2 * (x - b))) x := by
+    simpa [pow_one] using h4.const_mul lam
+  have h6 := h2.add h5
+  have hfun : ((fun y : ℝ => (y - a) ^ 2) + fun y => lam * (y - b) ^ 2)
+      = (fun y : ℝ => (y - a) ^ 2 + lam * (y - b) ^ 2) := by
+    ext y; rfl
+  rw [hfun] at h6
+  simpa [pow_one, mul_comm, mul_left_comm, mul_assoc] using h6
+
+/-- L-I2T-NP-4：最优解 `x*=(a+lam*b)/(1+lam)` 处总风险一阶导为 0。 -/
+theorem L_I2T_no_prompt_aux_opt_zero (a b lam : ℝ) (h : 1 + lam ≠ 0) :
+    2 * (((a + lam * b) / (1 + lam)) - a)
+      + 2 * lam * (((a + lam * b) / (1 + lam)) - b) = 0 := by
+  field_simp [h]
+  ring
+
+end I2TNoPrompt
+
 end FourTaskComposition

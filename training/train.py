@@ -2572,6 +2572,16 @@ def main():
                 cfg.spt_input_mode = "auto"
             if "spt_depth" not in cli_explicit_dests:
                 cfg.spt_depth = 4  # 新默认 loop 深度（旧 ckpt 休眠值 1 不应覆盖）
+        # DEV §2.2.329 SPT fiber 细节流：仅本轮 CLI 显式传入时覆盖 resume cfg。
+        for _spt_fiber_field in (
+                "spt_fiber_decoder_enabled", "spt_fiber_image_weight",
+                "spt_fiber_text_weight", "spt_fiber_depth", "spt_fiber_heads",
+                "spt_fiber_mlp_ratio", "spt_fiber_use_adaln",
+                "spt_fiber_grad_checkpoint", "spt_fiber_stopgrad_cond",
+                "spt_fiber_floor", "spt_fiber_noncollapse_weight",
+                "spt_fiber_steps"):
+            if _spt_fiber_field in cli_explicit_dests:
+                setattr(cfg, _spt_fiber_field, getattr(args, _spt_fiber_field))
         # DEV §2.2.307/§2.2.308 PGSA-NRS：仅本轮 CLI 显式传入时覆盖 resume cfg。
         for _pgsa_field in (
                 "pgsa_nrs_enabled", "pgsa_nrs_align_weight",
@@ -2612,7 +2622,7 @@ def main():
         # 本轮显式传入时覆盖 resume cfg。
         for _tcomp_field in ("text_comp_weight", "text_comp_ratio", "text_comp_split_token_id",
                              "t2t_freeze_rewrite_decoder", "t2t_rewrite_adapter",
-                             "t2t_keep_primary_text_comp"):
+                             "t2t_keep_primary_text_comp", "cross_text_no_prompt_weight"):
             if _tcomp_field in cli_explicit_dests:
                 setattr(cfg, _tcomp_field, getattr(args, _tcomp_field))
         # DEV §2.2.315 图像接地文本补全（grounded prefix→suffix）：仅损失标量，
@@ -3047,7 +3057,9 @@ def main():
                   "主优化器动量重新初始化，避免参数顺序/状态错位。")
         elif (getattr(raw, "spt", None) is not None
               or getattr(raw, "block_source_attn", None) is not None
-              or getattr(raw, "t2t_adapter", None) is not None):
+              or getattr(raw, "t2t_adapter", None) is not None
+              or getattr(raw, "spt_fiber_image", None) is not None
+              or getattr(raw, "spt_fiber_text", None) is not None):
             _new_pids = set()
             if getattr(raw, "spt", None) is not None:
                 _new_pids |= {id(p) for p in raw.spt.parameters() if p.requires_grad}
@@ -3057,6 +3069,11 @@ def main():
             if getattr(raw, "t2t_adapter", None) is not None:
                 _new_pids |= {id(p) for p in raw.t2t_adapter.parameters()
                               if p.requires_grad}
+            for _fiber_mod in (getattr(raw, "spt_fiber_image", None),
+                               getattr(raw, "spt_fiber_text", None)):
+                if _fiber_mod is not None:
+                    _new_pids |= {id(p) for p in _fiber_mod.parameters()
+                                  if p.requires_grad}
             _opt_mode = load_optimizer_state_for_resume(optimizer, _opt, _new_pids)
             if rank == 0:
                 print(f"[optin] resume optimizer state: {_opt_mode} (new={len(_new_pids)})")

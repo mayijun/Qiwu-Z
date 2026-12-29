@@ -271,19 +271,26 @@ class PGSAEndogenousMetric(nn.Module):
             er,
         ], dim=-1)
         h = h + self.fb_proj(fb)
-        logits = self.out_proj(h)
-        logits = torch.nan_to_num(
-            logits, nan=0.0, posinf=self.max_logit, neginf=-self.max_logit)
-        logits = logits.clamp(-self.max_logit, self.max_logit)
-        e = torch.exp(logits)
-        mean = e.mean(dim=-1, keepdim=True).clamp_min(self.eps)
-        diag = e / mean
-        diag_ok = torch.isfinite(diag).all(dim=-1, keepdim=True) & (
-            diag > 0.0).all(dim=-1, keepdim=True)
-        diag = torch.where(diag_ok, diag, torch.ones_like(diag))
-        diag = torch.where(finite_rows.unsqueeze(-1), diag, torch.ones_like(diag))
-        metric = torch.diag_embed(diag)
-        return metric.to(device=device, dtype=img_anchor.dtype)
+        # bugfix（E053 观察到 bf16 下 exp(±1e-3) 舍入为单位阵，叠加 metric shortcut
+        # 切断 G_theta 梯度）：out_proj/exp/归一化在 float32 且关闭 autocast 计算，
+        # 并返回 float32 metric；下游 geometry 统一 dtype 传播与可微路径。
+        with torch.autocast(device_type=device.type, enabled=False):
+            logits = torch.matmul(
+                h.float(), self.out_proj.weight.float().t()
+            ) + self.out_proj.bias.float()
+            logits = torch.nan_to_num(
+                logits, nan=0.0, posinf=self.max_logit, neginf=-self.max_logit)
+            logits = logits.clamp(-self.max_logit, self.max_logit)
+            e = torch.exp(logits)
+            mean = e.mean(dim=-1, keepdim=True).clamp_min(self.eps)
+            diag = e / mean
+            diag_ok = torch.isfinite(diag).all(dim=-1, keepdim=True) & (
+                diag > 0.0).all(dim=-1, keepdim=True)
+            diag = torch.where(diag_ok, diag, torch.ones_like(diag))
+            diag = torch.where(
+                finite_rows.unsqueeze(-1), diag, torch.ones_like(diag))
+            metric = torch.diag_embed(diag)
+        return metric.to(device=device, dtype=torch.float32)
 
 
 def pgsa_gated_alignment(img_anchor, txt_anchor, gate, metric=None):
@@ -939,6 +946,9 @@ def pgsa_nrs_loss(state, cfg, img_anchor, txt_anchor,
     metric_cond_max_val = 1.0
     metric_diag_min = 1.0
     metric_diag_max = 1.0
+    metric_dev_max = 0.0
+    metric_out_weight_norm = 0.0
+    metric_out_weight_absmax = 0.0
     if torch.is_tensor(metric) and metric.numel() > 0:
         with torch.no_grad():
             md = torch.diagonal(
@@ -952,6 +962,18 @@ def pgsa_nrs_loss(state, cfg, img_anchor, txt_anchor,
                 metric_cond_max_val = float(conds.max())
                 metric_diag_min = float(md.min())
                 metric_diag_max = float(md.max())
+                metric_dev_max = float((md - 1.0).abs().max())
+    if metric_head_used and getattr(state, "metric_head", None) is not None:
+        with torch.no_grad():
+            _mw = state.metric_head.out_proj.weight.detach().float()
+            metric_out_weight_norm = float(_mw.norm())
+            metric_out_weight_absmax = float(_mw.abs().max())
+    fiber_floor_gap = (
+        max(0.0, float(fiber_floor_share) - float(noise_share_val))
+        if noise_share_computed else 0.0)
+    fiber_floor_active = (
+        1.0 if noise_share_computed
+        and float(noise_share_val) < float(fiber_floor_share) else 0.0)
 
     total = align + noise
     info = {
@@ -971,6 +993,8 @@ def pgsa_nrs_loss(state, cfg, img_anchor, txt_anchor,
         "pgsa_nrs_coupling": float(coupling_term.detach().float()),
         "pgsa_nrs_fiber_target_share": float(fiber_target_share),
         "pgsa_nrs_fiber_floor_share": float(fiber_floor_share),
+        "pgsa_nrs_fiber_floor_gap": float(fiber_floor_gap),
+        "pgsa_nrs_fiber_floor_active": float(fiber_floor_active),
         "pgsa_nrs_noise_energy": float(noise_energy_val),
         "pgsa_nrs_noise_share": float(noise_share_val),
         "pgsa_nrs_neff": float(getattr(state, "last_neff", 0.0)),
@@ -987,6 +1011,9 @@ def pgsa_nrs_loss(state, cfg, img_anchor, txt_anchor,
         "pgsa_nrs_metric_cond_max": float(metric_cond_max_val),
         "pgsa_nrs_metric_diag_min": float(metric_diag_min),
         "pgsa_nrs_metric_diag_max": float(metric_diag_max),
+        "pgsa_nrs_metric_dev_max": float(metric_dev_max),
+        "pgsa_nrs_metric_out_weight_norm": float(metric_out_weight_norm),
+        "pgsa_nrs_metric_out_weight_absmax": float(metric_out_weight_absmax),
     }
     if online_stats.residual is not None:
         info["pgsa_nrs_online_residual_mean"] = float(
