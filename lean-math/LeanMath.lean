@@ -260,6 +260,7 @@ import LeanMath.Encoder.ShapeCertificate
 import LeanMath.Encoder.SetValuedMIL
 import LeanMath.Encoder.RelationalMatch
 import LeanMath.Encoder.ReaderTopK
+import LeanMath.Encoder.ReaderAttnTemp
 import LeanMath.Encoder.AttentionConcentration
 import LeanMath.Encoder.InterfaceTrainingGate
 import LeanMath.Encoder.ReaderSlots
@@ -411,7 +412,10 @@ import LeanMath.Reasoning.FourTaskComposition
 import LeanMath.Reasoning.UnifiedTaskProtocol
 import LeanMath.Reasoning.SptDetailResidual
 import LeanMath.Reasoning.SourceSemiInverse
+import LeanMath.Reasoning.SptOuFiber
+import LeanMath.Reasoning.SptOuFiberLowRank
 import LeanMath.Reasoning.FiberSelfCalibration
+import LeanMath.Reasoning.StyleMetaInvariance
 
 -- 阶段三·解码 / 生成
 import LeanMath.Decoder.ImageReconReduction
@@ -448,3 +452,9 @@ import LeanMath.Encoder.GeometryConditionedViewFusion
 import LeanMath.Reasoning.ContentMasked
 import LeanMath.Reasoning.ConditionSegmentProtocol
 import LeanMath.Reasoning.LongTextSegment
+import LeanMath.Reasoning.DecoderSourcePathDropout
+import LeanMath.Reasoning.DecoderSourceCorruption
+import LeanMath.Reasoning.DecoderSourceQueryRead
+import LeanMath.Reasoning.DecoderSourceQueryReadBounded
+import LeanMath.Reasoning.DecoderSourceQueryReadResidualReadout
+import LeanMath.Reasoning.DecoderSourceQueryReadValueResidualAlignment

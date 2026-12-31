@@ -129,10 +129,13 @@ class CrossModalReader(nn.Module):
     def __init__(self, dim, heads, mlp_ratio=4.0, grad_checkpoint=False, depth=1,
                  q_adapter="none", q_adapter_ratio=0.25, q_adapter_beta=0.9,
                  q_adapter_threshold=0.5, q_adapter_steps=4, q_adapter_gamma=1.0,
-                 norm_position="pre"):
+                 norm_position="pre", attn_temp=1.0):
         super().__init__()
         if norm_position not in ("pre", "post"):
             raise ValueError("norm_position 只支持 pre|post")
+        self.attn_temp = float(attn_temp)
+        if not math.isfinite(self.attn_temp) or self.attn_temp <= 0.0:
+            raise ValueError("attn_temp 必须为正有限数")
         self.norm_position = norm_position
         self.dim = dim
         self.heads = heads
@@ -179,7 +182,16 @@ class CrossModalReader(nn.Module):
             safe = torch.where(has_source.unsqueeze(1), source_valid,
                                torch.ones_like(source_valid))
             key_mask = safe.unsqueeze(1).unsqueeze(1)
-        h = F.scaled_dot_product_attention(qv, kv, vv, attn_mask=key_mask)
+        if self.attn_temp == 1.0:
+            h = F.scaled_dot_product_attention(qv, kv, vv, attn_mask=key_mask)
+        else:
+            # DEV §2.2.340：仅 τ≠1 走显式 logits/softmax；τ=1 旧 SDPA 路径逐位不变。
+            logits = torch.matmul(qv, kv.transpose(-1, -2)) / math.sqrt(
+                float(self.head_dim)) / self.attn_temp
+            if key_mask is not None:
+                logits = logits.masked_fill(~key_mask, float("-inf"))
+            p = torch.softmax(logits, dim=-1)
+            h = torch.matmul(p, vv)
         h = h.transpose(1, 2).contiguous().view(B, Lq, d)
         h = self.out(h)
         if source_valid is not None:

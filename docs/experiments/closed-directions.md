@@ -57,3 +57,30 @@
 - 对象：在 c753 + C893 detail 497 + `source-faithfulness/v1` 上只读测试 attention 温度 β (C925)、注入深度 (C926)、源非线性/token-selective 上限 (C927)、逐通道乘性读出 α (C928)、query 替换为 Z/Z+pos (C929)、LM head 行范数归一化 (C930)。
 - 结果：C925 β0/1 近同、β↑单调略降（entropy .9915、eff keys 233.5/256）；C926 pre-final 注入 +.174~+.179 远低于默认 +.5906；C927 RBF/MLP/MIL 仅比线性 +.01~.03、number ≤多数类；C928 最大 +.0038 nat 无意义；C929 query 替换近同（+.5913/+.5914 vs +.5906）；C930 主读数 +2.457 但 own allowed_logprob −4.34→−8.60、zero CE delta −1.542、donor change_agreement 下降，判为 head 校准/类先验几何扭曲的非机制收益。
 - 关闭规则：不实现温度/深度/query/乘性读出/head 归一化默认，不据 C930 主读数改动评测门；source-faithfulness 主读数须与 CE/zero-branch/A 健康联合解读（度量仅对全局共同平移不变，对词表行范数相对比例不具不变性）。证据：各 C925–C930 `README.md`（raw 仅本机）。
+
+## 2026-12-30 E077 QCSR final decoder SCA 查询条件化残差 logits screen FAIL（停止，不默认化）
+
+- 机制：DEV §2.2.337 在 final `text_decoder.source_cross_attn` cosine logits 上叠加归一化前 query-key 内积残差 `α·(q·k)/√h_raw`（opt-in `decoder_cross_attn_source_dot_alpha` 默认 0；无新参数；Lean QCSR-1..8）。
+- 预注册：E008 s6500→s6600 100 步配对（A α=0 / B α=1.0），D011 `source-usage-dual-endpoint-gate/v1` 主内容端点 `sd_masked_z_donor_resid` + A820 注意力激活门 + guards `sd_ce_own`/`sd_ce_delta_donor_full`；G0/G3 守卫 PASS、G1 字面 PASS 但 attention 近 one-hot 饱和（logit std .400→1388.8、eff keys .9127→.00393、maxp .00963→.99848）；**G2 主端点 FAIL**：Δ −.00064 [−.00428,+.00305]（跨 0）；mean 端点不显著；own CE +.109。
+- 关闭规则：`screen_fail_content_or_guards` / `content_mechanism_not_supported`；**不默认化、不扩步、不扫 α、不换 seed 重试**；默认保持 `decoder_cross_attn_source_dot_alpha=0.0`；任何新 query-conditioned 读取参数化须新数学推导 + Lean + 独立预注册。证据 [E077](../../experiments/2026-12-30_e077-qcsr-query-conditioned-source-read-screen-s100/README.md)。后续新参数化 QCSR-BD（DEV §2.2.338，有界去范数 `tanh_rms_debias`，`decoder_cross_attn_source_dot_mode=bounded_debias` 默认）属独立机制，E079 已执行并停止（见下）；不重开 E077 raw-dot 路径。
+
+## 2026-12-31 E091 QCSR-VRA value 残差语义对齐 logits screen FAIL（停止，不默认化）
+
+- 机制：DEV §2.2.341（Lean `DecoderSourceQueryReadValueResidualAlignment.lean` VRA-1..7）在 decoder 全部 source SCA（MLSR block+final）保留 `m_attn=Σp_j v_j` 均值路径，计算中心化 V 残差 `δv_j=v_j-v̄` 经平滑死区门与 L2 单位化 `δu_j`（`||δu_j||≤1`），`c_j=<q̂,δu_j>∈[-1,1]`，logits 加有界 `γc_j`（cosine block 等价 key 增广 `k̂_j+γδu_j` 保持 SDPA）；opt-in `decoder_cross_attn_value_resid_align_gain` 默认 0.0，无新参数/键；CPU 测试 7/7。
+- 预注册：E008 s6500→s6600 100 步配对（α=1 bounded_debias、β=0，唯一变量 γ=0 vs 1.0，block+final 同规则）；D011 主端点+guards+激活门。G0/G1/G3 PASS：两臂 audit pass、keys/numel 1844/758,514,552、无 nan/inf；probe 957/0 error/shared53，eff .7285→.7063、maxp .0195→.0229，entropy −.005596 CI 显著、logit_std +.057932 CI 显著（activation 四项全过）；**G2 FAIL**：`sd_masked_z_donor_resid` Δ −.00033826 CI [−.00106715,+.00035433]（跨 0、点估计略负、正例 49.0%）；守卫 `sd_ce_own` −.012108 CI [−.016774,−.007875]、`sd_ce_delta_donor_full` −.004610 CI [−.009996,+.000978] PASS；路径 `zero_full −.026916 = zero_z_only −.026661 + zero_src_only +.002312 + zero_interaction −.002568`、`D_donor_resid +.000577 NS`、`sd_src_mean_effect +.002229`、`shared_ce_own +.013749`。
+- 关闭规则：`screen_fail_content_or_guards` / `content_mechanism_not_supported`；**不默认化、不扩步、不扫 γ/不扫 α/不扫 β、不换 seed、不增层重试**；默认保持 `decoder_cross_attn_value_resid_align_gain=0.0`、`source_resid_gain=0.0`、`source_dot_alpha=0.0`（QCSR-VRA 保留为默认关闭 opt-in 与 Lean 有界/几何边界）；任何新 value-residual 对齐/可学习度量方案须新数学推导 + Lean + 独立预注册。证据 [E091](../../experiments/2026-12-31_e091-qcsr-vra-value-resid-align-screen-s100/README.md)。
+
+## 2026-12-30 E081 QCSR-RR final decoder SCA 源 token 值残差归一化读出 screen FAIL（停止，不默认化）
+
+- 机制：DEV §2.2.339（Lean `DecoderSourceQueryReadResidualReadout.lean` RR-1..7）在 E079 的 α=1 `bounded_debias` 分支上保留 `m_attn=Σp_jv_j` 均值路径，额外注入中心化 V 残差经平滑死区门/RMS 归一化方向 `β·g(r)·r/max(RMS(r),ε)`（opt-in `decoder_cross_attn_source_resid_gain` 默认 0.0，>0 需 α>0+cosine+bounded_debias；无新参数/键；CPU 测试 6/6；closed_check OVERRIDE：新增数学/Lean + E079 G2 证据，非重命名重试）。
+- 预注册：E008 s6500→s6600 100 步配对（α=1.0, mode=bounded_debias，β=0 vs 1.0），D011 主内容端点 `sd_masked_z_donor_resid` + guards；G0/G1/G3 PASS（探针 957/0 error，两臂 eff .7285/.7126、maxp .0195/.0206）；**G2 FAIL**：Δ −.00079794 CI [−.00258422,+.00056389]（跨 0、点估计略负）；守卫 sd_ce_own Δ −.0093、sd_ce_delta_donor_full Δ +.0071；路径诊断 zero_full −.03099、D_donor_resid +.0301、z_rms +.0433。
+- 关闭规则：`screen_fail_content_or_guards` / `content_mechanism_not_supported`；**不默认化、不扩步、不扫 β/不扫 α、不换 seed 重试**；默认保持 `decoder_cross_attn_source_resid_gain=0.0`、`decoder_cross_attn_source_dot_alpha=0.0`（QCSR-RR 实现保留为默认关闭 opt-in；有界/归一化/RMS 预算已由 Lean 证明，但内容机制不支持）；任何新源残差读出/对齐参数化须新数学推导 + Lean + 独立预注册。证据 [E081](../../experiments/2026-12-30_e081-qcsr-rr-residual-readout-screen-s100/README.md)。
+
+## 2026-12-30 E079 QCSR-BD bounded_debias final decoder SCA 有界去范数残差 screen FAIL（停止，不默认化）
+
+- 机制：DEV §2.2.338 在 final `text_decoder.source_cross_attn` cosine logits 上叠加 `α·tanh((q·k_j/(||k_j||√h))/ρ_qh)`（逐 query/head 有效 key RMS、无 batch 统计；opt-in `decoder_cross_attn_source_dot_alpha` 默认 0、`source_dot_mode=bounded_debias`；无新参数；Lean BD-1..5）。
+- 预注册：E008 s6500→s6600 100 步配对（A α=0 / B α=1.0 bounded_debias），D011 `source-usage-dual-endpoint-gate/v1` 主内容端点 `sd_masked_z_donor_resid` + 注意力 G1 激活/非退化门 + guards `sd_ce_own`/`sd_ce_delta_donor_full`；G0/G1/G3 PASS：bounded 激活修复 E077 近 one-hot（logit std .400→.810、eff .913→.728、maxp .0096→.0195、四项方向 CI 显著、两臂 nondeg 通过），own CE +.039、donor_full −.009；但 **G2 主端点 FAIL**：Δ −.000098 [−.001166,+.001107]（CI 跨 0、点估计略负）。
+- 关闭规则：`screen_fail_content_or_guards` / `content_mechanism_not_supported`；**不默认化、不扩步、不扫 α/不扫 mode、不换 seed 重试**；默认保持 `decoder_cross_attn_source_dot_alpha=0.0`，`bounded_debias` 实现保留为默认关闭 opt-in（有界残差本身已由 CPU/Lean 证明，但内容机制不支持）；任何新 query-conditioned 读取参数化须新数学推导 + Lean + 独立预注册。证据 [E079](../../experiments/2026-12-30_e079-qcsr-bd-bounded-debias-screen-s100/README.md)。
+
+- E083 reader-temp FAIL (τ=.125): G2 CI<0; 默认1.0. [E083](../../experiments/2026-12-30_e083-reader-attn-temp-screen-s100/README.md)
+- E087 SMI几何晋升FAIL: 200步 G2过但G3b aniso/G4 T2T过界; 默认全关不重试. [E087](../../experiments/2026-12-31_e087-smi-geom-promotion-s200/README.md)

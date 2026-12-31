@@ -479,3 +479,125 @@ theorem L_PGSA_diag_metric_props (d : Nat) (condMax : ℝ) (w : Fin d → ℝ)
       (∀ i j, w i ≤ condMax * w j) := h
 
 end PgsaNrsV2
+
+/-! ## SPT fiber decoder 改进的标量核心（L-SFI-*）
+
+对应 `model/optin/spt_fiber_decoder.py` 的第二轮改进：
+1. 径向 floor 投影：正 energy 时沿原方向缩放，zero-energy 时使用确定方向回退，
+   保证投影后 per-token energy 不小于 floor，且正 energy 时方向不变；
+2. bottleneck 速度场输出投影零初始化时初始速度为 0，Euler 采样保持初始 r0；
+3. 端点重构辅助损失 `||readout(r_t + (1-t)v_pred) - r1||^2` 非负、精确速度时
+   为 0；零初始化线性读出头在该损失下对非零目标具有非零标量梯度；
+4. 投影协方差 trace 非负（仅作为诊断能量上界）。 -/
+
+namespace SptFiberDecoderImprovements
+
+open Real
+
+/-- 标量 fiber 能量的径向 floor 投影：`x=0` 时回退到 `sqrt f`，否则沿原方向
+缩放 `max(1, sqrt(f/x²))`。 -/
+noncomputable def floorProject (x f : ℝ) : ℝ :=
+  if x = 0 then Real.sqrt f
+  else x * max 1 (Real.sqrt (f / x ^ 2))
+
+/-- L-SFI-1：零能量回退分支的平方能量恰好等于 floor（`f ≥ 0`）。 -/
+theorem L_SFI_floorProject_zero_energy (f : ℝ) (hf : 0 ≤ f) :
+    (floorProject 0 f) ^ 2 = f := by
+  simp [floorProject, Real.sq_sqrt hf]
+
+/-- L-SFI-2：正能量时按径向 floor 投影后平方能量不小于 floor。 -/
+theorem L_SFI_floorProject_nonzero_energy (x f : ℝ) (hx : x ≠ 0)
+    (hf : 0 ≤ f) : f ≤ (floorProject x f) ^ 2 := by
+  simp only [floorProject, hx, ↓reduceIte]
+  have hx2 : 0 < x ^ 2 := sq_pos_of_ne_zero hx
+  have hdiv_nonneg : 0 ≤ f / x ^ 2 := div_nonneg hf (le_of_lt hx2)
+  by_cases hf_le : f ≤ x ^ 2
+  · have hm : (1 : ℝ) ≤ max 1 (Real.sqrt (f / x ^ 2)) := le_max_left _ _
+    have hm_nonneg : 0 ≤ max 1 (Real.sqrt (f / x ^ 2)) := le_trans zero_le_one hm
+    have hsq : (x * max 1 (Real.sqrt (f / x ^ 2))) ^ 2
+        = x ^ 2 * (max 1 (Real.sqrt (f / x ^ 2))) ^ 2 := by ring
+    rw [hsq]
+    have hm2 : (1 : ℝ) ≤ (max 1 (Real.sqrt (f / x ^ 2))) ^ 2 := by
+      nlinarith [hm, hm_nonneg]
+    have hmul' : x ^ 2 ≤ x ^ 2 * (max 1 (Real.sqrt (f / x ^ 2))) ^ 2 := by
+      simpa using mul_le_mul_of_nonneg_left hm2 (le_of_lt hx2)
+    linarith [hf_le, hmul']
+  · have hf_gt : x ^ 2 < f := lt_of_not_ge hf_le
+    have hdiv1 : (1 : ℝ) < f / x ^ 2 := (one_lt_div hx2).mpr hf_gt
+    have hsqrt_gt : (1 : ℝ) < Real.sqrt (f / x ^ 2) := by
+      have h := Real.sqrt_lt_sqrt zero_le_one hdiv1
+      simpa using h
+    have hmax : max 1 (Real.sqrt (f / x ^ 2)) = Real.sqrt (f / x ^ 2) :=
+      max_eq_right (le_of_lt hsqrt_gt)
+    rw [hmax]
+    have hsq : (x * Real.sqrt (f / x ^ 2)) ^ 2
+        = x ^ 2 * (Real.sqrt (f / x ^ 2)) ^ 2 := by ring
+    rw [hsq, Real.sq_sqrt hdiv_nonneg]
+    have hx2ne : x ^ 2 ≠ 0 := ne_of_gt hx2
+    have hmul : x ^ 2 * (f / x ^ 2) = f := by
+      field_simp [hx2ne]
+    rw [hmul]
+
+/-- L-SFI-3：综合 floor 投影的能量下界（含零能量回退）。 -/
+theorem L_SFI_floorProject_energy (x f : ℝ) (hf : 0 ≤ f) :
+    f ≤ (floorProject x f) ^ 2 := by
+  by_cases hx : x = 0
+  · rw [hx, L_SFI_floorProject_zero_energy f hf]
+  · exact L_SFI_floorProject_nonzero_energy x f hx hf
+
+/-- L-SFI-4：正能量时 floor 投影只做非负径向缩放，保持方向（非负共线）。 -/
+theorem L_SFI_floorProject_collinear (x f : ℝ) (hx : x ≠ 0) :
+    ∃ c : ℝ, 1 ≤ c ∧ floorProject x f = c * x := by
+  refine ⟨max 1 (Real.sqrt (f / x ^ 2)), le_max_left _ _, ?_⟩
+  simp only [floorProject, hx, ↓reduceIte]
+  ring
+
+/-- L-SFI-5：floor 严格为正时，零能量回退到非零状态（不会停留在无噪点 fiber=0）。 -/
+theorem L_SFI_floorProject_zero_fallback_pos (f : ℝ) (hf : 0 < f) :
+    0 < floorProject 0 f := by
+  simp [floorProject, Real.sqrt_pos.mpr hf]
+
+/-- 零速度 Euler 步：输出投影零初始化或速度恒为 0 时状态不变。 -/
+def eulerZero (r0 dt : ℝ) : ℕ → ℝ
+  | 0 => r0
+  | k + 1 => eulerZero r0 dt k + dt * 0
+
+/-- L-SFI-6：零速度下每一步 Euler 更新保持初始 fiber 状态 `r0`。 -/
+theorem L_SFI_zero_velocity_stationary (r0 dt : ℝ) :
+    ∀ k, eulerZero r0 dt k = r0 := by
+  intro k
+  induction k with
+  | zero => rfl
+  | succ k ih => simp [eulerZero, ih]
+
+/-- L-SFI-7：若初始 fiber 非零，零速度采样轨迹始终离开无噪点 `(z*,0)`。 -/
+theorem L_SFI_zero_velocity_avoids_noiseless (r0 dt zstar : ℝ)
+    (hr : r0 ≠ 0) :
+    0 < SptDetailResidual.sqDist (zstar, eulerZero r0 dt 0) (zstar, 0) := by
+  have hsq : 0 < r0 ^ 2 := sq_pos_of_ne_zero hr
+  simpa [eulerZero, SptDetailResidual.sqDist] using hsq
+
+/-- L-SFI-8：端点重构损失非负。 -/
+theorem L_SFI_endpoint_loss_nonneg (r1_hat r1 : ℝ) :
+    0 ≤ (r1_hat - r1) ^ 2 := sq_nonneg _
+
+/-- L-SFI-9：预测速度等于精确恒速 `r1-r0` 时，端点重构误差为零。 -/
+theorem L_SFI_endpoint_loss_zero_of_exact_velocity (r0 r1 t : ℝ) :
+    (((1 - t) * r0 + t * r1) + (1 - t) * (r1 - r0) - r1) ^ 2 = 0 := by
+  have hzero : ((1 - t) * r0 + t * r1) + (1 - t) * (r1 - r0) - r1 = 0 := by
+    ring
+  rw [hzero]
+  ring
+
+/-- L-SFI-10：零初始化线性读出头（w=b=0）在端点重构损失下的标量梯度与
+`-2·y·x` 成正比；目标与状态均非零时梯度非零，不会被零初始化锁死。 -/
+theorem L_SFI_zero_head_gradient_nonzero (x y : ℝ) (hx : x ≠ 0)
+    (hy : y ≠ 0) : (-2 : ℝ) * y * x ≠ 0 := by
+  exact mul_ne_zero (mul_ne_zero (by norm_num) hy) hx
+
+/-- L-SFI-11：投影协方差 trace（坐标平方和）非负，仅作为诊断能量上界。 -/
+theorem L_SFI_projected_energy_nonneg {ι : Type*} (s : Finset ι) (c : ι → ℝ) :
+    0 ≤ ∑ i ∈ s, (c i) ^ 2 :=
+  Finset.sum_nonneg fun i _ => sq_nonneg (c i)
+
+end SptFiberDecoderImprovements

@@ -134,6 +134,29 @@ def add_optin_arguments(parser):
     parser.add_argument("--spt-fiber-floor", type=float, default=None)
     parser.add_argument("--spt-fiber-noncollapse-weight", type=float, default=None)
     parser.add_argument("--spt-fiber-steps", type=int, default=None)
+    parser.add_argument("--spt-fiber-velocity-dim", type=int, default=None,
+                        help="fiber 速度场瓶颈宽度（0=旧全宽；如 64/128 降参）")
+    parser.add_argument("--spt-fiber-endpoint-weight", type=float, default=None,
+                        help="直接残差端点重构辅助损失权重（默认 0）")
+    # —— DEV §2.2.333 SPT 闭式 OU 平稳高斯图像纤维头（opt-in，默认关闭）——
+    parser.add_argument("--spt-ou-fiber-enabled",
+                        type=lambda s: s.lower() in ("1", "true", "yes"),
+                        default=None,
+                        help="开启 SPT 闭式 OU 平稳高斯图像纤维头（默认关闭）")
+    parser.add_argument("--spt-ou-fiber-image-weight", type=float, default=None,
+                        help="图像 OU 纤维头高斯 NLL 权重（默认 1.0）")
+    parser.add_argument("--spt-ou-fiber-hidden", type=int, default=None,
+                        help="OU 纤维头隐藏宽度（默认 128）")
+    parser.add_argument("--spt-ou-fiber-init-var", type=float, default=None,
+                        help="logvar 头偏置初始方差（默认 1.0）")
+    parser.add_argument("--spt-ou-fiber-logvar-min", type=float, default=None,
+                        help="logvar clamp 下界（默认 -8）")
+    parser.add_argument("--spt-ou-fiber-logvar-max", type=float, default=None,
+                        help="logvar clamp 上界（默认 4）")
+    parser.add_argument("--spt-ou-fiber-stopgrad-cond",
+                        type=lambda s: s.lower() in ("1", "true", "yes"),
+                        default=None,
+                        help="OU 纤维条件/目标 stop-grad（默认 1）")
 
     # —— DEV §2.2.307/§2.2.308/§2.2.309 PGSA-NRS（opt-in，默认关闭/不改旧路径）——
     parser.add_argument("--pgsa-nrs-enabled",
@@ -166,6 +189,16 @@ def add_optin_arguments(parser):
                         help="PGSA-NRS fiber noise-share 下界（默认 0.02）")
     parser.add_argument("--pgsa-nrs-coupling-weight", type=float, default=None,
                         help="PGSA-NRS semantic-fiber 耦合代理惩罚权重（默认 0，关闭）")
+    parser.add_argument("--pgsa-nrs-fiber-calibrate-enabled",
+                        type=lambda s: s.lower() in ("1", "true", "yes"),
+                        default=None,
+                        help="开启 stop-grad fiber share EMA 自标定（默认关闭）")
+    parser.add_argument("--pgsa-nrs-fiber-calibrate-decay", type=float,
+                        default=None,
+                        help="fiber share 参考 EMA decay（默认 0.95）")
+    parser.add_argument("--pgsa-nrs-fiber-calibrate-min-share", type=float,
+                        default=None,
+                        help="fiber share 参考正下界锚（默认 0.02，必须 >0 当开启）")
     parser.add_argument("--pgsa-nrs-metric-head-enabled", action="store_true",
                         default=None,
                         help="启用定义 E0 的内生 G_theta 学习头（默认关闭）")
@@ -193,6 +226,12 @@ def add_optin_arguments(parser):
                         help="不变性损失文本往返分支权重（默认 1.0）")
     parser.add_argument("--pgsa-nrs-invariance-text-logit-weight", type=float, default=None,
                         help="文本分支 decoder logits KL 权重（默认 0.1）")
+    parser.add_argument("--pgsa-nrs-invariance-shared-noise",
+                        action="store_true", default=None,
+                        help="配对/重复调用间使用确定性模态内共享噪声（默认关闭）")
+    parser.add_argument("--pgsa-nrs-invariance-shared-noise-seed", type=int,
+                        default=None,
+                        help="确定性共享噪声基础种子（默认 20261229）")
 
     # —— DEV §2.2.312 PSO-Loss v1 A1a（仅共享 CE 加权；默认关闭）——
     parser.add_argument("--predictability-stratified-loss",
@@ -231,6 +270,50 @@ def add_optin_arguments(parser):
                         help="DEV §2.2.328：双 caption 样本同时保留主视图 ratio text_comp")
     parser.add_argument("--cross-text-no-prompt-weight", type=float, default=None,
                         help="DEV §2.2.330：无提示词 I2T 辅助损失权重（默认 0 关闭）")
+    # —— DEV §2.2.332 共享语义读出 style/meta 反事实不变性（默认关闭）——
+    parser.add_argument("--style-meta-invariance-weight", type=float, default=None,
+                        help="DEV §2.2.332：style/meta 反事实不变性损失权重（默认 0 关闭）")
+    # DEV §2.2.332 (f) 几何修复（opt-in；默认关闭/无操作）
+    parser.add_argument("--style-meta-invariance-ref-weight", type=float, default=None,
+                        help="DEV §2.2.332 (f)：冻结参考锚点权重 λ_ref（默认 0 关闭）")
+    parser.add_argument("--style-meta-invariance-ref-beta", type=float, default=None,
+                        help="DEV §2.2.332 (f)：参考锚点 MSE 系数 β（默认 0.02）")
+    parser.add_argument("--style-meta-invariance-sep-weight", type=float, default=None,
+                        help="DEV §2.2.332 (f)：跨图像分离 hinge 权重 λ_sep（默认 0 关闭）")
+    parser.add_argument("--style-meta-invariance-sep-margin", type=float, default=None,
+                        help="DEV §2.2.332 (f)：分离 hinge margin m（默认 0.1）")
+    parser.add_argument("--style-meta-invariance-queue-size", type=int, default=None,
+                        help="DEV §2.2.332 (f)：历史 detached base q 队列容量 K（默认 0）")
+    parser.add_argument("--style-meta-invariance-trust-weight", type=float, default=None,
+                        help="DEV §2.2.332 (f)：SAP 参数信任域权重 λ_tr（默认 0 关闭）")
+    parser.add_argument("--style-meta-invariance-sap-grad-scale", type=float, default=None,
+                        help="DEV §2.2.332 (f)：SMI→SAP straight-through 梯度缩放（默认 1.0）")
+    # —— DEV §2.2.335 PSSD decoder cross-attn 源通路 dropout（默认关闭）——
+    parser.add_argument("--decoder-crossattn-source-dropout-prob", type=float,
+                        default=None,
+                        help="DEV §2.2.335：训练期仅屏蔽 decoder cross-attn 源通路概率 p（默认 0 关闭）")
+    # —— DEV §2.2.336 DSC decoder cross-attn 错源 token 替换（默认关闭）——
+    parser.add_argument("--decoder-crossattn-source-corrupt-prob", type=float,
+                        default=None,
+                        help="DEV §2.2.336：训练期把 decoder cross-attn 源 token 替换为历史错源的概率 p（默认 0 关闭）")
+    # —— DEV §2.2.337 QCSR final decoder source cross-attn 残差 logits（默认关闭）——
+    parser.add_argument("--decoder-crossattn-source-dot-alpha",
+                        dest="decoder_cross_attn_source_dot_alpha",
+                        type=float, default=None,
+                        help="DEV §2.2.337/§2.2.338：final decoder SCA logits 叠加 α·r 残差通道（默认 0 关闭）")
+    parser.add_argument("--decoder-crossattn-source-dot-mode",
+                        dest="decoder_cross_attn_source_dot_mode",
+                        type=str, default=None,
+                        choices=("raw", "bounded_debias"),
+                        help="DEV §2.2.338：残差通道模式 raw（E077 旧路径）| bounded_debias（默认有界去范数）")
+    parser.add_argument("--decoder-crossattn-source-resid-gain",
+                        dest="decoder_cross_attn_source_resid_gain",
+                        type=float, default=None,
+                        help="DEV §2.2.339 QCSR-RR：有界注意力下源 token 值残差归一化读出增益 β（默认 0 关闭；>0 需 α>0+cosine+bounded_debias）")
+    parser.add_argument("--decoder-crossattn-value-resid-align-gain",
+                        dest="decoder_cross_attn_value_resid_align_gain",
+                        type=float, default=None,
+                        help="DEV §2.2.341 QCSR-VRA：value 残差语义对齐 logits 增益 γ（默认 0 关闭；>0 需 cosine，作用于 block+final SCA）")
     # —— DEV §2.2.315 图像接地文本补全任务（grounded prefix→suffix，默认关闭）——
     parser.add_argument("--grounded-text-comp-weight", type=float, default=None,
                         help="图像接地 prefix→suffix 补全损失权重（默认 0=关闭）")
@@ -339,6 +422,23 @@ def optin_config_kwargs(args, _scon_ids=(), _scon_prior=(), _scon_bias=(), _wp_h
         spt_fiber_noncollapse_weight=getattr(
             args, "spt_fiber_noncollapse_weight", None),
         spt_fiber_steps=getattr(args, "spt_fiber_steps", None),
+        spt_fiber_velocity_dim=getattr(args, "spt_fiber_velocity_dim", None),
+        spt_fiber_endpoint_weight=getattr(args, "spt_fiber_endpoint_weight", None),
+        # DEV §2.2.333 SPT 闭式 OU 平稳高斯纤维头（默认关闭）
+        spt_ou_fiber_enabled=(
+            None if getattr(args, "spt_ou_fiber_enabled", None) is None
+            else bool(args.spt_ou_fiber_enabled)),
+        spt_ou_fiber_image_weight=getattr(
+            args, "spt_ou_fiber_image_weight", None),
+        spt_ou_fiber_hidden=getattr(args, "spt_ou_fiber_hidden", None),
+        spt_ou_fiber_init_var=getattr(args, "spt_ou_fiber_init_var", None),
+        spt_ou_fiber_logvar_min=getattr(
+            args, "spt_ou_fiber_logvar_min", None),
+        spt_ou_fiber_logvar_max=getattr(
+            args, "spt_ou_fiber_logvar_max", None),
+        spt_ou_fiber_stopgrad_cond=(
+            None if getattr(args, "spt_ou_fiber_stopgrad_cond", None) is None
+            else bool(args.spt_ou_fiber_stopgrad_cond)),
         # DEV §2.2.307/§2.2.308/§2.2.309 PGSA-NRS（默认关闭）
         pgsa_nrs_enabled=(None if getattr(args, "pgsa_nrs_enabled", None) is None
                           else bool(args.pgsa_nrs_enabled)),
@@ -413,6 +513,34 @@ def optin_config_kwargs(args, _scon_ids=(), _scon_prior=(), _scon_bias=(), _wp_h
         t2t_rewrite_adapter=getattr(args, "t2t_rewrite_adapter", None),
         t2t_keep_primary_text_comp=getattr(args, "t2t_keep_primary_text_comp", None),
         cross_text_no_prompt_weight=getattr(args, "cross_text_no_prompt_weight", None),
+        style_meta_invariance_weight=getattr(
+            args, "style_meta_invariance_weight", None),
+        style_meta_invariance_ref_weight=getattr(
+            args, "style_meta_invariance_ref_weight", None),
+        style_meta_invariance_ref_beta=getattr(
+            args, "style_meta_invariance_ref_beta", None),
+        style_meta_invariance_sep_weight=getattr(
+            args, "style_meta_invariance_sep_weight", None),
+        style_meta_invariance_sep_margin=getattr(
+            args, "style_meta_invariance_sep_margin", None),
+        style_meta_invariance_queue_size=getattr(
+            args, "style_meta_invariance_queue_size", None),
+        style_meta_invariance_trust_weight=getattr(
+            args, "style_meta_invariance_trust_weight", None),
+        style_meta_invariance_sap_grad_scale=getattr(
+            args, "style_meta_invariance_sap_grad_scale", None),
+        decoder_crossattn_source_dropout_prob=getattr(
+            args, "decoder_crossattn_source_dropout_prob", None),
+        decoder_crossattn_source_corrupt_prob=getattr(
+            args, "decoder_crossattn_source_corrupt_prob", None),
+        decoder_cross_attn_source_dot_alpha=getattr(
+            args, "decoder_cross_attn_source_dot_alpha", None),
+        decoder_cross_attn_source_dot_mode=getattr(
+            args, "decoder_cross_attn_source_dot_mode", None),
+        decoder_cross_attn_source_resid_gain=getattr(
+            args, "decoder_cross_attn_source_resid_gain", None),
+        decoder_cross_attn_value_resid_align_gain=getattr(
+            args, "decoder_cross_attn_value_resid_align_gain", None),
         grounded_text_comp_weight=getattr(args, "grounded_text_comp_weight", None),
         grounded_text_comp_ratio=getattr(args, "grounded_text_comp_ratio", None),
         image_comp_weight=getattr(args, "image_comp_weight", None),

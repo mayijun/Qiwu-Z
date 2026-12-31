@@ -527,7 +527,8 @@ class MultimodalJEPA(nn.Module):
                 q_adapter_threshold=cfg.cross_txt_q_adapter_threshold,
                 q_adapter_steps=cfg.cross_txt_q_adapter_steps,
                 q_adapter_gamma=cfg.cross_txt_q_adapter_gamma,
-                norm_position=getattr(cfg, "relation_norm_position", "pre"))
+                norm_position=getattr(cfg, "relation_norm_position", "pre"),
+                attn_temp=float(getattr(cfg, "cross_txt_attn_temp", 1.0)))
         elif _txt_reader == "linear":
             # 诊断用线性 reader（§2.2.25）：源信息只经 masked mean + 一次线性映射。
             self.txt_from_img = LinearSourceReader(
@@ -565,6 +566,16 @@ class MultimodalJEPA(nn.Module):
                 cfg, "decoder_source_content_line", False)),
             source_content_alpha=float(getattr(
                 cfg, "decoder_source_content_alpha", 0.5)),
+            source_dot_alpha=float(getattr(
+                cfg, "decoder_cross_attn_source_dot_alpha", 0.0) or 0.0),
+            source_dot_mode=str(getattr(
+                cfg, "decoder_cross_attn_source_dot_mode",
+                "bounded_debias") or "bounded_debias"),
+            source_resid_gain=float(getattr(
+                cfg, "decoder_cross_attn_source_resid_gain", 0.0) or 0.0),
+            source_vres_align_gain=float(getattr(
+                cfg, "decoder_cross_attn_value_resid_align_gain",
+                0.0) or 0.0),
             query_center_tokens=bool(getattr(cfg, "decoder_query_center_tokens", False)),
         )
         if (getattr(self.text_decoder, "source_cross_attn", None) is not None
@@ -802,7 +813,10 @@ class MultimodalJEPA(nn.Module):
                     f"（blocks={None if _td_blocks is None else len(_td_blocks)}, "
                     f"depth={int(cfg.depth)}）")
             self.block_source_attn = SourceReRead(
-                cfg.dim, int(cfg.depth), _decoder_heads(cfg.dim))
+                cfg.dim, int(cfg.depth), _decoder_heads(cfg.dim),
+                vres_align_gain=float(getattr(
+                    cfg, "decoder_cross_attn_value_resid_align_gain",
+                    0.0) or 0.0))
             self.text_decoder._block_source_attn_ref = [self.block_source_attn]
         # DEV §2.2.307/§2.2.308 PGSA-NRS：opt-in 门控对齐 + 噪声参考软收缩。
         # 默认关闭时不建模块；开启时仅增加 EMA 统计 buffer（无新参数）。
@@ -825,6 +839,12 @@ class MultimodalJEPA(nn.Module):
                     cfg, "pgsa_nrs_metric_head_cond_max", 100.0)),
                 metric_head_stopgrad_inputs=bool(getattr(
                     cfg, "pgsa_nrs_metric_head_stopgrad_inputs", True)),
+                fiber_calibrate_enabled=bool(getattr(
+                    cfg, "pgsa_nrs_fiber_calibrate_enabled", False)),
+                fiber_calibrate_decay=float(getattr(
+                    cfg, "pgsa_nrs_fiber_calibrate_decay", 0.95)),
+                fiber_calibrate_min_share=float(getattr(
+                    cfg, "pgsa_nrs_fiber_calibrate_min_share", 0.02)),
             )
         # DEV §2.2.327：rewrite 分支零初始化残差适配器。注册顺序必须位于
         # __init__ 最末尾，使新参数处于 model.parameters() 尾部（旧 ckpt resume
@@ -856,12 +876,31 @@ class MultimodalJEPA(nn.Module):
                 noncollapse_weight=float(getattr(
                     cfg, "spt_fiber_noncollapse_weight", 0.1)),
                 euler_steps=int(getattr(cfg, "spt_fiber_steps", 10)),
+                velocity_dim=int(getattr(cfg, "spt_fiber_velocity_dim", 0) or 0),
+                endpoint_weight=float(getattr(
+                    cfg, "spt_fiber_endpoint_weight", 0.0) or 0.0),
             )
             _img_fiber_dim = patch_output_dim(cfg)
             self.spt_fiber_image = SptFiberDecoder(
                 cfg.dim, _img_fiber_dim, _img_fiber_dim, **_fiber_kw)
             self.spt_fiber_text = SptFiberDecoder(
                 cfg.dim, cfg.dim, cfg.dim, **_fiber_kw)
+        # DEV §2.2.333：SPT 闭式 OU 平稳高斯图像纤维头（opt-in，默认关闭）。
+        # 末尾注册，新参数位于 model.parameters() 尾部，旧 ckpt resume 前缀对应不变。
+        self.spt_ou_image = None
+        if bool(getattr(cfg, "spt_ou_fiber_enabled", False)):
+            from model.image_recon import patch_output_dim
+            from model.optin.spt_ou_fiber import SptOuFiberHead
+            self.spt_ou_image = SptOuFiberHead(
+                cond_dim=int(cfg.dim),
+                fiber_dim=int(patch_output_dim(cfg)),
+                hidden_dim=int(getattr(cfg, "spt_ou_fiber_hidden", 128)),
+                init_var=float(getattr(cfg, "spt_ou_fiber_init_var", 1.0)),
+                logvar_min=float(getattr(cfg, "spt_ou_fiber_logvar_min", -8.0)),
+                logvar_max=float(getattr(cfg, "spt_ou_fiber_logvar_max", 4.0)),
+                stopgrad_cond=bool(getattr(
+                    cfg, "spt_ou_fiber_stopgrad_cond", True)),
+            )
 
     def _reset_ac_buffer(self):
         """清空本 optimizer step 的 M̄ window 与只读诊断缓冲。
@@ -999,7 +1038,8 @@ class MultimodalJEPA(nn.Module):
                 region_meta=None,
                 good_view_img=None, good_view_txt=None, image_keys=None,
                 micro_index=None, grad_accum=None,
-                text_alignment_mask=None, text_condition_mask=None):
+                text_alignment_mask=None, text_condition_mask=None,
+                style_meta_pairs=None):
         """训练前向。mode="pretrain"：编码→对齐/推理→解码（§2-§5）；
         mode="flow"：只训速度场 v_ψ（§4.2(e)），冻结 E_ξ/E_θ，仅 velocity 产生梯度。
 
@@ -1023,7 +1063,8 @@ class MultimodalJEPA(nn.Module):
                               micro_index=micro_index,
                               grad_accum=grad_accum,
                               text_alignment_mask=text_alignment_mask,
-                              text_condition_mask=text_condition_mask)
+                              text_condition_mask=text_condition_mask,
+                              style_meta_pairs=style_meta_pairs)
 
     def _forward_flow(self, img, txt, pad_id=None):
         """Flow 阶段：冻结 online 条件与目标分布，只训练速度场。"""
@@ -1597,6 +1638,10 @@ class MultimodalJEPA(nn.Module):
             # DEV §2.2.329：decoder 侧 fiber 细节流是 opt-in 新模块；旧 ckpt resume
             # 时按构造初始化缺失参数。
             allowed_missing += ("spt_fiber_image.", "spt_fiber_text.")
+        if getattr(self, "spt_ou_image", None) is not None:
+            # DEV §2.2.333：闭式 OU 高斯纤维头是 opt-in 新模块；旧 ckpt resume
+            # 时按构造初始化缺失参数。
+            allowed_missing += ("spt_ou_image.",)
         def _allowed_new_ssm_readout(key):
             # C282：旧 ckpt 没有 cd_rms 的 c_proj/d/gamma；它们使用零门控初始化。
             # 仅当前结构确实为 cd_rms 时放行，不能吞掉其他缺失张量。

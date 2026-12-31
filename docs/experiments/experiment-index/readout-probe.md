@@ -3,10 +3,11 @@
 > **关注问题**：表示如何读出与测量：线性/岭回归/非线性探针、readout/head-only、检索（i2t/t2i/MRR/top1/候选 CE）、语义/属性/词义/颜色探针、CCA/身份可读性、探针协议与指标审计。
 > **相关方向**：[Decoder 源消费、reader 与源条件通路](decoder-source.md)、[Encoder、主干与池化/序列结构](encoder-trunk-pooling.md)、[语义对齐、坐标帧与跨模态对应](alignment-coordinate.md)、[数据、评测与实验协议审计](data-eval-protocol.md)
 > 返回 [方向索引](README.md) · [实验文档索引](../../../Experiments.md)
-> 共 **57** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
+> 共 **60** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
 
 | 日期 | 实验 | 标题/简报 | 状态/裁决 | 其他方向 |
 |---|---|---|---|---|
+| 2026-12-30 | [A824](../../../experiments/2026-12-30_a824-zpath-donor-resid-probe-identifiability/README.md) | [A] A824 E008 s6500 detail957 冻结 (z*, target) 的 per-token donor residual 线性/浅层可读性上界（masked cross-attn source） | **A 完成**：formal `inconclusive_probe_insensitive`（H2 mean 正对照 .427<.65；own_mean 对照 .969）；H3 功能读出 null（z_own ridge R² −.002、MLP −.068、ΔMSE vs static CI 跨 0；all_tgt/qc/shared 同）；锚点 content −.00063 vs mean +.370；D_resid .998 vs D_base 36.81；y_mean 灵敏度 R² .056–.083；不默认化/不据此开新训练 E | [Decoder 源消费][] |
 | 2026-12-26 | [A802](../../../experiments/2026-12-26_a802-text-multires-predictability-census/README.md) | [A] A802 文本多分辨率可预测性普查（token→word→span→caption，条件 o/m/j，OOF ridge + 图像打乱 null） | 三包 g_o token `.08–.13`→caption `.15–.22`；E008 token `.004–.024`/caption `.161`，池化行内残差≈0；细条件(区域+位置bin)行内残差非零（full `.109–.114`/null `.073`，单句 `.289–.303`/null `.185`），区域8 +`.004–.015`；不改默认 | [损失目标][]、[语义对齐][] |
 | 2026-12-26 | [A804](../../../experiments/2026-12-26_a804-head-geometry-spot-scan/README.md) | [A] A804 投影头/光斑只读几何扫描（E008 s4500 val512） | text pre ray 1.003/top1 .303 vs image 1.362/.118；text head PR216/cond2.69 vs image 201/5.25；whiten ray1.034但post residual +36%，p4 .709/seqPR2.7，rank16 .828；semantic_pool 使 anchor 不受 head 控制；不改默认 | [损失目标][]、[语义对齐][] |
 | 2026-12-26 | [A806](../../../experiments/2026-12-26_a806-anchor-residual-spot-noise-scan/README.md) | [A] A806 anchor+residual 光斑/噪声扫描（E008 s4500 val512） | token residual text PR18.2/top1 .206/MP .684 vs image 132.7/.035/.577；anchor global cos .303/top1 .699/g .225；caption Rayleigh .664/g .016/top1 .191；l2norm caption Rayleigh .664→.739；whiten/spectral 使 top1 崩至 .008–.301；不改默认 | [损失目标][]、[语义对齐][] |

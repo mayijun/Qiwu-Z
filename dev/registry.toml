@@ -68,6 +68,51 @@ family = "metrics"
 why = "任意兼容 JEPA ckpt + row-level 最小对特征包（text_ids/image_index/subtype/variant_id）的只读 token 级 decoder 审计：按编辑位置/共享位置/全部有效位置拆分 own Z 与 donor Z 的逐 token CE/top1，donor 支持 roll-by-1（复刻 same-modal bundle decoder_ce_base 口径）与同图同对 A/B 互斥；行过滤、子类型、bootstrap、seed、分块、device 全部参数化，不绑定 ckpt/run/维度/数据集；逻辑在 dev/common/edited_token_ce.py，含纯函数自检与 tiny decoder 协议冒烟"
 
 [[tool]]
+name = "probe:eval_arm"
+family = "metrics"
+why = "通用只读 post-training eval_arm 封装：参数化 ckpt/manifest-bc/manifest-a/split/runs/device/seed/bootstrap，调用共享 reconstruction/source-faithfulness evaluator 产出 bc/a_text/a_image 逐 run JSON 供 eval_pair_bootstrap；不写死 split 或实验编号，不训练、不改默认"
+
+[[tool]]
+name = "probe:source_usage_geometry"
+family = "metrics"
+why = "通用只读 source-usage 几何诊断：按 sd/qc/shared 子集计算 decoder 输入 Z 位移 D_base/D_zero/D_query、own→donor 局部插值 CE/logit 斜率、image-source Z 位移与可选 p_cross 相关；参数化 ckpt/manifest/weights/alpha/threshold/device/seed/bootstrap，不绑定 run/实验编号；不训练、不改默认"
+
+[[tool]]
+name = "probe:stream_pair_coverage"
+family = "data"
+why = "通用只读数据流配对覆盖审查：参数化 parquet/pairs/seed/shuffle-buffer/skip/window/microbatch/base-step/events/active-tag，回放确定性流窗口并预测最后一个 microbatch 无配对时的 active_rows=0 步，可选与 events CSV 观测核对；不绑定 skip/window/seed 或实验编号；只读、不改数据或默认"
+
+[[tool]]
+name = "probe:manifest_image_audit"
+family = "data"
+why = "通用只读 manifest 图片审计：检查每条 image_path 是否存在、PIL 可打开、尺寸分布；支持路径前缀 remap、相对 manifest 解析、可选不完整解码；参数化 manifest/out，不绑定数据集或实验编号；fail-closed 返回非零"
+
+[[tool]]
+name = "probe:ckpt_audit"
+family = "ckpt"
+why = "通用只读 ckpt preflight/postflight 审计：step、cfg 期望键值（--expect/--expect-json 外部传入）、weights finite、key/参数量、必需前缀存在/非零与禁止 key 子串；不写死实验期望，不绑定 run 或 ckpt；不训练、不改默认"
+
+[[tool]]
+name = "probe:sca_reader_attribution"
+family = "metrics"
+why = "通用只读 decoder source reader 归因：跨 block SCA + final SCA 的源内容 mean/resid/perm 分支与逐模块单 swap 分支，输出逐记录 CE/ΔCE/logit RMS/消息比、分组 bootstrap 与可选 p_cross 相关；参数化 ckpt/manifest/weights/device/seed/bootstrap，不绑定 run、维度或实验编号；不训练、不改默认"
+
+[[tool]]
+name = "probe:smi_probe"
+family = "metrics"
+why = "通用只读 style/meta/detail 反事实与 base-anchor 检索探针：参数化 ckpt 与 rewrite JSON（base_captions + rows），输出逐记录 cos/top1/rank、分组均值、检索指标与 base q 几何（offdiag cos/anisotropy/norm/effrank/own-minus-other gap）；不绑定 512 条数、run 或实验编号；不训练、不改默认"
+
+[[tool]]
+name = "probe:sca_attention"
+family = "metrics"
+why = "任意兼容 JEPA ckpt + manifest/可选 weights 的只读 final decoder source cross-attention 注意力分布审计：捕获 pre-SCA 输入，按模块投影/qk_norm/可选 raw-dot 残差通道/valid mask 重算 float32 注意力概率，输出 own/perm/donor_src/donor_z 分支的均匀性、max prob、有效支撑、logit 分布与 TV 逐记录读数及可选配对 bootstrap；ckpt/manifest/weights/device/seed/bootstrap/max-records 全部参数化，不绑定 run、维度、数据集或实验编号；不训练、不改默认，描述性诊断不单独作源使用门"
+
+[[tool]]
+name = "probe:source_path_decomp"
+family = "metrics"
+why = "通用只读源路径/源内容分解（A818 工具化，source-usage-dual-endpoint-gate/v1）：任意兼容 JEPA ckpt + manifest/可选 weights 上做 30 分支（路径 11 + mean/resid/perm/own_resid_shift 源与 z 变体）逐记录前向，输出 masked 内容主端点 masked_z_donor_resid、均值端点 masked_donor_z/masked_z_donor_mean 与路径结构诊断（zero_full/src_only/z_only 等只作诊断不作守卫）；ckpt/manifest/weights/device/seed/bootstrap/max-records 全部参数化，不绑定 run、维度、数据集或实验编号，不训练、不改默认"
+
+[[tool]]
 name = "probe:pooled_geometry"
 family = "geometry"
 why = "任意 pooled 特征 npz/pt 的多臂逐模态 PR/top1/excitation/rank99/mean-share；反塌缩门禁共用，不绑定 run/ckpt/配方；与 ce_triple 的几何指标共用 stats.representation_geometry 口径"

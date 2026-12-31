@@ -83,8 +83,8 @@ TRUNK_GROUPS: tuple[TrackingGroup, ...] = (
     TrackingGroup(
         "trunk_spt",
         stats=("spt_*",),
-        parts=("spt",),
-        contrib=("spt",),
+        parts=("spt", "spt_ou_fiber_image"),
+        contrib=("spt", "spt_ou_fiber_image"),
         enabled=lambda c: bool(getattr(c, "spt_enabled", False)),
     ),
     TrackingGroup(
@@ -121,6 +121,23 @@ TRUNK_GROUPS: tuple[TrackingGroup, ...] = (
         parts=("image_comp",),
         contrib=("image_comp",),
         enabled=lambda c: _num(c, "image_comp_weight") > 0.0,
+    ),
+    TrackingGroup(
+        "trunk_style_meta_invariance",
+        stats=("style_meta_invariance_*",),
+        parts=("style_meta_invariance",),
+        contrib=("style_meta_invariance",),
+        enabled=lambda c: _num(c, "style_meta_invariance_weight") > 0.0,
+    ),
+    TrackingGroup(
+        "trunk_decoder_source_dropout",
+        stats=("decoder_crossattn_source_dropout_*",),
+        enabled=lambda c: _num(c, "decoder_crossattn_source_dropout_prob") > 0.0,
+    ),
+    TrackingGroup(
+        "trunk_decoder_source_corrupt",
+        stats=("decoder_crossattn_source_corrupt_*",),
+        enabled=lambda c: _num(c, "decoder_crossattn_source_corrupt_prob") > 0.0,
     ),
     TrackingGroup(
         "trunk_geometry_core",

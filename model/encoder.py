@@ -1516,6 +1516,9 @@ class TextEncoder(ZOutputCenterMixin, nn.Module):
         self.z_mean_feature_norm = bool(z_mean_feature_norm)
         self.z_mean_feature_norm_eps = float(z_mean_feature_norm_eps)
         self.semantic_pool = None
+        # DEV §2.2.332 (f)：供冻结参考读出复现 SAP 输入（tower hidden + 实际 mask）。
+        self._last_semantic_pool_tower_feat = None
+        self._last_semantic_pool_mask = None
         self.semantic_pool_stopgrad_non_rta = bool(semantic_pool_stopgrad_non_rta)
         if bool(semantic_pool_token):
             if text_frontend != "siglip2_text":
@@ -1582,13 +1585,19 @@ class TextEncoder(ZOutputCenterMixin, nn.Module):
                         raise ValueError(
                             f"semantic_mask 形状 {tuple(_sem_mask.shape)} 必须与 ids {tuple(ids.shape)} 一致")
                 _sem = self.semantic_pool(_tower_feat, mask=_sem_mask)
+                # DEV §2.2.332 (f)：捕获 SAP 输入（不含图，tower 冻结）供冻结参考读出。
+                self._last_semantic_pool_tower_feat = _tower_feat.detach()
+                self._last_semantic_pool_mask = (
+                    _sem_mask.detach() if _sem_mask is not None else None)
                 _vf = valid.to(dtype=z.dtype).unsqueeze(-1)
                 _mean_u = (z * _vf).sum(dim=1, keepdim=True) / _vf.sum(
                     dim=1, keepdim=True).clamp_min(1.0)
                 _res = torch.where(valid.unsqueeze(-1), z - _mean_u,
                                    torch.zeros_like(z))
+                # DEV §2.2.332：始终保留本次前向 attached 语义池化读出，供 opt-in
+                # SMI/诊断消费；stopgrad 分支仍按原合同阻断非 RTA 梯度。
+                self._last_semantic_pool = _sem
                 if self.semantic_pool_stopgrad_non_rta:
-                    self._last_semantic_pool = _sem
                     z = _sem.detach().unsqueeze(1) + _res
                 else:
                     z = _sem.unsqueeze(1) + _res

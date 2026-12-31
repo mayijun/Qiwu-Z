@@ -25,6 +25,27 @@ from model.encoder import masked_token_mean
 from model.image_recon import denormalize_image
 
 
+def deterministic_shared_noise(batch, rank, *, seed=20261229, step=0,
+                               micro_index=0, device=None):
+    """生成配对/重复调用可复现的模态内共享噪声 `(noise_image, noise_text)`。
+
+    两条噪声分别用 `seed + 1000003*step + micro_index` 与 `+7919` 作为种子，
+    仅在各自模态内复用；返回 `[B,rank]` float32 tensor。空形状返回 `(None, None)`。
+    """
+    batch = int(batch)
+    rank = int(rank)
+    if batch <= 0 or rank <= 0:
+        return None, None
+    dev = torch.device("cpu") if device is None else device
+    gen = torch.Generator(device=dev)
+    base = int(seed) + 1000003 * int(step or 0) + int(micro_index or 0)
+    gen.manual_seed(base)
+    img = torch.randn(batch, rank, generator=gen, device=dev, dtype=torch.float32)
+    gen.manual_seed(base + 7919)
+    txt = torch.randn(batch, rank, generator=gen, device=dev, dtype=torch.float32)
+    return img, txt
+
+
 def _zero_like(*tensors):
     for t in tensors:
         if torch.is_tensor(t):

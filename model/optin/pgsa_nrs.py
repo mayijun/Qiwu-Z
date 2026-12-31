@@ -144,6 +144,39 @@ def pgsa_coupling_proxy(residual_rows, sem_basis, noise_basis, metric=None, eps=
     return val.clamp(0.0, 1.0)
 
 
+def pgsa_basis_cov_trace(residual_rows, basis, metric=None, eps=1e-8):
+    """residual 在 basis 坐标下（去均值后）协方差矩阵的迹（诊断用，非损失）。
+
+    对单位度量：``coeff = residual_rows @ basis``；对 SPD 度量：``G-正交``
+    系数 ``coeff = (G·rows) @ basis``。返回 ``mean_i sum_j (coeff_ij - mean_i)^2``，
+    即投影协方差 trace；空输入/形状不匹配返回 None。
+    """
+    if residual_rows is None or residual_rows.numel() == 0:
+        return None
+    if basis is None or basis.numel() == 0:
+        return residual_rows.sum() * 0.0
+    d = int(residual_rows.shape[-1])
+    if tuple(basis.shape[:1]) != (d,):
+        return None
+    if is_identity_metric(metric, d):
+        coeff = residual_rows @ basis
+    else:
+        coeff = apply_metric(residual_rows, metric) @ basis
+    if coeff.shape[0] > 1:
+        coeff = coeff - coeff.mean(dim=0, keepdim=True)
+    return coeff.pow(2).sum(dim=-1).mean()
+
+
+def pgsa_residual_energy_trace(residual_rows, metric=None):
+    """residual 行在有效度量下的总能量 trace 均值（诊断用）。"""
+    if residual_rows is None or residual_rows.numel() == 0:
+        return None
+    d = int(residual_rows.shape[-1])
+    if is_identity_metric(metric, d):
+        return residual_rows.pow(2).sum(dim=-1).mean()
+    return metric_quad(residual_rows, metric).mean()
+
+
 def pgsa_fiber_share_penalties(share, target_weight=0.0, target_share=0.05,
                                noncollapse_weight=0.0, floor_share=0.02):
     """Fiber 保持正则：目标 noise-share 匹配 + 非塌缩下界惩罚。
@@ -391,7 +424,10 @@ class PGSANRSState(nn.Module):
                  update_every=10, eps=1e-8,
                  metric_head_enabled=False, metric_head_hidden=32,
                  metric_head_cond_max=100.0,
-                 metric_head_stopgrad_inputs=True):
+                 metric_head_stopgrad_inputs=True,
+                 fiber_calibrate_enabled=False,
+                 fiber_calibrate_decay=0.95,
+                 fiber_calibrate_min_share=0.02):
         super().__init__()
         d = int(dim)
         if d <= 0:
@@ -409,6 +445,15 @@ class PGSANRSState(nn.Module):
                 f"pgsa semantic_rank/noise_rank 必须在 [1,{d}]，收到 {sr}/{nr}")
         if int(update_every) < 1:
             raise ValueError("pgsa_nrs_update_every 必须 >=1")
+        cal_decay = float(fiber_calibrate_decay)
+        cal_min = float(fiber_calibrate_min_share)
+        if not math.isfinite(cal_decay) or not (0.0 < cal_decay <= 1.0):
+            raise ValueError("fiber_calibrate_decay 必须在 (0,1]")
+        if not math.isfinite(cal_min) or not (0.0 <= cal_min <= 1.0):
+            raise ValueError("fiber_calibrate_min_share 必须在 [0,1]")
+        if bool(fiber_calibrate_enabled) and cal_min <= 0.0:
+            raise ValueError(
+                "fiber_calibrate_enabled=True 需要 fiber_calibrate_min_share>0")
         self.dim = d
         self.ema_decay = float(ema_decay)
         self.gamma = float(gamma)
@@ -417,6 +462,9 @@ class PGSANRSState(nn.Module):
         self.noise_rank = nr
         self.update_every = int(update_every)
         self.eps = float(eps)
+        self.fiber_calibrate_enabled = bool(fiber_calibrate_enabled)
+        self.fiber_calibrate_decay = cal_decay
+        self.fiber_calibrate_min_share = cal_min
         self._calls = 0
         self.anneal_start_step = 0.0
         self.last_neff = 0.0
@@ -442,6 +490,12 @@ class PGSANRSState(nn.Module):
         # G_r=I 退化路径：metric_g 为空表示单位度量（None）；非空为 [d,d] SPD。
         self.register_buffer("metric_g", torch.zeros(0, dtype=torch.float32))
         self.register_buffer("noise_share_ema", torch.zeros((), dtype=torch.float32))
+        # 可选 stop-grad fiber share 自标定参考（EMA，正下界锚定）：默认权重 0 不读取。
+        self.register_buffer("fiber_share_ref", torch.zeros((), dtype=torch.float32))
+        self.register_buffer(
+            "fiber_share_ref_updates", torch.zeros((), dtype=torch.long))
+        if self.fiber_calibrate_enabled:
+            self.fiber_share_ref.fill_(cal_min)
         # 定义 E0 内生精度算子头：默认不建参数（旧 state_dict/旧路径逐位不变）。
         self.metric_head = None
         if bool(metric_head_enabled):
@@ -755,6 +809,49 @@ class PGSANRSState(nn.Module):
         """当前 EMA 共享可预测门（detached tensor）。"""
         return pgsa_gate(self.g_ema.detach(), c)
 
+    def fiber_share_calibration(self, target_share, floor_share):
+        """返回有效 ``(target, floor, ref)``；校准关闭时原样返回 configured 值。
+
+        校准开启时使用上一步 stop-grad 参考 ``fiber_share_ref``（正向 clamp 到
+        ``min_share``）并取 ``target_eff = max(ref, floor)``，保证 target≥floor
+        且塌缩时参考不会被当前 share 拉向 0（L-SC-8/9/10）。
+        """
+        floor = float(floor_share)
+        target = float(target_share)
+        if not bool(getattr(self, "fiber_calibrate_enabled", False)):
+            return target, floor, None
+        min_sh = float(self.fiber_calibrate_min_share)
+        updates = int(self.fiber_share_ref_updates.detach().item())
+        if updates > 0:
+            ref = float(self.fiber_share_ref.detach().float().item())
+        else:
+            ref = max(target, floor, min_sh)
+        ref = min(max(ref, min_sh), 1.0)
+        return max(ref, floor), floor, ref
+
+    @torch.no_grad()
+    def observe_fiber_share(self, share_val):
+        """stop-grad 更新 fiber share 参考 EMA（正下界 clamp，当前 share 塌缩不拖低参考）。"""
+        if not bool(getattr(self, "fiber_calibrate_enabled", False)):
+            return
+        try:
+            val = float(share_val)
+        except (TypeError, ValueError):
+            return
+        if not math.isfinite(val):
+            return
+        min_sh = float(self.fiber_calibrate_min_share)
+        obs = min(max(val, min_sh), 1.0)
+        if int(self.fiber_share_ref_updates.detach().item()) == 0:
+            ref = obs
+        else:
+            beta = float(self.fiber_calibrate_decay)
+            prev = float(self.fiber_share_ref.detach().float().item())
+            ref = beta * prev + (1.0 - beta) * obs
+        ref = min(max(ref, min_sh), 1.0)
+        self.fiber_share_ref.fill_(ref)
+        self.fiber_share_ref_updates.add_(1)
+
 
 def _residual_rows_connected(tokens, valid):
     x = tokens.float()
@@ -798,9 +895,17 @@ def pgsa_nrs_loss(state, cfg, img_anchor, txt_anchor,
         return float(default if v is None else v)
 
     fiber_target_w = eta * _cfg_f("pgsa_nrs_fiber_target_weight", 0.0)
-    fiber_target_share = _cfg_f("pgsa_nrs_fiber_target_share", 0.05)
+    fiber_target_share_cfg = _cfg_f("pgsa_nrs_fiber_target_share", 0.05)
     fiber_nc_w = eta * _cfg_f("pgsa_nrs_fiber_noncollapse_weight", 0.0)
-    fiber_floor_share = _cfg_f("pgsa_nrs_fiber_floor_share", 0.02)
+    fiber_floor_share_cfg = _cfg_f("pgsa_nrs_fiber_floor_share", 0.02)
+    if hasattr(state, "fiber_share_calibration"):
+        (fiber_target_share, fiber_floor_share,
+         fiber_ref_before) = state.fiber_share_calibration(
+            fiber_target_share_cfg, fiber_floor_share_cfg)
+    else:
+        fiber_target_share = fiber_target_share_cfg
+        fiber_floor_share = fiber_floor_share_cfg
+        fiber_ref_before = None
     coupling_w = eta * _cfg_f("pgsa_nrs_coupling_weight", 0.0)
     gate = pgsa_annealed_gate(eta, state.g_ema.detach(), c_sh)
     metric = state.metric_matrix()
@@ -828,6 +933,9 @@ def pgsa_nrs_loss(state, cfg, img_anchor, txt_anchor,
     noise_energy_val = 0.0
     noise_share_val = 0.0
     noise_share_computed = False
+    residual_trace_val = 0.0
+    fiber_cov_trace_val = 0.0
+    semantic_cov_trace_val = 0.0
     need_fiber = (
         bool(state.basis_valid.item())
         and ((noise_w > 0.0 and lam_eff > 0.0)
@@ -845,6 +953,9 @@ def pgsa_nrs_loss(state, cfg, img_anchor, txt_anchor,
             energy_acc = zero
             share_acc = zero
             coupling_acc = zero
+            res_trace_acc = zero
+            fiber_cov_acc = zero
+            sem_cov_acc = zero
             row_count = 0
             for b in range(batch):
                 ri = (_residual_rows_connected(
@@ -875,6 +986,17 @@ def pgsa_nrs_loss(state, cfg, img_anchor, txt_anchor,
                 if e_b is not None:
                     energy_acc = energy_acc + e_b * nb
                 share_acc = share_acc + s_b * nb
+                res_t = pgsa_residual_energy_trace(rows_b, metric=g_b)
+                fcov_t = pgsa_basis_cov_trace(
+                    rows_b, basis_b, metric=g_b, eps=state.eps)
+                scov_t = pgsa_basis_cov_trace(
+                    rows_b, sem_b, metric=g_b, eps=state.eps)
+                if res_t is not None:
+                    res_trace_acc = res_trace_acc + res_t * nb
+                if fcov_t is not None:
+                    fiber_cov_acc = fiber_cov_acc + fcov_t * nb
+                if scov_t is not None:
+                    sem_cov_acc = sem_cov_acc + scov_t * nb
                 if coupling_w > 0.0:
                     c_b = pgsa_coupling_proxy(
                         rows_b, sem_b, basis_b, metric=g_b, eps=state.eps)
@@ -884,6 +1006,12 @@ def pgsa_nrs_loss(state, cfg, img_anchor, txt_anchor,
             if row_count > 0:
                 energy = energy_acc / float(row_count)
                 share = share_acc / float(row_count)
+                residual_trace_val = float(
+                    (res_trace_acc / float(row_count)).detach().float())
+                fiber_cov_trace_val = float(
+                    (fiber_cov_acc / float(row_count)).detach().float())
+                semantic_cov_trace_val = float(
+                    (sem_cov_acc / float(row_count)).detach().float())
                 if coupling_w > 0.0:
                     coupling_val_t = coupling_acc / float(row_count)
         else:
@@ -900,6 +1028,17 @@ def pgsa_nrs_loss(state, cfg, img_anchor, txt_anchor,
                 energy = pgsa_noise_energy(rows, basis, metric=metric)
                 share = pgsa_noise_share(
                     rows, basis, eps=state.eps, metric=metric)
+                res_t = pgsa_residual_energy_trace(rows, metric=metric)
+                fcov_t = pgsa_basis_cov_trace(
+                    rows, basis, metric=metric, eps=state.eps)
+                scov_t = pgsa_basis_cov_trace(
+                    rows, sem_basis, metric=metric, eps=state.eps)
+                if res_t is not None:
+                    residual_trace_val = float(res_t.detach().float())
+                if fcov_t is not None:
+                    fiber_cov_trace_val = float(fcov_t.detach().float())
+                if scov_t is not None:
+                    semantic_cov_trace_val = float(scov_t.detach().float())
                 if share is not None and coupling_w > 0.0:
                     coupling_val_t = pgsa_coupling_proxy(
                         rows, sem_basis, basis, metric=metric, eps=state.eps)
@@ -930,6 +1069,8 @@ def pgsa_nrs_loss(state, cfg, img_anchor, txt_anchor,
             beta = float(state.gate_ema_beta)
             state.noise_share_ema.mul_(beta).add_(
                 (1.0 - beta) * noise_share_val)
+            if hasattr(state, "observe_fiber_share"):
+                state.observe_fiber_share(noise_share_val)
         noise_share_bundle = (
             noise_share_val if noise_share_computed
             else float(state.noise_share_ema.detach().float()))
@@ -991,10 +1132,22 @@ def pgsa_nrs_loss(state, cfg, img_anchor, txt_anchor,
             fiber_noncollapse_term.detach().float()),
         "pgsa_nrs_coupling_proxy": float(coupling_val),
         "pgsa_nrs_coupling": float(coupling_term.detach().float()),
-        "pgsa_nrs_fiber_target_share": float(fiber_target_share),
-        "pgsa_nrs_fiber_floor_share": float(fiber_floor_share),
+        "pgsa_nrs_fiber_target_share": float(fiber_target_share_cfg),
+        "pgsa_nrs_fiber_floor_share": float(fiber_floor_share_cfg),
+        "pgsa_nrs_fiber_target_share_eff": float(fiber_target_share),
+        "pgsa_nrs_fiber_floor_share_eff": float(fiber_floor_share),
+        "pgsa_nrs_fiber_calibrated": float(bool(getattr(
+            state, "fiber_calibrate_enabled", False))),
+        "pgsa_nrs_fiber_share_ref": float(
+            fiber_ref_before if fiber_ref_before is not None else 0.0),
+        "pgsa_nrs_fiber_share_ref_updates": int(
+            state.fiber_share_ref_updates.detach().item()
+            if hasattr(state, "fiber_share_ref_updates") else 0),
         "pgsa_nrs_fiber_floor_gap": float(fiber_floor_gap),
         "pgsa_nrs_fiber_floor_active": float(fiber_floor_active),
+        "pgsa_nrs_residual_energy_trace": float(residual_trace_val),
+        "pgsa_nrs_fiber_cov_trace": float(fiber_cov_trace_val),
+        "pgsa_nrs_semantic_cov_trace": float(semantic_cov_trace_val),
         "pgsa_nrs_noise_energy": float(noise_energy_val),
         "pgsa_nrs_noise_share": float(noise_share_val),
         "pgsa_nrs_neff": float(getattr(state, "last_neff", 0.0)),

@@ -62,6 +62,11 @@ class OptInConfig:
     pgsa_nrs_fiber_noncollapse_weight: float = 0.0
     pgsa_nrs_fiber_floor_share: float = 0.02
     pgsa_nrs_coupling_weight: float = 0.0
+    # Stop-grad fiber share 自标定（opt-in；默认关闭保持常数 target/floor）：
+    # 参考 EMA 正下界 clamp，有效 target=max(ref, floor) 保证 target≥floor。
+    pgsa_nrs_fiber_calibrate_enabled: bool = False
+    pgsa_nrs_fiber_calibrate_decay: float = 0.95
+    pgsa_nrs_fiber_calibrate_min_share: float = 0.02
     # Definition E0 endogenous metric head (opt-in; default off/identity).
     pgsa_nrs_metric_head_enabled: bool = False
     pgsa_nrs_metric_head_hidden: int = 32
@@ -76,6 +81,9 @@ class OptInConfig:
     pgsa_nrs_invariance_image_weight: float = 1.0
     pgsa_nrs_invariance_text_weight: float = 1.0
     pgsa_nrs_invariance_text_logit_weight: float = 0.1
+    # Deterministic modality-internal shared noise across paired/repeated calls (opt-in).
+    pgsa_nrs_invariance_shared_noise: bool = False
+    pgsa_nrs_invariance_shared_noise_seed: int = 20261229
 
     # —— DEV §2.2.312 PSO-Loss v1（A1a：仅共享 CE 软熵增益加权；默认关闭）——
     # 权重来自冻结离线 manifest（按 image_path 对齐 semantic content 位置），
@@ -105,6 +113,20 @@ class OptInConfig:
     t2t_keep_primary_text_comp: bool = False
     # DEV §2.2.330：无提示词 I2T 辅助（移除 condition prompt token 后全 mask cross_text CE）。
     cross_text_no_prompt_weight: float = 0.0
+    # DEV §2.2.332 SMI：共享语义读出上的 style/meta 反事实不变性（同图 base/style/meta
+    # 配对、stop-grad anchor、detail 配对排除；B=1 可估，无 batch 统计）。默认 0=关闭。
+    style_meta_invariance_weight: float = 0.0
+    # DEV §2.2.332 (f) 几何修复（opt-in；全部默认 0 关闭，权重/阈值由新预注册固定）：
+    # 冻结参考锚点 1-cos(q,q*)+beta*||q-q*||^2（q* 为首次激活时冻结 SAP 读出）；
+    # 跨图像分离 hinge（历史 detached base FIFO 队列 Q，容量 K>=2，不足跳过）；
+    # SAP 参数信任域 ||theta_SAP-theta_SAP*||^2；SMI 对 SAP 的 straight-through 梯度缩放。
+    style_meta_invariance_ref_weight: float = 0.0
+    style_meta_invariance_ref_beta: float = 0.02
+    style_meta_invariance_sep_weight: float = 0.0
+    style_meta_invariance_sep_margin: float = 0.1
+    style_meta_invariance_queue_size: int = 0
+    style_meta_invariance_trust_weight: float = 0.0
+    style_meta_invariance_sap_grad_scale: float = 1.0
 
     # —— DEV §2.2.329 SPT 语义目标 + decoder 侧 fiber 细节流（opt-in；默认关闭）——
     # base 投影固定为无噪 SPT 目标 z*，细节噪声只在 decoder 侧 fiber 中流动；
@@ -121,6 +143,21 @@ class OptInConfig:
     spt_fiber_floor: float = 0.05
     spt_fiber_noncollapse_weight: float = 0.1
     spt_fiber_steps: int = 10
+    # 速度场瓶颈宽度（0=旧全宽路径；>0 时经 in/out 线性投影降参，identity fiber 不变）。
+    spt_fiber_velocity_dim: int = 0
+    # 直接残差端点重构辅助权重（0=仅 CFM；>0 同时给 linear readout head 梯度）。
+    spt_fiber_endpoint_weight: float = 0.0
+
+    # —— DEV §2.2.333 SPT 闭式 OU 平稳高斯图像纤维头（opt-in；默认关闭）——
+    # 预测图像 patch 残差 N(m(z*), diag v(z*))，高斯 NLL 训练、闭式采样；
+    # 条件/目标 detach，不写回共享 Z；与 spt_fiber_decoder_enabled 互斥。
+    spt_ou_fiber_enabled: bool = False
+    spt_ou_fiber_image_weight: float = 1.0
+    spt_ou_fiber_hidden: int = 128
+    spt_ou_fiber_init_var: float = 1.0
+    spt_ou_fiber_logvar_min: float = -8.0
+    spt_ou_fiber_logvar_max: float = 4.0
+    spt_ou_fiber_stopgrad_cond: bool = True
 
     # —— DEV §2.2.315 图像接地文本补全（grounded prefix→suffix，opt-in；默认关闭）——
     # 同 text_comp 的 query/suffix，但经 txt_from_img 读取干净图像 token img_tokens；
@@ -190,3 +227,30 @@ class OptInConfig:
     # trunk 课程模式（none/stream）在 training/curriculum.py 与 model/config.py；
     # 实验性课程模式注册在 opt-in 包，仅当此处非 "none" 时懒加载，默认不导入。
     curriculum_optin_mode: str = "none"
+
+    # —— DEV §2.2.335 PSSD：decoder cross-attn 源通路 dropout（opt-in；默认关闭）——
+    # 训练期按概率 p 仅把 text_decoder cross-attn 的 source_valid 置 False
+    # （消息严格为 0、输出恒等；txt_from_img/SPT/reader 源输入不变）；评估/推理不动。
+    # 采样用 (seed, step) 派生的独立 CPU Generator，两臂数据/掩码随机流对齐。
+    decoder_crossattn_source_dropout_prob: float = 0.0
+
+    # —— DEV §2.2.336 DSC：decoder cross-attn 错源 token 替换（opt-in；默认关闭）——
+    # 训练期以概率 p 把 text_decoder cross-attn 源 token 整行替换为历史 FIFO 队列中的
+    # 另一来源真实源 Z token 序列（valid 同步替换）；txt_from_img/SPT/reader 源输入、
+    # 目标 query 与 CE 不变；评估/推理不动；队列非持久、无新增训练参数。
+    decoder_crossattn_source_corrupt_prob: float = 0.0
+
+    # —— DEV §2.2.337/§2.2.338 QCSR：final decoder SCA 查询条件化残差 logits（opt-in；默认关闭）——
+    # logits = cos(q̂,k̂) + α·r；α=0 逐位旧路径，无新参数/state_dict 键；
+    # 只在 decoder_source_cross_attn=True 且 qk_norm=cosine 生效。
+    # mode: bounded_debias（默认，§2.2.338/A822 tanh_rms_debias，有界去范数）| raw（E077 旧路径）。
+    decoder_cross_attn_source_dot_alpha: float = 0.0
+    decoder_cross_attn_source_dot_mode: str = "bounded_debias"
+    # DEV §2.2.339 QCSR-RR：有界注意力下源 token 值残差归一化读出 β
+    # （m=m_attn+β·u，u=(m_attn-v̄)/max(RMS(...),eps)）；0=逐位旧路径，
+    # >0 需要 source_dot_alpha>0 + qk_norm=cosine + bounded_debias；无新参数。
+    decoder_cross_attn_source_resid_gain: float = 0.0
+    # DEV §2.2.340 QCSR-VRA：value 残差语义对齐 logits γ（c_j=<q̂,δu_j>，
+    # δu_j 为死区门后 L2 单位化的中心化 V 残差方向）；0=逐位旧路径，
+    # >0 需 qk_norm=cosine；统一作用于 MLSR block SCA 与 final SCA；无新参数。
+    decoder_cross_attn_value_resid_align_gain: float = 0.0

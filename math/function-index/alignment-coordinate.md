@@ -125,6 +125,7 @@
 | [§2.2.310](../dev.md#sec-2.2.310) | PGSA-NRS IV：分辨率改为内生有效度量 $\mathbf G_\theta=\Lambda_\theta^{-1}$（谱界/迹归一/学习目标）；静态候选仅诊断；G-正交/门控/decoder 拉回 + Lean D1–D10；学习头未实现、不改默认 | DEV | [PredictabilityGatedSpotAlignmentMetric.lean](../../lean-math/LeanMath/InfoTheory/PredictabilityGatedSpotAlignmentMetric.lean) |
 | [§2.2.311](../dev.md#sec-2.2.311) | PGSA-NRS→SPT 接口：角色涌现、`OnlineStats`、连续软调制、五项损失竞争、可注入 $\mathbf G_\theta$ 精度算子、相对噪声；$\mathbf G_\theta=I$ 退化/fail-closed；旧 GateBundle/三路 router 仅 opt-in 消融、不预分角色、不要求 MoE；目标接口/损失定义与 Lean S1–S8 已补、代码已 opt-in 实现（旧三路仅消融） | DEV | [PgsaNrsSptInterface.lean](../../lean-math/LeanMath/Reasoning/PgsaNrsSptInterface.lean) |
 | [§2.2.324](../dev.md#sec-2.2.324) | LN 中心化与激活邻接归一化的宽度、信息代价：`LN=RMSN∘P_d`、中心化投影破坏一般正交帧协变（与标量 gain RMSNorm 协变对照）、有限宽度障碍；Lean 草稿已验证（无占位证明），未实现/未预注册 | DEV | [NormalizationWidthBounds.lean](../../lean-math/scratch/NormalizationWidthBounds.lean) |
+| [§2.2.332](../dev.md#sec-2.2.332) | 共享语义读出 style/meta 反事实不变性（SMI）：`q=SemPool(Z_T)` 同图配对对齐、stop-grad/EMA 锚点、正交残差惩罚与正尺度不变、detail 配对排除、无硬子空间/router/mask；Lean `StyleMetaInvariance.lean` L-SMI-1..11；已实现 opt-in 默认 0 + CPU 测试（14 项）+ E063 真实数据 GPU 100 步 screen（G2 主端点 pass、G3 detail/检索守卫 fail，`screen_fail_guards_or_smi_degraded`，不默认化）；几何修复（参考锚点/分离 hinge/SAP 信任域，L-SMI-12..15）已证明未实现/未预注册 | DEV | [StyleMetaInvariance.lean](../../lean-math/LeanMath/Reasoning/StyleMetaInvariance.lean) |
 
 [pdt]: ../../lean-math/LeanMath/InfoTheory/PredictabilityDecomposedTarget.lean
 [icb]: ../../lean-math/LeanMath/Encoder/InstanceContentBinding.lean

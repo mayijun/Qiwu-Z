@@ -1870,7 +1870,8 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
                    good_view_img=None, good_view_txt=None,
                    source_gate=False, _predictor_capture=None,
                    micro_index=None, grad_accum=None,
-                   text_alignment_mask=None, text_condition_mask=None):
+                   text_alignment_mask=None, text_condition_mask=None,
+                   style_meta_pairs=None):
     """跑通「编码 → 对齐/推理 → 解码」；默认返回 (总损失, 原始分项, 诊断统计)。
 
     ``return_contrib=True`` 时第四项返回与总损失逐项对应的**实际加权贡献**，包括
@@ -2012,6 +2013,364 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     _all_mask_pos = ((valid_t & ~_tcm) if _cond_preserve else valid_t)
     teacher_txt = (content_teacher_ids(txt, semantic_t, pad_id)
                    if _content_mask_active else txt)
+
+    # —— DEV §2.2.332 SMI：共享语义读出 style/meta 反事实不变性（opt-in，默认 0 旁路）——
+    _smi_w = float(getattr(cfg, "style_meta_invariance_weight", 0.0) or 0.0)
+    _smi_ref_w = float(getattr(cfg, "style_meta_invariance_ref_weight", 0.0) or 0.0)
+    _smi_ref_beta = float(getattr(cfg, "style_meta_invariance_ref_beta", 0.0) or 0.0)
+    _smi_sep_w = float(getattr(cfg, "style_meta_invariance_sep_weight", 0.0) or 0.0)
+    _smi_sep_m = float(getattr(cfg, "style_meta_invariance_sep_margin", 0.0) or 0.0)
+    _smi_qsize = int(getattr(cfg, "style_meta_invariance_queue_size", 0) or 0)
+    _smi_tr_w = float(getattr(cfg, "style_meta_invariance_trust_weight", 0.0) or 0.0)
+    _smi_gs = float(getattr(cfg, "style_meta_invariance_sap_grad_scale", 1.0))
+    _smi_raw = torch.zeros((), device=device)
+    _smi_info: dict[str, object] = {}
+    _smi_stats: dict[str, float] = {}
+    if _smi_w > 0.0:
+        if style_meta_pairs is None:
+            raise ValueError(
+                "style_meta_invariance_weight>0 需要 style_meta_pairs"
+                "（由 batch_fn.last_style_meta_pairs 提供）")
+        if not isinstance(style_meta_pairs, dict):
+            raise ValueError("style_meta_pairs 必须为 dict[kind -> Tensor|dict]")
+        _smi_detail_present = style_meta_pairs.get("detail") is not None
+        from model.optin.style_meta_invariance import (
+            reference_anchor_loss as _smi_ref_anchor_loss,
+            sap_trust_region_sum_sq as _smi_trust_sum_sq,
+            scale_gradient as _smi_scale_grad,
+            semantic_pool_capture_params as _smi_capture_sap,
+            semantic_pool_readout_with_params as _smi_sap_readout,
+            style_meta_invariance_loss,
+        )
+        _smi_q_base_raw = (_sem_pool_t if _sem_pool_t is not None
+                           else sample_pooled(model, txt_tokens, semantic_t)).float()
+        _smi_q_base = _smi_scale_grad(_smi_q_base_raw, _smi_gs)
+        _smi_tx_online = model.text_online
+        _smi_tx_sap = getattr(_smi_tx_online, "semantic_pool", None)
+        _smi_need_sap_ref = bool(_smi_ref_w > 0.0 or _smi_tr_w > 0.0)
+        if _smi_need_sap_ref and _smi_tx_sap is None:
+            raise ValueError(
+                "SMI 几何修复 ref/trust 项需要 text_online.semantic_pool（SAP），"
+                "当前模型不含 semantic_pool")
+        _smi_state = getattr(model, "_smi_state", None)
+        if _smi_state is None:
+            _smi_state = {}
+            model._smi_state = _smi_state
+        if _smi_need_sap_ref and "sap_params" not in _smi_state:
+            # 首次 SMI 激活时冻结 SAP 快照（即 resume/base ckpt 的 SAP 读出参考）。
+            _smi_state["sap_params"] = _smi_capture_sap(_smi_tx_sap)
+        # 主前向捕获的 SAP 输入（base 行复用主文本时用来算冻结参考读出）。
+        _smi_main_tower_feat = getattr(
+            _smi_tx_online, "_last_semantic_pool_tower_feat", None)
+        _smi_main_sem_mask = getattr(
+            _smi_tx_online, "_last_semantic_pool_mask", None)
+
+        def _smi_frozen_ref(_feat, _fmask):
+            _params = _smi_state.get("sap_params")
+            if _params is None or _feat is None:
+                return None
+            with torch.no_grad():
+                _out = _smi_sap_readout(_feat, _fmask, _params)
+            return _out.detach().float()
+
+        def _smi_parse_spec(_tag, _spec):
+            _sem_src = None
+            if isinstance(_spec, dict):
+                _ids = _spec.get("txt", _spec.get("ids"))
+                _act_src = _spec.get("active")
+                _sem_src = _spec.get("semantic_mask")
+            else:
+                _ids = _spec
+                _act_src = None
+            if _ids is None:
+                return None
+            if not torch.is_tensor(_ids):
+                _ids = torch.as_tensor(_ids)
+            _ids = _ids.to(device=device, dtype=torch.long)
+            if _ids.ndim != 2 or _ids.size(0) != batch:
+                raise ValueError(
+                    f"style_meta_pairs[{_tag!r}].txt 必须是 [B,L] 且 B={batch}，"
+                    f"收到 {tuple(_ids.shape)}")
+            if _act_src is None:
+                _act = torch.ones(batch, dtype=torch.bool, device=device)
+            else:
+                _act = torch.as_tensor(
+                    _act_src, device=device).to(dtype=torch.bool).reshape(-1)
+                if _act.numel() != batch:
+                    raise ValueError(
+                        f"style_meta_pairs[{_tag!r}].active 长度必须为 {batch}，"
+                        f"收到 {_act.numel()}")
+            _sem = None
+            if _sem_src is not None:
+                _sem = torch.as_tensor(
+                    _sem_src, device=device, dtype=torch.bool)
+                if _sem.ndim != 2 or _sem.size(0) != batch:
+                    raise ValueError(
+                        f"style_meta_pairs[{_tag!r}].semantic_mask 必须是 [B,L]")
+                if _sem.size(1) != _ids.size(1):
+                    raise ValueError(
+                        f"style_meta_pairs[{_tag!r}].semantic_mask L 与 txt 不一致")
+            return _ids, _act, _sem
+
+        def _smi_encode_rows(_ids, _act, _sem_override, _tag, *, no_grad):
+            """按 active 行编码 variant/base 语义读出；返回 (out, rows, feat_pair)。"""
+            _rows = _act.nonzero(as_tuple=False).reshape(-1)
+            _out = torch.zeros(
+                (batch, _smi_q_base.size(-1)), device=device, dtype=torch.float32)
+            if _rows.numel() == 0:
+                return _out, _rows, None
+            _v_txt = _ids.index_select(0, _rows)
+            _v_valid = ((_v_txt != pad_id) if pad_id is not None
+                        else torch.ones_like(_v_txt, dtype=torch.bool))
+            _v_sem = _v_valid
+            if _sem_exclude_special and _sem_special_ids:
+                _v_sem = semantic_text_mask(
+                    _v_txt, _v_valid, _sem_special_ids)
+            _enc_mask = None
+            if _sem_override is not None:
+                _override_rows = _sem_override.index_select(0, _rows)
+                _v_sem = _v_sem & _override_rows
+                if _content_mask_active:
+                    _enc_mask = _override_rows
+            elif (_content_mask_active and _enc_sem_mask is not None
+                  and _enc_sem_mask.size(1) == _v_txt.size(1)):
+                _enc_mask = _enc_sem_mask.index_select(0, _rows)
+                _v_sem = _v_sem & _enc_mask
+
+            def _run():
+                _tokens, _ = model.text_online(
+                    _v_txt, pad_id=pad_id, semantic_mask=_enc_mask)
+                _has_pool = getattr(
+                    model.text_online, "semantic_pool", None) is not None
+                _q = (getattr(model.text_online, "_last_semantic_pool", None)
+                      if _has_pool else None)
+                if _q is None:
+                    _q = sample_pooled(model, _tokens, _v_sem)
+                _feat = getattr(
+                    model.text_online, "_last_semantic_pool_tower_feat", None)
+                _fmask = getattr(
+                    model.text_online, "_last_semantic_pool_mask", None)
+                return _q.float(), _feat, _fmask
+
+            if no_grad:
+                with torch.no_grad():
+                    _v_q, _v_feat, _v_fmask = _run()
+                _v_q = _v_q.detach()
+            else:
+                _v_q, _v_feat, _v_fmask = _run()
+            if _v_q.size(-1) != _smi_q_base.size(-1):
+                raise ValueError(
+                    "SMI 语义读出维度不一致："
+                    f"{_v_q.size(-1)} vs {_smi_q_base.size(-1)}")
+            _feat_pair = (_v_feat, _v_fmask) if _v_feat is not None else None
+            return _out.index_copy(0, _rows, _v_q), _rows, _feat_pair
+
+        # 可选 base 锚点：当主 batch 文本是数据增强后的 variant 时，SMI 仍须锚定
+        # 原始 base caption 读出。主文本与 base 逐 token 相同的行直接复用主前向读出。
+        # 几何修复的参考锚点还需要带梯度的当前 base 读出 q_θ(c0) 与冻结参考 q*(c0)。
+        _smi_anchor_q = None
+        _smi_ref_q = None
+        _smi_ref_target_q = None
+        _smi_ref_active = None
+        _smi_base_rows = None
+        _smi_base_parsed = _smi_parse_spec("base", style_meta_pairs.get("base"))
+        if _smi_base_parsed is not None:
+            _base_ids, _base_act, _base_sem = _smi_base_parsed
+            _base_same = (_base_ids == txt).all(dim=1)
+            _base_reuse = _base_act & _base_same
+            _base_need = _base_act & ~_base_same
+            _anchor = torch.zeros_like(_smi_q_base)
+            _ref_cur = (torch.zeros_like(_smi_q_base)
+                        if _smi_ref_w > 0.0 else None)
+            _ref_tgt = (torch.zeros_like(_smi_q_base)
+                        if _smi_ref_w > 0.0 else None)
+            if bool(_base_reuse.any()):
+                _r_rows = _base_reuse.nonzero(as_tuple=False).reshape(-1)
+                _base_reuse_q = _smi_q_base_raw.index_select(0, _r_rows)
+                _anchor = _anchor.index_copy(0, _r_rows, _base_reuse_q)
+                if _smi_ref_w > 0.0:
+                    _ref_cur = _ref_cur.index_copy(0, _r_rows, _base_reuse_q)
+                    if _smi_main_tower_feat is not None:
+                        _sub_feat = _smi_main_tower_feat.index_select(0, _r_rows)
+                        _sub_mask = (_smi_main_sem_mask.index_select(0, _r_rows)
+                                     if _smi_main_sem_mask is not None else None)
+                        _rq = _smi_frozen_ref(_sub_feat, _sub_mask)
+                        if _rq is not None:
+                            _ref_tgt = _ref_tgt.index_copy(0, _r_rows, _rq)
+            if bool(_base_need.any()):
+                _need_no_grad = not (_smi_ref_w > 0.0)
+                _b_full_q, _b_rows, _b_feat_pair = _smi_encode_rows(
+                    _base_ids, _base_need, _base_sem, "base",
+                    no_grad=_need_no_grad)
+                _base_need_q = _b_full_q.index_select(0, _b_rows)
+                _anchor = _anchor.index_copy(0, _b_rows, _base_need_q)
+                if _smi_ref_w > 0.0:
+                    _ref_cur = _ref_cur.index_copy(0, _b_rows, _base_need_q)
+                    if _b_feat_pair is not None:
+                        _rq = _smi_frozen_ref(_b_feat_pair[0], _b_feat_pair[1])
+                        if _rq is not None:
+                            _ref_tgt = _ref_tgt.index_copy(0, _b_rows, _rq)
+            _smi_anchor_q = _anchor.detach()
+            _smi_base_rows = _base_act
+            if _smi_ref_w > 0.0:
+                # 参考锚点梯度经 straight-through 缩放进入 SAP（SAP 口径隔离）。
+                _smi_ref_q = _smi_scale_grad(_ref_cur, _smi_gs)
+                _smi_ref_target_q = _ref_tgt
+                _smi_ref_active = _base_act
+
+        _smi_variants = {}
+        _smi_active = {}
+        for _smi_kind in ("style", "meta"):
+            _smi_parsed = _smi_parse_spec(
+                _smi_kind, style_meta_pairs.get(_smi_kind))
+            if _smi_parsed is None:
+                continue
+            _smi_ids, _smi_act, _smi_sem = _smi_parsed
+            _smi_rows = _smi_act.nonzero(as_tuple=False).reshape(-1)
+            if _smi_rows.numel() == 0:
+                continue
+            _smi_full_q, _smi_rows, _ = _smi_encode_rows(
+                _smi_ids, _smi_act, _smi_sem, _smi_kind, no_grad=False)
+            _smi_variants[_smi_kind] = _smi_scale_grad(_smi_full_q, _smi_gs)
+            _smi_full_active = torch.zeros(batch, dtype=torch.bool, device=device)
+            _smi_full_active[_smi_rows] = True
+            _smi_active[_smi_kind] = _smi_full_active
+
+        # 跨图像分离队列：历史 detached base 单位读出（FIFO，非当前 batch 统计）。
+        _smi_sep_queue = None
+        if _smi_sep_w > 0.0:
+            if _smi_qsize < 2:
+                raise ValueError("style_meta_invariance_sep_weight>0 需要 queue_size>=2")
+            _qbuf = _smi_state.get("queue_buf")
+            _qshape = (int(_smi_qsize), int(_smi_q_base.size(-1)))
+            if (_qbuf is not None
+                    and (tuple(_qbuf.shape) != _qshape
+                         or _qbuf.device != device
+                         or _qbuf.dtype != torch.float32)):
+                if tuple(_qbuf.shape) == _qshape:
+                    # device/dtype 迁移（resume/CPU↔GPU）保留队列内容与游标。
+                    _qbuf = _qbuf.to(device=device, dtype=torch.float32)
+                    _smi_state["queue_buf"] = _qbuf
+                else:
+                    _qbuf = None
+            if _qbuf is None:
+                _smi_state["queue_buf"] = torch.zeros(
+                    _qshape[0], _qshape[1],
+                    device=device, dtype=torch.float32)
+                _smi_state["queue_ptr"] = 0
+                _smi_state["queue_count"] = 0
+                _qbuf = _smi_state["queue_buf"]
+            _qcount = int(_smi_state.get("queue_count", 0))
+            if _qcount > 0:
+                # clone 避免后续入队的原地写入破坏 autograd 保存值。
+                _smi_sep_queue = _qbuf[:_qcount].clone()
+
+        _smi_variant_loss, _smi_info = style_meta_invariance_loss(
+            _smi_q_base, _smi_variants, active=_smi_active,
+            anchor_q=_smi_anchor_q,
+            sep_queue=_smi_sep_queue,
+            sep_weight=_smi_sep_w,
+            sep_margin=_smi_sep_m)
+        _smi_raw = _smi_variant_loss
+        _smi_ref_loss = torch.zeros((), device=device)
+        _smi_ref_info: dict[str, object] = {}
+        if _smi_ref_w > 0.0:
+            if _smi_ref_q is not None and _smi_ref_target_q is not None:
+                _smi_ref_loss, _smi_ref_info = _smi_ref_anchor_loss(
+                    _smi_ref_q, _smi_ref_target_q, beta=_smi_ref_beta,
+                    active=_smi_ref_active)
+                _smi_raw = _smi_raw + _smi_ref_w * _smi_ref_loss
+            elif _smi_variants:
+                # 有 active variant 但缺少 base 配对/参考捕获：配置或数据错误。
+                raise ValueError(
+                    "style_meta_invariance_ref_weight>0 需要 style_meta_pairs['base'] "
+                    "与 text_online semantic_pool 参考捕获")
+            # 否则本 microbatch 无 style_meta 配对（E063 数据流约 4% 行）：
+            # ref 项贡献 0，不启用额外 anchor 信号。
+        _smi_trust_term = torch.zeros((), device=device)
+        _smi_trust_rms = 0.0
+        if _smi_tr_w > 0.0:
+            _sp = _smi_tx_sap
+            _sp_items = list(_sp.named_parameters())
+            _sp_names = [n for n, _ in _sp_items]
+            _sp_params = [p for _, p in _sp_items]
+            _ssq, _pn = _smi_trust_sum_sq(
+                _sp_params, _smi_state["sap_params"], _sp_names)
+            # 信任域同样走 straight-through，使全部 SMI→SAP 梯度统一按 gs 缩放。
+            _smi_trust_term = _smi_scale_grad(_smi_tr_w * _ssq, _smi_gs)
+            _smi_raw = _smi_raw + _smi_trust_term
+            with torch.no_grad():
+                _smi_trust_rms = float(
+                    (_ssq.detach().float() / max(1, int(_pn))).sqrt())
+
+        # 当前 base 读出入队（在计算完当前损失之后，避免自比较）；全程 stop-grad。
+        if _smi_sep_w > 0.0 and model.training and _smi_anchor_q is not None:
+            with torch.no_grad():
+                _aq = _smi_anchor_q.detach().float()
+                _anorm = _aq.norm(dim=-1, keepdim=True)
+                _qact = (_smi_base_rows if _smi_base_rows is not None
+                         else torch.ones(batch, dtype=torch.bool, device=device))
+                _ok = _qact & (_anorm.squeeze(-1) > 1e-8)
+                _rows = _ok.nonzero(as_tuple=False).reshape(-1)
+                if _rows.numel() > 0:
+                    _units = (_aq.index_select(0, _rows)
+                              / _anorm.index_select(0, _rows).clamp_min(1e-8))
+                    _buf = _smi_state["queue_buf"]
+                    _cap = int(_buf.size(0))
+                    _ptr = int(_smi_state.get("queue_ptr", 0))
+                    _cnt = int(_smi_state.get("queue_count", 0))
+                    for _i in range(int(_units.size(0))):
+                        _buf[_ptr] = _units[_i]
+                        _ptr = (_ptr + 1) % _cap
+                        _cnt = min(_cnt + 1, _cap)
+                    _smi_state["queue_ptr"] = _ptr
+                    _smi_state["queue_count"] = _cnt
+
+        _smi_ref_loss_val = float(_smi_ref_loss.detach().float())
+        _smi_ref_cos = (float(_smi_ref_info["cos_mean"].detach().float())
+                        if _smi_ref_info else 0.0)
+        _smi_ref_msq = (float(_smi_ref_info["sq_mean"].detach().float())
+                        if _smi_ref_info else 0.0)
+        _smi_ref_rows = (float(_smi_ref_info["rows"].detach().float())
+                         if _smi_ref_info else 0.0)
+        _smi_stats = {
+            "style_meta_invariance_loss": float(_smi_raw.detach().float()),
+            "style_meta_invariance_variant_loss": float(
+                _smi_variant_loss.detach().float()),
+            "style_meta_invariance_active_rows": float(
+                _smi_info["active_rows"].detach().float()),
+            "style_meta_invariance_style_pairs": float(
+                _smi_info["style_pairs"].detach().float()),
+            "style_meta_invariance_meta_pairs": float(
+                _smi_info["meta_pairs"].detach().float()),
+            "style_meta_invariance_style_cos": float(
+                _smi_info["style_cos"].detach().float()),
+            "style_meta_invariance_meta_cos": float(
+                _smi_info["meta_cos"].detach().float()),
+            "style_meta_invariance_skipped_zero_norm": float(
+                _smi_info["skipped_zero_norm"].detach().float()),
+            "style_meta_invariance_detail_ignored": float(
+                1.0 if _smi_detail_present else 0.0),
+            "style_meta_invariance_queue_count": float(
+                _smi_info["queue_count"].detach().float()),
+            "style_meta_invariance_sep_pairs": float(
+                (_smi_info["sep_style_pairs"] + _smi_info["sep_meta_pairs"]
+                 ).detach().float()),
+            "style_meta_invariance_sep_style_hinge": float(
+                _smi_info["sep_style_hinge"].detach().float()),
+            "style_meta_invariance_sep_meta_hinge": float(
+                _smi_info["sep_meta_hinge"].detach().float()),
+            "style_meta_invariance_sep_skipped_short_queue": float(
+                _smi_info["sep_skipped_short_queue"].detach().float()),
+            "style_meta_invariance_ref_loss": _smi_ref_loss_val,
+            "style_meta_invariance_ref_weighted": float(_smi_ref_w * _smi_ref_loss_val),
+            "style_meta_invariance_ref_cos": _smi_ref_cos,
+            "style_meta_invariance_ref_msq": _smi_ref_msq,
+            "style_meta_invariance_ref_rows": _smi_ref_rows,
+            "style_meta_invariance_trust_loss": float(
+                _smi_trust_term.detach().float()),
+            "style_meta_invariance_trust_rms": float(_smi_trust_rms),
+        }
 
     img_mask = (
         block_mask_patches(batch, cfg.n_patches, cfg.mask_ratio, device, cfg.block_mask_num)
@@ -2268,12 +2627,29 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         _inv_w = float(getattr(cfg, "pgsa_nrs_invariance_weight", 0.0) or 0.0)
         if _inv_w > 0.0:
             from model.optin.pgsa_invariance import (
+                deterministic_shared_noise,
                 shared_noise_semantic_invariance_loss,
             )
+            _inv_shared_img = None
+            _inv_shared_txt = None
+            if bool(getattr(cfg, "pgsa_nrs_invariance_shared_noise", False)):
+                _cal_rank = int(_pgsa_state.noise_basis.shape[1])
+                if _cal_rank > 0 and torch.is_tensor(img_tokens):
+                    _cal_micro = (micro_index if micro_index is not None
+                                  else (global_micro_step or 0))
+                    _inv_shared_img, _inv_shared_txt = deterministic_shared_noise(
+                        int(img_tokens.shape[0]), _cal_rank,
+                        seed=int(getattr(
+                            cfg, "pgsa_nrs_invariance_shared_noise_seed",
+                            20261229)),
+                        step=int(step or 0), micro_index=int(_cal_micro),
+                        device=_pg_ai.device)
             _inv_raw, _inv_info = shared_noise_semantic_invariance_loss(
                 model, _pgsa_state, cfg, img_tokens, _pg_ai, valid_i,
                 txt_tokens=txt_tokens, txt_anchor=_pg_at,
-                valid_t=semantic_t, pad_id=pad_id)
+                valid_t=semantic_t, pad_id=pad_id,
+                shared_noise_image=_inv_shared_img,
+                shared_noise_text=_inv_shared_txt)
             _inv_term = _inv_w * _inv_raw
             pgsa_nrs_val = pgsa_nrs_val + _inv_term
             pgsa_stats.update(_inv_info)
@@ -2706,6 +3082,50 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         # DEV §2.2.198：cross-attn 模式需要把源 token/mask 传给 TextDecoder；
         # append 模式仍走旧拼接路径（配置校验已保证两者不同时开启）。
         _ce_src, _ce_src_mask = _txt_cross_source_i, _txt_cross_source_valid
+    # DEV §2.2.335 PSSD：训练期按概率 p 仅屏蔽 decoder cross-attn 源输入
+    # （source_valid 全 False ⇒ 消息恒等 0；保留 txt_from_img/SPT 源输入）。
+    _pssd_stats: dict = {}
+    _pssd_p = float(getattr(
+        cfg, "decoder_crossattn_source_dropout_prob", 0.0) or 0.0)
+    if _pssd_p > 0.0:
+        if _ce_src is None:
+            raise ValueError(
+                "decoder_crossattn_source_dropout_prob>0 需要 decoder cross-attn 源输入")
+        from training.optin.decoder_source_dropout import (
+            decoder_crossattn_source_dropout as _pssd_drop)
+        _ce_src, _ce_src_mask, _pssd_event, _pssd_frac = _pssd_drop(
+            _ce_src, _ce_src_mask, _pssd_p,
+            training=bool(getattr(model, "training", False)),
+            step=step, seed=int(getattr(cfg, "seed", 0) or 0))
+        _pssd_stats["decoder_crossattn_source_dropout_event"] = float(_pssd_event)
+        _pssd_stats["decoder_crossattn_source_dropout_frac"] = float(_pssd_frac)
+        _pssd_stats["decoder_crossattn_source_dropout_prob"] = _pssd_p
+    # DEV §2.2.336 DSC：训练期按概率 p 把 decoder cross-attn 源 token 整行替换为
+    # 历史队列中的错源源 Z token（保留 txt_from_img/SPT/reader 源输入与 CE）；
+    # 非持久 FIFO 队列挂在 model 上（不入 state_dict / 不参与梯度）。
+    _dsc_stats: dict = {}
+    _dsc_p = float(getattr(
+        cfg, "decoder_crossattn_source_corrupt_prob", 0.0) or 0.0)
+    if _dsc_p > 0.0:
+        if _ce_src is None:
+            raise ValueError(
+                "decoder_crossattn_source_corrupt_prob>0 需要 decoder cross-attn 源输入")
+        from training.optin.decoder_source_corrupt import (
+            SourceTokenQueue, decoder_crossattn_source_corrupt as _dsc_corrupt)
+        _dsc_queue = getattr(model, "_decoder_source_corrupt_queue", None)
+        if _dsc_queue is None:
+            _dsc_queue = SourceTokenQueue()
+            model._decoder_source_corrupt_queue = _dsc_queue
+        _ce_src, _ce_src_mask, _dsc_event, _dsc_frac, _dsc_qlen = _dsc_corrupt(
+            _ce_src, _ce_src_mask, _dsc_p, _dsc_queue,
+            training=bool(getattr(model, "training", False)),
+            step=step, seed=int(getattr(cfg, "seed", 0) or 0))
+        _dsc_stats["decoder_crossattn_source_corrupt_event"] = float(
+            _dsc_event.detach().float().cpu())
+        _dsc_stats["decoder_crossattn_source_corrupt_frac"] = float(
+            _dsc_frac.detach().float().cpu())
+        _dsc_stats["decoder_crossattn_source_corrupt_prob"] = _dsc_p
+        _dsc_stats["decoder_crossattn_source_corrupt_queue"] = float(_dsc_qlen)
     _pso_on = bool(getattr(cfg, "predictability_stratified_loss", False))
     _pso_stats: dict = {}
     _pso_weights = None
@@ -2940,6 +3360,49 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
             "spt_fiber_text_base_to_fiber_distance_sq": float(
                 _ftxt_info["base_to_fiber_distance_sq"].detach().float()),
         }
+    # DEV §2.2.333：SPT 闭式 OU 平稳高斯图像纤维头（opt-in；默认关闭）。
+    # z* 与图像基座残差全部 detach，高斯 NLL 只训练纤维头参数、不写回共同 Z。
+    spt_ou_fiber_image_val = torch.zeros((), device=device)
+    _spt_ou_on = bool(getattr(cfg, "spt_ou_fiber_enabled", False))
+    _spt_ou_stats = {}
+    if _spt_ou_on:
+        if not spt_on:
+            raise ValueError(
+                "spt_ou_fiber_enabled=True 需要 spt_enabled=True（SPT 语义目标 z*）")
+        _ou_mod = getattr(model, "spt_ou_image", None)
+        if _ou_mod is None:
+            raise ValueError(
+                "spt_ou_fiber_enabled=True 需要 model.spt_ou_image")
+        from model.optin.spt_fiber_decoder import patchify_image as _ou_patchify
+        _ou_patch_px = int(getattr(cfg, "vision_patch"))
+        _ou_target = _ou_patchify(
+            normalize_image_target(cfg, img).detach(), _ou_patch_px)
+        _ou_base = _ou_patchify(img_cross.detach(), _ou_patch_px)
+        if _ou_target.shape != _ou_base.shape:
+            raise ValueError(
+                "图像 OU fiber target/base patch 形状不一致："
+                f"{tuple(_ou_target.shape)} vs {tuple(_ou_base.shape)}")
+        _ou_res = _ou_target - _ou_base
+        _ou_w = float(getattr(cfg, "spt_ou_fiber_image_weight", 1.0) or 0.0)
+        _ou_loss, _ou_info = _ou_mod.loss(
+            img_cross_z, _ou_res, valid=valid_i, return_info=True)
+        spt_ou_fiber_image_val = _ou_w * _ou_loss
+        _spt_ou_stats = {
+            "spt_ou_fiber_image_valid": float(bool(valid_i.any())),
+            "spt_ou_fiber_image_loss": float(_ou_loss.detach().float()),
+            "spt_ou_fiber_image_mean_energy": float(
+                _ou_info["mean_energy"].detach().float()),
+            "spt_ou_fiber_image_var_mean": float(
+                _ou_info["var_mean"].detach().float()),
+            "spt_ou_fiber_image_logvar_std": float(
+                _ou_info["logvar_std"].detach().float()),
+            "spt_ou_fiber_image_target_energy": float(
+                _ou_info["target_energy"].detach().float()),
+            "spt_ou_fiber_image_residual_mse": float(
+                _ou_info["residual_mse"].detach().float()),
+            "spt_ou_fiber_image_n_valid": float(
+                _ou_info["n_valid"]),
+        }
     _pmpr_w = float(getattr(cfg, "pooled_mean_pr_weight", 0.0) or 0.0)
     _mbar_enabled = bool(getattr(getattr(model, "memory_bank", None), "enabled", False))
     _need_sequence_state = (
@@ -2961,6 +3424,8 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     # C103：每条有效序列只产生一个 masked mean。历史行在之前 microbatch
     # backward 前 detach；当前块保留梯度，并在计算后才加入历史。
     stats = {}
+    if _smi_stats:
+        stats.update(_smi_stats)
     if _tcomp_ce_val is not None:
         stats["text_comp_ce"] = _tcomp_ce_val
         stats["text_comp_suffix_tokens"] = _tcomp_tok_val
@@ -2990,6 +3455,12 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         stats.update(spt_stats)
     if _spt_fiber_stats:
         stats.update(_spt_fiber_stats)
+    if _spt_ou_stats:
+        stats.update(_spt_ou_stats)
+    if _pssd_stats:
+        stats.update(_pssd_stats)
+    if _dsc_stats:
+        stats.update(_dsc_stats)
     if pgsa_stats:
         stats.update(pgsa_stats)
     if _pso_stats:
@@ -3769,6 +4240,8 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
            if _tcomp_w > 0.0 else {}),
         **({"grounded_text_comp": _gtcomp_w * text_gate * recon_txt_ground}
            if _gtcomp_w > 0.0 else {}),
+        **({"style_meta_invariance": _smi_w * text_gate * _smi_raw}
+           if _smi_w > 0.0 else {}),
         **({"image_comp": _icomp_w * image_gate * recon_img_comp}
            if _icomp_w > 0.0 else {}),
         "cross": ((getattr(cfg, "cross_img_weight", None)
@@ -3783,6 +4256,8 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         **({"spt": spt_aux_val} if spt_on else {}),
         **({"spt_fiber_image": spt_fiber_image_val,
             "spt_fiber_text": spt_fiber_text_val} if _spt_fiber_on else {}),
+        **({"spt_ou_fiber_image": spt_ou_fiber_image_val}
+           if _spt_ou_on else {}),
         **({"pgsa_nrs": pgsa_nrs_val} if _pgsa_on else {}),
         "native_pool": _np_w * native_pool_loss,
         **({"raw_teacher_mean": _rtm_w * raw_teacher_mean}
@@ -3887,6 +4362,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         + base["recon"]
         + base.get("text_comp", 0.0)
         + base.get("grounded_text_comp", 0.0)
+        + base.get("style_meta_invariance", 0.0)
         + base.get("image_comp", 0.0)
         + base["cross"]
         + world * (
@@ -3910,6 +4386,7 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         + base.get("spt", 0.0)
         + base.get("spt_fiber_image", 0.0)
         + base.get("spt_fiber_text", 0.0)
+        + base.get("spt_ou_fiber_image", 0.0)
         + base.get("pgsa_nrs", 0.0)
         + base.get("z_mean_energy_barrier", 0.0)
         + base["native_token"]
@@ -3939,6 +4416,8 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
            if _tcomp_w > 0.0 else {}),
         **({"grounded_text_comp": recon_txt_ground * _ladder["decoder"]}
            if _gtcomp_w > 0.0 else {}),
+        **({"style_meta_invariance": _smi_raw}
+           if _smi_w > 0.0 else {}),
         **({"image_comp": recon_img_comp * _ladder["decoder"]}
            if _icomp_w > 0.0 else {}),
         "cross_img": recon_img_cross * _ladder["cross"],
@@ -3946,6 +4425,8 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         **({"spt": spt_aux_val} if spt_on else {}),
         **({"spt_fiber_image": spt_fiber_image_val,
             "spt_fiber_text": spt_fiber_text_val} if _spt_fiber_on else {}),
+        **({"spt_ou_fiber_image": spt_ou_fiber_image_val}
+           if _spt_ou_on else {}),
         **({"pgsa_nrs": pgsa_nrs_val,
             "pgsa_nrs_align": pgsa_align_val,
             "pgsa_nrs_noise": pgsa_noise_val} if _pgsa_on else {}),
@@ -4382,9 +4863,11 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         # 图像与文本，这里保留总损失的组合键，便于逐项求和与总 loss 对账。
         gate_factor = {
             "jepa": 1.0, "recon": 1.0, "cross": 1.0, "text_comp": 1.0,
-            "grounded_text_comp": 1.0, "image_comp": 1.0,
+            "grounded_text_comp": 1.0, "style_meta_invariance": 1.0,
+            "image_comp": 1.0,
             "spt": 1.0,
             "spt_fiber_image": 1.0, "spt_fiber_text": 1.0,
+            "spt_ou_fiber_image": 1.0,
             "pgsa_nrs": 1.0,
             "native_pool": 1.0,
             "native_pool_residual": 1.0,

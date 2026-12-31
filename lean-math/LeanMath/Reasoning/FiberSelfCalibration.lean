@@ -130,4 +130,30 @@ theorem L_SC_7_reference_weighted_lower_bound {ι : Type*} (s : Finset ι)
     rw [← Finset.sum_mul, hw, one_mul]
   linarith
 
+/-- 校准后的有效 target 公式：`max(ref, floor)`，其中 `ref` 是 stop-grad 参考
+统计（EMA/分位 buffer），`floor` 是非塌缩下界。 -/
+def calibratedTarget (ref floor : ℝ) : ℝ := max ref floor
+
+/-- L-SC-8：校准后的有效 target 始终不小于 floor，消除 `target < floor` 的
+目标匹配/下界惩罚冲突。 -/
+theorem L_SC_8_calibrated_target_ge_floor (ref floor : ℝ) :
+    floor ≤ calibratedTarget ref floor := le_max_right ref floor
+
+/-- L-SC-9：参考 target 严格为正（或 floor 非负且 ref>0）时，校准后 target
+仍严格为正，塌缩点 `s=0` 的匹配损失严格为正。 -/
+theorem L_SC_9_calibrated_target_pos (ref floor : ℝ) (href : 0 < ref) :
+    0 < calibratedTarget ref floor :=
+  lt_of_lt_of_le href (le_max_left ref floor)
+
+/-- L-SC-10：参考 EMA 观测满足正下界 `c>0` 时，任意步 buffer 都严格为正；
+即使当前 share 塌缩到 0，stop-grad 参考统计也不会被拉低。 -/
+theorem L_SC_10_clamped_ema_positive (c α : ℝ) (b x : ℕ → ℝ)
+    (hc : 0 < c) (hα0 : 0 ≤ α) (hα1 : α ≤ 1)
+    (hb0 : c ≤ b 0) (hx : ∀ k, c ≤ x k)
+    (hupd : ∀ k, b (k + 1) = (1 - α) * b k + α * x k) :
+    ∀ k, 0 < b k := by
+  intro k
+  exact lt_of_lt_of_le hc
+    (L_SC_6_reference_ema_lower_bound c α b x hα0 hα1 hb0 hx hupd k)
+
 end FiberSelfCalibration

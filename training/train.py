@@ -746,6 +746,7 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
             image_paths = getattr(batch_fn, "last_image_paths", None)
             text_alignment_mask = getattr(batch_fn, "last_alignment_mask", None)
             text_condition_mask = getattr(batch_fn, "last_condition_mask", None)
+            style_meta_pairs = getattr(batch_fn, "last_style_meta_pairs", None)
             micro_sources.append(tuple(str(x) for x in sources) if sources else ())
             if sources:
                 for source in sources:
@@ -780,6 +781,7 @@ def train(model, batch_fn, pad_id, mask_id, device, steps, lr, optim="adamw", ra
                     grad_accum=grad_accum,
                     text_alignment_mask=text_alignment_mask,
                     text_condition_mask=text_condition_mask,
+                    style_meta_pairs=style_meta_pairs,
                 )
             if writer is not None:
                 micro_loss, parts, stats, micro_contrib = micro_outputs
@@ -1471,6 +1473,10 @@ def save_checkpoint(path, model, cfg, vocab_size, tokenizer_meta=None, save_dtyp
     memory_bank_state = model.memory_bank.state_dict() if hasattr(model, "memory_bank") else None
     sequence_mean_state = (model.sequence_mean_memory.state_dict()
                            if hasattr(model, "sequence_mean_memory") else None)
+    # DEV §2.2.332 SMI 运行态（冻结 SAP 快照 + 分离 FIFO 队列）：fp32/CPU 单独落盘，
+    # 不参与 bf16 降精度；无 SMI 状态时为 None（不写键，默认路径不变）。
+    from model.optin.style_meta_invariance import smi_state_to_checkpoint
+    smi_state = smi_state_to_checkpoint(getattr(model, "_smi_state", None))
     optimizer_state = optimizer.state_dict() if optimizer is not None else None
     flow_optimizer_state = flow_optimizer.state_dict() if flow_optimizer is not None else None
     if save_dtype == "bf16":
@@ -1497,24 +1503,25 @@ def save_checkpoint(path, model, cfg, vocab_size, tokenizer_meta=None, save_dtyp
             for pstate in flow_optimizer_state.get("state", {}).values():
                 if "step" in pstate and torch.is_tensor(pstate["step"]):
                     pstate["step"] = pstate["step"].float()
-    torch.save(
-        {
-            "model": state,
-            "cfg": dataclasses.asdict(cfg),
-            "vocab_size": vocab_size,
-            "tokenizer_meta": tokenizer_meta,
-            "step": step,
-            "optimizer": optimizer_state,
-            "flow_optimizer": flow_optimizer_state,
-            "flow_step": int(flow_step),
-            "flow_target_steps": int(flow_target_steps),
-            "global_micro_step": global_micro_step,
-            "rng_state": rng_state,
-            "memory_bank": memory_bank_state,
-            "sequence_mean_memory": sequence_mean_state,
-        },
-        path,
-    )
+    payload = {
+        "model": state,
+        "cfg": dataclasses.asdict(cfg),
+        "vocab_size": vocab_size,
+        "tokenizer_meta": tokenizer_meta,
+        "step": step,
+        "optimizer": optimizer_state,
+        "flow_optimizer": flow_optimizer_state,
+        "flow_step": int(flow_step),
+        "flow_target_steps": int(flow_target_steps),
+        "global_micro_step": global_micro_step,
+        "rng_state": rng_state,
+        "memory_bank": memory_bank_state,
+        "sequence_mean_memory": sequence_mean_state,
+    }
+    if smi_state is not None:
+        # 无 SMI 状态时不写键，默认 checkpoint 格式逐位不变。
+        payload["smi_state"] = smi_state
+    torch.save(payload, path)
     print(f"checkpoint 已保存: {path}（dtype={save_dtype}，step={step}）")
 
 
@@ -1809,6 +1816,8 @@ def main():
     parser.add_argument("--cross-txt-q-adapter", choices=["none", "lif", "gelu"],
                         default=None, help="C66：txt_from_img 的逐位置 Q 残差适配器")
     parser.add_argument("--cross-txt-q-adapter-steps", type=int, default=None)
+    parser.add_argument("--cross-txt-attn-temp", type=float, default=None,
+                        help="DEV §2.2.340：txt_from_img reader attention 温度 τ>0（默认 1.0；<1 锐化）")
     parser.add_argument("--native-pool-distill-weight", type=float, default=None)
     parser.add_argument("--head-frame-init", type=str, default=None,
                         help="DEV §2.2.182：帧保持的 head 初始化（含 image/text 正交基的 pt）")
@@ -2393,6 +2402,7 @@ def main():
         cross_txt_reader=args.cross_txt_reader,
         cross_txt_q_adapter=args.cross_txt_q_adapter,
         cross_txt_q_adapter_steps=args.cross_txt_q_adapter_steps,
+        cross_txt_attn_temp=args.cross_txt_attn_temp,
         native_pool_distill_weight=args.native_pool_distill_weight,
         head_frame_init=args.head_frame_init or "",
         head_frame_init_seed=args.head_frame_init_seed,
@@ -2579,9 +2589,18 @@ def main():
                 "spt_fiber_mlp_ratio", "spt_fiber_use_adaln",
                 "spt_fiber_grad_checkpoint", "spt_fiber_stopgrad_cond",
                 "spt_fiber_floor", "spt_fiber_noncollapse_weight",
-                "spt_fiber_steps"):
+                "spt_fiber_steps", "spt_fiber_velocity_dim",
+                "spt_fiber_endpoint_weight"):
             if _spt_fiber_field in cli_explicit_dests:
                 setattr(cfg, _spt_fiber_field, getattr(args, _spt_fiber_field))
+        # DEV §2.2.333 SPT 闭式 OU 纤维头：仅本轮 CLI 显式传入时覆盖 resume cfg。
+        for _spt_ou_field in (
+                "spt_ou_fiber_enabled", "spt_ou_fiber_image_weight",
+                "spt_ou_fiber_hidden", "spt_ou_fiber_init_var",
+                "spt_ou_fiber_logvar_min", "spt_ou_fiber_logvar_max",
+                "spt_ou_fiber_stopgrad_cond"):
+            if _spt_ou_field in cli_explicit_dests:
+                setattr(cfg, _spt_ou_field, getattr(args, _spt_ou_field))
         # DEV §2.2.307/§2.2.308 PGSA-NRS：仅本轮 CLI 显式传入时覆盖 resume cfg。
         for _pgsa_field in (
                 "pgsa_nrs_enabled", "pgsa_nrs_align_weight",
@@ -2592,7 +2611,11 @@ def main():
                 "pgsa_nrs_noise_rank", "pgsa_nrs_update_every",
                 "pgsa_nrs_fiber_target_weight", "pgsa_nrs_fiber_target_share",
                 "pgsa_nrs_fiber_noncollapse_weight", "pgsa_nrs_fiber_floor_share",
-                "pgsa_nrs_coupling_weight", "pgsa_nrs_metric_head_enabled",
+                "pgsa_nrs_coupling_weight",
+                "pgsa_nrs_fiber_calibrate_enabled",
+                "pgsa_nrs_fiber_calibrate_decay",
+                "pgsa_nrs_fiber_calibrate_min_share",
+                "pgsa_nrs_metric_head_enabled",
                 "pgsa_nrs_metric_head_hidden", "pgsa_nrs_metric_head_cond_max",
                 "pgsa_nrs_metric_head_stopgrad_inputs",
                 "pgsa_nrs_invariance_weight",
@@ -2602,7 +2625,9 @@ def main():
                 "pgsa_nrs_invariance_cos_weight",
                 "pgsa_nrs_invariance_image_weight",
                 "pgsa_nrs_invariance_text_weight",
-                "pgsa_nrs_invariance_text_logit_weight"):
+                "pgsa_nrs_invariance_text_logit_weight",
+                "pgsa_nrs_invariance_shared_noise",
+                "pgsa_nrs_invariance_shared_noise_seed"):
             if _pgsa_field in cli_explicit_dests:
                 setattr(cfg, _pgsa_field, getattr(args, _pgsa_field))
         # DEV §2.2.312 PSO-Loss v1 A1a：仅损失标量/开关，不改权重形状；本轮显式传入时覆盖 resume cfg。
@@ -2622,9 +2647,44 @@ def main():
         # 本轮显式传入时覆盖 resume cfg。
         for _tcomp_field in ("text_comp_weight", "text_comp_ratio", "text_comp_split_token_id",
                              "t2t_freeze_rewrite_decoder", "t2t_rewrite_adapter",
-                             "t2t_keep_primary_text_comp", "cross_text_no_prompt_weight"):
+                             "t2t_keep_primary_text_comp", "cross_text_no_prompt_weight",
+                             "style_meta_invariance_weight",
+                             "style_meta_invariance_ref_weight",
+                             "style_meta_invariance_ref_beta",
+                             "style_meta_invariance_sep_weight",
+                             "style_meta_invariance_sep_margin",
+                             "style_meta_invariance_queue_size",
+                             "style_meta_invariance_trust_weight",
+                             "style_meta_invariance_sap_grad_scale"):
             if _tcomp_field in cli_explicit_dests:
                 setattr(cfg, _tcomp_field, getattr(args, _tcomp_field))
+        # DEV §2.2.335 PSSD：仅开关标量，本轮显式传入时覆盖 resume cfg。
+        if "decoder_crossattn_source_dropout_prob" in cli_explicit_dests:
+            cfg.decoder_crossattn_source_dropout_prob = float(
+                getattr(args, "decoder_crossattn_source_dropout_prob"))
+        # DEV §2.2.336 DSC：仅开关标量，本轮显式传入时覆盖 resume cfg。
+        if "decoder_crossattn_source_corrupt_prob" in cli_explicit_dests:
+            cfg.decoder_crossattn_source_corrupt_prob = float(
+                getattr(args, "decoder_crossattn_source_corrupt_prob"))
+        # DEV §2.2.337/§2.2.338 QCSR：仅开关标量，本轮显式传入时覆盖 resume cfg。
+        if "decoder_cross_attn_source_dot_alpha" in cli_explicit_dests:
+            cfg.decoder_cross_attn_source_dot_alpha = float(
+                getattr(args, "decoder_cross_attn_source_dot_alpha"))
+        if "decoder_cross_attn_source_dot_mode" in cli_explicit_dests:
+            cfg.decoder_cross_attn_source_dot_mode = str(
+                getattr(args, "decoder_cross_attn_source_dot_mode"))
+        # DEV §2.2.339 QCSR-RR：仅开关标量，本轮显式传入时覆盖 resume cfg。
+        if "decoder_cross_attn_source_resid_gain" in cli_explicit_dests:
+            cfg.decoder_cross_attn_source_resid_gain = float(
+                getattr(args, "decoder_cross_attn_source_resid_gain"))
+        # DEV §2.2.341 QCSR-VRA：仅标量，显式传入时覆盖 resume cfg。
+        if "decoder_cross_attn_value_resid_align_gain" in cli_explicit_dests:
+            cfg.decoder_cross_attn_value_resid_align_gain = float(
+                getattr(args, "decoder_cross_attn_value_resid_align_gain"))
+        # DEV §2.2.340 reader attention 温度：仅标量，不改权重形状；显式传入时覆盖 resume cfg。
+        if "cross_txt_attn_temp" in cli_explicit_dests:
+            cfg.cross_txt_attn_temp = float(
+                getattr(args, "cross_txt_attn_temp"))
         # DEV §2.2.315 图像接地文本补全（grounded prefix→suffix）：仅损失标量，
         # 不改权重形状；本轮显式传入时覆盖 resume cfg。
         for _gtcomp_field in ("grounded_text_comp_weight", "grounded_text_comp_ratio"):
@@ -2999,6 +3059,28 @@ def main():
         if raw.sequence_mean_memory.enabled:
             restore_sequence_mean_memory_from_blob(
                 raw.sequence_mean_memory, resume_blob, current_step=start_step)
+        if resume_blob.get("smi_state"):
+            # DEV §2.2.332 SMI：恢复冻结 SAP 参考快照与分离队列（旧 ckpt 缺键时
+            # 保持首激活重新捕获的旧行为；形状不匹配的项自动丢弃并重新开始）。
+            from model.optin.style_meta_invariance import smi_state_from_checkpoint
+            _smi_module = getattr(
+                getattr(raw, "text_online", None), "semantic_pool", None)
+            _smi_restored = smi_state_from_checkpoint(
+                resume_blob["smi_state"], device=device,
+                q_dim=(int(getattr(_smi_module, "dim"))
+                       if _smi_module is not None else None),
+                queue_size=int(getattr(
+                    cfg, "style_meta_invariance_queue_size", 0) or 0),
+                module=_smi_module)
+            if _smi_restored:
+                raw._smi_state = _smi_restored
+                if rank == 0:
+                    print(f"[optin] resume smi_state: sap_params="
+                          f"{'sap_params' in _smi_restored} "
+                          f"queue_count={int(_smi_restored.get('queue_count', 0))}")
+            elif rank == 0:
+                print("[optin] resume smi_state: 与当前配置不匹配，已忽略"
+                      "（首次 SMI 激活时重新捕获）")
     if raw.sequence_mean_memory.enabled and dist.is_available() and dist.is_initialized():
         raise ValueError("C127 sequence-mean FIFO 首版仅支持 world_size=1；"
                          "请关闭 distributed 或 pooled_mean_pr_memory_capacity")
@@ -3059,7 +3141,8 @@ def main():
               or getattr(raw, "block_source_attn", None) is not None
               or getattr(raw, "t2t_adapter", None) is not None
               or getattr(raw, "spt_fiber_image", None) is not None
-              or getattr(raw, "spt_fiber_text", None) is not None):
+              or getattr(raw, "spt_fiber_text", None) is not None
+              or getattr(raw, "spt_ou_image", None) is not None):
             _new_pids = set()
             if getattr(raw, "spt", None) is not None:
                 _new_pids |= {id(p) for p in raw.spt.parameters() if p.requires_grad}
@@ -3074,6 +3157,9 @@ def main():
                 if _fiber_mod is not None:
                     _new_pids |= {id(p) for p in _fiber_mod.parameters()
                                   if p.requires_grad}
+            if getattr(raw, "spt_ou_image", None) is not None:
+                _new_pids |= {id(p) for p in raw.spt_ou_image.parameters()
+                              if p.requires_grad}
             _opt_mode = load_optimizer_state_for_resume(optimizer, _opt, _new_pids)
             if rank == 0:
                 print(f"[optin] resume optimizer state: {_opt_mode} (new={len(_new_pids)})")

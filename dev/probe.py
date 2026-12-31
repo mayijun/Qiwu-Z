@@ -1209,6 +1209,181 @@ _predictability_r2.__doc__ = ('独立 R²(μ) 可预测分量探针（C803–C80
     'teacher 条件变量拟合 μ 与残差 r，student 特征 ridge 读出 held-out R²(actual/mu/residual)，'
     '多 split 报 ΔR²(μ) 均值/最小值/CI 与可选 δ_ni 非劣性；仅只读测量，不训练、不改默认。')
 
+@command('manifest_image_audit')
+def _manifest_image_audit(argv=None):
+    ap = argparse.ArgumentParser(prog='dev/probe.py manifest_image_audit')
+    ap.add_argument('--manifest', required=True, help='manifest JSONL（image_path/image/path）')
+    ap.add_argument('--out', default='', help='JSON 输出路径（可选）')
+    ap.add_argument('--remap', action='append', default=[], help='路径前缀替换 OLD=NEW，可重复')
+    ap.add_argument('--relative-to-manifest', action='store_true', help='相对路径按 manifest 目录解析')
+    ap.add_argument('--max-examples', type=int, default=10)
+    ap.add_argument('--no-decode', action='store_true', help='只读图片头不完整解码')
+    args = ap.parse_args(argv)
+    from dev.common import manifest_image_audit as mia
+    return mia.run_cli(args)
+_manifest_image_audit.__doc__ = ('通用只读 manifest 图片审计：逐条检查 image_path 存在、可打开、尺寸分布；'
+    '支持 --remap 前缀映射与 --relative-to-manifest；fail-closed 返回非零。')
+
+@command('ckpt_audit')
+def _ckpt_audit(argv=None):
+    ap = argparse.ArgumentParser(prog='dev/probe.py ckpt_audit')
+    ap.add_argument('--ckpt', required=True)
+    ap.add_argument('--out', default='')
+    ap.add_argument('--expect-step', type=int, default=None)
+    ap.add_argument('--expect', action='append', default=[], help='KEY=VALUE（值按 JSON 解析，失败退化为字符串），可重复')
+    ap.add_argument('--expect-json', default='', help='JSON 对象文件，提供 cfg 期望键值')
+    ap.add_argument('--require-prefix', action='append', default=[], help='要求 model state key 前缀存在且有限，可重复')
+    ap.add_argument('--require-nonzero-prefix', action='append', default=[], help='要求该前缀参数非零，可重复')
+    ap.add_argument('--forbid-key-substring', action='append', default=[], help='禁止 model key 包含该子串，可重复')
+    ap.add_argument('--no-finite-check', action='store_true')
+    args = ap.parse_args(argv)
+    from dev.common import ckpt_audit as ca
+    return ca.run_cli(args)
+_ckpt_audit.__doc__ = ('通用只读 ckpt preflight/postflight 审计：step、cfg 期望键值、weights finite、'
+    'key/参数量、必需前缀存在/非零与禁止 key 子串；实验期望由外部参数传入，不写死。')
+
+@command('sca_reader_attribution')
+def _sca_reader_attribution(argv=None):
+    ap = argparse.ArgumentParser(prog='dev/probe.py sca_reader_attribution')
+    ap.add_argument('--ckpt', default='', help='兼容 JEPA ckpt（--self-test 可省）')
+    ap.add_argument('--manifest', default='')
+    ap.add_argument('--weights', default='', help='可选 predictability weights JSONL（p_cross）')
+    ap.add_argument('--out', default='')
+    ap.add_argument('--device', default='cpu'); ap.add_argument('--seed', type=int, default=42)
+    ap.add_argument('--bootstrap-reps', type=int, default=2000)
+    ap.add_argument('--max-records', type=int, default=0)
+    ap.add_argument('--shared-p-cross-threshold', type=float, default=0.15)
+    ap.add_argument('--self-test', '--synthetic-test', dest='self_test', action='store_true')
+    args = ap.parse_args(argv)
+    from dev.common import sca_reader_attribution as sra
+    return sra.run_cli(args)
+_sca_reader_attribution.__doc__ = ('通用只读 decoder source reader 归因：跨 block SCA + final SCA 的源内容分支'
+    '（mean/resid/perm）与逐模块单 swap 归因，输出逐记录 CE/ΔCE/logit RMS/消息比与可选 p_cross 相关；'
+    '只读、不改默认、描述性诊断；final SCA 注意力分布另见 sca_attention。')
+
+@command('smi_probe')
+def _smi_probe(argv=None):
+    ap = argparse.ArgumentParser(prog='dev/probe.py smi_probe')
+    ap.add_argument('--ckpt', default='', help='兼容 JEPA ckpt（--self-test 可省）')
+    ap.add_argument('--rewrites', default='', help='受控 rewrite JSON（base_captions + rows）')
+    ap.add_argument('--out-dir', default='', help='输出目录（smi_probe_*.json / smi_records_*.json / smi_q_*.pt）')
+    ap.add_argument('--tag', default='probe', help='输出文件名标签，默认 probe')
+    ap.add_argument('--device', default='cpu'); ap.add_argument('--seed', type=int, default=42)
+    ap.add_argument('--batch-size', type=int, default=64)
+    ap.add_argument('--self-test', '--synthetic-test', dest='self_test', action='store_true')
+    args = ap.parse_args(argv)
+    from dev.common import smi_probe as sp
+    return sp.run_cli(args)
+_smi_probe.__doc__ = ('通用只读 style/meta/detail 反事实与 base-anchor 检索探针：参数化 ckpt 与 rewrite JSON，'
+    '输出逐记录 cos/top1/rank、分组均值、检索与 base q 几何；不训练、不改默认、描述性诊断。')
+
+@command('eval_arm')
+def _eval_arm(argv=None):
+    ap = argparse.ArgumentParser(prog='dev/probe.py eval_arm')
+    ap.add_argument('--tag', required=True)
+    ap.add_argument('--ckpt', required=True)
+    ap.add_argument('--manifest-bc', required=True)
+    ap.add_argument('--manifest-a', required=True)
+    ap.add_argument('--out-dir', required=True)
+    ap.add_argument('--split', required=True, help='manifest split label recorded in declaration')
+    ap.add_argument('--runs', default='bc,a_text,a_image', help='comma-separated subset of bc,a_text,a_image')
+    ap.add_argument('--device', default='cuda'); ap.add_argument('--seed', type=int, default=42)
+    ap.add_argument('--bootstrap-reps', type=int, default=2000)
+    args = ap.parse_args(argv)
+    from dev.common import eval_arm as ea
+    return ea.run_cli(args)
+_eval_arm.__doc__ = ('通用只读 post-training eval_arm：参数化 ckpt/manifest-bc/manifest-a/split/runs，'
+    '产出 bc/a_text/a_image 逐 run JSON 供 eval_pair_bootstrap 配对对比；只读、不改默认。')
+
+@command('source_usage_geometry')
+def _source_usage_geometry(argv=None):
+    ap = argparse.ArgumentParser(prog='dev/probe.py source_usage_geometry')
+    ap.add_argument('--ckpt', default='', help='兼容 JEPA ckpt（--self-test 可省）')
+    ap.add_argument('--manifest', default='')
+    ap.add_argument('--weights', default='', help='可选 predictability weights JSONL（p_cross）')
+    ap.add_argument('--out', default='')
+    ap.add_argument('--device', default='cpu'); ap.add_argument('--seed', type=int, default=42)
+    ap.add_argument('--bootstrap-reps', type=int, default=1000)
+    ap.add_argument('--max-records', type=int, default=0)
+    ap.add_argument('--alpha', type=float, default=0.1)
+    ap.add_argument('--shared-p-cross-threshold', type=float, default=0.15)
+    ap.add_argument('--self-test', '--synthetic-test', dest='self_test', action='store_true')
+    args = ap.parse_args(argv)
+    from dev.common import source_usage_geometry as sug
+    return sug.run_cli(args)
+_source_usage_geometry.__doc__ = ('通用只读 source-usage 几何诊断：Z 位移 D_base/D_zero/D_query、'
+    'own→donor 局部插值 CE/logit 斜率、image-source Z 位移，按 sd/qc/shared 子集与可选 p_cross 相关；'
+    '只读、不改默认、描述性诊断。')
+
+@command('stream_pair_coverage')
+def _stream_pair_coverage(argv=None):
+    ap = argparse.ArgumentParser(prog='dev/probe.py stream_pair_coverage')
+    ap.add_argument('--parquet', default='', help='训练 parquet（--self-test 可省）')
+    ap.add_argument('--pairs', default='', help='pair table JSONL（image_path/image/path）')
+    ap.add_argument('--out', default='')
+    ap.add_argument('--events-csv', default='', help='可选 events scalars CSV，用于核对 observed zero steps')
+    ap.add_argument('--active-tag', default='style_meta_invariance_active_rows', help='active_rows 标量 tag 名')
+    ap.add_argument('--seed', type=int, default=42)
+    ap.add_argument('--shuffle-buffer', type=int, default=10000)
+    ap.add_argument('--skip', type=int, default=0)
+    ap.add_argument('--window', type=int, default=400)
+    ap.add_argument('--microbatch-size', type=int, default=4)
+    ap.add_argument('--base-step', type=int, default=0)
+    ap.add_argument('--self-test', action='store_true')
+    args = ap.parse_args(argv)
+    from dev.common import stream_pair_coverage as spc
+    return spc.run_cli(args)
+_stream_pair_coverage.__doc__ = ('通用只读数据流配对覆盖审查：参数化 parquet/pairs/seed/shuffle-buffer/'
+    'skip/window/microbatch/base-step/events，预测最后一个 microbatch 无配对时的 active_rows=0 步并与观测核对；'
+    '只读、不改数据或默认。')
+
+@command('sca_attention')
+def _sca_attention(argv=None):
+    ap = argparse.ArgumentParser(prog='dev/probe.py sca_attention')
+    ap.add_argument('--ckpt', default='', help='兼容 JEPA ckpt（--self-test 可省）')
+    ap.add_argument('--manifest', default='', help='评测 manifest JSONL（含 image/caption/spans）')
+    ap.add_argument('--weights', default='', help='可选 predictability weights JSONL（p_cross；缺省 shared 为空）')
+    ap.add_argument('--out', default='', help='JSON 输出路径')
+    ap.add_argument('--device', default='cpu'); ap.add_argument('--seed', type=int, default=42)
+    ap.add_argument('--bootstrap-reps', type=int, default=2000)
+    ap.add_argument('--max-records', type=int, default=0)
+    ap.add_argument('--shared-p-cross-threshold', type=float, default=0.15)
+    ap.add_argument('--compare-json', default='', help='可选另一 sca_attention 输出，逐记录配对 bootstrap B-A')
+    ap.add_argument('--compare-out', default='', help='配对结果输出路径（缺省写入主 JSON 的 paired 字段）')
+    ap.add_argument('--self-test', '--synthetic-test', dest='self_test', action='store_true',
+                    help='纯函数 CPU 自检（不加载 ckpt）')
+    args = ap.parse_args(argv)
+    from dev.common import sca_attention as sa
+    return sa.run_cli(args)
+_sca_attention.__doc__ = ('通用只读 final decoder source cross-attention 注意力分布审计：'
+    'own/perm/donor_src/donor_z 分支的均匀性、有效支撑、max prob、logit 分布与 TV 诊断，'
+    '支持 qk_norm/raw-dot 残差通道与可选配对 bootstrap；任意 ckpt/manifest/weights 参数化，'
+    '只读、不训练、不改默认；描述性诊断，不单独作为源使用验收门。')
+
+@command('source_path_decomp')
+def _source_path_decomp(argv=None):
+    ap = argparse.ArgumentParser(prog='dev/probe.py source_path_decomp')
+    ap.add_argument('--ckpt', default='', help='兼容 JEPA ckpt（--self-test 可省）')
+    ap.add_argument('--manifest', default='', help='评测 manifest JSONL（含 image/caption/spans）')
+    ap.add_argument('--weights', default='', help='可选 predictability weights JSONL（p_cross；缺省 shared 为空）')
+    ap.add_argument('--out', default='', help='JSON 输出路径')
+    ap.add_argument('--device', default='cpu'); ap.add_argument('--seed', type=int, default=42)
+    ap.add_argument('--bootstrap-reps', type=int, default=2000)
+    ap.add_argument('--max-records', type=int, default=0)
+    ap.add_argument('--compare-json', default='', help='可选另一臂 source_path_decomp JSON（B；配对差 B-A）')
+    ap.add_argument('--compare-out', default='', help='配对 D011 gate JSON 输出路径；缺省写入主 JSON 的 paired 字段')
+    ap.add_argument('--margins-json', default='', help='可选 JSON 文件覆盖 D011 guard margins')
+    ap.add_argument('--attention-out', default='', help='可选：同一前向过程合并输出 SCA attention JSON（复用 source_path_decomp 分支）')
+    ap.add_argument('--attention-schema', default='', help='可选：覆盖合并 attention JSON 的 schema 字段')
+    ap.add_argument('--self-test', action='store_true', help='纯函数 CPU 自检（不加载 ckpt）')
+    args = ap.parse_args(argv)
+    from dev.common import source_path_decomp as spd
+    return spd.run_cli(args)
+_source_path_decomp.__doc__ = ('通用只读源路径/源内容分解（A818 工具化，source-usage-dual-endpoint-gate/v1）：'
+    '路径 11 分支 + mean/resid/perm/own_resid_shift 源与 z 变体，输出 masked 双端点（content=masked_z_donor_resid，mean=masked_donor_z/masked_z_donor_mean）与路径结构诊断；'
+    '支持 --compare-json/--compare-out 对另一臂做配对 D011 gate 判定（B-A）；'
+    '任意 ckpt/manifest/weights 参数化，不绑定 run/实验编号、不训练、不改默认；协议见 dev/common/source_usage_gate.py。')
+
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if not argv or argv[0] in ('-h', '--help'): print(__doc__); return 0 if argv else 2

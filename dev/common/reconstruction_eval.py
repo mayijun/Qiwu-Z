@@ -20,8 +20,10 @@ import argparse
 import hashlib
 import json
 import math
+import os
 import random
 import traceback
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Callable
 
@@ -59,6 +61,8 @@ DEFAULT_PREDICTABILITY_THRESHOLDS = {
     "tau_hi_private": 0.03,
 }
 PREDICTABILITY_STRATA = ("shared", "private", "resid")
+_POSITION_LOGIT_BUDGET = 2 << 30  # target-position logits fp32 字节预算（2GiB）
+_IMAGE_FEATURE_CACHE_BYTES = 2 << 30  # image_online 特征缓存预算（2GiB）
 
 
 def _sha256_bytes(data: bytes) -> str:
@@ -509,6 +513,18 @@ def _top1_and_ce(
     return [int(p) for p in pred], float(ce)
 
 
+def _top1_and_ce_pos(
+    pos_logits: torch.Tensor,
+    target_ids: torch.Tensor,
+) -> tuple[list[int], float | None]:
+    """target-position logits ``[P,V]`` 上的 top1 / CE（与 ``_top1_and_ce`` 同口径）。"""
+    if pos_logits.size(0) == 0:
+        return [], None
+    pred = pos_logits.argmax(dim=-1).tolist()
+    ce = F.cross_entropy(pos_logits, target_ids, reduction="mean").item()
+    return [int(p) for p in pred], float(ce)
+
+
 def _span_metrics(
     record: dict,
     tokens: torch.Tensor,
@@ -541,6 +557,7 @@ def _span_metrics(
         return out
     pos_set = set(int(p) for p in target_positions)
     pos_index = {int(p): i for i, p in enumerate(target_positions)}
+    ref_ids = tokens[0].detach().cpu().tolist()
 
     def _token_set(raw) -> set[int]:
         if raw is None:
@@ -560,7 +577,6 @@ def _span_metrics(
         contradiction_by_pos = span.get("contradiction_by_position")
         novelty_allowed = bool(span.get("novelty_allowed", role == "undetermined"))
         grounded = bool(span.get("grounded", role in ("source_decidable", "query_context")))
-        ref_ids = tokens[0].detach().cpu().tolist()
         pred_ids = predictions.get("own")
         if pred_ids is None:
             continue
@@ -616,40 +632,31 @@ def _span_metrics(
     return out
 
 
-def _support_role_metrics(
+def _support_role_metrics_from_pos(
     record: dict,
-    logits: torch.Tensor,
-    tokens: torch.Tensor,
-    target_positions: list[int],
+    logp: torch.Tensor,
+    ref_pos_ids: list[int],
+    pred_pos_ids: list[int],
+    pos_to_row: dict[int, int],
 ) -> dict:
-    """Source-faithfulness v2 base (v1 metrics preserved): role-wise support mass / log-odds at controlled spans.
+    """v2 support metrics from target-position log-probs ``[P,V]``（单次 host 回传）。
 
-    `allowed` = allowed_token_ids (or allowed_by_position[pos], else reference token);
-    `contradiction` = contradiction_token_ids / contradiction_by_position[pos].
-    Both probability mass and support log-odds are read from the full softmax/logits;
-    no token-level exact-match decision is used here.
+    与按全序列 logits 逐位置 ``.item()`` 的旧实现同口径；所有 logsumexp 先在
+    device 上累积，再一次性转回 host，避免逐位置 GPU 同步。
     """
     spans = record.get("spans") or []
     roles = {
         r: {
             "positions": 0,
             "margin_positions": 0,
-            "allowed_logprob_vals": [],
-            "allowed_mass_vals": [],
-            "contradiction_logprob_vals": [],
-            "contradiction_mass_vals": [],
-            "support_log_odds_vals": [],
+            "entries": [],
             "exact_top1_supported": 0,
         }
         for r in ROLE_VALUES
     }
-    if not spans or not target_positions:
+    if not spans or int(logp.size(0)) == 0:
         return {"present": bool(spans), "roles": {}}
-    pos_set = set(int(p) for p in target_positions)
-    ref_ids = tokens[0].detach().cpu().tolist()
-    pred_ids = logits[0].argmax(dim=-1).detach().cpu().tolist()
-    pos_logits = logits[0].float()
-    logp = F.log_softmax(pos_logits, dim=-1)
+    pos_set = set(pos_to_row)
     seen: dict[int, str] = {}
 
     def _token_set(raw) -> set[int]:
@@ -670,45 +677,92 @@ def _support_role_metrics(
             if p not in pos_set or p in seen:
                 continue
             seen[p] = role
+            row = pos_to_row[p]
             allow = set(allowed)
             if isinstance(allowed_by_pos, dict) and str(p) in allowed_by_pos:
                 allow |= _token_set(allowed_by_pos[str(p)])
             if not allow:
-                allow = {int(ref_ids[p])}
+                allow = {int(ref_pos_ids[row])}
             cset = set(contra)
             if isinstance(contra_by_pos, dict) and str(p) in contra_by_pos:
                 cset |= _token_set(contra_by_pos[str(p)])
             allow_idx = torch.tensor(sorted(allow), dtype=torch.long, device=logp.device)
-            lp_allow = torch.logsumexp(logp[p, allow_idx], dim=0).item()
-            pred_p = int(pred_ids[p])
+            lp_allow_t = torch.logsumexp(logp[row, allow_idx], dim=0)
+            lp_contra_t = None
+            pred_p = int(pred_pos_ids[row])
             st = roles[role]
             st["positions"] += 1
-            st["allowed_logprob_vals"].append(float(lp_allow))
-            st["allowed_mass_vals"].append(float(math.exp(max(min(lp_allow, 0.0), -745.0))))
             if pred_p in allow and pred_p not in cset:
                 st["exact_top1_supported"] += 1
             if cset:
                 c_idx = torch.tensor(sorted(cset), dtype=torch.long, device=logp.device)
-                lp_contra = torch.logsumexp(logp[p, c_idx], dim=0).item()
+                lp_contra_t = torch.logsumexp(logp[row, c_idx], dim=0)
                 st["margin_positions"] += 1
-                st["contradiction_logprob_vals"].append(float(lp_contra))
-                st["contradiction_mass_vals"].append(float(math.exp(max(min(lp_contra, 0.0), -745.0))))
-                st["support_log_odds_vals"].append(float(lp_allow - lp_contra))
+            st["entries"].append((lp_allow_t, lp_contra_t))
     out_roles: dict[str, Any] = {}
     for role, st in roles.items():
-        if st["positions"] == 0:
+        entries = st["entries"]
+        if st["positions"] == 0 or not entries:
             continue
+        allow_vals = torch.stack([e[0] for e in entries]).detach().cpu().tolist()
+        contra_idx = [i for i, e in enumerate(entries) if e[1] is not None]
+        contra_vals = (
+            torch.stack([entries[i][1] for i in contra_idx]).detach().cpu().tolist()
+            if contra_idx else []
+        )
+        allowed_lp: list[float] = []
+        allowed_mass: list[float] = []
+        contra_lp: list[float] = []
+        contra_mass: list[float] = []
+        support_lo: list[float] = []
+        c_ptr = 0
+        for k, (_a, c_t) in enumerate(entries):
+            lp_allow = float(allow_vals[k])
+            allowed_lp.append(lp_allow)
+            allowed_mass.append(float(math.exp(max(min(lp_allow, 0.0), -745.0))))
+            if c_t is not None:
+                lp_contra = float(contra_vals[c_ptr])
+                c_ptr += 1
+                contra_lp.append(lp_contra)
+                contra_mass.append(float(math.exp(max(min(lp_contra, 0.0), -745.0))))
+                support_lo.append(lp_allow - lp_contra)
         out_roles[role] = {
             "positions": st["positions"],
             "margin_positions": st["margin_positions"],
-            "allowed_logprob": _mean(st["allowed_logprob_vals"]),
-            "allowed_mass": _mean(st["allowed_mass_vals"]),
-            "contradiction_logprob": _mean(st["contradiction_logprob_vals"]),
-            "contradiction_mass": _mean(st["contradiction_mass_vals"]),
-            "support_log_odds": _mean(st["support_log_odds_vals"]),
-            "exact_top1_supported_rate": _rate(st["exact_top1_supported"], st["positions"]),
+            "allowed_logprob": _mean(allowed_lp),
+            "allowed_mass": _mean(allowed_mass),
+            "contradiction_logprob": _mean(contra_lp),
+            "contradiction_mass": _mean(contra_mass),
+            "support_log_odds": _mean(support_lo),
+            "exact_top1_supported_rate": _rate(
+                st["exact_top1_supported"], st["positions"]),
         }
     return {"present": True, "roles": out_roles}
+
+
+def _support_role_metrics(
+    record: dict,
+    logits: torch.Tensor,
+    tokens: torch.Tensor,
+    target_positions: list[int],
+) -> dict:
+    """Source-faithfulness v2 base (v1 metrics preserved): role-wise support mass / log-odds at controlled spans.
+
+    `allowed` = allowed_token_ids (or allowed_by_position[pos], else reference token);
+    `contradiction` = contradiction_token_ids / contradiction_by_position[pos].
+    Both probability mass and support log-odds are read from the full softmax/logits;
+    no token-level exact-match decision is used here.
+    """
+    if not record.get("spans") or not target_positions:
+        return {"present": bool(record.get("spans")), "roles": {}}
+    idx = torch.tensor([int(p) for p in target_positions], dtype=torch.long,
+                       device=logits.device)
+    logp = F.log_softmax(logits[0, idx].float(), dim=-1)
+    ref_pos_ids = tokens[0, idx].detach().cpu().tolist()
+    pred_pos_ids = logp.argmax(dim=-1).detach().cpu().tolist()
+    pos_to_row = {int(p): i for i, p in enumerate(target_positions)}
+    return _support_role_metrics_from_pos(
+        record, logp, ref_pos_ids, pred_pos_ids, pos_to_row)
 
 
 def _role_positions(record: dict, target_positions: list[int]) -> dict[str, list[int]]:
@@ -807,46 +861,73 @@ def _compute_strata_positions(
     return {"shared": shared, "private": private, "resid": resid}
 
 
-def _stratum_branch_metrics(
+def _stratum_branch_metrics_from_pos(
     record: dict,
-    logits: torch.Tensor,
-    tokens: torch.Tensor,
+    pos_logp: torch.Tensor,
+    pos_to_row: dict[int, int],
     positions: list[int],
+    target_ids_pos: list[int],
+    ref_pos_ids: list[int],
+    pred_pos_ids: list[int],
+    span_sets_tbl: dict[int, tuple[set[int], set[int]]] | None = None,
 ) -> dict:
-    """Per-stratum CE/top1/support metrics for one branch (positions are target positions)."""
+    """Per-stratum CE/top1/support metrics from target-position log-probs（无逐位置同步）。"""
     if not positions:
         return {"n_positions": 0, "n_support_positions": 0, "ce": None, "top1": None,
                 "support_log_odds": None, "allowed_logprob": None, "allowed_mass": None,
                 "contradiction_logprob": None, "contradiction_mass": None,
                 "exact_top1_supported_rate": None}
-    idx = torch.tensor([int(p) for p in positions], dtype=torch.long, device=logits.device)
-    lp = F.log_softmax(logits[0, idx].float(), dim=-1)
-    target = tokens[0, idx].to(logits.device)
+    rows = [pos_to_row[int(p)] for p in positions]
+    row_idx = torch.tensor(rows, dtype=torch.long, device=pos_logp.device)
+    lp = pos_logp[row_idx]
+    target = torch.tensor([int(target_ids_pos[r]) for r in rows],
+                          dtype=torch.long, device=lp.device)
     ce_vals = (-lp.gather(-1, target[:, None]).squeeze(-1)).detach().cpu().tolist()
-    top1_vals = (lp.argmax(dim=-1) == target).float().detach().cpu().tolist()
-    ref_ids = tokens[0].detach().cpu().tolist()
-    pred_ids = lp.argmax(dim=-1).detach().cpu().tolist()
+    pred_rows = [int(pred_pos_ids[r]) for r in rows]
+    top1_vals = [1.0 if pred_rows[k] == int(target_ids_pos[r]) else 0.0
+                 for k, r in enumerate(rows)]
+    entries: list[tuple[torch.Tensor, torch.Tensor | None]] = []
+    support_hit = 0
+    for k, p in enumerate(positions):
+        p_int = int(p)
+        if span_sets_tbl is not None and p_int in span_sets_tbl:
+            allow, cset = span_sets_tbl[p_int]
+        else:
+            allow, cset = _span_sets_at(record, p_int, int(ref_pos_ids[rows[k]]))
+        if not allow:
+            continue
+        if pred_rows[k] in allow and pred_rows[k] not in cset:
+            support_hit += 1
+        a_idx = torch.tensor(sorted(allow), dtype=torch.long, device=lp.device)
+        allow_t = torch.logsumexp(lp[k, a_idx], dim=0)
+        contra_t = None
+        if cset:
+            c_idx = torch.tensor(sorted(cset), dtype=torch.long, device=lp.device)
+            contra_t = torch.logsumexp(lp[k, c_idx], dim=0)
+        entries.append((allow_t, contra_t))
+    support_n = len(entries)
+    allow_vals = (
+        torch.stack([e[0] for e in entries]).detach().cpu().tolist()
+        if entries else []
+    )
+    contra_idx = [i for i, e in enumerate(entries) if e[1] is not None]
+    contra_vals = (
+        torch.stack([entries[i][1] for i in contra_idx]).detach().cpu().tolist()
+        if contra_idx else []
+    )
     allowed_lp: list[float] = []
     allowed_mass: list[float] = []
     contra_lp: list[float] = []
     contra_mass: list[float] = []
     support_lo: list[float] = []
-    support_hit = 0
-    support_n = 0
-    for k, p in enumerate(positions):
-        allow, cset = _span_sets_at(record, int(p), ref_ids[int(p)])
-        if not allow:
-            continue
-        support_n += 1
-        if pred_ids[k] in allow and pred_ids[k] not in cset:
-            support_hit += 1
-        a_idx = torch.tensor(sorted(allow), dtype=torch.long, device=lp.device)
-        lp_allow = float(torch.logsumexp(lp[k, a_idx], dim=0).item())
+    c_ptr = 0
+    for k, (_a, c_t) in enumerate(entries):
+        lp_allow = float(allow_vals[k])
         allowed_lp.append(lp_allow)
         allowed_mass.append(float(math.exp(max(min(lp_allow, 0.0), -745.0))))
-        if cset:
-            c_idx = torch.tensor(sorted(cset), dtype=torch.long, device=lp.device)
-            lp_contra = float(torch.logsumexp(lp[k, c_idx], dim=0).item())
+        if c_t is not None:
+            lp_contra = float(contra_vals[c_ptr])
+            c_ptr += 1
             contra_lp.append(lp_contra)
             contra_mass.append(float(math.exp(max(min(lp_contra, 0.0), -745.0))))
             support_lo.append(lp_allow - lp_contra)
@@ -862,6 +943,29 @@ def _stratum_branch_metrics(
         "contradiction_mass": _mean(contra_mass),
         "exact_top1_supported_rate": _rate(support_hit, support_n),
     }
+
+
+def _stratum_branch_metrics(
+    record: dict,
+    logits: torch.Tensor,
+    tokens: torch.Tensor,
+    positions: list[int],
+) -> dict:
+    """Per-stratum CE/top1/support metrics for one branch (positions are target positions)."""
+    if not positions:
+        return {"n_positions": 0, "n_support_positions": 0, "ce": None, "top1": None,
+                "support_log_odds": None, "allowed_logprob": None, "allowed_mass": None,
+                "contradiction_logprob": None, "contradiction_mass": None,
+                "exact_top1_supported_rate": None}
+    idx = torch.tensor([int(p) for p in positions], dtype=torch.long, device=logits.device)
+    lp = F.log_softmax(logits[0, idx].float(), dim=-1)
+    target_ids_pos = tokens[0, idx].detach().cpu().tolist()
+    ref_pos_ids = target_ids_pos
+    pred_pos_ids = lp.argmax(dim=-1).detach().cpu().tolist()
+    pos_to_row = {int(p): i for i, p in enumerate(positions)}
+    return _stratum_branch_metrics_from_pos(
+        record, lp, pos_to_row, positions, target_ids_pos, ref_pos_ids,
+        pred_pos_ids)
 
 
 def _endpoint_summary(vals: list[float], labels: list[Any], seed: int, bootstrap_reps: int) -> dict:
@@ -1125,6 +1229,349 @@ def _text_feature(model, ids: torch.Tensor, pad_id: int) -> tuple[torch.Tensor, 
     return z, valid
 
 
+class _FeatureCache:
+    """按图像身份缓存 image_online 特征的小型 LRU（支持可选跨进程磁盘缓存）。
+
+    condition matrix 四个 cell 共享同一批记录图像；cyclic donor 又是下一条记录的
+    own image。缓存避免同一图像被重复编码，并受字节预算约束防止大模型 OOM。
+    设置 ``disk_dir``/``namespace`` 后，``("path", ...)`` 键的特征会落盘供同一 ckpt
+    的不同 eval probe（如 E089 的 p013/grounded/p011/reconstruction）跨进程复用。
+    """
+
+    def __init__(self, max_bytes: int = _IMAGE_FEATURE_CACHE_BYTES,
+                 disk_dir: str | Path | None = None, namespace: str = "",
+                 device=None):
+        self.max_bytes = int(max_bytes)
+        self.device = device
+        self._entries: OrderedDict[Any, tuple[torch.Tensor, torch.Tensor]] = OrderedDict()
+        self._nbytes = 0
+        self._disk_dir = None
+        if disk_dir:
+            try:
+                root = Path(disk_dir) / (str(namespace) if namespace else "_default")
+                root.mkdir(parents=True, exist_ok=True)
+                self._disk_dir = root
+            except Exception:
+                self._disk_dir = None
+
+    @staticmethod
+    def _size(value: tuple[torch.Tensor, torch.Tensor]) -> int:
+        z, valid = value
+        return int(z.numel() * z.element_size() + valid.numel() * valid.element_size())
+
+    @staticmethod
+    def _disk_key_ok(key) -> bool:
+        return (isinstance(key, tuple) and len(key) >= 2
+                and key[0] in ("path", "path_mask", "path_dtype",
+                               "text", "text_dtype"))
+
+    def _disk_path(self, key) -> Path:
+        payload = json.dumps(list(key), sort_keys=True, ensure_ascii=False,
+                             default=str).encode("utf-8")
+        return self._disk_dir / (hashlib.sha256(payload).hexdigest() + ".pt")
+
+    def _drop(self, key) -> None:
+        self._nbytes -= self._size(self._entries.pop(key))
+
+    def _put_mem(self, key, value: tuple[torch.Tensor, torch.Tensor]) -> bool:
+        if key in self._entries:
+            self._drop(key)
+        nbytes = self._size(value)
+        if nbytes > self.max_bytes:
+            return False
+        while self._entries and self._nbytes + nbytes > self.max_bytes:
+            self._drop(next(iter(self._entries)))
+        self._entries[key] = value
+        self._nbytes += nbytes
+        return True
+
+    def get(self, key):
+        if key in self._entries:
+            self._entries.move_to_end(key)
+            return self._entries[key]
+        if self._disk_dir is not None and self._disk_key_ok(key):
+            path = self._disk_path(key)
+            if path.is_file():
+                try:
+                    value = torch.load(path, map_location="cpu",
+                                       weights_only=True)
+                    if (isinstance(value, tuple) and len(value) == 2
+                            and all(torch.is_tensor(v) for v in value)):
+                        if self.device is not None:
+                            value = tuple(
+                                v.to(self.device) if torch.is_tensor(v) else v
+                                for v in value)
+                        self._put_mem(key, value)
+                        return value
+                except Exception:
+                    return None
+        return None
+
+    def put(self, key, value: tuple[torch.Tensor, torch.Tensor]) -> None:
+        stored = self._put_mem(key, value)
+        if (stored and self._disk_dir is not None
+                and self._disk_key_ok(key)):
+            path = self._disk_path(key)
+            if not path.is_file():
+                try:
+                    tmp = path.with_suffix(f".{os.getpid()}.tmp")
+                    torch.save(tuple(v.detach().cpu() for v in value), tmp)
+                    os.replace(tmp, path)
+                except Exception:
+                    try:
+                        tmp.unlink(missing_ok=True)
+                    except Exception:
+                        pass
+
+
+def _image_cache_key(record: dict, loader=None):
+    """图像身份 key：内嵌张量按对象身份；路径仅在 loader 声明确定性变换时可缓存。"""
+    for field in ("image_tensor", "image", "_img"):
+        value = record.get(field)
+        if torch.is_tensor(value):
+            return (field, id(value))
+    path = record.get("image_path")
+    if not isinstance(path, str):
+        path = record.get("image")
+    if isinstance(path, str) and getattr(loader, "deterministic_cacheable", False):
+        return ("path", path)
+    return None
+
+
+def _ckpt_sha256_short(ckpt_path) -> str:
+    h = hashlib.sha256()
+    with open(ckpt_path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()[:16]
+
+
+def make_eval_feature_cache(ckpt_path=None, device=None,
+                            max_bytes: int = _IMAGE_FEATURE_CACHE_BYTES):
+    """创建跨 probe 共享的特征缓存（CUDA 远程默认落盘；本地/测试保持内存缓存）。"""
+    if os.environ.get("JEPA_EVAL_CACHE_DISABLE", "").strip().lower() in (
+            "1", "true", "yes", "on"):
+        return _FeatureCache(max_bytes=max_bytes, device=device)
+    disk_dir = os.environ.get("JEPA_EVAL_CACHE_DIR", "").strip()
+    if not disk_dir and device is not None:
+        try:
+            is_cuda = torch.device(device).type == "cuda"
+        except Exception:
+            is_cuda = str(device).startswith("cuda")
+        if is_cuda and Path("/root/autodl-tmp").is_dir():
+            disk_dir = "/root/autodl-tmp/jepa_eval_feature_cache"
+    ns = os.environ.get("JEPA_EVAL_CACHE_NS", "").strip()
+    if disk_dir and not ns:
+        if ckpt_path:
+            try:
+                ns = "ckpt-" + _ckpt_sha256_short(ckpt_path)
+            except Exception:
+                disk_dir = ""
+        else:
+            disk_dir = ""
+    if not disk_dir:
+        return _FeatureCache(max_bytes=max_bytes, device=device)
+    return _FeatureCache(max_bytes=max_bytes, disk_dir=disk_dir,
+                         namespace=ns, device=device)
+
+
+def _mask_cache_key(mask) -> str:
+    if mask is None:
+        return "clean"
+    if torch.is_tensor(mask):
+        shape = tuple(int(x) for x in mask.shape)
+        if bool(mask.detach().all()):
+            return f"all_true:{shape}:{mask.dtype}"
+        raw = mask.detach().cpu().contiguous().to(torch.uint8).numpy().tobytes()
+        return f"tensor:{shape}:{hashlib.sha256(raw).hexdigest()[:16]}"
+    return f"obj:{mask!r}"[:80]
+
+
+def _cached_image_feature(
+    model,
+    record: dict,
+    cfg,
+    image_loader: Callable[[dict], torch.Tensor] | None,
+    device: torch.device,
+    cache: _FeatureCache | None,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    key = _image_cache_key(record, image_loader) if cache is not None else None
+    if key is not None:
+        hit = cache.get(key)
+        if hit is not None:
+            return hit
+    img = _load_image_tensor(record, cfg, image_loader).to(device)
+    z, valid = _image_feature(model, img)
+    if cache is not None and key is not None:
+        cache.put(key, (z, valid))
+    return z, valid
+
+
+def _cached_image_online(
+    model,
+    record: dict,
+    cfg,
+    image_loader: Callable[[dict], torch.Tensor] | None,
+    device: torch.device,
+    cache: _FeatureCache | None,
+    mask=None,
+    dtype=None,
+    img: torch.Tensor | None = None,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """带可选 patch mask 的 image_online 缓存（按路径 + mask 内容 + dtype 键）。"""
+    if dtype is None:
+        try:
+            dtype = next(model.image_online.parameters()).dtype
+        except StopIteration:
+            dtype = torch.float32
+    key = None
+    base = _image_cache_key(record, image_loader) if cache is not None else None
+    if base is not None and isinstance(base, tuple) and base[0] == "path":
+        if mask is None and dtype == torch.float32:
+            key = base
+        elif mask is None:
+            key = ("path_dtype", base[1], str(dtype))
+        else:
+            mk = _mask_cache_key(mask)
+            key = ("path_mask", base[1], mk, str(dtype))
+    if key is not None:
+        hit = cache.get(key)
+        if hit is not None:
+            return hit
+    if img is None:
+        img = _load_image_tensor(record, cfg, image_loader)
+    img = img.to(device=device, dtype=dtype)
+    if img.ndim == 3:
+        img = img.unsqueeze(0)
+    if mask is None:
+        z, valid = model.image_online(img)
+    else:
+        z, valid = model.image_online(img, mask=mask)
+    if cache is not None and key is not None:
+        cache.put(key, (z, valid))
+    return z, valid
+
+
+def _text_cache_key(ids_row: torch.Tensor, pad_id: int, sem_row, dtype) -> tuple:
+    row = ids_row.detach().cpu().contiguous().to(torch.int64)
+    digest = hashlib.sha256(row.numpy().tobytes()).hexdigest()[:32]
+    shape = tuple(int(x) for x in row.shape)
+    mask_key = _mask_cache_key(sem_row)
+    dt = torch.float32 if dtype is None else dtype
+    if dt == torch.float32:
+        return ("text", digest, shape, int(pad_id), mask_key)
+    return ("text_dtype", digest, shape, int(pad_id), mask_key, str(dt))
+
+
+def _cached_text_online(
+    model,
+    ids: torch.Tensor,
+    pad_id: int,
+    cache: _FeatureCache | None = None,
+    semantic_mask=None,
+    dtype=None,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """按 token ids/semantic_mask/dtype 逐行缓存 text_online（支持跨 probe 复用）。"""
+    if ids.dim() == 1:
+        ids = ids.unsqueeze(0)
+    bsz = int(ids.size(0))
+    if semantic_mask is not None and semantic_mask.dim() == 1:
+        semantic_mask = semantic_mask.unsqueeze(0)
+    if (semantic_mask is not None and int(semantic_mask.size(0)) == 1
+            and bsz > 1):
+        semantic_mask = semantic_mask.expand(bsz, *semantic_mask.shape[1:])
+    if dtype is None:
+        try:
+            dtype = next(model.text_online.parameters()).dtype
+        except StopIteration:
+            dtype = torch.float32
+    z_rows: list[torch.Tensor | None] = [None] * bsz
+    v_rows: list[torch.Tensor | None] = [None] * bsz
+    keys: list[tuple | None] = [None] * bsz
+    miss: list[int] = []
+    for i in range(bsz):
+        sm_i = None if semantic_mask is None else semantic_mask[i:i + 1]
+        if cache is not None:
+            key = _text_cache_key(ids[i:i + 1], pad_id, sm_i, dtype)
+            keys[i] = key
+            hit = cache.get(key)
+            if hit is not None:
+                z_rows[i] = hit[0].to(ids.device)
+                v_rows[i] = hit[1].to(ids.device)
+                continue
+        miss.append(i)
+    if miss:
+        miss_ids = torch.cat([ids[i:i + 1] for i in miss], dim=0)
+        miss_sm = (None if semantic_mask is None
+                   else torch.cat([semantic_mask[i:i + 1] for i in miss], dim=0))
+        if miss_sm is not None:
+            miss_sm = miss_sm.to(ids.device)
+        z_m, v_m = model.text_online(miss_ids, pad_id=pad_id,
+                                     semantic_mask=miss_sm)
+        for j, i in enumerate(miss):
+            zi, vi = z_m[j:j + 1], v_m[j:j + 1]
+            z_rows[i], v_rows[i] = zi, vi
+            if cache is not None and keys[i] is not None:
+                cache.put(keys[i], (zi, vi))
+    return torch.cat(z_rows, dim=0), torch.cat(v_rows, dim=0)
+
+
+def _expand_leading(t: torch.Tensor, bsz: int) -> torch.Tensor:
+    if t.dim() == 1:
+        t = t.unsqueeze(0)
+    if int(t.size(0)) == 1 and bsz > 1:
+        return t.expand(bsz, *t.shape[1:])
+    return t
+
+
+def _batched_position_logits(
+    model,
+    q_z: torch.Tensor,
+    q_valid: torch.Tensor,
+    src_stack: torch.Tensor,
+    src_valid_stack: torch.Tensor,
+    valid: torch.Tensor,
+    pos_idx: torch.Tensor,
+    *,
+    decoder_source: bool,
+) -> torch.Tensor:
+    """Branch-batched reader+decoder 前向，仅在 target positions 上物化 head logits。
+
+    backbone 仍按全序列运行（位置编码/attention 依赖上下文），但 head 与后续
+    log_softmax 只作用于被评测的少量位置（典型 8–51 个），避免 ``[B,L,V]``
+    全序列 logits 的显存与带宽；按 logits 字节预算分块以兼容大词表/长序列。
+    """
+    bsz = int(src_stack.size(0))
+    q_b = _expand_leading(q_z, bsz)
+    qv_b = _expand_leading(q_valid, bsz)
+    valid_b = _expand_leading(valid, bsz)
+    head = model.text_decoder.head
+    vocab = int(getattr(head, "out_features", 0))
+    pos_count = int(pos_idx.numel())
+    per_row_bytes = max(1, pos_count) * max(1, vocab) * 4
+    chunk = max(1, min(bsz, int(_POSITION_LOGIT_BUDGET // per_row_bytes)))
+    outs: list[torch.Tensor] = []
+    for start in range(0, bsz, chunk):
+        end = min(bsz, start + chunk)
+        src_c = src_stack[start:end]
+        sv_c = src_valid_stack[start:end]
+        z = model.txt_from_img(
+            q_b[start:end], src_c, q_valid=qv_b[start:end], source_valid=sv_c)
+        if decoder_source:
+            h = model.text_decoder(
+                z, valid=valid_b[start:end], return_logits=False,
+                source=src_c, source_valid=sv_c)
+        else:
+            h = model.text_decoder(
+                z, valid=valid_b[start:end], return_logits=False)
+        h_pos = h[:, pos_idx, :]
+        if pos_count == 0:
+            outs.append(h_pos.new_zeros((end - start, 0, vocab)))
+        else:
+            outs.append(head(h_pos).float())
+    return torch.cat(outs, dim=0)
+
+
 def _evaluate_record(
     model,
     cfg,
@@ -1138,6 +1585,7 @@ def _evaluate_record(
     seed: int,
     donor_policy: str,
     strata_input: dict | None = None,
+    feature_cache: _FeatureCache | None = None,
 ) -> dict:
     rid = str(record.get("id", ""))
     input_key = str(declaration.get("input_set", ""))
@@ -1180,7 +1628,8 @@ def _evaluate_record(
             tokens = _text_tokens(record, tokenizer, int(cfg.text_len)).to(next(model.parameters()).device if any(True for _ in model.parameters()) else "cpu")
             valid = tokens != pad_id
             target_positions = _target_positions(record, valid)
-            z_t, valid_t = _text_feature(model, tokens, pad_id)
+            z_t, valid_t = _cached_text_online(
+                model, tokens, pad_id, cache=feature_cache)
             logits = model.text_decoder(z_t, valid=valid)
             pred, ce = _top1_and_ce(logits, tokens, target_positions)
             out["A"] = {
@@ -1194,8 +1643,13 @@ def _evaluate_record(
             }
         elif input_key == "image_self":
             img = _load_image_tensor(record, cfg, image_loader)
-            img = img.to(next(model.parameters()).device)
-            img_z, valid_i = _image_feature(model, img)
+            device = (next(model.parameters()).device
+                      if any(True for _ in model.parameters())
+                      else torch.device("cpu"))
+            img = img.to(device)
+            img_z, valid_i = _cached_image_online(
+                model, record, cfg, image_loader, device, feature_cache,
+                mask=None, img=img)
             pred_img = model.image_decoder(img_z, valid=valid_i)
             mse = float(image_reconstruction_mse(cfg, pred_img, img).item())
             pixel_pred = denormalize_image(cfg, pred_img, clamp=True)
@@ -1210,14 +1664,15 @@ def _evaluate_record(
             valid = tokens != pad_id
             target_positions = _target_positions(record, valid)
             query = _query_tokens(record, tokenizer, int(cfg.text_len), target_positions, pad_id, mask_id)
-            img = _load_image_tensor(record, cfg, image_loader)
-            device = next(model.parameters()).device if any(True for _ in model.parameters()) else img.device
+            has_params = any(True for _ in model.parameters())
+            device = next(model.parameters()).device if has_params else torch.device("cpu")
             tokens = tokens.to(device)
             valid = valid.to(device)
             query = query.to(device)
-            img = img.to(device)
-            q_z, q_valid = _text_feature(model, query, pad_id)
-            own_img_z, own_valid = _image_feature(model, img)
+            q_z, q_valid = _cached_text_online(
+                model, query, pad_id, cache=feature_cache)
+            own_img_z, own_valid = _cached_image_feature(
+                model, record, cfg, image_loader, device, feature_cache)
             # Precompute branch source features
             sources: dict[str, tuple[torch.Tensor | None, torch.Tensor | None]] = {
                 "own": (own_img_z, own_valid),
@@ -1230,12 +1685,17 @@ def _evaluate_record(
                 "donor": (None, None),
             }
             if donor_record is not None and donor_policy != "none":
-                donor_img = _load_image_tensor(donor_record, cfg, donor_image_loader)
-                donor_img = donor_img.to(device)
-                sources["donor"] = _image_feature(model, donor_img)
-            logits_by_branch: dict[str, torch.Tensor] = {}
-            pred_top1: dict[str, list[int]] = {}
-            ce_by_branch: dict[str, float | None] = {}
+                donor_img_z, donor_valid = _cached_image_feature(
+                    model, donor_record, cfg, donor_image_loader, device, feature_cache)
+                sources["donor"] = (donor_img_z, donor_valid)
+            active = [b for b in BRANCHES
+                      if sources.get(b, (None, None))[0] is not None]
+            pos_idx = torch.tensor([int(p) for p in target_positions],
+                                   dtype=torch.long, device=device)
+            target_ids = tokens[0, pos_idx]
+            target_ids_pos = target_ids.detach().cpu().tolist()
+            ref_pos_ids = target_ids_pos
+            pos_to_row = {int(p): i for i, p in enumerate(target_positions)}
             # C911：训练侧 `text_reconstruction_loss` 在 `decoder_source_cross_attn=True`
             # （或 `cross_text_source_access="append"`）时会把图像源 Z token 传给
             # `text_decoder`；评测侧此前漏传会让 decoder source cross-attn 整条旁路失效。
@@ -1243,24 +1703,33 @@ def _evaluate_record(
                 bool(getattr(cfg, "decoder_source_cross_attn", False))
                 or str(getattr(cfg, "cross_text_source_access", "off")) == "append"
             )
-            for branch in BRANCHES:
-                src_z, src_valid = sources[branch]
-                if src_z is None:
-                    continue
-                z = model.txt_from_img(q_z, src_z, q_valid=q_valid, source_valid=src_valid)
-                _src_kwargs = {"source": src_z, "source_valid": src_valid} if _decoder_source_on else {}
-                logits = model.text_decoder(z, valid=valid, **_src_kwargs)
-                logits_by_branch[branch] = logits
-                pred, ce = _top1_and_ce(logits, tokens, target_positions)
-                pred_top1[branch] = pred
-                ce_by_branch[branch] = ce
-            spans = record.get("spans") or []
+            pred_top1: dict[str, list[int]] = {}
+            ce_by_branch: dict[str, float | None] = {}
+            pos_logp_by_branch: dict[str, torch.Tensor] = {}
+            if active:
+                src_stack = torch.cat([sources[b][0] for b in active], dim=0)
+                sv_stack = torch.cat([
+                    sources[b][1].to(device=device, dtype=torch.bool)
+                    for b in active
+                ], dim=0)
+                pos_logits_all = _batched_position_logits(
+                    model, q_z, q_valid, src_stack, sv_stack, valid, pos_idx,
+                    decoder_source=_decoder_source_on)
+                for bi, branch in enumerate(active):
+                    pos_logits_b = pos_logits_all[bi]
+                    pred, ce = _top1_and_ce_pos(pos_logits_b, target_ids)
+                    pred_top1[branch] = pred
+                    ce_by_branch[branch] = ce
+                    pos_logp_by_branch[branch] = (
+                        F.log_softmax(pos_logits_b, dim=-1)
+                        if pos_logits_b.size(0) > 0 else pos_logits_b
+                    )
             span_metrics = _span_metrics(record, tokens, pred_top1, target_positions)
             own_ce = ce_by_branch.get("own")
             support_by_branch = {
-                b: _support_role_metrics(record, logits_by_branch[b], tokens, target_positions)
-                for b in BRANCHES
-                if b in logits_by_branch
+                b: _support_role_metrics_from_pos(
+                    record, pos_logp_by_branch[b], ref_pos_ids, pred_top1[b], pos_to_row)
+                for b in active
             }
             branch_changes = {}
             for branch in BRANCHES:
@@ -1283,14 +1752,18 @@ def _evaluate_record(
                 strata_pos = _compute_strata_positions(
                     record, target_positions, weights_row, strata_thresholds
                 )
+                span_sets_tbl = {
+                    int(p): _span_sets_at(
+                        record, int(p), int(ref_pos_ids[pos_to_row[int(p)]]))
+                    for p in target_positions
+                }
                 for sname, poslist in strata_pos.items():
                     branches_s: dict[str, Any] = {}
-                    for branch in BRANCHES:
-                        if branch not in logits_by_branch:
-                            continue
-                        branches_s[branch] = _stratum_branch_metrics(
-                            record, logits_by_branch[branch], tokens, poslist
-                        )
+                    for branch in active:
+                        branches_s[branch] = _stratum_branch_metrics_from_pos(
+                            record, pos_logp_by_branch[branch], pos_to_row,
+                            poslist, target_ids_pos, ref_pos_ids,
+                            pred_top1[branch], span_sets_tbl)
                     strata_out[sname] = {
                         "n_positions": len(poslist),
                         "positions": poslist,
@@ -1330,8 +1803,11 @@ def _evaluate_record(
             device = next(model.parameters()).device if any(True for _ in model.parameters()) else img.device
             img = img.to(device)
             src_tokens = src_tokens.to(device)
-            img_z, img_valid = _image_feature(model, img)
-            src_z, src_valid = _text_feature(model, src_tokens, pad_id)
+            img_z, img_valid = _cached_image_online(
+                model, record, cfg, image_loader, device, feature_cache,
+                mask=None, img=img)
+            src_z, src_valid = _cached_text_online(
+                model, src_tokens, pad_id, cache=feature_cache)
             sources = {
                 "own": (src_z, src_valid),
                 "shuffle": (src_z[:, torch.randperm(src_z.size(1), generator=torch.Generator(device=src_z.device).manual_seed(int(seed) + len(rid)), device=src_z.device), :], src_valid),
@@ -1342,7 +1818,8 @@ def _evaluate_record(
             if donor_record is not None and donor_policy != "none":
                 dt = _text_tokens(donor_record, tokenizer, int(cfg.text_len), prefix="source_")
                 if dt is not None:
-                    sources["donor"] = _text_feature(model, dt.to(device), pad_id)
+                    sources["donor"] = _cached_text_online(
+                        model, dt.to(device), pad_id, cache=feature_cache)
             mse_by_branch = {}
             for branch, src in sources.items():
                 if src is None:
@@ -1613,13 +2090,17 @@ def evaluate_records(
     seed: int = 42,
     bootstrap_reps: int = 1000,
     predictability: dict | None = None,
+    feature_cache: _FeatureCache | None = None,
 ) -> dict:
     """Evaluate records in memory; returns JSON-serializable report without model edits.
 
     predictability: optional dict with weights_by_id (id -> {positions,p_cross,p_same})
     and thresholds; if omitted, strata fall back to span roles.
+    feature_cache: optional shared image-feature cache（同一 model/cfg/loader 内复用）。
     """
     model.eval()
+    if feature_cache is None:
+        feature_cache = _FeatureCache()
     donors = _resolve_donors(records, donor_policy)
     pred_norm = _normalize_predictability(predictability)
     out_records = []
@@ -1654,6 +2135,7 @@ def evaluate_records(
             seed=seed + i,
             donor_policy=donor_policy,
             strata_input=strata_input,
+            feature_cache=feature_cache,
         ))
     summary = _summarize_records(out_records, seed=seed, bootstrap_reps=bootstrap_reps)
     summary["input_set_match_all"] = bool(out_records) and all(r.get("input_set_match") for r in out_records)
@@ -1693,6 +2175,7 @@ def evaluate_condition_matrix(
     predictability: dict | None = None,
     predictability_by_cell: dict | None = None,
     rho: float = 0.8,
+    feature_cache: _FeatureCache | None = None,
 ) -> dict:
     """Evaluate the 2x2 condition matrix (CM-NP/CM-P/CV-NP/CV-P) and P1/P2/G1 endpoints.
 
@@ -1705,6 +2188,8 @@ def evaluate_condition_matrix(
     if str(declaration.get("input_set", "")) != "text_query+image_source":
         raise ValueError("condition matrix requires input_set=text_query+image_source")
     cell_reports: dict[str, dict] = {}
+    if feature_cache is None:
+        feature_cache = _FeatureCache()
     for cell in CONDITION_CELLS:
         pred = _cell_predictability(predictability_by_cell, cell)
         if pred is None:
@@ -1714,6 +2199,7 @@ def evaluate_condition_matrix(
             tokenizer=tokenizer, image_loader=image_loader,
             donor_policy=donor_policy, seed=seed,
             bootstrap_reps=bootstrap_reps, predictability=pred,
+            feature_cache=feature_cache,
         )
     endpoints: dict[str, dict] = {}
     strata_sources: dict[str, str | None] = {}
@@ -1805,9 +2291,12 @@ def evaluate_windows(
     window_skips: list[int] | None = None,
     window_size: int | None = None,
     predictability: dict | None = None,
+    feature_cache: _FeatureCache | None = None,
 ) -> dict:
     skips = list(window_skips) if window_skips else [0]
     reports = []
+    if feature_cache is None:
+        feature_cache = _FeatureCache()
     for skip in skips:
         skip = max(0, int(skip))
         if window_size and int(window_size) > 0:
@@ -1819,6 +2308,7 @@ def evaluate_windows(
             tokenizer=tokenizer, image_loader=image_loader,
             donor_policy=donor_policy, seed=seed + skip,
             bootstrap_reps=bootstrap_reps, predictability=predictability,
+            feature_cache=feature_cache,
         )
         reports.append({"skip": skip, "window_size": window_size, **rep})
     # pooled records across windows (deduplicate by window index when overlapping)
@@ -1879,6 +2369,8 @@ def make_cli_image_loader(cfg):
         if arr.ndim == 3:
             arr = arr.unsqueeze(0)
         return arr.float()
+    # 标注：同一 image_path 的变换是确定性的，可安全按路径缓存 image_online 特征。
+    load.deterministic_cacheable = True
     return load
 
 
@@ -1961,6 +2453,7 @@ def _run_condition_matrix_cli(args) -> dict:
     blob = load_blob(args.ckpt)
     cfg, tok, model = build_model(blob, args.device, disable_gauge=bool(args.disable_gauge))
     image_loader = make_cli_image_loader(cfg)
+    feature_cache = make_eval_feature_cache(args.ckpt, device=args.device)
     out = evaluate_condition_matrix(
         model, cfg, cells, declaration,
         tokenizer=tok,
@@ -1970,6 +2463,7 @@ def _run_condition_matrix_cli(args) -> dict:
         bootstrap_reps=int(args.bootstrap_reps),
         predictability_by_cell=pred_by_cell or None,
         rho=float(getattr(args, "rho", 0.8)),
+        feature_cache=feature_cache,
     )
     out["frozen"] = {
         "protocol_schema": SCHEMA,
@@ -2032,6 +2526,7 @@ def run_cli(args) -> dict:
         window_skips=list(args.window_skips or [0]),
         window_size=args.window_size,
         predictability=predictability,
+        feature_cache=make_eval_feature_cache(args.ckpt, device=args.device),
     )
     out["frozen"] = {
         "protocol_schema": SCHEMA,

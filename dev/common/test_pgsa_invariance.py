@@ -133,6 +133,22 @@ class TestSharedNoiseInvariance(unittest.TestCase):
             shared_noise=torch.ones(2, 2))
         torch.testing.assert_close(raw1, raw2)
 
+    def test_deterministic_shared_noise_reproducible_and_modality_separated(self):
+        from model.optin.pgsa_invariance import deterministic_shared_noise
+
+        a_i, a_t = deterministic_shared_noise(
+            2, 3, seed=7, step=2, micro_index=1)
+        b_i, b_t = deterministic_shared_noise(
+            2, 3, seed=7, step=2, micro_index=1)
+        torch.testing.assert_close(a_i, b_i)
+        torch.testing.assert_close(a_t, b_t)
+        self.assertFalse(torch.allclose(a_i, a_t))
+        c_i, _ = deterministic_shared_noise(
+            2, 3, seed=7, step=3, micro_index=1)
+        self.assertFalse(torch.allclose(a_i, c_i))
+        self.assertEqual(deterministic_shared_noise(0, 3), (None, None))
+        self.assertEqual(deterministic_shared_noise(2, 0), (None, None))
+
     def test_invalid_basis_or_shape_fail_closed(self):
         st_bad = PGSANRSState(
             self.d, ema_decay=0.9, gamma=2.0, gate_ema_beta=0.9,
@@ -235,6 +251,11 @@ class TestSharedNoiseInvariance(unittest.TestCase):
             pgsa_nrs_metric_head_cond_max=25.0,
             pgsa_nrs_invariance_weight=0.1,
             pgsa_nrs_invariance_noise_scale=0.1,
+            pgsa_nrs_invariance_shared_noise=True,
+            pgsa_nrs_invariance_shared_noise_seed=123,
+            pgsa_nrs_fiber_calibrate_enabled=True,
+            pgsa_nrs_fiber_calibrate_decay=0.5,
+            pgsa_nrs_fiber_calibrate_min_share=0.02,
         )
         cfg = build_config("tiny", **base)
         torch.manual_seed(0)
@@ -246,6 +267,11 @@ class TestSharedNoiseInvariance(unittest.TestCase):
             img, txt, pad_id=0, mask_id=10, step=1, total_steps=10)
         self.assertTrue(bool(torch.isfinite(total)))
         self.assertEqual(stats.get("pgsa_nrs_metric_head"), 1.0)
+        self.assertEqual(stats.get("pgsa_nrs_fiber_calibrated"), 1.0)
+        self.assertGreaterEqual(stats.get("pgsa_nrs_fiber_share_ref"), 0.02)
+        self.assertGreaterEqual(
+            stats.get("pgsa_nrs_fiber_target_share_eff"),
+            stats.get("pgsa_nrs_fiber_floor_share_eff"))
         self.assertAlmostEqual(stats.get("pgsa_nrs_metric_trace"), 16.0, places=4)
         self.assertLessEqual(stats.get("pgsa_nrs_metric_cond_max"), 25.0 + 1e-4)
         self.assertEqual(stats.get("pgsa_nrs_invariance_valid"), 1.0)

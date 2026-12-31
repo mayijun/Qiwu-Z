@@ -31622,7 +31622,7 @@ $$
   - Lean：本节文件 `lake env lean` 与 `lake build` 通过；核心定理 `#print axioms` 仅 `[propext, Classical.choice, Quot.sound]`。
   - CPU tiny 测试：`dev/common/test_grounded_text_comp_loss.py` 7 项通过（默认关闭无键/统计；opt-in parts/stats/contrib 对账与 `loss_scope` 隔离 total=w·CE；图像源敏感性；B=1/B=2、空 content、单 content（$n_c=1,k=0$）、legacy 无 condition mask；与 `text_comp` 共存；config 校验；CLI 接线）；旧 `dev/common/test_text_comp_loss.py` 4 项回归通过；`scripts/check_repo_hygiene.py` 通过。B=1/g=1、B=1/g=4 累积路径沿用同一逐 microbatch 均值口径，未新增训练循环逻辑。
   - E041 前置数据审计（A815 已完成，`go_gi_present`）：只读审计 aligned single-caption 数据的 $G_I$ / donor-image 特异性（`experiments/2026-12-28_a815-grounded-gi-donor-specificity-audit/`）。① 数据级多 caption 词法重叠（model-free）：训练 29k 图 ratio 0.5 的 `suffix_only` 覆盖率 own .4974 vs donor .0389，增益 **+0.4585 [+0.4548,+0.4621]**（正例率 .831）；detail957 957 条 **+0.3510 [+0.3337,+0.3679]**（.817）；ratio 0.33/0.67 方向一致。② 独立 SigLIP2 配对 own/donor 图像对齐：detail957 `margin_suffix` **+1.0747 [+0.8910,+1.2628]**（own>donor .635）、`margin_full−margin_prefix` **+1.3219 [+1.1610,+1.4864]**；训练样本 256 `+1.0200 [+0.6688,+1.3794]` / `+0.5567 [+0.3552,+0.7638]`；ratio 0.33 更强。③ JEPA grounded 端点基线（E036 B s6600，未用 grounded completion 训练）：detail957 ratio 0.5 content_mask `donor−own` **+0.2119 [+0.1970,+0.2269]**（正例率 .848）、`zero−own` +0.2004、同位置 `np_donor−np_own` +0.2391，reader Δ 2.066/cos .586；训练样本 256 `donor−own` +0.2694 [+0.2323,+0.3106]；A0 detail `donor−own` +0.2218 但 `zero−own` −0.0164（B 已能正向利用 own image）。按 G3f 不停止，可进入 E041 预注册（本轮不训练、不预注册 E041、不改默认）。风险：detail957 标注 detail 源词 ratio 0.5 时 81.6% 落在 prefix、ratio 0.33 时 suffix 占 33.6%；按位置分层 suffix 图像特异性仍正（JEPA `donor−own` prefix +0.2108 / suffix +0.2176；SigLIP `margin_suffix` prefix +1.0456 / suffix +1.1789）⇒ E041 评测应同时报告 ratio 0.5 与 0.33。边界：$G_I$ 未数值识别（D/S 为操作性证据）；`ce_np_own` 为全 content 位 CE，与 suffix 位 `ce_own` 不同位置，`np_own−own` 不作 prefix 增益/门；detail957 非严格 held-out；SigLIP2 截断率 .001/0。
-  - E041 预注册已写（未运行）：`experiments/2026-12-28_e041-grounded-text-comp-aligned-single-caption-s200/prereg.md`（冻结 SHA 见 `raw/prereg_freeze.json`）。基座 E036 B s6600（SHA `4a330ad2c01eb74cd9b02f455492c84a84427c666a504a618324ce3236ff65c1`）；A 臂 `w_g=0`（与 E040 B s6800 做 code-drift 核对，|Δown CE|≤0.1）vs B 臂 `w_g=0.5, ratio=0.5`，两臂均保持 `text_comp_weight=0.5, ratio=0.5`；从 s6600 续训到 s6800（+200 步，两段 100+100，`--schedule-steps 300`、B=1/g=4/seed42）。端点：新增 grounded 文本端点（own CE、donor−own、zero−own、同 suffix 位置 `np_donor−np_own`、`prefix_gain_grounded = np_own − own`；detail957 957 条 ratio 0.5 主 / 0.33 敏感性，content_mask 主口径 + baseline；train256 描述性）；P013 v2 纯文本 own CE 与 `prefix_usage_gain` 作守卫；P011 T2I own/donor−own；I2T CM-P/CM-NP 守卫；图像 mse_self/mse_prior；checkpoint grid s6700/s6800。判定：G1 grounded own CE（A0−B>0 且 CI 下界>0，top1_B≥A0）；G2 grounded `donor−own` 相对 A0 提升且 B>0（源必要性主门；G2b 同位置 np_donor−np_own 辅助）；G3 grounded prefix gain 相对 A0 提升且 B>0；guards+health+grid。证伪：若 G1 过但 G2 不过且 T2I/CM 不升，判为前缀捷径（G2b），停止不默认化；若 I2T 守卫退化超阈值，判为共享 reader 干扰（G3d），停止；不默认 `w_g`、不自动扩步、不声称生成质量或 SPT 机制解决。
+  - E041 已运行（`confirm_pass_guard_fail_no_default`：grounded own CE 5.6086→5.4654、donor−own .2137→.3748，P013/T2I/图像 guards 过；唯一 CM-NP dspec 1.0564→0.8792 越 −0.15 失败，s6800 出现）。E089 100 步 screen（A0/B/C，seed42）在 s6700 全过但不复现 s6800 CM-NP 失败：C grounded own 5.4791（A0−C +0.3147）、donor−own .3857、prefix .1223、CM-NP dspec 1.1269/support .6494/own CE 5.8911（C−A0 own −.2118）；E093 200 步 s6800 单臂 C 对 E041 冻结参考：CM-NP dspec 1.0762 vs A0 1.0558/B 0.8786、own CE 5.9932 vs 6.2117/6.6190（C−B dspec +.1975 CI [+.1204,+.2716]），grounded own 5.4096 vs A0 5.5993/B 5.4549、donor−own .3911、prefix .0628，全 guards 过；仍单 seed42/detail957，不默认 `w_g`/`cross_text_no_prompt_weight`，待多 seed43/44 + heldout932 四能力晋升确认。
 
 ### 6. Lean 形式化清单（2026-12-28）
 
@@ -32853,4 +32853,971 @@ Lean `I2TNoPrompt` 节（`FourTaskComposition.lean`）：
 - `model/optin/config.py`：`cross_text_no_prompt_weight: float = 0.0`；`model/config.py` 校验有限且 ≥0；`training/optin/cli.py`：`--cross-text-no-prompt-weight`；`training/train.py` resume 覆盖 tuple 加入该字段。
 - `training/losses.py` cross_text 块后：λ>0 且 `_tcm` 非空时，按 `~_tcm` 稳定重排构造 `txt_np`/`valid_np`/`semantic_np`/`sem_mask_np`（torch.gather/argsort，无 Python 循环），全 mask query 编码，经 `txt_from_img` 与 `text_decoder` 计算 CE，加入 `recon_txt_cross`；统计键 `cross_txt_no_prompt_ce`。
 - CPU 测试：新增 `test_cross_text_no_prompt_aux`：构造带 condition_mask 的 batch，λ=0 与 λ=0.25 均前向/反向有限；λ>0 时 `cross_txt_no_prompt_ce` 存在且有限；重排后 prompt 位置 token 不进入目标（验证 gather/valid/semantic）。
-- 未证边界：标量二次代理不证真实跨模态 reader 分布；辅助只监督 caption 内容 token，不保证 CM-NP dspec 提升；E055 仍需 100 步单 seed screen 预注册；不默认化、不扩步、不重试 E054 配方。
+- 未证边界：标量二次代理不证真实跨模态 reader 分布；辅助只监督 caption 内容 token，不保证 CM-NP dspec 提升；E057 未执行；不默认化、不扩步、不重试 E054 配方。
+- E089 screen（2026-12-31，E036 B s6600→s6700 100 步，A0 vs B(grounded .5) vs C(grounded .5 + no-prompt .25)，seed42）：A/B 与 E040/E041 s6700 锚点逐值 exact 0；C vs B 首步 loss +0.8755 证明激活；grounded own CE C 5.4791 vs A0 5.7938（A0−C +0.3147 CI [+0.2947,+0.3346]）、donor−own .3857 vs .1903、prefix .1223 vs −.1055；CM-NP own CE C−A0 −0.2118、support +0.0381 [+0.0032,+.0725]、dspec +0.0652 CI 跨 0；CM-P/P013/T2I/img guards 全过。关键限制：E041 的 CM-NP 失败只在 s6800 出现（A0 1.0558/B .8786），s6700 B 未复现（1.0669 vs A0 1.0617），故 E089 只证 100 步保持 grounded 与 guards，不证 200 步修复；不默认化，待新预注册 s6800 200 步确认。
+- E093 screen（2026-12-31，单臂 C 两段 s6600→s6700→s6800 200 步 vs E041 冻结 A0/B）：C s6700 前 100 步 loss 与 E089 exact 0、激活 +0.8755。**s6800 CM-NP 修复**：dspec A0 1.0558 / B 0.8786(FAIL) / C 1.0762（≥A0−.15；C−B +0.1975 CI [+0.1204,+0.2716]）、support .6095/.6102/.6844、branch own CE 6.2117/6.6190/5.9932（C−A0 −0.2186、C−B −0.6258）；CM-P C 1.1892/5.1073 全过。grounded own CE A0 5.5993/B 5.4549/C 5.4096（A0−C +0.1897 [+0.1712,+0.2081]；C−B −0.0453 非劣）、donor−own .2137/.3748/.3911、prefix −.0242/.1869/.0628、top1 .169/.1764/.1777；P013/图像/T2I guards 全过。单 seed42/detail957 边界，不默认化；下一步多 seed43/44 + heldout932 四能力晋升确认。
+
+
+<a id="sec-2.2.331"></a>
+## §2.2.331 SPT fiber decoder 改进与 PGSA-NRS 自标定（DEV；2026-12-29）
+
+### 1. 问题与第一版边界
+
+对 §2.2.329 实现与 `docs/z-spt-submersion-noise-session.md` 的核对结论：
+- 当前 decoder 是乘积度量、base 固定 `z*=z_final` 的 rectified-flow 端点特例：`base_to_fiber_distance_sq≡0`，不含 §4.3 OU/$\Sigma(z^*)$ 协方差注入，也不能修正 SPT base 误差；O'Neill 项在乘积度量下为 0。
+- 0.3b SigLIP2（d=256, P=768）全宽 velocity 直接在 P=768 维：图像 23.233M + 文本 2.567M = 25.799M（+19.3% trainable/+3.4% model state），代价过大。
+- `sample_fiber(enforce_floor=False)` 默认不投影且 `decode_image/decode_text` 未启用；floor 分支 `active=energy>0` 在零能量时仍留零；`decode_image` 默认 `patch_size=8` 与 SigLIP2 patch16 不一致；`readout="linear"` 零初始化但 `flow_loss` 不使用它（切到 linear 后永远零梯度）；仅 CFM、无直接残差端点重构。
+- PGSA-NRS fiber `target/floor` 为常数，E058 中出现 target .086 < floor .12 的冲突；无 stop-grad running EMA 校准；不变性调用未显式传递模态内共享噪声。
+
+本轮仅做 opt-in 改进，默认关闭/旧路径逐位不变；不改生产默认配置。
+
+### 2. 数学推导与 Lean 核心命题
+
+**(a) 参数瓶颈速度场。** fiber 状态仍为完整 $r\in\mathbb R^P$、identity readout（$out\_dim=fiber\_dim=P$），速度场改为
+$$v_\phi(r_t,t,c=z^*)=W_{\rm out}\,g_\phi(W_{\rm in}r_t,t,c),$$
+其中 $W_{\rm in}\in\mathbb R^{k\times P}$、$W_{\rm out}\in\mathbb R^{P\times k}$，$0<k\le\min(d,P)$ 为 `spt_fiber_velocity_dim`。参数量由 $O(P^2)$ 降为 $O(Pk+k^2)$（速度主干宽度 $k$），目标残差 $r_1-r_0$ 仍完整 $P$ 维而非低秩输出；$W_{\rm out}$ 零初始化使初始 $v=0$，Euler 采样满足 $r_{k+1}=r_k$（L-SFI-6），非零 $r_0$ 不经过无噪点（L-SFI-7）；CFM/端点重构梯度会由 $g_\phi$ 传入 $W_{\rm out}$，不会锁死。恒速端点恒等式 L-DR-4 不受影响。
+
+**(b) 推理 floor 投影。** 记 per-token 平均能量 $e=\|r\|^2/D$、下界 $f>0$。采样积分前及每步后对有效 token 施加
+$$T_f(r)=\begin{cases}
+r\cdot\max\!\big(1,\sqrt{f/e}\big), & e>0,\\
+\sqrt{fD}\,e_0, & e=0,
+\end{cases}$$
+其中 $e_0$ 为确定单位方向（第 0 坐标）。标量/单坐标模型下 $T_f$ 满足能量下界 $f\le (T_f(x))^2$（L-SFI-1/2/3），$e>0$ 时为非负径向缩放保持方向（L-SFI-4），$f>0$ 时零能量回退非零（L-SFI-5），避免落到无噪点 $(z^*,0)$；invalid token 保持原状。
+
+**(c) 直接残差端点重构。** 在 CFM 同一 $(r_t,t)$ 上取端点估计 $\hat r_1=r_t+(1-t)v_\phi$，加
+$$L_{\rm ep}=\mathbb E\big\|\mathrm{readout}(\hat r_1)-r_1\big\|^2,$$
+总损失 $L_{\rm fiber}={\rm CFM}+\lambda_{\rm nc}L_{\rm nc}+\lambda_{\rm ep}L_{\rm ep}$。$L_{\rm ep}\ge0$（L-SFI-8），精确速度 $v=r_1-r_0$ 时为 0（L-SFI-9）；同维零初始化 linear head 的标量梯度为 $-2y x$，$x,y\ne0$ 时非零（L-SFI-10），解除零初始化锁死。默认 $\lambda_{\rm ep}=0$ 保持旧损失逐位不变。
+
+**(d) PGSA fiber share 自标定。** 设 detached 观测 share $s_t\in[0,1]$、正下界 $c={\rm min\_share}>0$、decay $\beta\in(0,1]$：
+$$b_{t+1}=\operatorname{clamp}\big((1-\beta)b_t+\beta s_t,\ c,\ 1\big),\qquad
+target_{\rm eff}=\max(b_t,\ floor).$$
+参考 $b_t$ 全程 stop-grad 且被 $c$ 锚定，即使当前 share 塌缩到 0 也不会把参考拉向 0（L-SC-6/10）；有效 target 恒 $\ge floor$（L-SC-8），消除目标匹配与下界惩罚冲突；锚定正 target/floor 时 $s=0$ 损失严格为正（L-SC-3/4/9）。协方差 trace 诊断非负（L-SFI-11），仅作观测不改损失。
+
+**(e) 确定性模态内共享噪声。** 给定 `seed, step, micro_index` 生成
+$$n_{\rm img}={\rm RNG}(seed+1000003\cdot step+micro\_index),\quad n_{\rm txt}={\rm RNG}(seed+1000003\cdot step+micro\_index+7919),$$
+同一样本在配对/重复分支复用同一模态噪声，图像与文本仍独立（不同模态细节统计不同）；噪声只投影到 PGSA noise basis 进入 decoder 输入，encoder 目标默认 stop-grad，语义 anchor 不依赖噪声（L-ENC-4/5）。
+
+### 3. 实现映射、参数量与测试
+
+- `model/optin/spt_fiber_decoder.py`：新增 `velocity_dim`（0=旧全宽）in/out 线性瓶颈与 `vel_out` 零初始化、`endpoint_weight` 与端点重构项、`sample_fiber(enforce_floor=True)`（含初始状态/每步/零能量回退/valid mask）、`decode_image(patch_size=None)` 由 `out_dim/channels` 推断 patch 边长、`decode_text(enforce_floor=True)`；`readout="linear"` 在同维且 `endpoint_weight>0` 时受端点损失监督。默认 `velocity_dim=0, endpoint_weight=0` 保持旧构造/损失不变。
+- 配置/CLI/resume：`spt_fiber_velocity_dim`、`spt_fiber_endpoint_weight`；`pgsa_nrs_fiber_calibrate_enabled/decay/min_share`、`pgsa_nrs_invariance_shared_noise(_seed)`；接入 `model/optin/config.py`、`model/config.py` 校验、`model/jepa.py`、`training/optin/cli.py`、`training/train.py` resume 显式覆盖；旧 ckpt 缺新键走 `pgsa_nrs.`/`spt_fiber_*` allowed_missing。
+- `model/optin/pgsa_nrs.py`：`fiber_share_ref`/`fiber_share_ref_updates` buffer、`fiber_share_calibration`、`observe_fiber_share`、`pgsa_basis_cov_trace`、`pgsa_residual_energy_trace` 与诊断键 `pgsa_nrs_fiber_target_share_eff`、`pgsa_nrs_fiber_floor_share_eff`、`pgsa_nrs_fiber_calibrated`、`pgsa_nrs_fiber_share_ref(_updates)`、`pgsa_nrs_fiber_cov_trace`、`pgsa_nrs_semantic_cov_trace`、`pgsa_nrs_residual_energy_trace`；`model/optin/pgsa_invariance.py::deterministic_shared_noise` 并在 `training/losses.py` 按开关传入 `shared_noise_image/text`。
+- 参数量（depth=2, heads=4, mlp_ratio=2.0, use_adaln=True, identity readout）：
+
+| 档位 | velocity_dim=0（旧） | 128 | 64 |
+|---|---:|---:|---:|
+| tiny patch8 (d64,P192) | 1.621M | 0.103M (vd32) | 0.032M (vd16) |
+| 0.3b patch8 (d256,P192) | 4.062M | 1.470M | 0.416M |
+| 0.3b_real SigLIP (d256,P768) | 25.799M | 1.618M | 0.490M |
+| 1b SigLIP (d512,P768) | 33.674M | 1.749M | 0.556M |
+| 7b SigLIP (d1024,P768) | 64.760M | 2.012M | 0.687M |
+
+- CPU 测试：`test_spt_fiber_decoder.py` 13/13（新增 floor 默认/零能量回退/valid mask、bottleneck 降参与梯度、endpoint 监督 linear head、patch_size 推断、配置校验与 tiny 接线），`test_pgsa_nrs_fiber.py` 11/11（新增自标定 target≥floor、塌缩锚定、协方差 trace、配置校验），`test_pgsa_invariance.py` 8/8（新增确定性共享噪声复现/模态分离与 tiny 接线）。
+- Lean：`SptDetailResidual.lean` 新增 `SptFiberDecoderImprovements` 节 `L-SFI-1..11`；`FiberSelfCalibration.lean` 新增 `calibratedTarget` 与 `L-SC-8/9/10`；`lake build LeanMath.Reasoning.SptDetailResidual LeanMath.Reasoning.FiberSelfCalibration` 通过，无 sorry。
+
+### 4. 边界与未证项
+
+- 仍为乘积度量端点特例：未实现 §4.3 OU/$\Sigma(z^*)$ 协方差注入、SPT base 误差校正、一般 O'Neill 耦合目标或弯曲测地流；`endpoint_weight` 仍监督残差 fiber，不等价于完整 base+fiber 环境重构。
+- 自标定只形式化标量优化/统计不变量与 EMA 下界，不证真实数据分布下的最优 share、收敛速率或 loss 收益；共享噪声只覆盖模态内配对，不覆盖跨模态配对。
+- 全部改动为 opt-in（默认关闭/旧路径不变），未预注册 100 步配对 GPU screen，未做多 seed/held-out 复验；E058 ckpt 无 `spt_fiber_*` 键，新 decoder 尚未进入任何 GPU run。不得直接默认化或用新机制重试已关闭族。
+
+
+<a id="sec-2.2.332"></a>
+## §2.2.332 共享语义读出上的 style/meta 反事实不变性（SMI，DEV；数学推导 + Lean `StyleMetaInvariance.lean`；已实现 opt-in 默认 0 + CPU 测试 + E063 真实数据 GPU screen：`screen_fail_guards_or_smi_degraded`，不默认化；几何修复已实现 opt-in 默认 0 + E074 等预算 screen：`screen_pass_smi_geom_screen` + E075 等预算 5 臂消融：`screen_pass_geom_ablation_screen`（全几何包复现，单子臂不能同时过 G3+G3b）+ E087 200 步晋升确认 Stage 1 FAIL `stage1_fail_full_geom`（G3b anisotropy +0.103 / G4 T2T prefix_usage_gain −1.167；Stage 2 未启动），仍 DEV 不默认化）
+
+### 1. 问题与只读诊断动机
+
+只读诊断（E008 s6500，val512 + C782 rewrites，`/tmp/jepa_subspace_diag/`）显示：
+- style/meta 扰动在 token 空间的 delta 参与比（PR）为 33.4/32.6，明显高于 detail 的 11.8；delta>0.2 的维上 base 标准差占比为 29.7%/17.2%，detail 为 0；
+- style/meta/detail 的 delta 能量投影到 base 文本 top16 主成分的比例分别为 .394/.343/.320（随机基线 .0625），即改变主要落在 base 已有的文本变化子空间而非单个方向；
+- 全局均值方向仅解释 style/meta delta 能量的 9.0%/10.6%（style_framed 为 17.2%），说明单一全局平移/去均值不足以消除 style/meta 干扰；
+- base 检索 top1 为 .471，style_framed 降至 .266；text→image 映射方向余弦为 base|detail .932、base|meta .942、base|style .876、base|style_framed .765（null 为 -.002）；5-fold base→style/meta/detail/base 迁移分别为 .146/.149/.139/.186（随机基线 .002）。
+
+这些读数只作为机制动机，不证明因果或训练收益：
+1. style/meta 是弥散且部分位于 base 语义主成分内的措辞/元信息变化，硬性减去单一均值方向或固定低维子空间不够，且会违背 §2.3“边界由学习涌现、不预设固定子空间/router/mask”的约束；
+2. detail delta 的 PR 更低、映射方向也不同，不能与 style/meta 一样被强制压成同一个方向，否则会抹掉有内容的细节差异；
+3. 适合在**共享语义读出**上做同图配对的 style/meta 反事实不变性，同时明确排除 detail 配对，并保留现有 JEPA/recon/跨模态损失作为语义与细节的主训练信号。
+
+**数据边界：** `val512`、`detail957`、`heldout932` 必须只作评测；训练配对只能来自训练划分。style/meta/detail 类别标签只用于构造训练配对，不作为推理输入或硬路由条件，也不注入模型结构。
+
+### 2. 方案定义与 Architecture §2.3 可预测性边界
+
+**共享语义读出。** 对文本 caption \(c\)，编码器给出 \(Z_T(c)\in\mathbb R^{L_T\times d}\)；记现有共享语义读出
+\[
+q_\theta(c)=\operatorname{SemPool}(Z_T(c))\in\mathbb R^D,
+\]
+其中 `SemPool` 复用现有 SAP 语义池化或 semantic-masked pooling 的读出通道（不新建硬子空间、router 或独立 detail 头；若读到零范数，实现需用 eps/mask 保护）。本方案只对 \(q_\theta\) 施加读出层不变性，不对完整 \(Z_T\) 的逐 token 做等式约束；JEPA、重建、跨模态 CE、现有反塌缩与健康项保持不变。
+
+**配对数与损失。** 对同一训练图像 \(I\)，base caption 为 \(c_0\)，改写得到 style/meta 变体 \(c_s,c_m\) 与 detail 变体 \(c_d\)。令
+\[
+\hat q(c)=\frac{q_\theta(c)}{\|q_\theta(c)\|},\qquad
+u(c_0)=
+\begin{cases}
+\operatorname{sg}\big(\hat q_\theta(c_0)\big), & \text{在线 base 读出 stop-grad 锚点},\\
+\operatorname{sg}\big(\hat q_\theta^{\rm EMA}(c_0)\big), & \text{EMA target 读出 stop-grad 锚点},
+\end{cases}
+\]
+其中 \(\operatorname{sg}\) 表示 stop-gradient（EMA 锚点同样 detach）。定义每个可用 style/meta 配对 \((c_0,c')\) 的余弦不变性项
+\[
+\ell_{\rm sm}(c',c_0)=1-\big\langle \hat q_\theta(c'),\,u(c_0)\big\rangle,
+\]
+并以样本内可用配对和（缺失分支记 0；无可用配对则总和为 0）给出
+\[
+\mathcal L_{\rm sm}
+=\lambda_{\rm sm}\sum_{c'\in\{c_s,c_m\}^{(\mathrm{present})}}
+\ell_{\rm sm}(c',c_0),\qquad \lambda_{\rm sm}\ge 0.
+\]
+总损失为
+\[
+\mathcal L=\mathcal L_{\rm base}+\mathcal L_{\rm sm},\qquad
+\mathcal L_{\rm base}=\text{既有 JEPA/recon/跨模态/反塌缩等损失}.
+\]
+默认 \(\lambda_{\rm sm}=0.0\)，权重 0 时逐位退化为旧目标；detail 配对 \(c_d\) 从不进入 \(\mathcal L_{\rm sm}\)。若实现使用“按可用配对取均值”而非求和，只差正因子，可并入 \(\lambda_{\rm sm}\)；关键是小批内按样本局部计数、不做跨样本统计。
+
+**与 §2.3 的关系。** Architecture §2.3 规定对齐只作用于跨通道可预测的共享内容；private 可预测内容留在 \(Z\) 内但不参与跨模态对齐，不可预测细节不写入共享对齐而交给 decoder。style/meta 是措辞/元信息扰动，不应改变图像接地共享语义读出；detail 变化承载需要保留的内容差异，不应被强制不变。故本方案：
+- 只在共享语义读出 \(q_\theta\) 上施加 style/meta 反事实不变性，不建立固定语义/噪声基、共享/私有子空间、门控 router 或 token mask；
+- 不把 style/meta 标签写入推理接口，只在训练数据构造配对时使用；
+- 不约束 per-token \(Z_T\) 残差与 decoder 细节路径，保留现有语义/细节训练梯度；style/meta 从共享读出中被软性拉齐，而非从整个表示中被硬删。
+
+### 3. 数学推导
+
+**(a) 余弦几何：只惩罚正交残差，不压缩范数。** 固定单位 anchor \(u\)（\(\|u\|=1\)）与非零 variant 读出 \(x\)。作相对 \(u\) 的正交分解
+\[
+\alpha=\langle x,u\rangle,\qquad w=x-\alpha u,\qquad \langle w,u\rangle=0.
+\]
+则
+\[
+\|x\|^2=\alpha^2+\|w\|^2,\qquad
+\cos(x,u)=\frac{\alpha}{\sqrt{\alpha^2+\|w\|^2}},\qquad
+\ell(x;u)=1-\frac{\alpha}{\sqrt{\alpha^2+\|w\|^2}}.
+\]
+由 Cauchy–Schwarz，\(\ell\in[0,2]\)；当 \(u\) 为单位向量时，\(\ell=0\iff x\) 与 \(u\) 同向，即 \(\|x\|\) 为正有限时 \(x=\|x\|u\)。对 \(\alpha\ge0\)，
+\[
+\ell(x;u)=0\iff w=0\ \text{且}\ \alpha>0.
+\]
+在 \(\alpha>0\)、\(w\) 较小时
+\[
+\ell(x;u)=\frac{1}{2}\frac{\|w\|^2}{\alpha^2}
+-\frac{3}{8}\frac{\|w\|^4}{\alpha^4}+O\!\left(\frac{\|w\|^6}{\alpha^6}\right).
+\]
+因此不变性项主要把 variant 读出相对 base 锚点的**切向/正交 style-meta 残差** \(w\) 压小；径向分量 \(\alpha\) 不被惩罚，且对任意 \(c>0\) 有
+\[
+\ell(c x;u)=\ell(x;u),
+\]
+即余弦归一化不通过缩小或放大读出范数降低损失，不引入范数收缩/爆炸通道。这也说明它不是全局均值去中心化：损失针对每个配对的 \(w\)，可覆盖不同方向的弥散扰动。
+
+**(b) 梯度与 stop-grad / EMA 不对称。** 对 \(x\neq0\)、\(\|u\|=1\)，有
+\[
+\nabla_x\ell(x;u)=\frac{\cos(x,u)\,\hat x-u}{\|x\|},\qquad
+\langle \nabla_x\ell(x;u),x\rangle=0.
+\]
+梯度位于球面切空间，只改变方向不改 \(\|x\|\)；同向（\(\cos=1\)）时 \(\ell=0\) 且梯度为 0；反向（\(\cos=-1\)）时梯度也为 0（损失最大点 2）；当 \(-1<\cos<1\) 时梯度非零，故对未对齐的 style/meta 变体产生有效更新信号。
+
+把配对损失写成双分支
+\[
+\mathcal L_{\rm pair}(\theta_0,\theta_1)
+=\ell\big(q_\theta(c'),\,\operatorname{sg}(q_{\rm anchor}(c_0))\big).
+\]
+stop-grad 使 anchor 分支的偏导为 0：
+\[
+\frac{\partial \mathcal L_{\rm pair}}{\partial \theta_0}=0,\qquad
+\frac{\partial \mathcal L_{\rm pair}}{\partial \theta_1}
+=J_{q_\theta(c')}^{\top}\nabla_x\ell(x;u).
+\]
+因此：
+- 采用在线 base 读出作锚点时，base 分支不从 \(\mathcal L_{\rm sm}\) 获得梯度（仍由 \(\mathcal L_{\rm base}\) 训练），只由 variant 分支向固定 base 语义方向靠拢，避免两支在余弦目标下共同漂移/互相追逐；
+- 采用 EMA target 读出作锚点时，锚点同样只通过 detach 后的慢更新进入损失，在线参数对它没有直接梯度；EMA 是移动目标，仍是 stop-grad，但移动目标下的收敛/漂移不在 Lean 证明范围内；
+- 该不对称性不是反塌缩保证：如果 base 读出本身在所有样本上塌缩为同一方向，余弦项仍可取得 0；若 style/meta 偏置同时存在于 base 与 variant 中，余弦差分为 0，也无法识别/删除共同偏置。反塌缩和语义区分必须继续依赖既有损失与健康门禁。
+
+**(c) detail 排除与不做额外 detail 对比的原因。** 将训练配对集合写为 \(P_{\rm train}=P_{\rm sm}\cup P_{\rm d}\)，并对每对引入掩码 \(m_j=1\) 当 \(j\in P_{\rm sm}\)，\(m_j=0\) 当 \(j\in P_{\rm d}\)，则
+\[
+\mathcal L_{\rm sm}
+=\lambda_{\rm sm}\sum_{j\in P_{\rm train}} m_j\,
+\ell\big(q_\theta(c_j),\operatorname{sg}(q_{\rm anchor}(c_0))\big).
+\]
+detail 配对 \(m_d=0\)：其直接损失贡献和对 \(q_\theta(c_d)\) 的偏导都为 0（Lean L-SMI-10a/10b）。本方案不额外添加 detail 负样本对比或 detail 不变性项：对 detail 施加不变性会惩罚其残差 \(w_d\)、抹平有内容差异；若把 detail 当负样本又需要额外的语义等价/排斥结构假设，超出本轮已批准方案的边界。detail 的保留先依赖既有 JEPA/recon/跨模态损失和评测守卫；由于共享编码器/池化参数，style/meta 梯度仍可能间接影响 detail，不能由“直接项为 0”推出细节保持，需实验检验。
+
+**(d) B=1 / 梯度累积可估性。** 每个 \(\ell_{\rm sm}(c',c_0)\) 只依赖单对 caption 的读出差，不含 batch 均值/方差、跨样本负样本、队列、全局谱统计或批内对比温度。因此：
+- microbatch \(B=1\) 时只要有至少一对训练配对即可定义损失和反向；没有配对时该样本贡献 0；
+- 梯度累积 \(g\) 次只是对各 microbatch 的局部配对损失求和/平均，不要求一次看到整个 batch，也不存在依赖 \(n\ge2\) 的统计量在 \(n=1\) 退化为常数的问题；
+- 若不同 microbatch 的可用配对数量不同，需要预先约定“按 microbatch 等权平均”还是“按可用配对计数加权”，并在日志中记录有效配对计数；两种口径都仍是单样本可估的局部目标，不能悄悄把权重随 batch 大小改变。
+
+**(e) 可辨识性与未证边界。**
+1. **只辨识差分 style/meta 分量**：\(L_{\rm sm}\) 只能拉近同一图像、同一 base 锚点下的 style/meta 变体；base 与 variant 共有的措辞/元信息偏置不在差分内，无法由该损失识别或消除。
+2. **配对标签不是内在属性**：style/meta/detail 依赖外部改写类别与数据构造；若标签噪声或改写同时改变语义/detail，损失可能错误压缩有用内容或忽略真正的 style 干扰；`val512`/`detail957`/`heldout932` 不能用于训练配对或调参。
+3. **塌缩见证**：若所有 caption 的共享读出恒定 \(q_\theta(c)=u\)（或所有 variant 恒等于 base 方向），则所有 style/meta 对都满足 \(\ell_{\rm sm}=0\)，但模型并未保留跨样本语义区分（Lean L-SMI-4/7 给出零损失条件）。故 \(L_{\rm sm}\) 单独不保证反塌缩，也不约束不同图像/不同实例之间的语义分离；必须保留现有反塌缩、JEPA/重建/跨模态损失与健康守卫。
+4. **读出局部性**：只约束共享语义读出 \(q_\theta\)，不约束完整 \(Z_T\) 的 token 残差、decoder 或其它读出；style/meta 仍可能留在其它路径中，不能仅凭 \(L_{\rm sm}\) 下降宣称风格鲁棒性或 style_framed 检索必然提升。
+5. **共享参数耦合**：style/meta 梯度经共享编码器/池化传播，可能间接改变 detail 和四能力（I2T/T2I/文本生成/图像生成）；直接项为 0 不等价于能力保持，必须用多 seed 守卫评估。
+6. **数值与优化**：零范数/近零范数的归一化病态、梯度噪声、λ 的选择、在线 base 与 EMA 锚点差异、与 JEPA/recon 的竞争、SGD/Adam 收敛与不动点均未形式化。
+
+**(f) E063 塌缩诊断与几何修复方案（DEV，2026-12-30；已实现 opt-in 默认 0 + E074 等预算 screen pass + E075 5 臂消融 pass，不默认化）。**
+
+**E063 观测摘要。** E063（E008 s6500→s6600，100 步，A=仅数据增强/B=+SMI λ=1.0）中 SMI 机制确实激活：B 臂后 90 步 `active_rows≈.956`、SMI loss mean .0647/last .0623、style/meta cos mean .911/.936、last .952/.986；但 G3 守卫失败，且原始 `smi_q_*.pt` 显示共享语义读出发生全局方向塌缩：
+- base q 的跨图像平均非对角余弦 **.171→.806**（最小余弦 −.365→.497）；q 平均方向各向异性 `‖mean(unit q)‖` **.415→.898**；base q 范数 std **1.454→.434**、平均范数 7.97→6.66；centered effrank 42.3→37.9；
+- style/detail 的 own−other 余弦 gap 分别 **.184→.017** / **.310→.069**；style 检索 top1 **.915→.739**、mean rank 1.33→8.14；即使 detail 不进入 SMI，`1−cos(q_detail,q_base)` 也从 .0627 降到 .0101（−.0526）；`z_std_txt` .781→.700（−10.4%）。
+- E008 配方中 SMI 的直接可训练路径集中在 `text_online.semantic_pool`（冻结 SigLIP2 文本塔上的 SAP；`semantic_pool_token=1`、`semantic_pool_stopgrad_non_rta=1`、`semantic_pool_lr_scale=10.0`）；两臂对照 `grad_norm_semantic_pool` .299→.656（2.2×），`grad_norm_shared` 基本不变；同时 `_sem` 虽被 `.detach()` 阻断梯度，却仍以 `z = _sem.detach() + 残差` 进入所有文本 token 前向，故 SAP 漂移会污染 decoder query/context。
+- G3 两个失败指标的分解不同：`sd_ce` 上升伴随 own allowed 与 contradiction logprob 等幅下降（d497 −4.513→−4.792 与 −5.799→−6.073），own support log-odds 基本不变（1.286→1.281）；`own_minus_q` 下降主要由 query_only `support_log_odds` 上升驱动（d497 .499→.845、d957 .360→.571），而 own 值基本不变，primary（own−donor）仍在容差内。
+
+因此原 `L_sm` 的零损失集包含“所有样本 q 共线/常值”的塌缩解；原 stop-grad anchor 与 variant 共享 SAP 权重，base 自身也会漂移；必须同时加入**参考锚点**、**跨图像分离约束**与 **SAP 信任域/优化隔离**，而不是仅调小 λ。
+
+**修复目标（几何锚定 + 分离 + 信任域）。** 记当前读出 \(q_\theta(c)\)、单位化 \(\hat q\)，以及冻结参考（E008 s6500 的冻结 SAP 读出，或慢 EMA SAP 副本）\(q^\star(c)\)（anchor/reference 全 stop-grad）。对 base \(c_0\)、style/meta variant \(c'\in\{c_s,c_m\}\) 与来自历史步的 detached base 读出队列 \(\mathcal Q_i\)（FIFO/EMA，容量 \(K\ge2\)，不是当前 batch 统计），定义
+\[
+\ell_{\rm ref}(q;q^\star)
+=1-\langle \hat q,\hat q^\star\rangle+\beta\|q-q^\star\|^2,\qquad \beta>0,
+\]
+\[
+\ell_{\rm sm}^{\rm geo}(q';q_0)
+=1-\langle \hat q',\operatorname{sg}(\hat q_0)\rangle,
+\]
+\[
+\ell_{\rm sep}(q';q_0;\mathcal Q_i)
+=\operatorname{relu}\!\left(
+\max_{b^-\in\mathcal Q_i}\langle \hat q',\hat b^-\rangle
+-\langle \hat q',\operatorname{sg}(\hat q_0)\rangle+m
+\right),\qquad m>0,
+\]
+\[
+\mathcal L_{\rm geo}
+=\lambda_{\rm sm}\sum_{c'\in\{c_s,c_m\}^{\rm present}}
+\left(\ell_{\rm sm}^{\rm geo}(q_\theta(c');q_\theta(c_0))
++\lambda_{\rm sep}\ell_{\rm sep}(q_\theta(c');q_\theta(c_0);\mathcal Q_i)\right)
++\lambda_{\rm ref}\ell_{\rm ref}(q_\theta(c_0);q^\star(c_0))
++\lambda_{\rm tr}\left\|\theta_{\rm SAP}-\theta_{\rm SAP}^\star\right\|^2 .
+\]
+所有 \(\lambda_{\rm sm},\lambda_{\rm ref},\lambda_{\rm sep},\lambda_{\rm tr}\ge0\)；第一项约束符号与实现口径可按正因子并入 λ；参考项同时约束方向（余弦）与范数/尺度（MSE），因为纯余弦对径向尺度不变，无法阻止 E063 观察到的 q 范数方差塌缩。若采用更强版本，可将 \(\ell_{\rm sm}^{\rm geo}\) 的 anchor 直接换为 \(\hat q^\star(c_0)\)；在 \(\ell_{\rm ref}=0\) 时两者零损失集相同。SAP 的 SMI 梯度应使用独立（不超过 base 的）学习率/参数信任域，避免继承 `semantic_pool_lr_scale=10.0` 的放大。
+
+**修复项的代数证明（Lean L-SMI-12..15）。**
+1. **参考锚点（L-SMI-12a/b/c）。** 对任意 \(x,r,\beta\ge0\)，\(\ell_{\rm ref}\ge0\)；当 \(\beta>0\) 且 \(x\neq0\) 时，\(\ell_{\rm ref}(x;r)=0\iff x=r\)，否则严格为正。因此常数方向塌缩（所有图像 \(q=u\)）对 \(u\neq q^\star(c_0)\) 不可能是零损失解；范数差项也阻断径向尺度整体收缩。
+2. **跨图像分离 hinge（L-SMI-13a/b/c）。** \(\ell_{\rm sep}\ge0\)，且为 0 当且仅当正对比负的余弦差至少为 \(m\)。若所有读出塌缩到同一单位方向 \(u\)（\(x=b^+=b^-=u\)），则 \(\langle u,u\rangle=1\)，从而 \(\ell_{\rm sep}(u;u,u)=m>0\)；因此常数方向塌缩被分离项严格惩罚。
+3. **联合零损失排除（L-SMI-14）。** 若 \(u\) 为单位塌缩方向且 \(u\ne r\)、\(\beta>0\)、\(\lambda_{\rm ref}>0\)、\(\lambda_{\rm sep}>0\)、\(m>0\)，则
+\[
+\lambda_{\rm ref}\ell_{\rm ref}(u;r,\beta)
++\lambda_{\rm sep}\ell_{\rm sep}(u;u,u;m)>0.
+\]
+因此原 \(L_{\rm sm}\) 的全局塌缩见证在几何修复后不再是零损失；零几何损失要求 base 读出贴近各自参考且跨图像保持至少 margin \(m\) 的余弦间隔。
+4. **SAP 信任域（L-SMI-15a/b）。** \(\|\theta_{\rm SAP}-\theta_{\rm SAP}^\star\|^2\ge0\)，且当 \(\lambda_{\rm tr}>0\) 时为零 iff 参数未偏离参考；它约束共享 SAP 参数漂移（防止 10× 学习率把单步更新推入塌缩区），但不单独给出 q 空间的 Lipschitz/收敛保证，需与参考锚点/分离项同用。
+
+**B=1、队列与边界。**
+- \( \ell_{\rm ref} \) 与 \(\ell_{\rm sm}^{\rm geo}\) 均为单配对/单样本局部量，B=1 与梯度累积可估；参考读出可在 base/caption 编码路径复用塔 hidden，不引入 batch 统计；
+- 分离 hinge 只使用历史 detached 队列 \(\mathcal Q_i\)（不使用当前 microbatch 的其它样本）；B=1 时若队列不足 2 条历史 base/q，跳过该样本的分离项（贡献 0），不得把单样本伪造成负样本或常数统计；队列元素的 staleness/刷新频率、有效样本数下界需在预注册与日志中声明，队列项对入队元素 stop-grad；
+- 纯分离项本身在队列空时退化，因此主防塌缩仍由参考锚点（逐样本）承担；不保证真实网络优化收敛、队列分布无偏、四能力/检索提升或 detail 自动保持，仍需新预注册等预算 screen 验证；`val512`/`detail957`/`heldout932` 不参与配对生成或 λ 调参。
+
+### 4. Lean 形式化（`lean-math/LeanMath/Reasoning/StyleMetaInvariance.lean`）
+
+已新增并通过检查的有限维实内积代数命题（都无 `sorry`）：
+- `L_SMI_zero_weight_noop`：\(\lambda_{\rm sm}=0\) 时总损失退化为 \(\mathcal L_{\rm base}\)（权重 0 无操作）；
+- `L_SMI_loss_nonneg` / `L_SMI_loss_le_two`：余弦损失取值范围 \([0,2]\)；
+- `L_SMI_loss_eq_zero_iff_unit_eq`：单位向量上 \(\ell=0\iff x=y\)；
+- `L_SMI_positive_scale_invariance`：正尺度不变性 \(\ell(c x;y)=\ell(x;y)\)（不压缩范数）；
+- `L_SMI_decomp_norm_sq` / `L_SMI_decomp_inner` / `L_SMI_decomp_loss_formula`：正交分解的 Pythagorean 恒等式、内积投影与 \(\cos=\alpha/\sqrt{\alpha^2+\|w\|^2}\)；
+- `L_SMI_decomp_loss_zero_iff`：\(\alpha\ge0\) 时 \(\ell=0\iff w=0\land\alpha>0\)（正交残差与径向分量分离）；
+- `L_SMI_gradient_tangent`：梯度与 \(x\) 正交（切空间更新）；`L_SMI_gradient_ne_zero_of_cos_between`：\(-1<\cos<1\) 时梯度非零；`L_SMI_aligned_loss_grad_zero`：同向时损失与梯度都为 0；
+- `L_SMI_stopgrad_anchor_zero`：stop-grad anchor 对当前在线参数路径导数为 0；`L_SMI_detail_pair_excluded` / `L_SMI_zero_mask_pairs_sum_zero`：detail 权重 0 不贡献损失；
+- `L_SMI_single_pair_batch_loss`：单配对/单 microbatch 损失即配对本身，不依赖 batch 统计（B=1 可估）；
+- 修复方案（§2.2.332 (f)）新增：
+  - `L_SMI_anchor_loss_nonneg` / `L_SMI_anchor_loss_eq_zero_iff` / `L_SMI_anchor_loss_pos_of_ne`：参考锚点 \(\ell_{\rm ref}=(1-\cos)+\beta\|x-r\|^2\) 非负、\(\beta>0,x\ne0\) 时零损失 iff \(x=r\)、偏离参考时严格为正；
+  - `L_SMI_sep_hinge_nonneg` / `L_SMI_sep_hinge_eq_zero_iff` / `L_SMI_sep_hinge_collapse_pos`：分离 hinge 非负、零损失判据，以及所有读出塌缩到同一单位方向时 hinge \(=m>0\)；
+  - `L_SMI_geom_repair_excludes_collapse`：参考锚点与分离 hinge 的联合几何惩罚在塌缩/偏离参考时严格为正；
+  - `L_SMI_trust_region_nonneg` / `L_SMI_trust_region_eq_zero_iff`：SAP 参数信任域项非负且零损失 iff 参数未偏离参考。
+
+Lean 边界：只覆盖上述内积代数、常值 stop-grad 建模、有限配对求和与单负例 hinge 的有限维代数；不证明真实网络优化收敛、反塌缩、语义正确性、detail/四能力保持、跨样本泛化、队列分布、EMA 动力学、SAP 线性化误差、GPU 性能或任何检索/生成收益。验证命令：`cd lean-math && lake env lean LeanMath/Reasoning/StyleMetaInvariance.lean` 与 `lake build LeanMath.Reasoning.StyleMetaInvariance` 通过。
+
+### 5. GPU / 三档规模代价
+
+- **新增前向**：每个可用 style/meta 配对增加一次在线文本编码前向（文本前端、共享 core、语义池化读出）；若 base 读出复用既有 base 文本前向且 anchor detach，则无额外图像/decoder/Flow 前向；若选择 EMA target anchor，则增加 target 文本读出前向及少量 EMA 统计/缓冲。复用现有 `SemPool`/SAP 读出时不新增可训练参数。
+- **显存**：variant 分支需保留文本激活图（约 \(O(L_T d)\) 及文本注意力临时量）；base anchor 走 stop-grad，不保留反向图；多个 style/meta 变体可沿 variant 维拼成一次文本前向以使用 SDPA/FlashAttention 等稠密 GPU 路径，避免逐 token Python 循环。B=1 时单样本仍可前向/反向；梯度累积 \(g\) 不改变单 microbatch 峰值。
+- **FLOPs 与缩放**：额外代价约为 \(|P_{\rm sm}|\cdot C_{\rm text}(L_T,d,\text{layers})\)（另加池化/归一化/损失），\(|P_{\rm sm}|\le2\) 为每样本可用 style/meta 变体数；相对总训练步代价取决于文本塔与图像/decoder 配置，不能宣称可忽略，需在预注册 screen 中实测。tiny CPU 冒烟可运行；0.3B/1B/7B 使用同一路径和同一配置字段，无 GPU-only 依赖、无按规模分叉实现；额外文本前向随文本宽度/层数线性增长，仍保持小 batch 可估且不需要 batch 统计。
+
+### 6. 验收、未实现状态与预注册边界
+
+- **本轮状态**：已实现 opt-in 逻辑并补 CPU 测试：`style_meta_invariance_weight`（默认 `0.0`，CLI `--style-meta-invariance-weight`，resume 可显式覆盖）接入 opt-in 配置与 `forward_losses`/`model.forward`；损失代数核心在 `model/optin/style_meta_invariance.py`；`batch_fn` 通过副作用属性 `last_style_meta_pairs` 提供训练配对（格式 `{"style": {"txt": [B,L], "active": [B]?, "semantic_mask": [B,L]?}, "meta": ..., "detail": ...}`，`detail` 明确忽略；数据侧 `data_prepare/hf_datasets.py` 以 `style_meta_pairs_file`/`style_meta_augment_prob` 支持真实配对增强并按 batch 刷新/清空该属性，`training/losses.py` 支持独立 stop-grad `base` 锚点）；不修改既有默认路径，`weight=0` 时无额外前向/无新增 `parts`/`stats`/`loss_contrib_*` 键。CPU 测试 `dev/common/test_style_meta_invariance.py` 已通过（14 项）。
+- **E063 真实数据 GPU screen（2026-12-29，100 步双臂，不默认化）**：E008 s6500→s6600，A=仅 style/meta 配对数据增强（weight 0）/ B=数据增强+SMI（λ=1.0），`B=1/g=4/seed42`，数据来自训练划分 27,027 图配对表（val512/detail957/heldout932 只评测）。结果：G0/G1 pass（B 臂 active_rows≈.956、SMI loss mean .0647/last .0623、detail_ignored=0），G2 主端点 pass（val512 style+meta `1-cos` 配对差 B−A **−0.1240 [−0.1290,−0.1192]**；style −0.1665、meta −0.0602），**但 G3 失败**：detail497/957 `sd_ce` +0.279/+0.223（容差 +0.15）、`own_minus_q` −0.351/−0.198（容差 −0.05），detail957 image-cluster CI 显著；detail 配对 cos 也被顺带压低（−0.0526），val512 style 检索 top1 .915→.739、mean rank 1.33→8.14，`z_std_txt` −10.4%。裁决 **`screen_fail_guards_or_smi_degraded`**：λ=1 会过度平滑共享文本语义读出、损害 detail 特异性与检索判别性，不符合本节“detail/四能力保持”守卫；不转默认、不扩步、不调 λ 重试、不据此宣称有效，保留 DEV opt-in 默认 0。证据 `experiments/2026-12-29_e063-smi-style-meta-invariance-screen-s100/README.md`。
+- **修复方案推导与实现（2026-12-30，已实现 opt-in 默认 0）**：基于 E063 的 q 空间塌缩诊断，新增 §3(f) 推导与 Lean `L-SMI-12..15`（base 参考锚点 `1-cos+β‖q−q*‖²`、跨图像分离 hinge、SAP 信任域/优化隔离、联合排除塌缩）；`cd lean-math && lake env lean LeanMath/Reasoning/StyleMetaInvariance.lean` 与 `lake build LeanMath.Reasoning.StyleMetaInvariance` 已验证通过（仅 Mathlib 既有 module warning）。几何修复项已以 opt-in 接入 `model/optin/style_meta_invariance.py`/`training/losses.py`（默认 `weight=0` 与几何字段默认 0/`sap_grad_scale=1.0` 无操作；冻结 SAP 快照参考、历史 detached base FIFO 队列 `K=16`、SAP 信任域、SMI→SAP straight-through 梯度缩放；CPU 测试 25 项通过（含 SMI 运行态 ckpt 持久化/resume 与 device/dtype 迁移））。
+- **E074 几何修复等预算 GPU screen（2026-12-30，100 步双臂，不默认化）**：E008 s6500→s6600，A=`aug_only`（weight 0）/ B=几何修复包（`λ_sm=1.0, λ_ref=1.0, β=0.02, λ_sep=0.5, m=0.1, K=16, λ_tr=0.001, sap_grad_scale=0.1`），预注册并新增 q 几何反塌缩守卫 G3b。裁决 **`screen_pass_smi_geom_screen`**（G0/G1/G2/G3/G3b 全 PASS）：G2 val512 style+meta `1-cos` 配对差 **−0.0218 [−0.0233,−0.0204]**（style −0.0301、meta −0.0093）、detail 保持 −0.0063；G3 detail497/957 `own_minus_q` +0.150/+0.113、`sd_ce` +0.083/+0.057、`qc_ce` +0.046/+0.049、`a_text_ce` −0.016、`a_image_mse` +3.1e-5，均在容差内；G3b base q offdiag .171→.242、anisotropy .415→.493、norm_std 比 .808、style 检索 top1 .915→.910/mean rank 1.33→1.37（对照 E063 .806/.898/.30/.739/8.14）。残余：q 仍温和漂移/范数均值 −17%、效果幅度约为 E063 的 18%、单 seed/100 步/固定几何包（B−A 整包因果）、cluster CI 宽（deff 5–13）、未测四能力/heldout932；首轮 B 因无配对 microbatch ref 硬报错退出、修复旁路后重跑，A 臂复用并记录代码差异边界。**仍仅保留 DEV opt-in，不默认化、不调参重试**；证据 `experiments/2026-12-30_e074-smi-geom-repair-screen-s100/README.md`。
+- **E075 几何修复包等预算 5 臂消融（2026-12-30，100 步五臂，不默认化）**：E008 s6500→s6600，同轮 A=`aug_only`（weight 0）；处理臂均含 vanilla SMI `λ_sm=1.0`，分别仅加 `ref`（ref_only）/ 仅加 `sap_grad_scale=.1`（gs_only）/ 仅加 `sep+queue`（sep_only）/ 完整包 `full_geom`（=E074 B，含 trust）。前置只读审计确认 4% 无配对 microbatch 为 val/heldout 泄漏隔离（27,027/29,000 配对、确定性 400 行中 13 行被排除；预测 `active_rows=0` 步与实测一致），非 loader bug；工程上把 SMI 运行态写入 ckpt `smi_state` 并支持 resume 迁移恢复（smoke s6502→s6504 `sap_params=True queue_count=8`）。裁决 **`screen_pass_geom_ablation_screen`**（五臂 G0/G1 全过、`full_geom` G2/G3/G3b 全过并复现 E074）。G2 style+meta `1−cos` T−A：ref_only **−0.0406**、gs_only **−0.0277**、sep_only **−0.1281**、full_geom **−0.0218 [−0.0233,−0.0204]**。子臂：ref_only G3 `own_minus_q` −.089/−.087 与 G3b offdiag/aniso Δ+.138/+.142 FAIL；gs_only G3b 过（Δ+.085/+.092）但 G3 `own_minus_q` −.224/−.134 FAIL；sep_only 强烈塌缩（`sd_ce` +.649/+.539、`own_minus_q` −.357/−.225；offdiag .831/aniso .912/norm_std 比 .272/style top1 .730/mean rank 8.89，同 E063 型）；仅 `full_geom` 全过（`sd_ce` +.083/+.057、`own_minus_q` **+.150/+.113**、offdiag +.071/aniso +.078/norm_std 比 .808）。结论：任单子臂均不能同时守住 G3+G3b，且三单子臂 `own_minus_q` 均负而 full_geom 反转为正，存在强组件协同/交互；`trust` 仅在 full_geom 不可单独归因。仍仅保留 DEV opt-in，不默认化、不调参重试；无新公式/Lean 命题。证据 `experiments/2026-12-30_e075-smi-geom-ablation-s100/README.md`。
+- **E087 几何修复晋升确认 Stage 1（2026-12-31，seed42 200 步四臂，不默认化；Stage 2 未启动）**：E008 s6500→s6700，`aug_only`/`full_geom`/`no_trust`(trust=0)/`no_gs`(gs=1.0)，G0/G1 全过、seed42 s6501–6600 与 E075 逐标量 max diff=0（确定性复现）。G2 全过：style+meta 配对差 full −0.03330 [−0.03516,−0.03157]、no_trust −0.03357、no_gs −0.06209（detail 保持均过）；G3 full/no_trust 过（detail957 sd_ce +0.0046、own_minus_q +0.033；497 +0.153），no_gs FAIL（sd_ce +0.530/+0.597、own_minus_q −0.052/−0.055）。**G3b FAIL**：full offdiag +0.0949 过但 anisotropy **+0.10303 > +.10**；no_trust +0.10117 FAIL；no_gs +0.235/+0.225 FAIL。**G4 heldout932 FAIL**：full 仅 T2T `prefix_usage_gain` Δ **−1.16712**（A −1.4635→T −2.6306；ce_own +0.131 过、specificity −0.037 过；I2T/T2I/I2I 全过）；no_trust 三项 T2T FAIL（ce_own +0.345 等）；no_gs G4 全过。G5 留一：B−C style_meta +0.00028（trust 几乎中性/冗余）、B−D +0.02880（去 gs 放大 style 效应但 G3/G3b 崩坏→gs 是 detail/几何守卫关键）。裁决 **`stage1_fail_full_geom`**（分析层修正未启动 Stage2 被误计 missing，门限未改；amendment SHA `1f41d44b…3ac1a`）；默认全关不变，不修 Stage2、不调参/不重试；完整结果见 `experiments/2026-12-31_e087-smi-geom-promotion-s200/README.md`。
+- **预注册 screen 原则**：E063 已按等预算两臂（仅数据增强 vs 数据增强+SMI）、固定步数/数据/seed/评测集执行；后续若重启必须新预注册（更小 λ/显式 detail 保持/几何正则方案）并重新走门禁，不得在 `val512`/`detail957`/`heldout932` 上调 λ 或调参重试。
+- **必须守卫**：detail 保持（detail957）、base 语义/检索（val512）、held-out 泛化（heldout932，只评测）、四能力（I2T/T2I/文本生成/图像生成）、训练健康与反塌缩（有效秩/谱/梯度范数/损失有限性）、style_framed 检索与配对语义差；预先声明主门、非劣界和停止规则，负结果按实验纪律归档而不是调参续跑。
+- **未证项**：最优 λ、在线 base stop-grad 与 EMA 锚点选择、SAP vs semantic-masked pooling 的交互、共享 encoder 下 detail/四能力保持（E063 λ=1 已显示 detail 守卫失败）、JEPA/recon/跨模态损失竞争、多 seed 稳定性、长程稳定性、T2I/T2T 生成端点、heldout932 与真实 GPU 规模收益均未验证；不得把本节 Lean 代数结论或 E063 的 G2 收缩写成训练收益或默认启用依据。
+
+
+<a id="sec-2.2.333"></a>
+## §2.2.333 SPT 闭式 OU 平稳高斯纤维头与预测 NLL 端点（DEV；2026-12-29；数学推导 + Lean `SptOuFiber.lean`；opt-in 默认关闭；E064 已执行 `screen_pass_spt_ou_fiber_optin`，增益主要是方差校准）
+
+### 1. 问题、E061 失败根因与相对 §4.3 的缺口
+
+§2.2.331 与 `docs/z-spt-submersion-noise-session.md` §4.3/§8 明确记录：`model/optin/spt_fiber_decoder.py` 仍是乘积度量下的 rectified-flow 端点特例，未实现 OU / $\Sigma(z^*)$ 协方差注入；E061（E058-new s100→s200，100 步 ctrl vs fiber）在 G2 held-out decoder 端点失败：d497 image improvement $-14.87$ / text $-161.07，d957 $-14.61$ / $-163.78$（CI 全 <0），采样残差 MSE $\approx 0.92\text{–}1.08$ 接近初始 $N(0,I)$ 单位能量（目标残差能量仅 image $0.079$ / text $0.0058$），CFM 首 20 步到末 20 步 image $1.078\to1.034$、text $0.999\to0.938$。
+
+根因不只是“100 步没学会”，而是**模型与端点双重错配**：
+
+1. **不可预测细节的 MSE 端点不可改进。** 设 $z^*$ 固定时残差 $R=Y-b_\theta(z^*)$ 条件均值为零（基座 decoder 已由 MSE 训练到条件均值附近）。对任意均值修正 $m(z^*)$，
+   $$\mathbb E\|R-m(z^*)\|^2=\mathbb E\|R\|^2+\mathbb E\|m(z^*)\|^2\ge \mathbb E\|R\|^2,$$
+   等号仅在 $m\equiv0$；再叠加采样方差 $\mathbb E\|\sqrt{v}\,\xi\|^2>0$ 只会更差。因此 E061 的“采样残差相对零残差的 MSE 改进”对均值零的不可预测细节结构性不可能为正，这不是调步长/调学习率能修好的。
+2. **从 $N(0,I)$ 学小能量残差的 CFM 收敛过慢。** 目标 $r_1$ 能量约 $10^{-2}$，但 $r_0\sim N(0,I)$ 能量为 $1$，最优速度近似 $-r_0$；100 步优化下 CFM 几乎停在初始高度。OU 平稳分布是闭式高斯，不需要迭代 Euler 积分。
+
+故本轮改为实现 §4.3 已经推导但未落地的**闭式 OU 平稳高斯纤维头**，并把评价端点改为对不可预测细节正确的**预测负对数似然（NLL）/校准**，而不是相对零残差的 MSE。
+
+### 2. 闭式 OU 平稳高斯纤维模型
+
+设 SPT 语义目标 $z^*$（detached）与确定性基座输出 $b_\phi(z^*)$；图像细节目标为归一化图像 patch 相对基座的残差
+$$r = y_{\rm norm\_patch} - b_\phi(z^*) $$
+（与 §2.2.329/E061 的图像 fiber 目标同定义）。纤维头参数 $\psi$ 从 $z^*$ 逐 token 预测均值与对角方差：
+$$m_\psi(z^*)\in\mathbb R^{P},\qquad \ell_\psi(z^*)\in\mathbb R^{P},\qquad v_\psi(z^*)=\exp\!\big(\operatorname{clamp}(\ell_\psi,-c_{\min},c_{\max})\big)>0,$$
+条件细节分布取闭式高斯
+$$p_\psi(r\mid z^*)=\prod_{j=1}^{P}\mathcal N\!\big(r_j;\,m_{\psi,j}(z^*),\,v_{\psi,j}(z^*)\big).$$
+这正是 §4.3 OU 纤维过程 $r_{k+1}=(1-\eta\lambda)r_k+\eta\lambda m+\sqrt{\eta}\Sigma_{\rm inj}^{1/2}\xi_k$ 的平稳分布：其不动点协方差为 $\Sigma(z^*)$，取 $m=m_\psi(z^*)$、$\Sigma(z^*)=\operatorname{diag}(v_\psi(z^*))$，将注入协方差取 $\Sigma_{\rm inj}=\lambda(2-\eta\lambda)\Sigma(z^*)$ 即得同一平稳高斯；推理时直接闭式采样
+$$r=m_\psi(z^*)+\sqrt{v_\psi(z^*)}\odot\xi,\qquad \xi\sim\mathcal N(0,I_P),$$
+无 Euler 离散误差与步数预算，且噪声只存在于 fiber/输出侧，**不进入共同 Z、不写回 $z^*$**。文本模态的 decoder logits 本身已是离散 token 上的条件 softmax 纤维分布，不需要额外高斯头；本节首轮只覆盖连续图像细节 fiber。
+
+### 3. 目标函数、最优性与性质
+
+**高斯 NLL（预测对数似然）目标。** 对有效 token/维度取均值：
+$$\mathcal L_{\rm OU}
+=\frac12\,\mathbb E_{\rm valid}\!\left[
+\frac{\|r-m_\psi(z^*)\|^2_{v^{-1}}}{P}
++\frac1P\sum_{j=1}^{P}\log v_{\psi,j}(z^*)
++\log(2\pi)\right],$$
+实现中省略常数 $\frac12\log(2\pi)$。等价记单点风险 $g(r,m,v)=\frac12\big((r-m)^2/v+\log v\big)$。
+
+**(a) 均值最优。** 固定 $v>0$，有恒等式
+$$g(r,m,v)=g(r,r,v)+\frac{(r-m)^2}{2v}\ge g(r,r,v),$$
+等号 iff $m=r$。因此总体最优 $m_\psi^*(z^*)=\mathbb E[r\mid z^*]$；零初始化末层使初始 $m=0$、初始输出等于基座 $b_\phi(z^*)$（不破坏旧路径），但 $r\ne0$ 时 $\partial g/\partial m=-(r-m)/v\ne0$，零头仍获得非零梯度，不会被锁死。
+
+**(b) 方差最优与 AM-GM。** 固定 $c=(r-m)^2>0$、$v>0$：
+$$\frac{c}{v}+\log v\ge 1+\log c,$$
+等号 iff $v=c$。证明：令 $u=c/v>0$，则 $\log c-\log v=\log u\le u-1=c/v-1$，整理得 $1+\log c\le c/v+\log v$；由 $\log u<u-1$ 对 $u\ne1$ 严格，等号 iff $u=1$ 即 $v=c$。因此在期望意义下最优 $v_\psi^*(z^*)=\operatorname{Var}(r\mid z^*)$，对角方差是异方差细节不确定性的最优（逐维）校准；$\ell$ 的 clamp 与下界 $v>0$ 保证 $v$ 严格正、fiber 不退化。
+
+**(c) 相对常方差的严格收益分解。** 设 $v^*(z^*)=\operatorname{Var}(r\mid z^*)$、常方差基线 $v_0>0$、$\bar v=\mathbb E[v^*]$。高斯 NLL 相对常方差基线的期望改进为
+$$\Delta=\frac12\mathbb E\!\left[\frac{v^*}{v_0}+\log v_0-1-\log v^*\right]
+=\frac12\underbrace{\left(\frac{\bar v}{v_0}-1-\log\frac{\bar v}{v_0}\right)}_{\ge0\ \text{AM-GM}}
++\frac12\underbrace{\big(\log\bar v-\mathbb E\log v^*\big)}_{\ge0\ \text{Jensen, 异方差可预测性}}\ge0,$$
+等号当且仅当 $v^*$ 为常数且 $v_0=v^*$。这说明异方差头相对全局常方差的收益来自两部分：全局尺度校准 + 逐 token/逐图条件方差的可预测性；不是靠输出变小/变大方差作弊。
+
+**(d) 不可预测细节的 MSE 端点边界（解释 E061）。** 对任意有限残差集 $\{r_i\}_{i=1}^n$ 且 $\sum_i r_i=0$、常值均值预测 $m$：
+$$\frac1n\sum_i(r_i-m)^2=\frac1n\sum_i r_i^2+m^2\ge\frac1n\sum_i r_i^2,$$
+等号 iff $m=0$。所以对零均值不可预测细节，MSE 端点必然惩罚任何非零均值修正或随机残差采样；正确评分规则是 NLL/校准，而非 MSE 改进。E061 的失败应归因到模型+端点双重错配，不可用“调大 fiber 权重/步数/学习率”重试同一端点。
+
+**(e) 闭式采样矩与不塌缩。** 对 Rademacher 纤维噪声 $\xi=\pm1$，$r_\pm=m\pm\sqrt v$ 满足平均 $m$、平均平方偏差 $v$、平均二阶矩 $m^2+v$；当 $m=0,v>0$ 时平均二阶矩 $=v>0$，不落到无噪点 $(z^*,0)$；每个 $v_j>0$ 保证采样细节非退化。与 §2.2.329 的 CFM 采样相比，无需 floor 投影即可保证能量下界 $v$（实现仍保留数学下界）。
+
+**(f) Stop-grad 与角色分离。** 实现中 $z^*$ 与基座 $b_\phi(z^*)$、目标 $r$ 全部 detach，$\mathcal L_{\rm OU}$ 只训练纤维头 $\psi$；因此不把任何梯度/噪声写入共同 Z，不直接改变基座 encoder/decoder，也不引入 encoder 私有旁路（head 只读 $z^*$，符合 Architecture §2.2）。代价是基座能力保持几乎机械成立；纤维头自身通过 NLL 学习细节分布，是否提升真实生成质量需独立评测。
+
+### 4. 实现映射、参数量与测试
+
+- 新模块 `model/optin/spt_ou_fiber.py`：`SptOuFiberHead(d_cond=cfg.dim, fiber_dim=patch_output_dim, hidden)`；`nn.Sequential(LayerNorm, Linear(d,h), SiLU, Linear(h, 2P))` 共享主干、分别输出 `mean`（末层权重/偏置零初始化）与 `logvar`（权重零、偏置 `log(init_var)` 初始化），`logvar` clamp 到 `[min,max]`；`__init__` 用 `torch.random.fork_rng` 隔离初始化 RNG 流，使开关不改变基座训练随机序列；`loss(z*, target, valid)` 返回 NLL 与 mean energy/variance target energy 诊断；`sample(z*, valid, generator)` 返回 $m+\sqrt v\odot\xi$；`decode_image(base_image, z*, valid, generator)` 叠加 unpatchify 后的采样残差。
+- 配置/CLI/resume：`spt_ou_fiber_enabled`（默认 False）、`spt_ou_fiber_image_weight`（1.0）、`spt_ou_fiber_hidden`（128）、`spt_ou_fiber_init_var`（1.0）、`spt_ou_fiber_logvar_min/max`（-8/4）、`spt_ou_fiber_stopgrad_cond`（True）；接入 `model/optin/config.py`、`model/config.py` 校验（需 `spt_enabled=True`，与旧 `spt_fiber_decoder_enabled` 互斥）、`model/jepa.py` 末尾注册、`training/optin/cli.py`、`training/train.py` resume 显式覆盖与 optimizer 新参数分组、`training/losses.py` 在 `spt_ou_fiber_image` 贡献键/health stats 中记录 `spt_ou_fiber_image_loss/mean_energy/var_mean/target_energy/valid`。默认关闭时零新增参数/状态/日志键，旧路径逐位不变。
+- 参数量（$P=768$）：`hidden=128` 时仅 $256\times128+128\times1536\approx0.23\text{M}$（0.3b SigLIP2 图像），远小于 E061 velocity field 的 1.62M；tiny patch8（$d=64,P=192$）约 0.06M。
+- B=1 / 梯度累积：每 token 风险只依赖单样本内部残差与头预测，无 batch 统计/跨样本队列；$B=1$、任意 $g$ 可估；推理单次前向 + 一次元素级采样。
+- 三档规模与 GPU：头为 token-wise 小 MLP，无 attention/序列二次项，算子为 LayerNorm/GEMM/SiLU，bf16/AMP/compile 友好；tiny CPU 秒级、0.3b/1b/7b 仅随 $d$ 与 $P$ 线性/双线性增长，同一配置字段可切换，无 GPU-only 依赖。
+- 测试 `dev/common/test_spt_ou_fiber.py`：NLL 非负下界/最优均值方差性、零初始化恒等、logvar clamp 与严格正方差、采样矩/非退化、detach 不写回 Z 梯度、配置校验、tiny 接线与默认关闭零差异。
+
+### 5. Lean 形式化（`lean-math/LeanMath/Reasoning/SptOuFiber.lean`）
+
+已通过 `lake env lean` 与 `lake build LeanMath.Reasoning.SptOuFiber`（无 sorry）：
+- `L_OU_mean_opt`：固定 $v>0$ 时 $g(r,r,v)+\frac{(r-m)^2}{2v}=g(r,m,v)$，故 $g(r,r,v)\le g(r,m,v)$ 且等号 iff $m=r$；
+- `L_OU_amgm` / `L_OU_nll_bound`：$c>0,v>0$ 时 $1+\log c\le c/v+\log v$ 且等号 iff $v=c$；由此 $g(r,m,v)\ge\frac12(1+\log(r-m)^2)$ 等号 iff $v=(r-m)^2$；
+- `L_OU_unpredictable_mse`：零均值有限残差对任意常值 $m$ 有 $\frac1n\sum(r_i-m)^2=\frac1n\sum r_i^2+m^2\ge\frac1n\sum r_i^2$，等号 iff $m=0$；
+- `L_OU_sample_moments`：Rademacher 采样 $m\pm\sqrt v$ 的均值/平方偏差/二阶矩，$m=0,v>0$ 时二阶矩严格正；
+- `L_OU_zero_mean_identity`：零均值头不改变基座恒等路径。
+
+Lean 边界：只覆盖标量/有限样本代数、AM-GM 与矩恒等式；不证明真实数据分布下样本估计方差的偏差、网络逼近能力、训练收敛、跨 token/跨图联合协方差、随机数质量或生成质量收益；Jensen 分解只作为实分析命题在正文给出，未纳入 Lean。
+
+### 6. 实验预注册边界与未证项
+
+- **E064（已预注册，Q0393）**：从 E058-new s100 ckpt 续训 100 步（s200），`ctrl`（`spt_ou_fiber_enabled=0`）vs `ou`（开启图像 OU 头，`weight=1.0`）；单变量、同数据/种子/步数/评测 manifest，冻结代码快照。主端点：held-out detail497/957 图像残差的**预测高斯 NLL 相对单位 $N(0,I)$ 零均值基线的增益 `nll_gain_unit`**（record bootstrap CI 下界 >0）与校准 `chi2∈[0.1,10]`，辅以均值修正 MSE 改善、相对逐记录 oracle 能量基线的 `nll_gain_energy` 诊断；G1 机制（头参数有限/非零、logvar 非恒定、NLL 首末下降）；G3 基座非劣守卫（既有 detail497/957 `sd_ce/qc_ce/primary/own_minus_q` 等）。停止规则：主端点 CI 越过 0 或基座非劣失败即 `screen_fail`，不调参续跑；不把 NLL 改善当作生成质量/源使用提升。
+- **E064 结果（2026-12-29，已验证）**：Q0393/L1230 完成，裁决 `screen_pass_spt_ou_fiber_optin`（G0/G1/G2/G3 全 PASS）。训练 100 步内 `spt_ou_fiber_image_loss` 前20 0.02991→后20 −0.75542、`var_mean` 0.9688→0.1033、`logvar_std` 0.0062→0.3861、`mean_energy` 仅 0.0020。Held-out detail497/957：`nll_gain_unit` **0.7831 [0.7667,0.7995] / 0.7808 [0.7693,0.7924]**、`chi2` **1.029 / 1.039**、`n_ok` 497/497 与 957/957、`n_errors=0`、ctrl `present=false`。**严格诊断边界**：`nll_gain_energy` 为 **−0.0635 / −0.0599**（未超过逐记录 oracle 能量匹配基线），且模型 `nll_model` −0.7437/−0.7409 比 held-out split 均值 target_energy 的 oracle 常数方差基线 −0.7696/−0.7652 还差约 **0.025/0.024**、`mse_improvement` −0.0082 / −0.0061（均值头无 MSE 改善）、`mean_energy≈5.9e−4`、`var_error_corr` 仅 0.062/0.060、`var_mean` 0.0882/0.0878 ≈ `target_energy` 0.0789/0.0796。G3 全部在容差内，但 ou vs ctrl 的 `qc_ce +0.0659/+0.0645` 与 primary `−0.0199/−0.0178` 在配对 variant-cluster CI 下显著（容差内方向性副作用，不作 base 改进证据）。结论：该短续训下 OU 头可学**校准的预测方差/尺度与 logvar 条件变化**并大幅超过 $N(0,I)$ 单位基线，但增益主要来自方差校准而非精细条件残差结构；不默认化、不扩步/扫参重试，默认仍关闭。证据 [E064](../../experiments/2026-12-29_e064-spt-ou-fiber-e058-s200/README.md)。
+- **E064 后续端点修正（DEV，未预注册/未实现）**：E064 的 `nll_gain_unit` 相对 $N(0,I)$ 过松，且 `nll_model` 比 held-out split 均值能量的 oracle 常数方差还差约 0.025/0.024，`var_error_corr≈0.06` 说明当前 logvar 变化主要未对齐真实残差。若继续 OU 线，下一轮应先做只读诊断/预注册端点修正：在训练集拟合参数无关基线 B1=全局标量方差 $N(0,v_g I)$、B2=逐维度/逐位置方差 $N(0,\operatorname{diag}v_{pos,dim})$（均不使用 $z^*$），主端点改为 `nll_gain_over_B2 = NLL_B2 − NLL_OU`（held-out record bootstrap CI 下界 >0），辅以逐 token/维 `var_error_corr` 或条件校准改善与逐记录 oracle 能量诊断；并单独报告 `m=0` 消融以隔离均值头贡献。若连 B2 都不能超过，则说明 $z^*$ 未能条件化细节方差，停止扩大 OU 头/协方差复杂度；只有确认条件方差信号后再评估 §2.2.334 低秩协方差扩展与多 seed。
+- **E065 结果（2026-12-30，只读诊断，已验证）**：固定 E064 `ou` ckpt 在 detail497/957 上做 2-fold cross-fit 参数无关零均值方差基线（`B_scalar/B_pos/B_dim/B_posdim`，均不使用 $z^*$，NLL 同口径省略 $\log2\pi/2$；`gain_model_vs_X=NLL_X−NLL_model`，正=模型更好）。两 split `nll_model` **−0.74366/−0.74094** 显著差于全部静态基线：scalar −0.76962/−0.76517、pos −0.77188/−0.76770、dim −0.76988/−0.76541、posdim −0.77188/−0.76786；`gain_model_vs_scalar` **−0.02595 [−0.02864,−0.02325] / −0.02423 [−0.02616,−0.02238]**、`gain_model_vs_posdim` **−0.02822 [−0.03090,−0.02518] / −0.02692 [−0.02877,−0.02507]**（全部 CI 上界 <0）；`m=0` 消融仍差于 posdim 约 0.026，且原均值头相对 `m=0` 略增 NLL（d497 `gain_model_over_m0` −0.00265 CI 排除 0）。`var_error_corr` 仅 0.062/0.060，全局 pooled token corr 0.0475/0.0477、log 相关 0.012/0.013，但位置均值 profile 相关 ~0.398/0.379。结论：E064 的 `nll_gain_unit` 大幅正值完全可由尺度从 1 调到 ≈0.08 解释，**未学到超过静态方差表的 $z^*$ 条件细节结构**；停止对角 OU 头扩展与直接实现 §2.2.334 低秩协方差，默认保持关闭。证据 [E065](../../experiments/2026-12-30_e065-ou-baseline-diag/README.md)。（首轮 `B_pos` 分母漏乘 $F$ 的脚本 bug 已修复重跑；首轮归档在 `attempt1_pos_scale_bug_raw/`，模型读数与 E064 逐位一致。）
+- **E066 结果（2026-12-30，只读收敛性诊断，已验证）**：为排除“E064 头仅 25 次 optimizer 更新（约 25.6k token）而欠训练”的混淆，固定 E064 `ou` ckpt 捕获冻结 $(z^*,\text{target})$ 特征，在 E065 同一 2-fold split 上训练 fresh probe（固定 2500 步 × 4096 token ≈10M token，约 E064 头 token 量 400 倍）：`P_ou` 为精确 `SptOuFiberHead` 架构，`P_resid` 为最优静态 posdim 方差表 + 零初始化 MLP 残差 logvar（均值 0）。两 split 原 ckpt NLL sanity `−0.74366/−0.74094` 与 E065 一致；步 2500 `P_ou` **−0.40016/−0.63552**、`P_ou_m0` −0.62522/−0.71567、`P_resid` **−0.71603/−0.73145**，全部显著差于静态 `B_posdim`（−0.77188/−0.76786；`gain_ou_probe_vs_posdim` **−0.37172/−0.13234**、`gain_ou_probe_m0_vs_posdim` −0.14666/−0.05219、`gain_resid_probe_vs_posdim` **−0.05585/−0.03642**，CI 上界 <0），也差于原 ckpt。训练 NLL 降至约 −1.0，但 held-out 随步数单调变差（过拟合记录特异 $z^*$ 信息）；d957 step500 曾接近 posdim，但 d497 同一步仍差约 0.016–0.021。结论：E064 失败**不是单纯欠训练**，当前冻结 $z^*$ 无可迁移、超过静态位置×维方差表的对角条件方差信号证据；维持停止 OU/低秩扩展与默认关闭。证据 [E066](../../experiments/2026-12-30_e066-ou-head-convergence-diag/README.md)。
+- **未证项**：最优 hidden/init_var/clamp；是否应与基座 decoder 联合梯度（当前 detach 只练头）；文本模态是否需高斯 hidden 头（当前由 logits 范畴分布承担）；真实图像细节感知质量、跨模态源特异性与多 seed 稳定性均未验证。默认保持关闭，不改变生产默认路径。
+
+---
+
+## §2.2.334 SPT 闭式 OU 纤维头的低秩+对角协方差扩展（DEV；2026-12-29；数学推导 + Lean `SptOuFiberLowRank.lean`；未实现/未预注册）
+
+状态：DEV 候选理论；不改默认、未实现、未新增测试或预注册。动机来自 §2.2.333 与 `docs/z-spt-submersion-noise-session.md` §4.3/边界：对角 OU 头 $p_\psi(r\mid z^*)=\mathcal N(m_\psi(z^*),\operatorname{diag}v_\psi(z^*))$ 假设残差各维/各 patch 条件独立，而自然图像细节残差存在跨通道、跨 patch 相关性（曝光/对比度/纹理方向/混叠等），且 §4.3 的 OU 平稳协方差本身是一般 $\Sigma(z^*)$。本节给出 $D+L L^\top$ 低秩+对角协方差扩展的闭式推导、等价/最优性与实现约束。E064 读数已出：对角 OU 头通过预注册主端点（`nll_gain_unit`≈0.78、`chi2`≈1.03）但严格诊断 `nll_gain_energy` 为负（−0.06）、均值头无 MSE 改善、`var_error_corr` 仅 0.06；E065 只读诊断进一步证明 E064 OU 头 held-out NLL 显著差于全部参数无关静态方差基线（scalar/pos/dim/posdim 均好 0.024–0.028 NLL，CI<0），当前收益只来自尺度/静态方差校准。因此低秩扩展保持 DEV、停止实现与扩展；若未来重启，必须先证明存在超过静态方差表的条件方差信号并另行预注册更严格端点，不能把本节当作已验证方案。
+
+### 1. 模型与 OU 平稳分布
+
+条件 $z^*$（detached）下定义
+$$p_\psi(r\mid z^*)=\mathcal N\!\big(m_\psi(z^*),\ \Sigma_\psi(z^*)\big),\qquad
+\Sigma_\psi(z^*)=D_\psi(z^*)+L_\psi(z^*)L_\psi(z^*)^\top,$$
+其中 $D_\psi=\operatorname{diag}(d_\psi)$、$d_{\psi,j}=\exp(\operatorname{clamp}(\ell_{\psi,j},-c_{\min},c_{\max}))>0$、$L_\psi\in\mathbb R^{P\times k}$、$k\ll P$；$k=0$ 严格退化为 §2.2.333 对角头，$k\ge P$ 覆盖任意对称正定协方差（先验取满秩时要付可辨识与正则代价，见 §4）。设 OU 纤维过程
+$$r_{k+1}=(1-\eta\lambda)r_k+\eta\lambda m+\sqrt{\eta}\,\Sigma_{\rm inj}^{1/2}\xi_k,\qquad
+\xi_k\sim\mathcal N(0,I_P),$$
+记 $a=\eta\lambda$。均值递推 $\mu_{k+1}=(1-a)\mu_k+am$ 的不动点为 $m$；协方差递推 $C_{k+1}=(1-a)^2C_k+\eta\Sigma_{\rm inj}$。取 $\Sigma_{\rm inj}=\lambda(2-\eta\lambda)\Sigma$，则 $\eta\Sigma_{\rm inj}=a(2-a)\Sigma$，对 $a\notin\{0,2\}$ 唯一平稳协方差为 $C=\Sigma$：
+$$C=(1-a)^2C+a(2-a)\Sigma,\quad 1-(1-a)^2=a(2-a)\ne0\ \Rightarrow\ C=\Sigma.$$
+（Lean `L-OLR-1` 形式化了该标量不动点唯一性。）因此任意 $D+L L^\top$ 都可由适当的 OU 注入协方差实现，且噪声只存在 fiber/输出侧，不写入共同 $Z$。
+
+### 2. 闭式采样、矩与非退化
+
+推理时取独立的 $\xi\sim\mathcal N(0,I_k)$、$\zeta\sim\mathcal N(0,I_P)$，闭式采样
+$$r=m+L\xi+\sqrt d\odot\zeta,$$
+无 Euler 步数与离散误差。其均值为 $m$，协方差为
+$$\operatorname{Cov}(r)=LL^\top+\operatorname{diag}(d)=\Sigma,\qquad
+\operatorname{Cov}(r_i,r_j)=\delta_{ij}d_i+\sum_{a=1}^k L_{ia}L_{ja},$$
+迹 $\operatorname{tr}\Sigma=\sum_i d_i+\|L\|_F^2\ge P e^{-c_{\min}}>0$，因此纤维能量不退化，即使 $L=0$ 仍由对角下界保证非塌缩。Lean `L-OLR-9` 形式化了 2 维 rank-1、独立 Rademacher 符号 $\xi_1,\xi_2,\xi_c=\pm1$ 下的均值/方差/协方差矩等于 $D+LL^\top$；`L-OLR-10` 给出迹正性。Rademacher 矩到高斯矩的替换是标准线性/二次型期望恒等式，未单独形式化（边界）。
+
+### 3. 高斯 NLL、Woodbury 与低秩增益
+
+省略常数 $\frac12\log(2\pi)$ 的预测 NLL：
+$$\mathcal L_{\rm OU\text{-}LR}
+=\frac12\,\mathbb E_{\rm valid}\!\left[(r-m)^\top\Sigma^{-1}(r-m)+\log\det\Sigma\right].$$
+令 $e=r-m$、$\tilde e=D^{-1/2}e$、$U=D^{-1/2}L\in\mathbb R^{P\times k}$、$A=I_k+U^\top U=I_k+L^\top D^{-1}L\succ0$、$a=L^\top D^{-1}e=U^\top\tilde e$。Woodbury 与行列式引理给出
+$$\Sigma^{-1}=D^{-1}-D^{-1}L A^{-1}L^\top D^{-1},\qquad
+e^\top\Sigma^{-1}e=\|\tilde e\|^2-a^\top A^{-1}a,\qquad
+\log\det\Sigma=\sum_i\log d_i+\log\det A.$$
+（Lean 2 维 rank-1：`L-OLR-3` 行列式引理；`L-OLR-4` 对数行列式分解；`L-OLR-5a` 显式逆矩阵乘法验证；`L-OLR-5b` 二次型公式；`L-OLR-5c` 给出 $e^\top\Sigma^{-1}e=\sum_i e_i^2/d_i-(l_1e_1/d_1+l_2e_2/d_2)^2/A\le\sum_i e_i^2/d_i$，等号 iff $l_1e_1/d_1+l_2e_2/d_2=0$。）
+
+关键含义：对固定 $D,m$，低秩项通过 $-(U^\top\tilde e)^\top A^{-1}(U^\top\tilde e)$ 只降低二次风险，但同时付出 $\log\det A\ge0$ 的 logdet 代价；两项都是 $O(\|L\|_F^2)$（见下节初值问题）。只有当残差在 $L$ 张成的白化方向上有足够能量时净 NLL 才下降。
+
+**(a) 均值最优。** 固定 $\Sigma\succ0$ 时 $\partial_m \mathcal L=0\Rightarrow m^*=\mathbb E[r\mid z^*]$，与 §2.2.333 相同；零初始化均值头仍因 $r\ne0$ 获得非零梯度。
+
+**(b) 协方差最优与 KL/AM-GM。** 设真实条件残差协方差 $\Sigma^*=\operatorname{Cov}(r\mid z^*)\succ0$，则对任意 $\Sigma\succ0$
+$$\mathbb E_{e\sim\mathcal N(0,\Sigma^*)}\big[\tfrac12(e^\top\Sigma^{-1}e+\log\det\Sigma)\big]
+-\tfrac12\big(P+\log\det\Sigma^*\big)
+=\tfrac12\big[\operatorname{tr}(\Sigma^{-1}\Sigma^*)-P+\log\det(\Sigma\Sigma^{*-1})\big]\ge0,$$
+写 $\Sigma^{*1/2}\Sigma^{-1}\Sigma^{*1/2}$ 的特征值为 $\lambda_j>0$，上式 $=\frac12\sum_j(\lambda_j-1-\log\lambda_j)\ge0$（标量 AM-GM $x-1-\log x\ge0$，等号 iff $x=1$），等号 iff $\Sigma=\Sigma^*$。因此低秩+对角族的总体最优是该族内对 $\Sigma^*$ 的 KL 投影：对角情形即逐维方差最优，$k>0$ 时额外匹配 $k$ 个主相关方向；$k\to P$ 可逼近任意 $\Sigma^*$。矩阵特征分解/总体 KL 投影未纳入 Lean（边界；标量 AM-GM 已由 §2.2.333 `SptOuFiber` 与本节 `L-OLR-7` 的 $x-1/x-\log$ 等价式覆盖）。
+
+**(c) rank-1 白化方向的严格增益（Lean `L-OLR-7`）。** 固定 $D,m$、$k=1$，记 $s=\|U\|_F^2\ge0$、$c=\|\tilde e\|^2$。对固定 $s$，NLL 相对 $L=0$ 的变化为
+$$\Delta(c,s;U)=\frac12\Big[\log(1+s)-\frac{(U^\top\tilde e)^2}{1+s}\Big].$$
+由 Cauchy–Schwarz $(U^\top\tilde e)^2\le s\,c$，等号当 $U\parallel\tilde e$，于是
+$$\Delta(c,s;U)\ge \frac12\Big[\log(1+s)-\frac{c s}{1+s}\Big].$$
+对齐时令 $t=1+s\ge1$，括号内 $=\log t+c/t-c$；其最小值在 $t=\max(1,c)$。当 $c\ge1$ 时最优 $s^*=c-1$（即白化因子幅度 $s^*$），最大 NLL 降低
+$$g(c)=\frac12\big(c-1-\log c\big)\ge0\qquad(\text{等号 iff }c=1),$$
+且对任意 $s\ge0$ 有 $\log(1+s)-c s/(1+s)\ge\log c+1-c$，等号 iff $s=c-1$；$c\le1$ 时最优 $s=0$（不加低秩项）。该结论只描述单样本固定 $D$ 的对齐最优；总体期望下应对 $\mathbb E[\tilde e\tilde e^\top\mid z^*]$ 的 top-$k$ 特征方向分解，且与 $D$ 联合学习，本轮未形式化总体版。
+
+**(d) 低秩项不可辨识与初值陷阱（Lean `L-OLR-8`）。**
+- 参数化 $D+LL^\top$ 有尺度/旋转非唯一性：对任意可逆 $R\in\mathbb R^{k\times k}$，$\tilde L=L R$ 只改变 $D$ 与 $LL^\top$ 的对角分配，2 维 rank-1 中固定非对角元 $l_1l_2$ 可缩放 $l_1/l_2$ 吸收进 $d_1,d_2$；如无正则/规范约束，$\psi$ 不可辨识，且可能把能量在 $d$ 与 $L$ 间来回搬运。候选实现需固定权重衰减、列归一/正交约束或直接使用因子分解 $LL^\top+\varepsilon I$ 的约束版，并明确不把 $L$ 当作唯一因果因子。
+- **零初始化 $L=0$ 是平坦点/鞍点，不能靠零初始化学习**：所有低秩效应通过 $L^\top D^{-1}L$ 进入，$NLL$ 对 $L$ 的展开只有二次及以上项，$\partial\mathcal L/\partial L|_{L=0}=0$。`L-OLR-8` 以 $P=1$ 标量给出精确见证：
+$$g(r,0,d+l^2)-g(r,0,d)=\frac12\Big[\log(1+u)-(e^2/d)\frac{u}{1+u}\Big],\qquad u=l^2/d\ge0,$$
+且 $g(r,0,d+l^2)=g(r,0,d+(-l)^2)$（关于 $l$ 偶函数；一阶变化为 0），另对 $P=1$ 低秩与方差不可区分。故若未来从 E064 对角 OU ckpt 续训低秩扩展，必须给 $L$ 非零初值（小幅随机或数据统计初始化），不能沿用零初始化末层。
+
+### 4. 实现映射、参数量、GPU 与三档代价（候选，未实现）
+
+- **头结构**：复用 §2.2.333 共享 trunk（`LayerNorm→Linear(d,h)→SiLU→Linear(h,h)→SiLU`），末层输出 $P+P+Pk$ 维（$m$、$\ell$、$\operatorname{vec}L$）；$L$ 需非零初值（不能零初始化），$d=\exp(\operatorname{clamp}\ell)$；配置候选 `spt_ou_fiber_rank`（默认 0 保持对角路径逐位不变）与 `spt_ou_fiber_factor_init_scale`（如 0.01–0.05，需预注册前校准）；所有 $z^*$、目标残差、基座输出仍 detach，噪声不写回 $Z$。
+- **参数量（$P=768$，hidden 128）**：trunk $\approx256\cdot128=0.033\text{M}$；输出层 $128\cdot P(2+k)$：$k=0$ 约 $0.20\text{M}$（与 §2.2.333 的 $0.23\text{M}$ 一致），$k=8$ 约 $0.98\text{M}$（$128\cdot768\cdot10\approx0.98\text{M}$）加 trunk 约 $1.02\text{M}$，$k=16$ 约 $1.77\text{M}$ 加 trunk 约 $1.80\text{M}$，远小于 0.3b 基座；tiny（$d=64,P=192,h=16$）约 $0.01$–$0.08\text{M}$。同一配置在 tiny/0.3b/1b/7b 间切换，不新增分叉实现。
+- **计算/GPU**：每 token 需 $A=I_k+U^\top U$（$O(Pk^2)$）、$k\times k$ Cholesky/solve 与 logdet（$O(k^3)$）、二次型（$O(Pk)$）；$P=768,k=8$ 时批量 $k\times k$ 矩阵极小，GPU 上可用 `torch.linalg.cholesky_ex`/`solve_triangular`（或 `torch.linalg.solve`）对 token 维批处理，bf16/AMP 下小矩阵与二次型用 fp32 计算保持稳定；无 attention/序列二次项。$B=1$ 下逐 token 独立、无 batch 统计/跨样本队列，梯度累积语义与 §2.2.333 一致；注意 `torch.compile` 对 Cholesky/solve 的图支持需在目标 PyTorch 上验证，不得作为默认保证。
+- **与现有代码的兼容**：$k=0$ 时严格等价当前 `SptOuFiberHead`；若未来实现，需按门禁更新 `math/dev.md`→Lean→opt-in 默认关闭 + CPU 测试→预注册 100 步配对 screen；不得直接默认化。
+- **测试候选**：$k=0$ 与对角路径数值一致、$D+LL^\top$ 正定/有限、Woodbury 与显式 $2\times2$ 逆一致、非零 $L$ 初值下梯度非零、detach 边界、配置校验与 tiny 接线；训练测试仍需 $B=1$/小 batch CPU 冒烟。
+
+### 5. Lean 形式化状态（`lean-math/LeanMath/Reasoning/SptOuFiberLowRank.lean`，已登记 import）
+
+已通过 `lake env lean`、`lake build LeanMath.Reasoning.SptOuFiberLowRank`，`#print axioms` 均为 `[propext, Classical.choice, Quot.sound]`、无 `sorry`/额外公理：
+- `L_OLR_ou_stationary`（L-OLR-1）：OU 协方差递推在 $a\notin\{0,2\}$ 下唯一不动点为 $\Sigma$；
+- `L_OLR_quadratic_pos`（L-OLR-2）：2 维 rank-1 $d_1x_1^2+d_2x_2^2+(l_1x_1+l_2x_2)^2>0$（$d_i>0,x\ne0$）；
+- `L_OLR_det` / `L_OLR_logdet`（L-OLR-3/4）：$\det\Sigma=d_1d_2A$、$\log\det\Sigma=\log d_1+\log d_2+\log A$；
+- `L_OLR_inverse_mul` / `L_OLR_quad_form` / `L_OLR_quad_upper`（L-OLR-5a/b/c）：显式 Woodbury 逆乘法恒等式、$e^\top\Sigma^{-1}e=\|\tilde e\|^2-a^2/A\le\|\tilde e\|^2$ 且等号 iff $a=0$；
+- `L_OLR_nesting_diag`（L-OLR-6）：$L=0$ 时 rank-1 NLL 退化为对角高斯风险之和；
+- `L_OLR_rank1_gain`（L-OLR-7）：$c\ge1$ 时 $\log c+1-c\le\log(1+s)-cs/(1+s)$、等号 iff $s=c-1$，且 $\log c+1-c\le0$；
+- `L_OLR_zero_init_flat`（L-OLR-8）：标量 rank-1 的偶函数性与 $l=0$ 平坦点精确增量公式；
+- `L_OLR_sample_mean_cov` / `L_OLR_trace_pos`（L-OLR-9/10）：2 维 rank-1 Rademacher 采样均值/方差/协方差矩等于 $D+LL^\top$ 与迹正性。
+
+**边界**：Lean 只覆盖 2 维 rank-1 代数、标量/有限符号矩与 $P=1$ 平坦点见证；未形式化任意 $P,k$ 的矩阵特征分解/KL 投影、总体期望下 top-$k$ 特征方向最优、Cauchy–Schwarz 对齐步（正文给出）、不可辨识性一般定理、Cholesky/GPU 实现或训练收敛。E064/E065 已证明对角 OU 头增益仅来自尺度/静态方差校准（held-out NLL 显著差于参数无关静态方差基线 0.024–0.028 NLL）；E066 进一步证明充分训练（约 400× token）在冻结 $z^*$ 特征上反而严重过拟合、held-out 显著差于静态 posdim，排除单纯欠训练解释。因此低秩扩展停止实现与扩展，仅在出现超过静态表且可迁移的条件方差信号后再另行预注册更严格端点，并需解决 $L=0$ 平坦点与非零初值/正则。本节仍未实现、未预注册，不改变默认路径。
+
+## §2.2.335 decoder cross-attn 源通路 dropout（PSSD：把源信息压回共同 Z 融合路径，DEV；2026-12-30；数学推导 + Lean `DecoderSourcePathDropout.lean`；已实现 opt-in 默认关 + CPU 测试；E070 预注册 100 步配对 screen 失败，E071 只读诊断确认掩蔽吸收；未默认化）
+
+状态：DEV 推导 + Lean 核心命题 + opt-in 默认关闭实现（`decoder_crossattn_source_dropout_prob=0.0`；CPU 测试 7/7 通过）+ E070 预注册 screen 已完成且 **`screen_fail_guards_or_mechanism`**（G0/G1 通过；G2 主端点 CI 跨 0；G3 `zero_full` 守卫越界）；E071 只读诊断（[E071](../../experiments/2026-12-30_e071-zpath-under-masked-crossattn-diag/README.md)）确认 PSSD 已把源信息压入 z 路径，但 E070 主端点被 eval 时仍可见的 own cross-attn source 掩蔽；不改默认、不默认化、不扫 p/不扩步/不换 seed 重试。目标：针对 E067–E069 的只读路径分解读数，给出一个落在 `Architecture.md` §2.2/§2.9 边界内的训练期候选机制——训练时以概率 $p$ 仅屏蔽 decoder cross-attn 的源输入（消息严格为 0），保留 `txt_from_img`、SPT 与 reader 的源输入；评估/推理不动。
+
+### 1. 依据（只读诊断 E067–E069）
+
+- **E067**（E008 s6500 detail957）：供给几何不是“位移太小”瓶颈（`d_img` 为源 token 范数 1.34×，base `D_base` 为 `z_rms` 1.063×，own/donor cos 0.433，与 `p_cross` 几乎不相关）；decoder 对源确有响应（sd donor +1.028、zero +0.826，shared +1.756/+1.806）；但沿 donor 方向只插值 base z（cross-attn source 保持 own）的局部斜率弱/非单调（sd −0.105，CI 全 <0），说明全分支 donor 效应不能只看 base z 局部方向。
+- **E068**（同 ckpt/manifest 四基础 z 路径分解）：sd 上 donor full **+1.028** = `src_only`（z 保持 own、只换 decoder cross-attn source）**+0.541（约 53%）** + `z_only`（只换 `txt_from_img` z、cross-attn source 保持 own）**+0.136（约 13%）** + 两者同时替换的交互 **+0.351（约 34%）**；zero full +0.826 = z_only +0.321 + src_only +0.346 + 交互 +0.160；shared（n=53）donor full +1.756 = z_only +0.306 + src_only +0.875 + 交互 +0.575；sd donor logit RMS full 433.2 / src_only 408.9 / z_only 218.3。即 source usage 由两条 Z 路径共同承载，**decoder cross-attn 源通路份额最大、base z 路径份额较小、二者强交互**；source usage 低不能仅归因于 base 供给方向，也不等价于 decoder 完全不读源。
+- **E069**（同 ckpt/manifest 的 cross-attn 读取解剖，25 个模块单点归因 + 源成分 mean/resid/perm + z 交互；读数见 `experiments/2026-12-30_e069-crossattn-source-anatomy-diag/README.md`）：n_ok 957/957、n_modules=25：（i）源成分（z=own，sd）：`donor_src_only` +0.541 = `donor_mean` **+0.539（99.6%）** + `donor_resid` +0.007（1.2%）+ `own_perm` 0；`own_resid_shift` +0.521（96.3%）、`own_mean` +0.011、`own_no_src` +0.344、`donor_no_src` +0.660（错源均值比完全无源更差 ~0.195）；（ii）z×源（z=donor）：`donor_z_donor_mean` +1.024 ≈ donor_full +1.028、`donor_z_own_mean` +0.150 ≈ donor_z_only +0.136、`donor_z_donor_resid` +0.148；（iii）25 模块单点 swap：**final `text_decoder.source_cross_attn` 占 98.8%**（sd +0.535、all_tgt +0.471、shared +0.865、logit RMS 407.2），24 个 MLSR block 各仅 +0.0000~+0.0001、`msg_rel` 仅 0.0001–0.0019（final 0.647/0.651）≈恒等；（iv）p_cross 相关仍弱（donor_mean r=+0.098）。即 cross-attn 源效应其实是 **final SCA 的全局源均值身份信号**（token 残差/位置/MLSR≈0），且与 z 呈匹配式联合读出；屏蔽该直连通路的可量化代价是 `own_no_src` sd +0.344（all_tgt +0.290、shared +0.665）。
+
+两条路径都在 `Architecture.md` §2.2 边界内（decoder cross-attn 读的是 `image_online` 的共同 Z token，不是 encoder hidden 旁路），但直接 cross-attn 源通路绕过了 `txt_from_img`/SPT 共享融合路径；若目标是在评估/生成/下游只经共享主干 Z 时仍保有源信息，需要训练期激励使共享融合的 base z 路径承担更多源可预测内容。已关闭族（CE/margin 重加权、source-swap margin、source-necessary CE、直连 source token、C925–C930 后验小杠杆等）都不改变这一点：它们不改变 decoder 两路径的可用性。
+
+### 2. 两路径线性代理与 PSSD 混合风险
+
+把目标语义位 $y$（中心化标量投影）、base z 路径摘要 $z$（`txt_from_img`/SPT 输出沿目标可预测方向的标量）、direct 源路径摘要 $s$（decoder cross-attn 从源 token 读出的标量）写成源可预测分量的两路径线性代理：
+$$
+y = a z + b u + \varepsilon,\qquad s = c z + u,
+$$
+其中 $u\perp z$、$\varepsilon\perp(z,u)$、$\mathbb E[z]=\mathbb E[u]=\mathbb E[\varepsilon]=0$，$\mathrm{Var}(z)=v_z>0$、$\mathrm{Var}(u)=v_u>0$、$\mathrm{Var}(\varepsilon)=\sigma^2$。解释：
+- $a$：z 路径在 $p=0$ 联合最优时对目标的直接荷载（z-only 系数为 $a$）；
+- $b$：目标中**未被 z 路径承载**的源特异分量（$b=0$ 表示 z 路径已充分）；
+- $c$：direct 源摘要与 z 的共线性（$c\neq0$ 等价于 E068 观察到的两路径可共变/交互项来源）。
+
+无 dropout（$p=0$）时训练最小化
+$$
+L_0(A,B)=\mathbb E\big[(y-Az-Bs)^2\big]
+      = (a-A-Bc)^2 v_z + (b-B)^2 v_u + \sigma^2,
+$$
+最优 $(A_0,B_0)=(a-bc,\ b)$：direct 路径吸收全部 $b$，$z$ 路径即使 $a$ 很小也能靠 $s$ 里的 $u$ 解释目标——**直连源通路给了 z 路径“不学源”的捷径**（对应 E068：src_only 份额远大于 z_only）。
+
+PSSD 训练期以概率 $p\in[0,1]$ 只屏蔽 decoder cross-attn source（`source_valid` 全 False ⇒ cross-attn 消息严格为 0 ⇒ 该分支 $\hat y=Az$），期望目标（省略常数 $\sigma^2$；下式中 `mixRisk` 均省略 $\sigma^2$）：
+$$
+L_p(A,B)=(1-p)\,\mathbb E\big[(y-Az-Bs)^2\big]+p\,\mathbb E\big[(y-Az)^2\big]
+=(1-p)\big[(a-A-Bc)^2 v_z+(b-B)^2 v_u\big]+p\big[(a-A)^2 v_z+b^2 v_u\big].
+$$
+记 $D(p):=v_u+p c^2 v_z>0$（$v_z,v_u>0,\ p\ge0$）。对 $p<1$ 最小化得唯一最优
+$$
+B^*(p)=\frac{b\,v_u}{D(p)},\qquad
+A^*(p)=a-(1-p)c\,B^*(p)=a-\frac{(1-p)c\,b\,v_u}{D(p)}.
+$$
+
+**命题（PSSD-1，闭式最优与风险缺口；Lean `L_PSSD_quad_identity` / `L_PSSD_opt_min` / `L_PSSD_opt_value` / `L_PSSD_gap_pos`）。** 对 $0\le p\le1$、$v_z,v_u>0$，有配方恒等式
+$$
+L_p(A,B)-L_p(A^*(p),B^*(p))
+=v_z\big(\delta A+(1-p)c\,\delta B\big)^2+(1-p)D(p)\,\delta B^2\ \ge0,
+\quad \delta A=A-A^*(p),\ \delta B=B-B^*(p),
+$$
+故 $(A^*(p),B^*(p))$ 为全局唯一极小点（$p<1$），且
+$$
+L_p(A^*(p),B^*(p))
+=\sigma^2+\underbrace{\frac{b^2 v_u\,p\,(v_u+c^2 v_z)}{D(p)}}_{G(p)} .
+$$
+$p>0$ 且 $b\neq0$ 时 $G(p)>0$：dropout 迫使 base z 不能解释的源特异分量 $u$ 在屏蔽步上直接变成不可约误差（相对 $p=0$ 的 $\sigma^2$ 严格增大的 gap），这就是把源信息压入 z 路径的训练压力。
+
+**命题（PSSD-2，直接源路径荷载随 dropout 严格收缩；Lean `L_PSSD_direct_shrinks`）。** $b\neq0,\ c\neq0,\ v_z,v_u>0,\ p>0$ 时
+$$
+(B^*(p))^2 v_u=\frac{b^2 v_u^3}{D(p)^2}<\frac{b^2 v_u^3}{v_u^2}=(B^*(0))^2 v_u,
+$$
+即 training 时 direct cross-attn 源路径的最优权重/已解释源方差随 $p$ 增大严格下降（$p\to1$ 极限为 $b^2v_u^3/(v_u+c^2v_z)^2$）。
+
+**命题（PSSD-3，z 路径权重偏移与端点；Lean `L_PSSD_endpoints` / `L_PSSD_z_shift`）。**
+- $p=0$：$B^*(0)=b$、$A^*(0)=a-cb$（联合 OLS）；
+- $p=1$：$A^*(1)=a$、混合目标退化为 z-only OLS 风险 $\sigma^2+b^2v_u$（$B$ 不进入目标）；
+- 任意 $p<1$：
+$$
+A^*(p)-(a-cb)=\frac{p\,c\,b\,(v_u+c^2 v_z)}{D(p)},\qquad |A^*(p)-a|=\frac{(1-p)|c||b|v_u}{D(p)}\xrightarrow{p\to1}0 ,
+$$
+即 dropout 把 z 路径权重从联合 OLS 推向 z-only OLS 系数 $a$。
+
+**命题（PSSD-4，z 路径充分时无损伤；Lean `L_PSSD_sufficient_z`）。** $b=0$ 时对任意 $p$：$B^*(p)=0$、$A^*(p)=a$、$L_p(A^*,B^*)=\sigma^2$（相对风险缺口 0）。Dropout 只在 z 路径不足（$b\neq0$）时才改变最优解。
+
+**命题（PSSD-5，激励缺口与 z 吸收源特异分量；Lean `L_PSSD_incentive`）。** 设 base z 路径输出可沿源特异方向获得分量 $\lambda$：$z_\lambda=z+\lambda u$（$\lambda\in\mathbb R$；训练可改变的是融合/SPT 输出对 $u$ 的荷载）。混合风险变为
+$$
+L_{p,\lambda}(A,B)=(1-p)\big[(a-A-Bc)^2v_z+(b-A\lambda-B)^2v_u\big]+p\big[(a-A)^2v_z+(b-A\lambda)^2v_u\big].
+$$
+则：
+1. $p=0$ 时原最优 $(A^*(0),B^*(0))$ 已使 $L_{0,0}=0$（相对 $\sigma^2$），z 是否吸收 $u$ 无风险差别（无 dropout 时 z 学源没有相对激励；$p=0$ 时 $L_{0,\lambda}$ 的极小值对任意 $\lambda$ 都是 0，可直接在 $c\lambda=1$ 外取 $A=(a-cb)/(1-\lambda c)$、$B=(b-a\lambda)/(1-\lambda c)$ 验证；本文件只形式化 $\lambda=0$ 的端点）；
+2. $p>0,b\neq0$ 时 $L_{p,0}$ 的最优风险 $G(p)>0$；
+3. 若 $a\neq0$ 且 z 路径吸收 $\lambda=b/a$，则取 $A=a,B=0$ 使两分支残差同时为零：$L_{p,b/a}(a,0)=0$（对任意 $p$）。即一旦 z 路径承载全部源特异分量，dropout 的惩罚消失。
+
+**含义（与 E068/E069 对应）。** E068 的 `src_only` 份额对应 $B^*$ 的直连效应、`z_only` 份额对应 $A^*$ 的 z 路径效应、交互项主要来自 $c$ 引起的共线性/非线性组合。PSSD 不改变解码器结构、不新增参数、不改 loss 权重（区别于已关闭 CE/margin 族），只是训练期随机移除一条路径的可用性，使 PSSD-2/3/5 的最优解从“直连源摘要扛 $b$”移向“z 路径吸收 $u$”。
+
+### 3. 实现映射、三档代价与边界（已实现 opt-in 默认关；未默认化）
+
+- **训练侧语义**：仅当 `model.training` 且 $p>0$ 时，逐记录以概率 $p$ 把传给 `text_decoder` 的 `source_mask` 全置 False（`source_tokens` 保留原值不动；`SourceCrossAttention` 在 `has_source=False` 时消息严格为 0、输出恒等于输入）。`txt_from_img`、SPT、reader 的源输入沿用原 `img_tokens`/`valid_i`，不受 PSSD 影响；评估/推理（`model.training=False`）始终不 drop，故评测路径与旧 ckpt 完全一致。
+- **随机流**：dropout 采样用由 `(seed, step)` 派生的独立 CPU `Generator`（不消耗全局 RNG），使对照/处理两臂的数据与掩码随机流逐位对齐（配对 screen 协议）；默认 $p=0.0$ 时逐位走旧路径、不建参数、不增加 state_dict 键。
+- **配置/日志（已接线）**：`decoder_crossattn_source_dropout_prob: float = 0.0`（opt-in，默认关闭）；校验 $p\in[0,1]$ 且 $p>0$ 需要 `decoder_source_cross_attn=True`、不得与 `cross_text_source_access=append` 同开；训练 stats 记录 `decoder_crossattn_source_dropout_event/frac/prob`（tracking 组 `trunk_decoder_source_dropout` 仅在 $p>0$ 时启用，默认不写）。
+- **实现文件（已落地）**：`training/optin/decoder_source_dropout.py`（`decoder_crossattn_source_dropout`：$p=0$/eval 原样返回，独立 `(seed,step)` CPU `Generator` 逐记录采样，命中行 `source_valid` 全 False）；`training/losses.py` 在 `_ce_src/_ce_src_mask` 赋值后仅当 $p>0$ 调用并写入 stats；`model/optin/config.py`、`model/config.py`、`training/optin/cli.py`、`training/train.py`（显式 CLI 覆盖 resume cfg）、`training/tracking.py`；CPU 测试 `dev/common/test_decoder_crossattn_source_dropout.py` 7/7（$p=0$/eval 恒等且全局 RNG 不变、$p=1$ 全行 drop/tokens 不变/1D 与 None valid、Bernoulli 频率与确定性、SCA 与 MLSR 消息全 False 时输出逐位恒等、配置/CLI 接线、tiny $B=1$ 前向反向且 drop 步 SCA 参数无梯度）。
+- **三档代价**：无新增参数/算子；前向仍需经过各 SCA 模块（mask 后消息为 0），计算量与 B=1/g=4 现有路径相同、无 batch 统计、不依赖全量数据；tiny/0.3b/1b/7b 仅配置切换，增量训练/恢复不新增状态。
+- **Architecture 边界**：两条路径都只读共同 Z（`txt_from_img`/SPT 读源 Z token、decoder cross-attn 读 `image_online` 的 Z token）；PSSD 只改变训练期哪条 Z 路径可用，不引入 encoder 非 Z 旁路、不预设私有/共享硬划分或 router、不引入离散码本，符合 §2.2/§2.3/§2.9；不重开已关闭的 CE/margin/source-swap 族。
+
+### 4. Lean 形式化状态（`lean-math/LeanMath/Reasoning/DecoderSourcePathDropout.lean`，已登记 import）
+
+`lake env lean`/`lake build` 通过，`#print axioms` 均为 `[propext, Classical.choice, Quot.sound]`、无 `sorry`/额外公理：
+- `L_PSSD_quad_identity` / `L_PSSD_opt_min`：`L_p(A,B) − L_p(A*,B*)` 的半正定配方恒等式与全局极小性；
+- `L_PSSD_opt_value` / `L_PSSD_gap_pos`：最小混合风险相对 $\sigma^2$ 的缺口 $G(p)=b^2v_up(v_u+c^2v_z)/D(p)$，$p>0,b\neq0$ 时严格为正；
+- `L_PSSD_direct_shrinks`：$(B^*(p))^2v_u$ 随 $p>0$ 严格收缩；
+- `L_PSSD_endpoints` / `L_PSSD_z_shift`：$p=0$ 联合 OLS、$p=1$ z-only OLS，及 $A^*(p)-(a-cb)$ 的闭式偏移；
+- `L_PSSD_sufficient_z`：$b=0$ 时对所有 $p$ 保持 $B^*=0,A^*=a$ 且缺口为 0；
+- `L_PSSD_incentive`：$p>0,b\neq0$ 缺口严格为正、$z$ 吸收 $\lambda=b/a$ 的 $A=a,B=0$ 使风险回到 0、$p=0$ 时原最优缺口为 0。
+
+**边界**：Lean 只覆盖一维线性两路径代理的代数/最优点/端点/激励缺口；不声称任意高维、非线性 decoder、CE 或真实训练的收敛/增益；$c$ 只是 E068 交互项的标量简化，不代表精确因果分解；噪声注入、跨模态统计与生成质量不在本形式化内。
+
+### 5. 待预注册门槛与边界
+
+- **E070 预注册 screen 已实测（失败，不默认化）**：E008 s6500→s6600 100 步配对（ctrl $p=0$ vs PSSD $p=0.5$；Q0404/L1241；detail957/497；见 [E070 README](../../experiments/2026-12-30_e070-pssd-decoder-source-dropout-screen-s100/README.md)、[prereg](../../experiments/2026-12-30_e070-pssd-decoder-source-dropout-screen-s100/prereg.md)）：G0/G1 通过（audit/health 正常、pssd 100 步 event mean 0.49、prob 0.5、ctrl 无 tag）。**G2 主端点失败**：sd `ce_delta_donor_z_only` ctrl +0.1227 → pssd +0.1672，B−A **+0.0445 [−0.0097,+0.0976]** 跨 0；all_tgt −0.016 [−0.036,+0.003]、qc −0.020 [−0.039,−0.001] 未升。**G3 守卫失败**：sd `ce_delta_zero_full` +1.0548→+0.8443（**−0.2105 [−0.2537,−0.1689]**，越过 ≥−0.10 margin）；`zero_z_only` −0.119、`zero_src_only` −0.2915（0.289→−0.002）同步降。其余守卫通过：sd/all/qc own CE Δ +0.1465/+0.0879/+0.0848（sd 贴 +0.15 边界）、query_only −0.003、d497 own +0.0815/+0.1419、donor_full +0.1475（sd）、+0.0942（all_tgt）。
+- **E070 机制读数（与 §2 PSSD-2/4 定性一致但主端点未达）**：直连 `donor_src_only` sd +0.5089→+0.2318（−0.277，约 −55%）；`no_src` 代价 +0.2842→−0.0045（Δ −0.289 [−0.308,−0.269]）⇒ 屏蔽 cross-attn 通路后的 own 重建代价归零，base z 路径代偿；但 `donor_full` 反而上升（sd +0.1475 [+0.090,+0.205]、all +0.0942、shared +0.2234），交互项 sd 0.438→0.818；z-only logit RMS all_tgt 194→332（+71%）而 CE 灵敏度未同步（几何位移≠CE 判别性，呼应 E067）；shared(n=53) `donor_z_only` +0.2065 [+0.038,+0.387] 是唯一显著正信号（探索性、非主端点）。
+- **E071 只读诊断（掩蔽吸收，H1 成立；不改变 E070 fail 判定）**：对 baseline s6500 + E070 ctrl/pssd s6600 detail957 在**屏蔽 cross-attn source** 下测 z 路径（`no_src` 条件；Q0405/L1242，957/957，0 error；见 [E071 README](../../experiments/2026-12-30_e071-zpath-under-masked-crossattn-diag/README.md)）：sd `delta_donor_z_under_no_src` baseline +0.3161 / ctrl +0.3445 / pssd **+0.5793**，pssd−ctrl **+0.2348 [0.1878, 0.2858]**（all_tgt +0.1695、qc +0.1657、shared n=53 +0.3341）；donor−zero 对比 pssd−ctrl sd **+0.1567 [0.1173, 0.1988]**、all_tgt +0.1298、qc +0.1289、shared +0.3807；`delta_no_src_cost` +0.2842→−0.0045（Δ −0.2887）；锚点与 E070 完全一致（sd `ce_own` ctrl 4.9389 / pssd 5.0854，`donor_z_only` +0.1227/+0.1672）。副作用：own CE pssd−ctrl +0.1465；`zero_z_under_no_src` +0.0781；logit RMS donor/zero 同步 +131/+121 而 `D_base` 仅 +3.4%（一般敏感度与源特异辨别都升）。含义：PSSD 确实把源身份压入 base z 路径，E070 主端点 `donor_z_only` 被 own cross-attn source 掩蔽；E070 的 fail/不默认化/不重试不变，失败原因修正为评测端点掩蔽 + zero 结构/重建贴边。
+- **停止规则**：按 prereg 判定 `screen_fail_guards_or_mechanism`，保持 `decoder_crossattn_source_dropout_prob=0.0` 默认；不据失败结果扩步、扫 $p$、换 seed 重试；若继续此方向需先提出新的可证伪机制假设并重新预注册（E071 只揭示端点和机制，不自动授权重试或改默认）。不声称 PSSD 会提高 E068/E069 读数；不重开已关闭方向；不因 E067–E069 只读诊断直接调参。
+
+## §2.2.336 decoder cross-attn 错源 token 替换（DSC：在 z×源均值冲突下让 base z 承载源身份，DEV；2026-12-30；数学推导 + Lean `DecoderSourceCorruption.lean`；opt-in 默认关闭；E072 已完成 fail-guard）
+
+状态：DEV 推导 + Lean 核心命题 `L-DSC-1..10`（`lake build LeanMath.Reasoning.DecoderSourceCorruption` 通过、`#print axioms` 仅标准三公理）+ opt-in 默认关闭实现（`decoder_crossattn_source_corrupt_prob=0.0`）+ CPU 测试 `dev/common/test_decoder_source_corrupt.py` 8/8（默认关逐位一致/队列替换/确定性/配置/前向反向）+ E072 已完成（G0/G1/G2 PASS、G3 `zero_full` 守卫 FAIL → `screen_fail_guards_or_mechanism`，不默认化/不扩步/不扫 p/不重试）；不改默认。
+
+### 1. 依据与机制定位（E069/E070/E071）
+
+- E069（E008 s6500 detail957）：decoder cross-attn 源效应 = final `text_decoder.source_cross_attn` 的**全局源均值身份信号**（`donor_mean` +0.539 ≈ `donor_src_only` +0.541 的 99.6%，`donor_resid` +0.007、`own_perm` 0）；`donor_mean`（错源均值 + 正确 z）使 sd CE 恶化 +0.539，甚至比无源 `own_no_src` +0.344 更差 ~0.195；同时 z 与源均值呈**匹配式交互**（z_donor + donor_mean +1.024 ≈ full +1.028，z_donor + own_mean +0.150 ≈ z_only +0.136）——decoder 并非独立相加两路，而是把 z 与 cross-attn 源均值当作同向匹配信号。
+- E070 PSSD（训练期以概率 p 屏蔽 decoder cross-attn `source_valid`）100 步配对 screen 判 `screen_fail_guards_or_mechanism`（主端点 sd `ce_delta_donor_z_only` +0.0445 CI 跨 0；`zero_full` −0.2105 越界；`own CE` +0.1465 贴边）；E071 只读诊断确认 PSSD 已把源身份写入 base z 路径（屏蔽 cross-attn 后 sd `delta_donor_z_under_no_src` ctrl +0.3445 → pssd +0.5793，Δ +0.2348 CI [+0.1878,+0.2858]），但 E070 主端点被 eval 时仍可见的直连 own source 掩蔽，且 PSSD 的 `zero_full`/own CE 副作用越界；E070 不默认化、不重试。
+- **DSC 新机制**（不重试 PSSD 的 dropout、不扫 p、不改 CE/margin、不加 margin 损失、不改结构）：训练期以概率 p 将传给 decoder cross-attn 的**整段源 token 序列**替换为 B=1 历史 FIFO 队列中另一来源的真实源 Z token 序列（`source_valid` 同步使用该错源的有效位；真实 `z`/`txt_from_img`/SPT/reader 源输入不变，主标签 CE 不变）；评估/推理始终不替换。与 dropout 的本质差别（E069 支持）：错源不是"缺失信号"而是"看似可信的错误均值信号"（`donor_mean` 比 `own_no_src` 更差 ~0.195），迫使 decoder 利用 z 与源均值的匹配/冲突关系，在错源均值与正确 z 冲突时以 z 为准；从而 (i) 让 base z 路径必须承载源身份（否则冲突分支无法预测正确标签），(ii) 使直连源通路的权重收缩，(iii) 在 eval 的 `z_donor + mean_own` 冲突端点（`ce_delta_donor_z_only`）上，模型更倾向 z → 提升 z 路径源灵敏度。
+- 线性两路径代理（与 §2.2.335 PSSD 同坐标系但**新增错源方差项**）：目标 $y=a z+b u+\varepsilon$、真源摘要 $s=c z+u$、错源摘要 $s'$ 与 $(z,u)$ 独立、$\mathrm{Var}(s')=v_s>0$；$z_\lambda=z+\lambda u$ 表示 z 路径吸收源特异分量 $\lambda$。honest 分支预测 $A z_\lambda+B s$、corrupt 分支预测 $A z_\lambda+B s'$，混合超额风险（省略 $\sigma^2$）：
+$$
+L_p(A,B;\lambda)=(1-p)\big[(a-A-Bc)^2v_z+(b-A\lambda-B)^2v_u\big]
++p\big[(a-A)^2v_z+(b-A\lambda)^2v_u+B^2v_s\big].
+$$
+
+### 2. 核心命题（Lean `DecoderSourceCorruption.lean`，L-DSC-1..10）
+
+- **L-DSC-1（`L_DSC_risk_nonneg`）**：$0\le p\le1$、方差非负时 $L_p\ge0$。
+- **L-DSC-2（`L_DSC_zero_excess`）**：$0<p<1$、$v_z,v_u,v_s>0$ 时
+  $$L_p(A,B;\lambda)=0\iff A=a\ \wedge\ B=0\ \wedge\ a\lambda=b.$$
+  即错源替换使"z 不吸收源特异分量（$\lambda=0$）"不再是零风险：$p>0$ 时零超额风险**当且仅当** z 吸收 $\lambda=b/a$ 且直连路径关闭；$p=0$ 时无错源分支，联合 OLS $(A,B)=(a-cb,b)$ 在 $\lambda=0$ 已达零风险（**L-DSC-4** `L_DSC_p0_ols_zero`），z 学源没有相对激励；$b=0$（z 路径已充分）时任意 p 都零缺口（**L-DSC-5** `L_DSC_sufficient_z`）；$a\ne0$ 时 $\lambda=b/a$ 的点 $(A=a,B=0)$ 精确零风险（**L-DSC-3** `L_DSC_absorb_zero`）。
+- **L-DSC-6（`L_DSC_positive_gap`）**：$0<p<1,b\ne0$ 时对任意 $(A,B)$ 有 $L_p(A,B;0)>0$——未吸收源分量时错源替换造成严格正激励缺口。
+- **L-DSC-7（`L_DSC_den_pos`）**：$D(p):=(1-p)(c^2v_z+v_u)+p v_s>0$（$0\le p\le1$、方差正）。
+- **L-DSC-8（`L_DSC_quad_B` / `L_DSC_gap_value`）**：固定 $A=a,\lambda=0$ 时 $B$ 的配方恒等式
+  $$L_p(a,B;0)-L_p(a,B^*(p);0)=D(p)(B-B^*(p))^2,$$
+  唯一极小 $B^*(p)=(1-p)b v_u/D(p)$，最小缺口
+  $$L_p(a,B^*(p);0)=\frac{b^2 v_u\big[(1-p)c^2v_z+p v_s+p(1-p)v_u\big]}{D(p)}>0\quad(b\ne0).$$
+  最后严格正性见 **L-DSC-10（`L_DSC_gap_pos`）**。
+- **L-DSC-9（`L_DSC_direct_shrinks`）**：$0<p<1,b\ne0,v_s>0$ 时 $|B^*(p)|<|B^*(0)|$，故 $(B^*(p))^2v_u<(B^*(0))^2v_u$。与 PSSD（dropout）的 $B^*_{\rm PSSD}(p)=b v_u/(v_u+p c^2v_z)$ 不同：**错源替换在 $c=0$（错源均值与 z 不相关）时仍严格收缩直连权重**（式含 $p v_s$ 项），因错源分支的 $B^2v_s$ 惩罚直接压低直连路径对错源的响应；PSSD 在 $c=0$ 时 $B^*=b$ 不收缩。这是"错源替换"区别于"缺失 dropout"的代数标识。
+
+### 3. 实现映射、三档代价与 Architecture 边界（opt-in 默认关）
+
+- **训练侧语义**：仅 `model.training=True` 且 $p>0$ 时，在 `_ce_src/_ce_src_mask` 计算后、传给 `text_decoder` 前调用 `training/optin/decoder_source_corrupt.py::decoder_crossattn_source_corrupt`：
+  - 维护一个**非持久 FIFO 队列**（容量常数 64，元素为历史真实源 token 序列行与其有效位，detach 存 CPU；不进入 state_dict、不参与梯度）；
+  - 每次调用先从已入队历史中按样本抽样错源行（**先采样后入队**，避免当前样本替换自己），命中行将 `source_tokens` 整行替换为错源 Z token 序列、`source_valid` 同步替换为错源有效位；命中且当前行无有效源（`has_source=False`）时视为不替换；未命中行不变；
+  - 采样/命中用 `(seed, step)` 派生独立 CPU `Generator`（与 PSSD 相同风格，不消耗全局 RNG；对照/处理两臂数据与掩码随机流对齐）；队列为空的首个 microbatch 不替换；
+  - `txt_from_img`/SPT/reader 的源输入、目标 query、CE 目标与损失权重全不变；评估/推理 `training=False` 始终不替换、不更新队列；$p=0$ 时逐位走旧路径、不建队列、不写 stats 键。
+- **配置/日志**：`decoder_crossattn_source_corrupt_prob: float = 0.0`（opt-in 默认关，校验 $p\in[0,1]$ 且 $p>0$ 需 `decoder_source_cross_attn=True`、不得与 `cross_text_source_access=append` 同开）；stats 记录 `decoder_crossattn_source_corrupt_event/frac/prob/queue`（tracking 组 `trunk_decoder_source_corrupt` 仅在 $p>0$ 时启用）。
+- **三档代价**：无新增可训练参数/算子/state_dict 键；队列仅存历史源 token（detach，CPU，容量 64，对 0.3b/1b/7b 仅随 $L_s d$ 线性增加）；前向计算与 $B=1/g=4$ 路径相同、无 batch 统计、不依赖全量数据；不改变断点保存/恢复格式（恢复后队列从空开始，首 microbatch 不替换，影响有界并在 E072 边界注明）。
+- **Architecture 边界**：被替换/未被替换的源 token 都是 `image_online` 共同 Z 序列；错源行来自同一训练分布的历史样本共同 Z，不是 encoder hidden 旁路；机制只改变训练期 decoder 对一条 Z 读取通路的输入来源，不引入私有/共享硬划分、router、离散码本或 CE/margin 重加权，符合 §2.2/§2.3/§2.9；不重开已关闭族（CE/margin/source-swap margin/source-necessary CE/直连 source token/后验小杠杆等）。
+
+### 4. 待预注册门槛与停止规则
+
+- 拟实施独立预注册 100 步配对 GPU screen（E008 s6500→s6600，E008 冻结配方 + B=1/g=4/seed42/deterministic）：A=ctrl `p=0.0`，B=dsc `p=0.5`（唯一变量；固定不扫 p）；主端点与 E070 可比：detail957 `sd ce_delta_donor_z_only`（z donor + mean own 冲突）配对 B−A >0 且 95% CI 下界 >0；守卫沿用 E070：`sd/qc/all_tgt ce_own ≤ +0.15`、`sd ce_delta_donor_full ≥ −0.05`、`sd ce_delta_zero_full ≥ −0.10`、`query_only ≤ +0.15`、detail497 own ≤ +0.15；并报 `src_only`（预期下降）、`no_src`、`z_no_src`（屏蔽 cross-attn 后 z 路径 donor 惩罚）等机制读数。任何分支不默认化；不据失败结果扩步/扫 p/换 seed 重试。E072 预注册冻结后回填读数。
+
+### 5. E072 结果（2026-12-30，Q0406/L1243 已释放；完整读数见 `experiments/2026-12-30_e072-dsc-decoder-source-corruption-screen-s100/README.md`）
+
+- **判定 `screen_fail_guards_or_mechanism`**：G0/G1 PASS；**G2 主端点 PASS**；G3 8 项中仅 `sd_ce_delta_zero_full` FAIL（`−0.1314 [−0.1710,−0.0945]` < −0.10 margin）。不默认化、不扩步、不扫 p、不重试；默认 `decoder_crossattn_source_corrupt_prob=0.0` 不变。
+- 机制激活：smoke 2 步 p=1.0 audit pass（event/frac/prob=1、queue 4→8）；dsc 100 步 `event/frac` mean 0.49、prob 0.5、queue 4→64；ctrl 无 corrupt tag；两臂 cfg/audit/health（last10 loss 10.93 vs 11.03、grad_norm 2.33 vs 2.29、z_std_img .6955 vs .6957、z_std_txt .7843 vs .7840）过门。
+- **主端点与 z 路径**（detail957 成对 B−A，n=956）：sd `ce_delta_donor_z_only` ctrl +0.1227→dsc **+0.2616**（**+0.1389 CI [+0.0929,+0.1860]**，PSSD 仅 +0.0445 跨 0）；all_tgt +0.1093 CI>0、qc +0.1075 CI>0、shared(n=53) +0.1908 CI 跨 0；`all_tgt_logit_rms_donor_z_only` 194.2→289.8（+95.6）；detail497 复制：sd z_only +0.1548→+0.3068（+0.1520 CI>0）、all z_only +0.1062 CI>0。
+- **直连收缩/守卫**：sd `ce_delta_donor_src_only` 0.5089→0.2673（−0.2416 CI<0）、`zero_src_only` 0.2893→0.1064（−0.1828）、`no_src` 0.2842→0.1079（−0.1763）；`donor_full` −0.0139 CI 跨 0、`zero_z_only` −0.0142 CI 跨 0；`sd_ce_own` +0.1136（+0.15 内）、`qc/all_tgt_ce_own` ≤0、`query_only` −0.1218、d497 own 通过；**`zero_full` 1.0548→0.9234（−0.1314）越 −0.10 守卫**（较 PSSD −0.2105 更轻但仍 FAIL，主要来自 `zero_src_only` 下降）。结论：DSC 在保持标签 CE 与无新增参数下显著把源身份压入 base z 判别路径（补上 E070 PSSD 的主端点失败），但同样改变 zero 结构且 own CE 贴边；按预注册停止，不默认化、不扩步/扫 p/重试；单 seed100 步单 p=0.5，未测 T2I/T2T/heldout932/SMI/多 seed。
+- **A818 只读诊断（E072 ctrl/dsc 路径 + 源内容分解，detail957；不训练、不改默认；E072 verdict 不变）**：Part 1 既有 raw 分解：sd `ce_delta_zero_full` 1.0548→0.9234（−0.1314）= `zero_src_only` −0.1828 + 交互 +0.0656 + `zero_z_only` −0.0142（CI 跨 0）；`donor_full` −0.0139 跨 0、`donor_z_only` +0.1389、`donor_src_only` −0.2416、`no_src` 代价 −0.1763；sd `ce_own` +0.1136（all_tgt −0.0065/qc −0.0141）→ `zero_full` 守卫下降是路径再分配而非通用崩塌。Part 2 新 GPU 探针（30 分支，957/957，ctrl/dsc；锚点一致）：masked cross-attn source 下 sd `masked_donor_z` +0.3445→+0.5336（Δ +0.1891 [+0.1453,+0.2366]）、`masked_zero_z` +0.0485、donor−zero +0.1405 → H3 吸收成立；但 `masked_z_donor_resid` ≈0（+0.0046→+0.0026），仅换全局均值的 `own_resid_shift` +0.3417→+0.5331 复现全部 masked donor 效应，`masked_z_donor_mean` +0.1855，z 位移 `D_base`≈`D_donor_mean`≈37、`D_donor_resid`≈0.99 不变，直连 `src_mean_effect` 0.5016→0.2672（−0.2344）、`src_resid_effect`≈0 → DSC 迁移的是**全局源均值身份捷径**，token 残差≈0。E072 预注册 FAIL 与默认 `decoder_crossattn_source_corrupt_prob=0.0` 不变；不默认化/不重试。证据 `experiments/2026-12-30_a818-e072-dsc-path-decomp-diag/README.md`。
+
+<a id="sec-2.2.337"></a>
+## §2.2.337 decoder final source cross-attention 查询条件化残差 logits（QCSR：`α·(q·k)/√h` 通道，DEV；2026-12-30；数学推导 + Lean `DecoderSourceQueryRead.lean` QCSR-1..8；opt-in 默认关闭 `decoder_cross_attn_source_dot_alpha=0.0`；CPU 测试 4/4；E077 已执行 FAIL/`screen_fail_content_or_guards`，停止不默认化）
+
+状态：DEV 推导 + Lean 核心命题 + opt-in 默认关闭实现 + E077 已执行并停止。**默认保持 `decoder_cross_attn_source_dot_alpha=0.0`，不默认化、不扫 α/不扩步/不重试**；E077 结果见本节 §7，机制仅保留为 DEV 负边界（未迁移 archive；任何新参数化须新数学+Lean+预注册）。
+
+### 1. 问题、证据与与已关闭方向的边界
+
+- A820 只读审计（E008/E072 final `text_decoder.source_cross_attn`，dim256/4heads/head64/cosine/no cap/content_line=false；detail957）：sd baseline `own_norm_entropy=.9803`、`own_tv_uniform=.1758`、`max_prob=.0101`（uniform .0039 的 2.6×）、`eff_count_ratio=.8987`（约 230/256）、`logit_std=.4271`、`donor_z swap TV=.0228`；DSC 后进一步压平（entropy .9944、eff .9696、logit std .2348）。即 final SCA 是**高度弥散的近均匀平均值**，256 token 中单 token 残差被 1/256 稀释，对应 A818/E069 观察到的“直连源≈全局源均值、token 残差 CE≈0”。
+- 读算子结构根因：当前 `qk_norm=cosine` 将 logits 限制在 $[-1,1]$，softmax 在 $L_s=256$ 时单 token 结构上界约 $e/(e+255/e)\approx0.028$，实际仅约 0.010；同时 query 与 key 的**幅度/内积内容信息**被 ℓ2 归一化完全丢弃，query 几乎不能按内容选择 source token。
+- **不是重开 C925–C930 后验小杠杆**：C925 只对 cosine logits 做标量温度 $β\cdot\cos(q,k)$（等价于整体缩放 $q$），不改变 token 排序；C925 在冻结 c753 上后验扫描 β=2–6 无益（β=0 与 β=1 主读数相同），且 C926–C929 关闭注入深度/非线性探针/乘性读出/query 替换。QCSR 是**新的 query-key 打分几何**：叠加归一化前的原始内积通道 $q\cdot k_j/\sqrt h$，它可依据 query/key 幅度与方向**改变 token 排序**（Lean `QCSR_not_scalar_temperature`，且与任何标量温度不可互达）；从初始化起联合训练、不注入旧 final 消息、不改输出头/评测门（C930 未重开）。
+- **不是已关闭的 decoder source 路由/幅度族**：不改 K/V 均值或残差化（DSVR/DSKR 关闭）、不做逐头 K 混合（LARM-SCA 关闭）、不加逐 token 标量幅度门（CAG-SM 关闭）、不加 AdaIN/正交帧/内容 max-pool（C977 Source-AdaLN、CCOSF、C668 content_line 关闭）、不改 reader/CE/损失权重或加入 margin/source-swap 损失；只改变 final `SourceCrossAttention` 的 logits 打分函数，保留完整 K/V、原 softmax 凸组合和原 gate/out_proj。
+
+### 2. 定义与实现映射
+
+记目标 query hidden $h\in\mathbb R^{B\times T\times d}$，源 $Z_s\in\mathbb R^{B\times L_s\times d}$，有效 mask $m_j\in\{0,1\}$；单头维 $d_h=d/H$。沿用 `SourceCrossAttention` 的预处理：
+
+$$
+q = W_q\,\mathrm{LN}(h),\qquad k_j = [W_{kv} Z_s]_j^{(k)},\qquad v_j = [W_{kv} Z_s]_j^{(v)} .
+$$
+
+定义（QCSR，查询条件化残差 logits）：
+
+$$
+c_j := \cos(\hat q,\hat k_j) = \frac{\langle q,k_j\rangle}{\|q\|\|k_j\|}\in[-1,1],
+\qquad
+d_j := \frac{\langle q,k_j\rangle}{\sqrt{d_h}},
+\qquad
+\ell_j(\alpha) := c_j + \alpha\,d_j ,
+$$
+
+其中 $\alpha\ge0$ 为 opt-in 标量（默认 $0$），softmax 与 message 保持原式：
+
+$$
+p_j(\alpha) = \frac{\exp(\ell_j(\alpha))}{\sum_{i:m_i=1}\exp(\ell_i(\alpha))},
+\qquad
+m(\alpha) = W_{\text{out}}\Big(\sum_{j:m_j=1} p_j(\alpha) v_j\Big),
+\qquad
+h_{\text{out}} = h + g\cdot m(\alpha),
+$$
+
+$g$、`bound_out_unit`、`msg_ratio_cap`、`content_line` 等既有开关逐项保持原语义。**$α=0$ 时 $\ell_j(0)=c_j$，逐位恢复旧 cosine 路径**（默认关闭时执行与旧代码完全相同的归一化/缩放/ SDPA 分支，不创建任何参数或 state_dict 键）。
+
+**GPU 友好的单次 SDPA 实现（无显式 $T\times L_s$ 矩阵）**：利用 SDPA 默认缩放 $1/\sqrt{2d_h}$，拼接
+
+$$
+Q' = \big[\sqrt{2d_h}\,\hat q,\; \alpha\sqrt2\,q\big],\qquad
+K' = \big[\hat k,\; k\big],\qquad
+V' = \big[v,\; 0\big]\in\mathbb R^{\cdot\times 2d_h},
+$$
+
+则 $Q'\!\cdot K'/\sqrt{2d_h} = \langle\hat q,\hat k_j\rangle + \alpha\langle q,k_j\rangle/\sqrt{d_h} = \ell_j(\alpha)$；SDPA 输出 $V'$ 加权和后取前半即原 $m(\alpha)$。该实现只把 final SCA 的 QK 内积维从 $d_h$ 扩到 $2d_h$、V 尾零补齐，保持 Flash/Mem-Efficient SDPA 融合路径、无显式 attention 矩阵。**范围**：只作用于被审计的 final `text_decoder.source_cross_attn`；MLSR 的 24 个 `block_sca` 保持 `source_dot_alpha=0`（避免同时改变 24 个逐块读取器，保持单变量可归因；未来扩展到 MLSR 须另立预注册）。
+
+### 3. 核心命题（Lean `lean-math/LeanMath/Reasoning/DecoderSourceQueryRead.lean`，QCSR-1..8）
+
+- **QCSR-1（`QCSR_alpha_zero`）**：$\alpha=0\Rightarrow \ell(\alpha)=c$，逐位旧路径。
+- **QCSR-2（`QCSR_prob_pos` / `QCSR_prob_sum_one`）**：对任意有限非空 token 集与任意 $\alpha$，$p_j>0$ 且 $\sum_j p_j=1$；QCSR 始终是合法的连续凸组合，不引入量化/离散选择。
+- **QCSR-3（`QCSR_prob_eq_of_logit_eq` / `QCSR_tie_invariant`）**：若两 token logits（或同时 $c,d$）相等，则对任意 $\alpha$ 概率相等；所有 logits 相等时分布均匀且与 $\alpha$ 无关（退化情形不产生伪选择性）。
+- **QCSR-4（`QCSR_add_const_invariant` / `QCSR_dot_common_shift_invariant`）**：给全部 logits 加同一常量不改变 softmax；dot 通道对所有 token 加同一常数（例如 `kv_proj` bias 在 query 上的公共投影 $q\cdot b/\sqrt h$）亦只产生公共平移、对注意力分布无影响，故 QCSR 的偏置不引入 token 无关伪信号。
+- **QCSR-5（`QCSR_prob_ratio_eq` / `QCSR_pair_order_iff`）**：$p_i/p_j=\exp(\ell_i-\ell_j)$，且 $p_i>p_j\iff\ell_i>\ell_j$；so QCSR 保持 softmax 排序语义。
+- **QCSR-6（`QCSR_odds_ratio_mono`）**：若 $d_i>d_j$，则 $\alpha\mapsto p_i/p_j$ 严格递增；增大残差通道权重严格放大与 query 更同向/更大内积的 token 的相对优势。
+- **QCSR-7（`QCSR_message_between`）**：对任意 $\alpha$ 及标量 value 上下界 $\mathrm{lo}\le v_j\le\mathrm{hi}$，有 $\mathrm{lo}\le \sum_j p_jv_j\le \mathrm{hi}$；即无论 logits 多大，message 始终落在 source V 的凸包内，输出幅度不会被残差通道放大破坏（配合既有 unit-Frobenius `out_proj`/固定 gate，残差预算保持不变；完整向量范数界仍以现有 `SourceCrossAttention` 的凸组合实现边界为准）。
+- **QCSR-8（`QCSR_not_scalar_temperature`）**：存在显式 token 例 $(c_a,d_a)=(1,1)$、$(c_b,d_b)=(3/5,3)$：cosine 排序 $a>b$，dot 排序 $b>a$，且 $\alpha=1$ 时 $\ell_a=2<\ell_b=18/5$。因此 QCSR 与 C925 的标量温度 $β\cdot c$ 不是同一族（标量 β 只保持排序，QCSR 可翻转排序）。
+
+**证明范围/不声称**：仅有限代数与 softmax 概率边界；不证明真实 0.3B 上 raw-dot 项学到的选择性、source usage/CE 改善、梯度范数/收敛、bf16/SDPA 数值误差、mask/all-invalid 行的实现细节、跨 seed/长程泛化。特别是 `kv_proj` 的 $\|q\|\|k\|$ 幅度可训练增长，虽然 message 仍凸组合有界，但 logits 数值/梯度稳定性需由 E077 的 health guard 与 CPU/GPU smoke 实测约束。
+
+### 4. 小 batch、GPU、增量与检查点边界
+
+- **小 batch / 增量**：无 batch 统计、无新参数、无新 state_dict 键、无 RNG；`B=1,g=1` 与 `B=1,g=4` 前向/反向定义一致，无跨 step EMA/队列状态；评估与训练同一确定性前向；E008 s6500 resume 仅加 `--decoder-crossattn-source-dot-alpha 1.0` 且权重键形状/数量不变。
+- **三档代价**：只作用于 final SCA 一次前向；每样本额外 QK 内积约 $B\cdot H\cdot T\cdot L_s\cdot d_h$ 次 MAC（0.3B 0.3b_stream 典型 $T=64,L_s=256,H=4,d_h=64$：约 4.2M MAC/样本，相对 0.3B 主干每样本数十 GMAC 为 <0.1% 量级；推理/训练显存因 SDPA 融合保持 $O(BHTL_s)$ 注意力分数外的既有开销，不保存 $T\times L_s$ 显式矩阵）；`tiny/small/0.3b/1b/7b` 仅配置切换、无分叉实现。
+- **连续性/架构**：保持 Z 连续、无量化/离散 top-k、无 batch 依赖、无外部 hidden 旁路（源仍来自共同 Z token，符合 Architecture §2.2/§2.6/§2.9）。
+
+### 5. 实现与测试（已落地，opt-in 默认关）
+
+- 代码：`model/decoder.py::SourceCrossAttention` 新增 `source_dot_alpha`（校验非负有限且 >0 时要求 `qk_norm=cosine`；α=0 完全走旧分支）；`TextDecoder` 透传到 final SCA；`model/jepa.py` 读 `cfg.decoder_cross_attn_source_dot_alpha`（默认 0）；`model/optin/config.py` 字段；`model/config.py` 校验（非负有限、>0 需 `decoder_source_cross_attn=True` 与 `qk_norm=cosine`）；`training/optin/cli.py` `--decoder-crossattn-source-dot-alpha`；`training/train.py` 显式 CLI 覆盖 resume cfg；无 tracking 新键（默认不写 stats）。
+- CPU 回归：`dev/common/test_decoder_source_query_read.py` **4/4 OK**——α=0/1/2.5 与显式公式逐位等价（max abs err <1e-5）；无 state_dict/参数量变化、all-invalid 行恒等、非法 α/qk_norm 报错；配置校验与 CLI 透传；`MultimodalJEPA` 默认关前向有限且无新 stats、α=1 同权重 B=1 前向/反向有限且确实改变输出、无新键。
+- Lean：`lake env lean LeanMath/Reasoning/DecoderSourceQueryRead.lean` 通过（已登记 `LeanMath.lean` import）；核心命题无 `sorry`/`admit`/额外公理（构建检查见 E077 prereg/raw 记录）。
+
+### 6. E077 预注册门槛（已冻结，未执行；见 `experiments/2026-12-30_e077-qcsr-query-conditioned-source-read-screen-s100/prereg.md`）
+
+- 起点 E008 s6500→s6600 100 步配对 GPU screen（0.3b/hybrid/MLSR/SPT/SigLIP2 冻结、B=1/g=4/seed42/deterministic）：A=`ctrl` `--decoder-crossattn-source-dot-alpha 0.0`，B=`qcsr` `--decoder-crossattn-source-dot-alpha 1.0`（唯一变量，固定不扫 α）。
+- 协议沿用 D011 `source-usage-dual-endpoint-gate/v1`：**主内容端点** `sd_masked_z_donor_resid`（detail957，逐记录配对 B−A bootstrap 2000 seed42 的 95% CI 下界 >0）才算 content pass；均值端点 `sd_masked_donor_z`/`sd_masked_z_donor_mean` 仅诊断；守卫冻结 `sd_ce_own` upper95 ≤ +0.15、`sd_ce_delta_donor_full` lower95 ≥ −0.10（`validate_prereg_guards` 对 path_diagnostic 如 `sd_ce_delta_zero_full`/`sd_ce_delta_zero_src_only`/`logit_rms_*` 作 guard 时 fail-closed）；`zero_*`/`no_src` 等仅描述性/路径诊断，不作 guard。
+- 机制激活（G1，诊断门）：A820 同口径 final SCA 注意力读数相对 ctrl 应有方向性变化（`own_norm_entropy_mean` 下降、`own_max_prob_mean` 上升、`own_eff_count_ratio_mean` 下降、`own_logit_std_mean` 上升，至少两指标 CI 显著且不退化 CE）；`donor_z swap TV` 上升支持 query 条件化增强；只作为机制激活证据，不能替代 D011 内容主端点。
+- 判定：G0 health/audit/frozen 过；G1 机制激活异常→`screen_fail_mechanism`；D011 verdict `content_mechanism_pass_guards_pass`→仅保留 DEV opt-in，不默认化；其余按协议停止，不扩步/扫 α/换 seed/重试。**不启动远程训练，等待用户显式授权与队列/租约流程。**
+
+### 7. E077 执行结果（2026-12-30；westb4090；E008 s6500→s6600 100 步配对；已停止）
+
+- 执行：`arm_ctrl`（α=0）1071s、`arm_qcsr`（α=1.0）1038s，G0 全过（audit pass、step 6600、无 nan/inf、TB 100 步、模型键数/参数量两臂相同 1844/758,514,552 = 无新参数；last10 loss 10.929→11.135、grad_norm 2.289→4.132、z_std_img .696→.628、z_std_txt .784→.780）。预注册与 D011 守卫 fail-closed/closed-check 证据在 `experiments/2026-12-30_e077-qcsr-query-conditioned-source-read-screen-s100/raw/`。
+- **G1 字面 PASS、实际近 one-hot 饱和**：detail957 final SCA 注意力 ctrl→qcsr：entropy .9832→.000687（Δ −.9825 CI [−.9830,−.9820]）、maxp .00963→.99848（Δ +.98886 [+.98816,+.98946]）、eff count ratio .9127→.00393（Δ −.90875 [−.91104,−.90653]）、**logit std .3998→1388.81（+3470×）**、TV-uniform .1599→.9960、donor_z swap TV .0239→.0851、perm .2073→.9950、donor_src .2201→.9898。即 α=1 的 raw-dot logits 数值爆炸使 softmax 近乎硬选一个 token（≈1 effective key），不是温和的查询条件化选择性；G1 的预注册方向门通过不能解读为机制符合设计。
+- **G2 主端点 FAIL、G3 守卫 PASS**（D011 `content_mechanism_not_supported`；n=956 配对 2000 bootstrap）：主内容端点 `sd_masked_z_donor_resid` .00463→.00399，Δ **−.000636 [−.004283,+.003051]**（跨 0）；守卫 `sd_ce_own` 4.939→5.048 Δ +.1088 [+.0753,+.1408]（upper95≤+.15 PASS）、`sd_ce_delta_donor_full` 1.0695→1.0433 Δ −.0262 [−.0643,+.0135]（lower95≥−.10 PASS）。均值诊断 `sd_masked_donor_z` +.0219 [−.0081,+.0525]、`sd_masked_z_donor_mean` +.0203 [−.0095,+.0501] 均不显著。路径诊断：`sd_src_mean_effect` −.0561 [−.0760,−.0362]、`sd_ce_no_src` +.0763 [+.0499,+.1033]、`sd_ce_delta_zero_src_only` −.0314 [−.0506,−.0122]；分解恒等式 `zero_full −.02839 = z_only +.00411 + src_only −.03137 + interaction −.00113`（残差 −8.7e-19，仅诊断）。
+- 解释/边界：极端近 one-hot 化削弱了全局源均值捷径，但既没有产生可读 masked source token 残差，也使 own CE 朝退化方向 +.109（仍在内）。预注册结论 `screen_fail_content_or_guards`；不默认化、不扩步、不扫 α、不换 seed 重试；单 seed/100 步/单 α=1/detail957/单 ckpt 边界，未验证其他 α 或其他 query-conditioned 读取参数化（任何新方案需新推导+Lean+预注册）。证据 [E077](../experiments/2026-12-30_e077-qcsr-query-conditioned-source-read-screen-s100/README.md)。
+- **A822 只读诊断（E008 s6500，detail957 957 条；不训练）**：`q_norm_mean=134.05`、`k_norm_mean=47.53`（CV .431、max/mean 3.23）；`rawdot_std=443.31` vs `cos_std=.4084`（1168×），`alpha_for_dot_std1=.00460`（α=1 约为 dot-std=1 标度的 217×；E077 训练后进一步升到 logit std 1389）；`corr_rawdot_cos=.856`、`corr_rawdot_knorm=-.145`，但 `dot_top1_knorm_ratio=1.98`、`dot_top1_is_maxnorm_frac=.346`、`dot_sel_index_entropy_norm=.207`，即**尺度爆炸为主 + key-norm 偏置为次**，位置相关弱（`corr_knorm_pos=-.046`、lag1 .272/lag16 .206、`corr_knorm_srcnorm=.315`）。冻结特征 4 个候选（cos、raw_dot_a1、`tanh_rms_raw`、`tanh_rms_debias`）严格前置门均未全过；`tanh_rms_debias` 满足有界/非退化选择性（eff .670、maxp .0218、logit std .886）/去范数偏移（sel_maxnorm .058、corr −.060）且 TV own↔donor_z .053（2.1× 基线）但 argmax_change≈基线导致 query_varying 未过。结论：不据此开新训练 E、不扫 α、不重试；若未来继续须新数学+Lean+新预注册（分布级 query 变化门）。证据 [A822](../experiments/2026-12-30_a822-qcsr-rawdot-norm-diagnostic/README.md)。
+
+<a id="sec-2.2.338"></a>
+## §2.2.338 decoder final source cross-attention 有界去范数残差 logits（QCSR-BD：`tanh_rms_debias`，DEV；2026-12-30；数学推导 + Lean `DecoderSourceQueryReadBounded.lean` BD-1..5；opt-in 默认关闭 `decoder_cross_attn_source_dot_alpha=0.0`，`decoder_cross_attn_source_dot_mode=bounded_debias`；CPU 测试 5/5；**E079 已执行 FAIL/停止**：G0/G1/G3 PASS、G2 主内容端点 FAIL）
+
+状态：DEV 推导 + Lean 核心命题 + opt-in 默认关闭实现 + **E079 100 步 screen FAIL/停止**。**默认 `decoder_cross_attn_source_dot_alpha=0.0` 不变（逐位旧路径）**；E077 旧 raw-dot 路径（§2.2.337，`source_dot_mode=raw`）保持已停止负边界，不被重开/扫 α/重试；本节的 bounded-debias 在 E079 中实现了**有界、非退化、内容/query 更敏感的 final SCA 激活**（G1 全过、G3 守卫全过），但 **G2 主内容端点 FAIL（Δ≈0、CI 跨 0）**，按预注册停止，不默认化、不扩步、不扫 α、不换 seed 重试（见 §6 与 `experiments/2026-12-30_e079-qcsr-bd-bounded-debias-screen-s100/README.md`）。
+
+### 1. 问题与 A822 依据
+
+- E077 的 §2.2.337 raw-dot 通道 $\alpha\,(q\cdot k_j)/\sqrt h$ 在 E008 s6500 上因 $\|q\|\approx134$、$\|k\|\approx47.5$ 使 `rawdot_std≈443`（`cos_std≈.408` 的 1168×），α=1 时 softmax 饱和为近 one-hot（logit std 1389）；同时 argmax 偏向高范数 key（选择 key 范数 1.98× 均值、34.6% 命中 per-head 最大范数 key）→ **尺度爆炸为主 + key-norm 偏置为次**。
+- A822 冻结特征候选 `tanh_rms_debias`：`logit_std=.8856`、归一化熵 `.9217`、`max_prob=.02181`、`eff_ratio=.6703`、`max_abs_resid=.9937`、`corr_resid_knorm=-.0600`、`sel_maxnorm_frac=.0584`、`TV own↔donor_z=.0530`（基线 `.0253` 的 2.1×）、`argmax_change=.4121`≈基线 `.4122`。严格前置门未全过（query_varying 依赖 argmax_change）；本节只按该诊断落实现有界去范数机制，不据此宣称训练有效。
+
+### 2. 定义与实现映射
+
+沿用 §2.2.337 的 `SourceCrossAttention` 预处理 $q=W_q\mathrm{LN}(h)$、$k_j=[W_{kv}Z_s]_j^{(k)}$、$v_j=[W_{kv}Z_s]_j^{(v)}$，$h$ 为单头维 $d_h=d/H$，有效 key 集合 $V=\{j:m_j=1\}$（整行无有效源时沿用既有 safe-mask 计算并在最后将 message 置零，输出逐位等于输入）。定义：
+
+$$
+\mathrm{debias}_j := \frac{\langle q,k_j\rangle}{\|k_j\|\sqrt{d_h}},
+\qquad
+\rho_{qh} := \sqrt{\frac{1}{|V|}\sum_{j\in V}\mathrm{debias}_j^2},
+\qquad
+r_j := \tanh\!\left(\frac{\mathrm{debias}_j}{\rho_{qh}}\right),
+$$
+
+$$
+c_j := \frac{\langle q,k_j\rangle}{\|q\|\|k_j\|}\in[-1,1],
+\qquad
+\ell_j(\alpha) := c_j + \alpha\,r_j,\qquad \alpha\ge0,
+$$
+
+其中 `rho` 为逐 query/逐 head 在**该条样本有效 key 集合**上的 RMS（无 batch 统计、B=1 可估）；实现与 A822 脚本一致使用 `clamp_min(1e-6)` 防零除（`||k_j||`、`rho` 均同）。softmax 与 message 同 §2.2.337：
+
+$$
+p_j(\alpha)=\frac{\exp(\ell_j(\alpha))}{\sum_{i\in V}\exp(\ell_i(\alpha))},
+\quad
+m(\alpha)=W_{\text{out}}\Big(\sum_{j\in V}p_j(\alpha)v_j\Big),
+\quad
+h_{\text{out}}=h+g\,m(\alpha).
+$$
+
+**实现分支**：`source_dot_mode=bounded_debias`（默认）在 `source_dot_alpha>0` 时使用显式 float32 logits+softmax+加权和（无新参数/state_dict 键；非线性 `tanh` 残差不能用单次拼接 SDPA 还原）；`source_dot_mode=raw` 保留 §2.2.337 的 2h 维拼接 SDPA 旧路径（E077 复现）；`source_dot_alpha=0`（默认）逐位走既有 cosine SDPA 分支，不改变旧模型行为。仅作用于 final `text_decoder.source_cross_attn`；MLSR block SCA 保持 0。旧 ckpt 缺 `decoder_cross_attn_source_dot_mode` 字段时 `config_from_checkpoint` 迁移为 `raw`，以免静默改变 E077 等旧配置语义。
+
+### 3. 核心命题（Lean `lean-math/LeanMath/Reasoning/DecoderSourceQueryReadBounded.lean`，BD-1..5；复用 §2.2.337 QCSR 概率引理）
+
+- **BD-1（`BD_alpha_zero`）**：$\alpha=0\Rightarrow \ell(\alpha)=c$，逐位旧 cosine 路径。
+- **BD-2（`BD_residual_abs_lt_one` / `BD_residual_scaled_abs_le` / `BD_logit_abs_le`）**：对任意有限 `debias/rho`，$|r_j|<1$；$\alpha\ge0$ 时 $|\alpha r_j|\le\alpha$；若 $|c_j|\le1$ 则 $|\ell_j(\alpha)|\le1+\alpha$（与 $\|q\|,\|k\|$ 原始范数无关）。这直接切断 E077 的 raw-dot 数值爆炸通道。
+- **BD-3（`BD_prob_ratio_le` / `BD_prob_ratio_eq`）**：$p_i/p_j=\exp(\ell_i-\ell_j)\le\exp(2(1+\alpha))$；任意两 token 的 odds 比有与原始范数无关的统一上界，softmax 不会因 q/k 范数增长而退化成无限 sharp 的 one-hot。
+- **BD-4（`BD_debias_scale_invariant` / `BD_ratio_scale_invariant` / `BD_residual_scale_invariant`）**：key 范数同比例缩放（$\langle q,k\rangle$ 与 $\|k\|$ 同乘 $s\ne0$）时 `debias` 不变（去 key-norm 偏置）；query 整体缩放使所有 `debias` 与 `rho` 同乘 $s\ne0$，比值与残差不变（去 query 尺度依赖）。
+- **BD-5（`BD_prob_pos` / `BD_prob_sum_one` / `BD_tie_invariant` / `BD_add_const_invariant` / `BD_pair_order_iff` / `BD_message_between` / `BD_odds_ratio_mono`）**：softmax 仍为正和为一的连续凸组合、无量化；tie 与公共平移不变；排序由 logit 差同号决定；若 $r_i>r_j$ 则 α 增大使 odds 严格增大（保留 query 条件化相对优势）；message 始终在 V 凸包标量界内，输出幅度不被 logit 放大破坏。
+
+**证明范围/不声称**：仅有限代数与 softmax 概率界；不证明真实 0.3B 上训练收敛/内容收益、梯度范数、bf16/FP32 数值误差、mask/all-invalid 行实现细节、跨 seed/长程泛化，也不改变 A822 严格前置门未全过（argmax_change≈基线）的事实。
+
+### 4. 小 batch、GPU、增量与检查点边界
+
+- **小 batch / 增量**：`rho` 只对单条样本单 query/head 的**有效 key** 做 RMS，不跨 batch/时间/step 聚合，无 EMA/队列/新 buffer；`B=1,g=1` 与 `B=1,g=4` 定义一致且无 RNG；无新参数/state_dict 键，E008 s6500 resume 可同权重加载；评估与训练同一确定性前向。
+- **三档代价**：只作用于 final SCA 一次前向；bounded 分支需要显式 $B\cdot H\cdot T\cdot L_s$ logits/softmax（0.3B 典型 $B=1,H=4,T=64,L_s=256$：65,536 元素、约 0.25MB fp32 临时量，相对主干可忽略；`tiny/small/0.3b/1b/7b` 仅配置切换、无分叉实现；alpha=0 与 raw 旧路径仍走既有 SDPA，不引入显式矩阵）。
+- **连续性/架构**：保持 Z 连续、无量化/离散 top-k、无 batch 依赖、无外部 hidden 旁路；不新增损失/权重/门控，只改变 final SCA 打分函数。
+
+### 5. 实现与测试（已落地，opt-in 默认关；E079 已执行 FAIL/停止）
+
+- 代码：`model/decoder.py::SourceCrossAttention` 新增 `source_dot_mode`（`raw|bounded_debias` 默认 `bounded_debias`，校验合法值；α=0 旧路径不变，α>0 仍要求 `qk_norm=cosine`）；bounded 分支按上式显式 float32 logits+softmax 并保持原 invalid-mask/all-invalid→identity 语义；`TextDecoder` 透传 final SCA；`model/optin/config.py` 新增 `decoder_cross_attn_source_dot_mode="bounded_debias"`；`model/config.py` 校验 + `config_from_checkpoint` 缺字段迁移 `raw`；`model/jepa.py` 透传；`training/optin/cli.py` `--decoder-crossattn-source-dot-mode`；`training/train.py` 显式 CLI 覆盖 resume cfg。
+- 诊断探针：`dev/common/sca_attention.py::compute_attn_probs` 支持两种 mode 并记录 `source_dot_mode`，便于读取 bounded 臂概率/熵/TV。
+- CPU 回归：`dev/common/test_decoder_source_query_read.py` 5/5 OK（raw 与 bounded 两模式 α=0/1/2.5 显式公式逐位一致；bounded logits 有界≤1+α、key 缩放 100× 下 logits 不变而 raw 超界；无 state_dict/参数量变化、all-invalid 恒等、非法 α/mode/qk_norm 报错；配置校验/CLI/旧 ckpt mode 迁移；`MultimodalJEPA` 默认关与 α=1 bounded B=1 前向/反向有限且改变输出）。`dev/common/test_sca_attention.py` 3/3 OK。
+- Lean：`lake build LeanMath.Reasoning.DecoderSourceQueryReadBounded` 通过，已登记 `LeanMath.lean` import；无 `sorry`/`admit`，核心定理仅依赖标准公理 `[propext, Classical.choice, Quot.sound]`（`lake env lean /tmp/check_qcsr_bd_axioms.lean` 检查记录）。
+- 预注册：E079 `experiments/2026-12-30_e079-qcsr-bd-bounded-debias-screen-s100/prereg.md`（E008 s6500→s6600 100 步配对 A α=0 / B α=1.0 bounded_debias；G0 健康/冻结、G1 激活+非退化、D011 G2/G3 守卫；已执行，结果见 §6）。
+
+### 6. E079 执行结果（2026-12-30；westb4090；E008 s6500→s6600 100 步配对；已停止）
+
+- **执行/健康**：queue `Q0415` / lease `L1252`（已释放），remote 已清理；smoke α=1 bounded_debias s6502 2 步 audit PASS（184s）；`arm_ctrl` 1013s、`arm_qcsr_bd` 971s，两臂 G0 全过（audit pass、step6600、无 nan/inf、TB 100 步 6501–6600、模型键数/总参数 1844/758,514,552 相同 = 无新参数；α 0.0 vs 1.0、mode 均 bounded_debias）；last10 loss 10.9287→10.9321、grad_norm 2.2886→2.2992、z_std_img .6957→.6942、z_std_txt .7840→.7833。
+- **G1 PASS（有界非退化激活，修复 E077 近 one-hot）**：detail957 final SCA 注意力 ctrl→qcsr_bd（n=956 配对 bootstrap 2000）：entropy .9832→.9381（Δ −.0451 [−.0464,−.0437]）、maxp .00963→.01946（Δ +.00983 [+.00935,+.01037]）、eff count ratio .9127→.7285（Δ −.1842 [−.1889,−.1793]）、**logit std .3998→.8097（Δ +.4099 [+.4021,+.4173]；远低于 E077 的 1388.8）**，四项方向 CI 全部显著；两臂非退化守卫通过（eff .9127/.7285 ≥.05、maxp .0096/.0195 ≤.25）；TV-uniform .1599→.3040、donor_z swap TV .0239→.0633（2.65×）、perm .2073→.3789、donor_src .2201→.4142。即 bounded 残差确实使读取更内容敏感且保持有界，无 near one-hot 饱和。
+- **G2 主端点 FAIL、G3 守卫 PASS**（D011 `content_mechanism_not_supported`；n=956）：主内容端点 `sd_masked_z_donor_resid` .004627→.004529，Δ **−.000098 [−.001166,+.001107]**（CI 跨 0、点估计略负）；守卫 `sd_ce_own` 4.9389→4.9779 Δ +.0390 [+.0311,+.0480]（upper95≤+.15 PASS）、`sd_ce_delta_donor_full` 1.0695→1.0603 Δ −.0092 [−.0181,−.0010]（lower95≥−.10 PASS）。均值诊断 `sd_masked_donor_z` −.01236 [−.02095,−.00470]、`sd_masked_z_donor_mean` −.01295 [−.02148,−.00531] 小幅负向显著；`sd_src_mean_effect` +.00699 [+.00451,+.00944]；路径分解 `zero_full +.01871 = z_only +.01056 + src_only +.01081 + interaction −.00266`（残差 4.3e-19，仅诊断）。
+- **裁决/边界**：`screen_fail_content_or_guards`，按预注册 **FAIL/停止**：`decoder_cross_attn_source_dot_alpha` 默认保持 0.0（bounded mode 默认但 α=0 不启用），不默认化、不扩步、不扫 α、不换 seed 重试；单 seed42/100 步/单 α=1/detail957/仅 final SCA 边界，无 T2I/T2T/heldout932/SMI；结论：修正尺度爆炸与 key-norm 偏置能让 final SCA 有界且非退化地对内容/query 敏感，但 100 步内仍未形成可读 masked source token 残差（主端点不支持），不能据此外推其他 α/步数/decoder 层。证据 [E079](../experiments/2026-12-30_e079-qcsr-bd-bounded-debias-screen-s100/README.md)。
+
+<a id="sec-2.2.339"></a>
+## §2.2.339 decoder final SCA 有界注意力下的源 token 值残差归一化读出（QCSR-RR，DEV；2026-12-30；数学推导 + Lean `DecoderSourceQueryReadResidualReadout.lean` RR-1..7；opt-in 默认关闭 `decoder_cross_attn_source_resid_gain=0.0`；CPU 测试 6/6；**E081 已执行 FAIL/停止**：G0/G1/G3 PASS、G2 主内容端点 FAIL）
+
+状态：DEV 推导 + Lean 核心命题（Lake 编译通过、仅标准公理）+ opt-in 默认关闭实现 + CPU 测试 6/6 + **E081 100 步 screen FAIL/停止**；**默认 `decoder_cross_attn_source_dot_alpha=0.0`、`decoder_cross_attn_source_resid_gain=0.0` 不变（逐位旧路径）**；E079（§2.2.338）保持已停止负边界，不重开/不扫 α/不换 seed 重试；E081 表明在 α=1 bounded 基线上注入中心化 V 残差归一化方向 β=1 仍未提升主内容端点（Δ −.000798 CI 跨 0），按预注册停止，不默认化、不扩步、不扫 β/α、不换 seed 重试（见 §6 与 `experiments/2026-12-30_e081-qcsr-rr-residual-readout-screen-s100/README.md`）。
+
+### 1. E079 G2 诊断依据与增量
+
+- E079 G1 证明 bounded_debias 已把 final SCA 从近均匀变成有界、非退化、内容/query 更敏感的分布（entropy `.983→.938`、eff `.913→.728`、maxp `.0096→.0195`、logit std `.400→.810`，4/4 方向 CI 显著；两臂 nondeg PASS）。
+- 但 G2 主内容端点 `sd_masked_z_donor_resid` `.004627→.004529`，Δ `−.000098 [−.001166,+.001107]`（精确零效应，47.4% 正例，per-record SD .0172）；同时 `sd_ce_delta_zero_full +.0187`、`sd_masked_donor_z −.0124`、`sd_masked_z_donor_mean −.0130`（均值/整体源路径变化），而逐记录注意力变化与主端点无相关（`|r|≤.06`；entropy 变化 top/bottom 200 的 Δprimary 均约 `−.0007`）。
+- 诊断结论：失败不是尺度爆炸或激活不足，而是**注意力仍广覆盖（B 有效 key≈186/256、maxp≈1.95%）使 `Σ p_j v_j` 中 token 值残差被均值稀释；重加权改变被均值路径吸收，未形成可读 source token 残差**。A822 亦已显示 `tanh_rms_debias` 的 argmax_change≈基线（query-varying 排序信号弱）。
+- 增量：不改 K 路由/不删 V 均值（区别于已关闭 DSVR/DSKR/LARM/CAG/CCOSF：DSVR 移除 V 均值会丢均值路径，DSKR/LARM 改 K 路由，CAG 改消息幅度门，CCOSF 改正交帧）；本节**保留既有完整消息 `m_attn=Σp_j v_j`（含均值路径），额外显式注入按 query/head 归一化的中心化 V 残差方向 `β·u`**，把广覆盖 softmax 下被稀释的 token 残差方向恢复为固定 RMS 尺度，从而直接针对“源 token 残差读不出”这一 G2 原因。
+
+### 2. 定义（QCSR-RR）
+
+沿用 §2.2.338 的 bounded_debias 权重（逐 query/head、有效 key 集合 $V$、$|V|>0$，softmax 和 1）与 V 投影 $v_j\in\mathbb R^{d_h}$（bounded_linear 若开启则先用其 RMSNorm 后的 V；本配方不开启）：
+
+$$
+p_j=\frac{\exp\big(\cos(\hat q,\hat k_j)+\alpha r_j\big)}{\sum_{i\in V}\exp(\cdots)},\qquad
+m_{\text{attn}}=\sum_{j\in V}p_j v_j,
+$$
+
+$$
+\bar v=\frac{1}{|V|}\sum_{j\in V}v_j,\qquad
+\delta v_j=v_j-\bar v,\qquad
+r=m_{\text{attn}}-\bar v=\sum_{j\in V}p_j\delta v_j,
+$$
+
+$$
+\mathrm{RMS}(r)=\sqrt{\frac{1}{d_h}\sum_{k=1}^{d_h}r_k^2},\qquad
+g(r)=\mathrm{clip}\!\left(\frac{\mathrm{RMS}(r)-\varepsilon}{\varepsilon},0,1\right),
+$$
+$$
+u=\frac{g(r)\,r}{\max(\mathrm{RMS}(r),\varepsilon)},\qquad
+m=m_{\text{attn}}+\beta\,u,\quad \beta\ge0.
+$$
+
+然后沿用既有 `out_proj`（unit-Frobenius / 现有 cap/content_line）与 $h_{\text{out}}=h+g\,m_{\text{out}}$；无新参数/无新 state_dict 键；`β=0` 或 α=0 时逐位旧路径（bounded 分支显式 float32 logits/softmax/消息，α=0 走旧 SDPA 路径）。QCSR-RR 开启（`source_resid_gain>0`）要求 `source_dot_alpha>0`、`qk_norm=cosine`、`source_dot_mode=bounded_debias`；仅 final `text_decoder.source_cross_attn`；invalid mask 与 all-invalid→identity 语义保持（safe mask 下计算后在 has_source=0 时 msg 置零）。`ε=1e-6`；平滑死区门使 `RMS(r)≤ε ⇒ u=0`（均匀注意力浮点舍入残差不会经 `1/ε` 放大，实测零 q 时 `r_rms≈1.8e-8`），`RMS(r)≥2ε ⇒ RMS(u)=1`，中间连续过渡；`RMS(u)≤1`。
+
+### 3. 核心命题（Lean `lean-math/LeanMath/Reasoning/DecoderSourceQueryReadResidualReadout.lean`，RR-1..RR-7）
+
+- **RR-1（`residualMessage_eq_sub` / `centeredValue_sum_zero`）**：任意 `∑p_j=1` 权重下 `Σ p_j(v_j-v̄)=m_attn-v̄`；中心化值和的均值为零（有限维实算术）。
+- **RR-2（`uniform_residualMessage_zero` / `uniform_normalizedResidual_zero`）**：若注意力在有效 key 上均匀 `p_j=1/|V|`，则 `r=0` 且 `u=0`（没有非均匀选择就不产生残差读出，不能凭空制造内容信号）。
+- **RR-3（`deadZoneGate_mem_unit` / `deadZoneGate_eq_zero_of_rms_le` / `deadZoneGate_eq_one_of_two_eps_le` / `normalizedResidual_rmsSq_le_one` / `normalizedResidual_rms_le_one` / `normalizedResidual_zero`）**：死区门 `g∈[0,1]`，`RMS(r)≤ε⇒g=0`、`RMS(r)≥2ε⇒g=1`（配实现分母 `max(RMS,ε)` 即 `RMS(u)=0` / `RMS(u)=1`）；`RMS(u)≤1`；`r=0⇒u=0`；归一化不引入无界幅度，且对任意 query/head 独立成立（B=1 可算、无 batch 统计）。
+- **RR-4（`residualMessage_shift_invariant`）**：所有源值 token 同加常量 `c` 时 `v̄` 同加 `c`，故 `δv_j` 与 `r` 不变（残差读出对源值整体平移不变）。
+- **RR-5（`injectedMessage_beta_zero` / `rmsSq_add_scaled_le` / `rms_add_scaled_le` / `injectedMessage_rms_le` / `projected_residual_readout_rms_le`）**：`β=0` 逐位恢复 `m_attn`；注入后 pre-out 消息 `RMS(m)≤RMS(m_attn)+|β|`；若 out_proj 的 Frobenius 范数≤1（现有 `bound_out_unit` 的 `||W||_F=1`），则 `RMS(O(m))≤RMS(m_attn)+|β|`。因此保留既有消息预算基线，额外残差通道幅度由固定 β 显式预算，不随 `RMS(r)` 变小而消失，也不因 α/源范数爆炸而增大。
+- **RR-6（`uniform_attention_no_residual_readout` / `nonuniform_residual_witness`）**：结合 RR-2 说明只有非均匀 query 条件化注意力才产生残差通道；并给出 `|V|=2,d_h=1` 的非均匀权重具体 witness（`r≠0`），确认机制非恒零（非平凡性见证，不证明训练收益）。
+- **RR-7（`bdWeight_residualMessage_eq_sub` / `bdWeight_residual_readout_rms_le_one`）**：QCSR-BD 的 `p=bdWeight` 满足正性与和 1（§2.2.338 `BD_prob_pos` / `BD_prob_sum_one`），故可直接套用 RR-1/RR-3；α=0/β=0 逐位回退。
+
+**证明范围/不声称**：只证明有限维实算术的分解、零和、均匀 no-op、RMS 归一化界、平移不变、注入 RMS 预算与 out_proj 预算；不证明真实 0.3B 训练收益、G2/G3 达标、梯度范数/收敛、bf16/eps 数值误差、mask/all-invalid 实现细节、跨 seed/长程泛化，也不把“有界/非零”当作内容机制成立。
+
+### 4. 小 batch、GPU、增量与边界
+
+- **小 batch/增量**：`v̄` 只对单条样本单 head 的**有效 key** 平均，`RMS(u)` 只对单 head_dim 逐 query/head 归一化；无 batch 统计、无 EMA/队列/新 buffer、无新参数/state 键；`B=1,g=1` 与 `B=1,g=4` 定义一致、无 RNG；同权重可加载 E008 s6500。
+- **三档/GPU 代价**：仅在 `source_resid_gain>0` 且 bounded 分支内增加 `[B,H,L,L_s]` 已有的 `p_j` 下的 `m_attn`、`v̄` 均值（沿 Ls 归约）与逐元素 RMS 归一化（O(B·H·L·d_h) + O(B·H·L·L_s)），无新 matmul 阶数/无新 kernel；0.3B 典型 `B=1,H=4,T=64,L_s=256,d_h=64` 额外临时量约几 MB，`tiny/small/0.3b/1b/7b` 仅配置切换；默认 `β=0` 不执行该分支。
+- **边界**：仅在 final SCA；不引入 loss/权重/门控/量化/离散选择；`β` 固定标量预注册（不扫 β/α）；`source_resid_gain>0` 需要 `bounded_debias` + `α>0` + cosine；旧 ckpt 缺字段迁移默认 0.0（逐位旧路径）。**与已关闭方向区别**：不删 V 均值、不改 K 路由/不混合 K、不做消息幅度门/正交旋转；新预注册才能检验，不能根据 E079 事后扫参。
+
+### 5. 实现与测试（已落地，opt-in 默认关；CPU 测试 6/6 + Lean 通过；E081 已执行 FAIL/停止）
+
+- 已实现：`model/decoder.py::SourceCrossAttention` 新增 `source_resid_gain=0.0`，bounded 分支计算 `p,v` 后 `m_attn`、`v̄`、`r=m_attn-v̄`、死区门 `gate=clip((r_rms-1e-6)/1e-6,0,1)`、`u=r*(gate/r_rms.clamp_min(1e-6))`、`m=m_attn+gain*u`；`TextDecoder` 透传 final SCA（MLSR block SCA 仍默认 0）；`model/optin/config.py` 新增 `decoder_cross_attn_source_resid_gain: float = 0.0`；`model/config.py` 校验（非负有限；>0 需 `source_cross_attn=True` + alpha>0 + qk_norm cosine + mode bounded_debias；旧 ckpt 缺字段默认 0.0）；`model/jepa.py` 透传；`training/optin/cli.py` `--decoder-crossattn-source-resid-gain`；`training/train.py` 显式覆盖；`dev/common/sca_attention.py` meta 记录 `source_resid_gain`（注意力概率不变）。
+- CPU/Lean 测试：`dev/common/test_decoder_source_query_read.py` 6/6（β=0 旧路径/无 state_dict 键、β>0 公式一致、q=0 均匀注意力 no-op、all-invalid 恒等、配置/CLI/旧 ckpt 迁移、模型 B=1 前向反向有限且仅 final SCA 透传）；`dev/common/test_sca_attention.py` 3/3；Lean `DecoderSourceQueryReadResidualReadout.lean` 编译通过且 `#print axioms` 仅 `[propext, Classical.choice, Quot.sound]`。
+
+### 6. E081 执行结果（2026-12-30；westb4090；E008 s6500→s6600 100 步配对；已停止）
+
+- **预注册/执行**：E081 `experiments/2026-12-30_e081-qcsr-rr-residual-readout-screen-s100/prereg.md`（E079 已冻结，新假设/新臂用新编号）；queue `Q0416` / lease `L1253`（已释放），remote 产物已清理；closed-direction `raw/closed_check.log = OVERRIDE`（新增 §2.2.339 数学/Lean + E079 G2 证据，非重命名重试）；smoke α=1 β=1 s6502 2 步 audit PASS（180s）；两臂固定 α=1.0、mode=bounded_debias，唯一变量 β=0（`ctrl_bd`）vs 1.0（`qcsr_rr`）。
+- **G0 PASS（无新参数/冻结一致）**：`ctrl_bd` elapsed 974s、`qcsr_rr` 1130s（+156s，残差归一化小算子开销）；两臂 audit pass、step6600、无 nan/inf、TB 100 步 6501–6600、模型键数/总参数均 1844/758,514,552；α 均 1.0、mode 均 bounded_debias、β 0.0/1.0、cfg mismatch 空；last10 loss 10.93214→10.95144、grad_norm 2.29916→2.32033、z_std_img .69417→.69151、z_std_txt .78334→.78443。A 臂 attention/端点与 E079 `qcsr_bd` 逐位一致（确定性复现）。
+- **G1 PASS（配置一致且非退化）**：两臂 detail957 `n_ok=957, n_errors=0, n_shared=53`；`sca_meta` 仅 `source_resid_gain` 0.0/1.0 不同（alpha=1、mode=bounded_debias、cosine）；两臂 nondeg 通过（eff .7285/.7126 ≥.05、maxp .01946/.02057 ≤.25）；β 不改注意力概率公式，attention 小幅训练漂移为诊断：entropy .93810→.93488、maxp .01946→.02057、eff .72846→.71255、logit_std .80967→.84408；TV donor_z .06329→.06302（−.00027 CI 跨 0）、perm .37888→.40244、donor_src .41425→.42313。
+- **G2 FAIL、G3 PASS**（D011 `content_mechanism_not_supported`；n=956）：主内容端点 `sd_masked_z_donor_resid` .00452884→.00373090，Δ **−.00079794 [−.00258422,+.00056389]**（CI 跨 0、点估计略负、正例 49.9%、per-record SD .0245）；守卫 `sd_ce_own` 4.97789→4.96856 Δ −.009327 [−.020167,+.000211]（upper95≤+.15 PASS）、`sd_ce_delta_donor_full` 1.06030→1.06737 Δ +.007066 [−.004231,+.019398]（lower95≥−.10 PASS）。均值诊断 NS：`sd_masked_donor_z +.005324 [−.004738,+.016591]`、`sd_masked_z_donor_mean +.000392 [−.009447,+.011234]`、`sd_src_mean_effect +.000492 [−.004231,+.005038]`；`sd_masked_z_own_mean −.002913 [−.005428,−.000273]` 小幅负向显著；路径诊断 `zero_full −.030989 = zero_z_only −.021155 + zero_src_only +.004441 + interaction −.014275`（精确闭合）；`D_donor_resid +.030066 [+.025846,+.034331]`、`z_rms +.043315`、`shared_ce_own +.029440 [+.004977,+.056277]`。
+- **裁决/边界**：`screen_fail_content_or_guards`，按预注册 **FAIL/停止**：`decoder_cross_attn_source_resid_gain` 默认保持 0.0、`source_dot_alpha` 默认 0.0（bounded mode 默认但 α=0 不启用），不默认化、不扩步、不扫 β/α、不换 seed 重试；单 seed42/100 步/单 α=1/β=1/detail957/仅 final SCA 边界。结论：在 E079 bounded 激活（有界、非退化、内容敏感）基础上显式注入中心化 V 残差归一化方向，仍不能建立可读 masked source token 残差（主端点 CI 跨 0 且点估计略负）；说明仅放大 `Σp_j v_j` 残差幅度不足，需从残差方向内容判别性/下游读出对齐/其他层重新推导新机制，不能事后扫参。证据 [E081](../experiments/2026-12-30_e081-qcsr-rr-residual-readout-screen-s100/README.md)。
+
+<a id="sec-2.2.340"></a>
+## §2.2.340 txt_from_img reader attention 温度锐化（DEV；2026-12-30；数学推导 + Lean `ReaderAttnTemp.lean` AT-1..5；opt-in 默认 `cross_txt_attn_temp=1.0`；CPU 测试 4/4；**E083 已执行 FAIL/停止**：G0/G1/G3 PASS、G2 主内容端点 FAIL（Δ +.02098 CI 下界 −.00122 未过 0））
+
+状态：DEV 推导 + Lean 核心命题（Lake 编译通过、仅标准公理 `[propext, Classical.choice, Quot.sound]`）+ opt-in 默认关闭实现（`cross_txt_attn_temp=1.0` 走原 SDPA，逐位旧路径）+ CPU 测试 4/4 + **E083 已执行 FAIL/停止**（G0/G1/G3 PASS、G2 主内容端点 CI 下界 −.00122 未过 0；不默认化/不扫 τ/不重试；结果见 §6）。与已关闭旧方向区分：旧 C325 旧 branch reader 低温度/top-k 与 C925–C930 旧 decoder attention 温度均无 E008 冻结后验因果证据；本机制由 A826 源供给审计 + P022 冻结后验干预（τ=0.125 使 base z `resid_ratio` 2.9%→20.9%、D011 内容端点配对 Δ +.0166 CI>0、守卫通过）新证据驱动，是**新 branch + 新证据**的独立预注册 screen；不重开 QCSR/RSRA/decoder 温度族。
+
+### 1. 证据链（A826/P022）与假设
+
+- **A826（只读供给审计）**：E008 s6500 detail957 上源 token 残差供给充足（`src_own_resid_ratio .7486`、跨图残差 share `.724`、V 投影后 `.680`），但 `txt_from_img` reader attention 过宽（`h_norm .9691`、`tv_uniform .1646`、`maxp .0364`、`eff .877≈224.6/256`、`logit_std .381`），V 空间残差位移 8.72 经宽平均→message .347（约 4%），再经 post norm/MLP 放大；base z `D_donor_mean 37.35` vs `D_donor_resid 1.03`（2.8% mean / 2.9% z_rms）。结论：**供给不是瓶颈，reader 宽池化平均抵消 ~30× 是主要瓶颈**（`mixed_attention_and_supply`）；不改源、不改 decoder。
+- **P022（冻结后验干预）**：仅在 E008 s6500 推理期 monkeypatch `CrossModalReader._attend` 缩放 logits（`τ=0.5/0.25/0.125` 或 `topk16`）；基线精确复现 A824/D011 锚点。锐化使 `sd_D_donor_resid` `.998→2.127→3.878→7.079`，`resid_ratio` `2.89%→6.19%→11.3%→20.9%`（topk16 15.3%）；`temp0.125` 的 `sd_masked_z_donor_resid` 配对 Δ **+.01656 [+.00368,+.02964]**（绝对 +.01593 [+.00272,+.02947]），守卫全过（`sd_ce_own` Δ −.0153 upper95 +.0038；`sd_ce_delta_donor_full` Δ −.0176 lower95 −.0362）；all_tgt 内容端点全跨 0；temp0.5/0.25/topk16 内容端点 CI 跨 0；verdict `content_response_guards_pass`。仅单冻结 ckpt/单 manifest/单 seed/推理期后验，**不默认化**。
+- **假设 H-E083**：在 E008 s6500 上把 `txt_from_img` reader attention 温度固定 τ=0.125 继续训练 100 步（其余配方逐项相同），若机制可训练保持，treatment 相对 control 的 detail957 `sd_masked_z_donor_resid` 配对差应 >0 且 95% CI 下界 >0，同时保守卫与非退化。若失败则停止，不扫 τ/k、不换 seed。
+
+### 2. 定义（`cross_txt_attn_temp = τ > 0`）
+
+仅 `txt_from_img` 的 `CrossModalReader`（`cross_txt_reader=attention`；不作用于 `img_from_txt` / decoder / SPT）：
+
+$$
+\ell_{ij}=\frac{\langle q_i,k_j\rangle}{\sqrt{d_h}\,\tau},\qquad
+p_{ij}=\frac{\exp(\ell_{ij})}{\sum_{m\in V_i}\exp(\ell_{im})},\qquad
+m_i=\sum_{j\in V_i}p_{ij}v_j,
+$$
+
+其中 $V_i$ 为有效 source token 集合（invalid mask 语义不变；all-invalid→identity 保留）；`τ=1` 走原 `F.scaled_dot_product_attention` 逐位旧路径；`τ≠1` 仅显式 float32 logits/softmax 后 `p@v`，再走原 `out_proj`/pre-or-post norm/MLP。无新参数/无新 state_dict 键/无新 buffer/无 batch 统计/无新 loss/无 RNG；固定标量 τ 预注册，不学习、不扫参。
+
+### 3. 核心命题（Lean `lean-math/LeanMath/Encoder/ReaderAttnTemp.lean`，AT-1..AT-5）
+
+- **AT-1（`twoPointProb_sum_one` / `twoPoint_message`）**：两点 logits `±x` 在 τ>0 下 softmax 归一（$p_0+p_1=1$），两源 `c±dv` 的消息为 $p_0(c+dv)+p_1(c-dv)=c+(p_0-p_1)dv$；差模保留系数 $p_0-p_1$。
+- **AT-2（`twoPointProb_contrast_eq`）**：$p_0-p_1=\frac{r-1}{r+1}$，$r=\exp(2x/\tau)$ 为两点权重比（与 `ReaderTopK.twoPointWeightRatio` 一致）。
+- **AT-3（`contrast_le_contrast` / `twoPointContrast_mono_temp` / `twoPointContrast_temp_le_one`）**：$x\ge0$、$0<\tau_1\le\tau_2$ 时，较低温度的对比系数不小于较高温度；特别 $\tau=0.125\le1$ 时 $p_0-p_1$ 在 τ=0.125 下 ≥ τ=1 下。结合 `ReaderTopK.uniform_two_sources`（均匀权重差模精确抵消 `meanOf=c`）与 `top1_minus_uniform`，说明宽平均稀释差模、低温锐化提高两源差模保留系数。
+- **AT-4（实现恒等与边界，测试/代码事实而非 Lean 命题）**：`τ=1` 分支不执行显式 logits（严格走旧 SDPA），无参数/键变化；`τ≠1` B=1 前向/反向有限、invalid mask/all-invalid 恒等；config 拒绝 τ≤0/非有限/非 attention reader。
+- **AT-5（方差稀释动机，preexisting archive §2.2.86/§2.2.121）**：零均值 token 残差 $\delta v_j$ 经权重 $p_j$ 平均后的二阶矩为 $\mathbb E\|r\|^2=\sigma^2\sum_j p_j^2$（独立同分布残差）；均匀 $p_j=1/|V|$ 时 $\sum p_j^2=1/|V|$，低温提高 $\sum p_j^2$ 从而保留残差幅度；该恒等式仅解释 P022 方向，不声称与实测比值逐位相等。
+
+**证明范围/不声称**：只证明有限维两点 softmax 消息分解、对比系数公式与温度单调性（及与已有均匀抵消引理的组合）；不证明序列级熵/多头/训练收益、优化稳定性、τ=0.125 最优、其他能力端点或跨 ckpt 泛化；不把“对比系数增大”当作 D011 内容端点通过的充分条件。
+
+### 4. 小 batch、GPU、增量与边界
+
+- **小 batch/增量**：逐 query/head/样本独立 softmax，无 batch 统计、无跨样本耦合、无 EMA/队列；`B=1,g=1` 与 `B=1,g=4` 定义一致；无新参数/无 state_dict 键，同 E008 s6500 权重严格可载入；τ 仅配置标量，旧 ckpt 缺字段默认 1.0。
+- **三档/GPU 代价**：τ=1 不增任何算子（原 SDPA）；τ≠1 增加一次 `[B,H,L_q,L_s]` 显式 logits matmul/softmax/`p@v`，FLOPs 与 attention 同阶（0.3b `txt_from_img` 典型 `L_q≈64, L_s=256, H=4, d_h=64, B=1`，临时量约 `4×64×256×4≈0.26MB`/层 level），GPU 上为小矩阵 matmul/softmax；无新参数/新 kernel/新通信，tiny/small/0.3b/1b/7b 仅配置切换；τ=1 路径完全保留 `scaled_dot_product_attention`。
+- **边界/风险**：τ 过小趋近 one-hot（P022 temp0.125 eff `.070`、maxp `.463`、h_norm `.402`）；训练中可能进一步尖锐化/退化，E083 G1 预注册非退化守卫（eff≥.005、maxp≤.8、n_ok=957）与 G0 健康门；不扫 τ（固定 0.125），不扩步；只 `txt_from_img` reader，不作用于 `img_from_txt`/decoder；非量化/非离散选择（softmax 仍连续可微，非 top-k 硬选择）；不改 Z 连续性/不新增语义瓶颈。
+
+### 5. 实现与测试（已落地，opt-in 默认 1.0；CPU 4/4 + Lean 通过）
+
+- `model/representation.py::CrossModalReader` 新增 `attn_temp=1.0` 与 `_attend` 显式分支；`model/config.py` 新增 `cross_txt_attn_temp: float = 1.0` 与校验（正有限；≠1 需 `cross_txt_reader="attention"`）；`model/jepa.py` 仅向 `txt_from_img` 透传；`training/train.py` 新增 `--cross-txt-attn-temp` 与 resume 显式覆盖（标量、不改权重形状）；`dev/common/test_reader_attn_temp.py` 4/4（τ=1 与 SDPA 对照逐位、temp 0.5 熵下降、无新参数键、config 拒绝非法值/非 attention、all-invalid 恒零、反向有限）。
+- Lean：`lean-math/LeanMath/Encoder/ReaderAttnTemp.lean`（AT-1..AT-3 及温度≤1 边界）已登记 `LeanMath.lean` import，`lake build` 成功；`#print axioms` 仅标准公理。
+
+### 6. E083 预注册与执行结果（2026-12-30；westb4090；E008 s6500→s6600 100 步配对；已执行 FAIL/停止）
+
+- 预注册：E083 `experiments/2026-12-30_e083-reader-attn-temp-screen-s100/prereg.md`；两臂唯一变量 `--cross-txt-attn-temp`（ctrl=1.0，treatment=0.125），其余同 E008 s6500 resume 配方；G0 健康/冻结/参数同数，G1 配置与非退化（eff≥.005、maxp≤.8），G2 D011 主内容端点 `sd_masked_z_donor_resid` 配对差 CI low>0，G3 守卫 `sd_ce_own` upper95≤+.15 与 `sd_ce_delta_donor_full` lower95≥−.10；任何结果均不默认化，screen pass 仅保留 opt-in 并另行预注册多 seed/更长步/完整端点。
+- **执行/健康（G0 PASS）**：queue `Q0420` / lease `L1257`（已释放，远端已清理）；smoke τ=0.125 s6502 2 步 audit PASS（190s）；ctrl 1149s、temp0125 1151s（+0.2%）；两臂 audit pass、step6600、无 nan/inf、TB 100 步 6501–6600、模型键数/参数 1844/758,514,552 相同；last10 loss 10.92867→10.94787、grad_norm 2.28861→2.36182、z_std_img .69566→.68353、z_std_txt .78397→.78240。ctrl 锚点与 E079/E081 一致（`sd_masked_z_donor_resid .00462707`、`sd_ce_own 4.93886`、`sd_ce_delta_donor_full 1.06950`），确认 τ=1 旧路径逐位复现。
+- **G1 PASS（配置+非退化+激活）**：两臂 detail957 精简 probe `n_ok=957, n_errors=0, n_records_with_shared=53`；meta_ok（reader CrossModalReader/attention/lif、temp 1.0 vs 0.125）；非退化 eff .8943/.0394（≥.005）、maxp .0345/.5565（≤.8）；treatment 激活 eff .0394≤.5、h_norm .3074≤.85；attention ctrl→treat：eff Δ −0.85496 [−0.85913,−0.85070]、h_norm Δ −0.66201 [−0.66839,−0.65541]、maxp Δ +0.52199 [+0.51337,+0.53000]、tv_uniform +0.73528、head h min/max .909/.993→.104/.512、all_tgt eff .8930→.0380。
+- **G2 主端点 FAIL、G3 守卫 PASS（D011 `content_mechanism_not_supported`；n=956）**：主内容端点 `sd_masked_z_donor_resid` `.004627→.025605`，Δ **+0.020978 [−0.001220,+0.044530]**（点估计方向正且≈ctrl 4.5×，但 95% CI 下界略低于 0；per-record SD .36468，bootstrap 2000 seed42）；守卫 `sd_ce_own` 4.93886→4.94880 Δ +.009938 [−.039745,+.058373]（upper95≤+.15 PASS）、`sd_ce_delta_donor_full` 1.06950→1.08991 Δ +.020411 [−.033552,+.077019]（lower95≥−.10 PASS）。均值诊断 `sd_masked_z_donor_mean +.098599 [+.037342,+.164305]` 显著正、`sd_masked_donor_z +.015176 [−.037701,+.070802]` NS；几何 `sd_D_donor_resid .98917→8.99415` Δ +8.00498 [+7.80069,+8.19203]、`sd_resid_ratio .02872→.26172` Δ +.23300 [+.22668,+.23897]、`sd_D_base 36.2276→31.5085` Δ −4.71905；all_tgt 内容端点 Δ +.005176 [−.001005,+.011487] NS、all_tgt ce_own +.062668 [+.051098,+.074230]（非守卫诊断）。
+- **裁决/边界**：`screen_fail_content_or_guards`，按预注册 **FAIL/停止**：`cross_txt_attn_temp` 默认保持 `1.0`（逐位旧 SDPA），不默认化、不扩步、不扫 τ/k、不换 seed 重试；单 seed42/100 步/单 τ=.125/detail957/仅 txt_from_img reader 边界，无 detail497/heldout932/T2I/T2T/I2I/四能力。解释（非改判依据）：E083 证明训练后 τ=.125 仍强锐化、把 base z masked donor token 残差从 2.87% 推到 26.17% 且均值端点显著正向、守卫过，但主端点 per-record 方差使 95% CI 下界略穿 0；需新预注册假设才能再检验，不能把本次重读为通过。证据 [E083](../experiments/2026-12-30_e083-reader-attn-temp-screen-s100/README.md)。
+
+<a id="sec-2.2.341"></a>
+## §2.2.341 decoder source cross-attention 的值残差语义对齐 logits（QCSR-VRA，DEV；2026-12-31；数学推导 + Lean `DecoderSourceQueryReadValueResidualAlignment.lean` VRA-1..7；opt-in 默认关闭 `decoder_cross_attn_value_resid_align_gain=0.0`；**E091 已执行 FAIL/停止**：G0/G1/G3 PASS、G2 主内容端点 FAIL：Δ −.000338 CI 跨 0）
+
+状态：DEV 推导 + Lean 核心命题（VRA-1..7，编译通过、仅标准公理）+ opt-in 默认关闭实现 + CPU 测试 7/7 + **E091 100 步配对 screen FAIL/停止**（G0/G1/G3 PASS、G2 主内容端点 FAIL：Δ −.000338 CI 跨 0、点估计略负）；**默认所有新字段为 0（逐位旧路径）**；E079/E081/E091 均 FAIL/停止（§2.2.338/§2.2.339/本节）；E091 表明即使 γ=1 在 block+final source SCA 显著改变注意力（G1 激活四项 CI 显著且非退化）、own CE 改善 −.012，仍未提升 masked source token 残差内容主端点（见 §5）。
+
+### 1. E081 诊断与新变量
+
+E081 证明在 E079 α=1 bounded_debias 基线上注入中心化 V 残差归一化方向 `β·u` 仍不能提升 G2 主端点 `sd_masked_z_donor_resid`（Δ −.00079794 CI [−.00258422,+.00056389]），且 Δprimary 与 attention 变化（|r|≤.045）及 `D_donor_resid`（r=−.022）均无相关；原因是 β 只放大聚合残差幅度、不改变 token 选择，注意力 p 仍广覆盖（eff≈.713、maxp≈.0206），残差方向未与 query/内容对齐。E079/E081 仅改 final SCA（单层、固定 gate），24 个 MLSR block SCA 未动。QCSR-VRA 的增量：**让 value 残差方向直接进入每个 source token 的 logits，改变“选哪些 token”**，并统一作用于 decoder 所有 source cross-attention（block SCA + final SCA）；不叠加已失败的 β（两臂 β=0），单变量 γ。
+
+### 2. 定义
+
+对有效 key 集合 $V$（$|V|>0$，逐 query/head；invalid mask 与 all-invalid→identity 语义保持）：
+
+$$
+\bar v=\frac1{|V|}\sum_{j\in V}v_j,\qquad \delta v_j=v_j-\bar v,
+$$
+$$
+s_j=\mathrm{RMS}(\delta v_j),\quad g_j=\mathrm{clip}\!\left(\frac{s_j-\varepsilon}{\varepsilon},0,1\right),\quad
+\delta u_j=\frac{g_j\,\delta v_j}{\max(\|\delta v_j\|_2,\varepsilon)},\quad
+c_j=\langle \hat q,\delta u_j\rangle,
+$$
+其中 $\hat q=q/\max(\|q\|_2,\varepsilon)$（单位 L2，与 §2.2.338 的 $\hat q$ 一致；$\varepsilon=10^{-6}$），`clip` 为 [0,1] 截断。死区门：$s_j\le\varepsilon\Rightarrow\delta u_j=0$；$s_j\ge2\varepsilon\Rightarrow\delta u_j=\delta v_j/\|\delta v_j\|_2$（单位 L2）；常量 V/浮点舍入残差不被放大。logits：
+
+$$
+\ell_j=\cos(\hat q,\hat k_j)+\alpha\,\tanh\!\left(\frac{\mathrm{debias}_j}{\rho_{qh}}\right)+\gamma\,c_j
+\quad(\text{bounded 分支}),
+$$
+$$
+\ell_j=\cos(\hat q,\hat k_j)+\gamma\,c_j\quad(\text{cosine 分支，含 MLSR block SCA}),
+$$
+
+其中 $\alpha,\gamma\ge0$；后续消息/out_proj/cap/content_line/门控与既有路径一致；$\gamma=0$ 逐位旧路径。无新参数/无新 state_dict 键/无 batch 统计/无 RNG/无量化；仅用已有 q、v、valid masks。
+
+**GPU key 增广恒等式**（cosine 分支）：$\cos(\hat q,\hat k_j)+\gamma c_j=\langle\hat q,\hat k_j+\gamma\delta u_j\rangle$（$\hat q,\hat k_j$ 单位 L2、$\|\delta u_j\|_2\le1$），故 block SCA 仍可直接用 SDPA（把 $\gamma\delta u$ 加到归一化 key 向量），无需显式大 softmax；final bounded 分支沿用显式 float32 logits/softmax 加 $\gamma c_j$。QCSR-VRA 实现于 `SourceCrossAttention`，由 `decoder_cross_attn_value_resid_align_gain` 统一透传到 block SCA 与 final SCA；默认 0.0；>0 需 `qk_norm=cosine` 与 `decoder_source_cross_attn=True`（不要求 `alpha>0`，故可覆盖 block SCA 的 α=0 cosine 路径），旧 ckpt 缺字段默认 0.0。
+
+### 3. 核心命题（Lean `lean-math/LeanMath/Reasoning/DecoderSourceQueryReadValueResidualAlignment.lean` VRA-1..7）
+
+- **VRA-1（`centeredValue_sum_zero` / `residual_shift_invariant`）**：有效 token 中心化值和为零；所有 V 同加常量时 $\delta v_j/\delta u_j$ 不变。
+- **VRA-2（`deadZoneGate_mem_unit` / `normalizedResidualDir_norm_le_one` / `normalizedResidualDir_eq_zero_of_rms_le`）**：死区门 $g_j\in[0,1]$；$\|\delta u_j\|_2\le1$；$s_j\le\varepsilon\Rightarrow\delta u_j=0$；$\delta v_j=0\Rightarrow\delta u_j=0$（常量 V no-op）。
+- **VRA-3（`alignmentScore_abs_le_one`）**：单位 $\hat q$ 下 $|c_j|\le1$（Cauchy-Schwarz）；$\gamma\ge0$。
+- **VRA-4（`vra_logits_bounded` / `vra_odds_ratio_le`）**：$|\ell_j|\le1+\alpha+\gamma$；最大/最小 odds 比 $\le\exp(2(1+\alpha+\gamma))$。
+- **VRA-5（`vra_gain_zero_recovers_base` / `constant_value_score_zero` / `scale_invariant_positive`）**：$\gamma=0$ 逐位恢复 base logits；$\delta v_j=0$（所有 V 相同）⇒$c_j=0$ 且 $\ell_j=\cos+\alpha\tanh(\cdot)$；$\delta v_j$ 乘任意正标量时 $c_j$ 不变（尺度归一化）。
+- **VRA-6（`key_augmentation_identity` / `softmax_pos_sum_one`）**：cosine 分支 $\hat q\cdot(\hat k_j+\gamma\delta u_j)=\cos+\gamma c_j$；softmax 正性、和 1（valid keys）；invalid 全行 safe mask 后在 has_source=0 时 msg 置零。
+- **VRA-7（`vra_zero_gain_identity`）**：$\gamma=0$ 且 $\beta=0$ 时恢复 E079/E081 α 路径（含 bounded/raw/cosine 三分支）；α=0/γ=0 恢复旧 SCA。
+
+**证明/不声称**：只证明有限维实算术的界、恒等式、no-op 与几何关系；不声称真实 0.3B 训练收益、G2/G3 达标、梯度/收敛、bf16/eps 数值误差、跨 seed/长程泛化；`|c_j|≤1` 与有界 logits 不等于语义对齐成立，由实验检验。
+
+### 4. 小 batch、GPU、三档与边界
+
+- 逐 query/head/valid-key；均值与 per-token 归一化不跨 batch、无 EMA/队列/新 buffer；B=1,g=1 与 B=1,g=4 一致；无新参数/键，可直接载入旧 ckpt。
+- 代价：每层 source SCA 增加对 V 的 valid mean/per-token RMS/L2 归一化（O(B·H·L_s·d_h)）与 key 增广（O(B·H·L_s·d_h)）；block SCA 保持 SDPA（key 向量加 $\gamma\delta u$），final bounded 已显式 logits 加 $\gamma c_j$；三档仅配置切换；默认 γ=0 不执行。
+- 边界：仅 source SCA（decoder block + final）；不改 loss/参数/门控/量化/离散选择/新 RNG；γ 固定标量预注册（不扫 γ/α/β）；`decoder_cross_attn_value_resid_align_gain>0` 需 cosine；与已关闭 DSVR/DSKR/LARM/CAG/CCOSF/content_line 区别：保留完整均值路径、不改 K/V 投影、不做整条消息幅度门/正交帧/max-pool；新数学+L ean+新预注册门才可执行。
+
+### 5. E091 执行结果（2026-12-31；westb4090；E008 s6500→s6600 100 步配对；已停止）
+
+- **预注册/执行**：E091 `experiments/2026-12-31_e091-qcsr-vra-value-resid-align-screen-s100/prereg.md`；queue `Q0426` / lease `L1267`（已释放）；remote work/out/tf-logs 已清理；closed_check=CLEAR 0.00；D011 guards fail-closed 通过；smoke α=1.0/β=0/γ=1 s6502 2 步 audit PASS；两臂固定 final α=1.0、mode=bounded_debias、β=0，唯一变量 γ=0（`ctrl_bd`）vs 1.0（`vra_all`），γ 统一作用于 MLSR block+final SCA。
+- **G0 PASS（无新参数/冻结一致）**：ctrl_bd elapsed 951s、vra_all 1006s（+55s，+5.8%）；两臂 audit pass、step6600、无 nan/inf、TB 100 步 6501–6600、keys/numel 均 1844/758,514,552；α=1.0 两臂、mode bounded_debias、resid_gain 0 两臂、value_resid_align_gain 0/1、cfg mismatch 空；last10 loss 10.93214→10.93451、grad_norm 2.29916→2.29164、z_std_img .69417→.69409、z_std_txt .78334→.78343。
+- **G1 PASS（机制激活 + 非退化）**：两臂 detail957 `n_ok=957, n_errors=0, n_shared=53`，meta 仅 value_resid_align_gain 0/1 不同；nondeg eff .72846→.70633（≥.05）、maxp .01946→.02288（≤.25）；activation 四项均显著：entropy .938104→.932508（Δ −.005596 CI [−.005867,−.005321]）、maxp +.003420、eff −.022132、logit_std .809666→.867597（Δ +.057932 CI [+.056068,+.059706]）；TV donor_z .063287→.064858、perm .378884→.417391、donor_src .414248→.436797。
+- **G2 FAIL、G3 PASS**（D011 `content_mechanism_not_supported`；n=956）：主内容端点 `sd_masked_z_donor_resid` .00452884→.00419059，Δ **−.00033826 [−.00106715,+.00035433]**（CI 跨 0、点估计略负、正例 49.0%、per-record SD .01128、p10/50/90 −.00415/−.00005/+.00251）；守卫 `sd_ce_own` 4.97789→4.96578 Δ −.012108 [−.016774,−.007875]（upper95≤+.15 PASS）、`sd_ce_delta_donor_full` 1.06030→1.05569 Δ −.004610 [−.009996,+.000978]（lower95≥−.10 PASS）。均值诊断 NS：`masked_donor_z −.001677 [−.006976,+.003889]`、`masked_z_donor_mean −.002647 [−.007748,+.002636]`；`sd_src_mean_effect +.002229 [+.001410,+.003051]` 小幅正显著；`D_donor_resid +.000577 [−.000589,+.001780]` NS；`z_rms +.024556`、`shared_ce_own +.013749 [+.001284,+.028738]`；路径诊断 `zero_full −.026916 = zero_z_only −.026661 + zero_src_only +.002312 + zero_interaction −.002568`（精确闭合）。
+- **裁决/边界**：`screen_fail_content_or_guards`，按预注册 FAIL/停止：`decoder_cross_attn_value_resid_align_gain` 默认保持 0.0（所有新字段默认 0），不默认化、不扩步、不扫 γ/α/β、不换 seed、不增层重试；单 seed42/100 步/单 α=1/β=0/γ=1/detail957/block+final SCA 同规则/仅 final SCA attention probe 边界。结论：即使 value 残差方向 logits 真正改变了 block+final 注意力且 own CE 改善，仍不能提升 D011 masked source token 残差内容主端点（CI 跨 0 且点估计略负）；说明单靠逐 token 值残差方向进入 bounded 注意力 logits 不足，不能事后扫参，任何新方案需新数学/Lean/预注册。证据 [E091](../experiments/2026-12-31_e091-qcsr-vra-value-resid-align-screen-s100/README.md)。

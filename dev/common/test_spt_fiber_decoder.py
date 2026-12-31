@@ -155,6 +155,101 @@ class TestSptFiberDecoder(unittest.TestCase):
         with self.assertRaises(ValueError):
             dtxt.decode_text(base_logits, z_txt, r0=r0_txt)
 
+    def test_sample_fiber_floor_default_and_exact_zero_fallback(self):
+        mod = self._mod(fiber_floor=0.25)
+        with torch.no_grad():
+            mod.velocity.head.weight.zero_()
+            mod.velocity.head.bias.zero_()
+        z = torch.randn(1, 3, 6)
+        res, info = mod.sample_fiber(
+            z, r0=torch.zeros(1, 3, 8), steps=2,
+            return_trajectory=True, return_info=True)
+        self.assertEqual(tuple(res.shape), (1, 3, 8))
+        energy = res.pow(2).mean(dim=-1)
+        torch.testing.assert_close(
+            energy, torch.full_like(energy, 0.25), atol=1e-6, rtol=0.0)
+        self.assertTrue(bool((res[..., 0] > 0).all()))
+        self.assertTrue(bool((res[..., 1:].abs().max() == 0)))
+        self.assertGreaterEqual(
+            float(info["min_fiber_energy"].detach()), 0.25 - 1e-5)
+        valid = torch.tensor([[True, False, True]])
+        res_v, _ = mod.sample_fiber(
+            z, valid=valid, r0=torch.zeros(1, 3, 8), steps=1,
+            return_trajectory=True, return_info=True)
+        self.assertAlmostEqual(float(res_v[0, 0].pow(2).mean()), 0.25, places=6)
+        self.assertAlmostEqual(float(res_v[0, 2].pow(2).mean()), 0.25, places=6)
+        self.assertEqual(float(res_v[0, 1].pow(2).mean()), 0.0)
+
+    def test_bottleneck_velocity_parameter_reduction_and_gradient(self):
+        full = self._mod(semantic_dim=6, fiber_dim=16, out_dim=16)
+        tuned = self._mod(
+            semantic_dim=6, fiber_dim=16, out_dim=16, velocity_dim=4,
+            heads=2, endpoint_weight=0.5)
+        full_n = sum(p.numel() for p in full.parameters())
+        tuned_n = sum(p.numel() for p in tuned.parameters())
+        self.assertLess(tuned_n, full_n)
+        self.assertIsNotNone(tuned.vel_in)
+        self.assertIsNotNone(tuned.vel_out)
+        self.assertEqual(tuple(tuned.vel_out.weight.shape), (16, 4))
+        self.assertEqual(int(torch.count_nonzero(tuned.vel_out.weight)), 0)
+        self.assertEqual(int(torch.count_nonzero(tuned.vel_out.bias)), 0)
+        z = torch.randn(2, 3, 6)
+        target = torch.randn(2, 3, 16)
+        loss, info = tuned.flow_loss(
+            z, target, r0=torch.randn(2, 3, 16),
+            t=torch.full((2,), 0.5), return_info=True)
+        self.assertTrue(bool(torch.isfinite(loss)))
+        self.assertGreaterEqual(float(info["endpoint"].detach()), 0.0)
+        loss.backward()
+        self.assertIsNotNone(tuned.vel_out.weight.grad)
+        self.assertTrue(bool(torch.isfinite(tuned.vel_out.weight.grad).all()))
+        self.assertGreater(float(tuned.vel_out.weight.grad.abs().sum()), 0.0)
+        self.assertIsNotNone(tuned.vel_in.weight.grad)
+        # 零输出投影 ⇒ 初始速度为 0，采样保持 r0（不经过 (z*,0)）。
+        tuned2 = self._mod(
+            semantic_dim=6, fiber_dim=16, out_dim=16, velocity_dim=4, heads=2)
+        r0 = torch.ones(2, 3, 16)
+        res = tuned2.sample_fiber(z, r0=r0, steps=2)
+        torch.testing.assert_close(res, r0)
+
+    def test_endpoint_loss_supervises_linear_readout_head(self):
+        no_ep = self._mod(
+            semantic_dim=6, fiber_dim=8, out_dim=8, readout="linear",
+            endpoint_weight=0.0)
+        with_ep = self._mod(
+            semantic_dim=6, fiber_dim=8, out_dim=8, readout="linear",
+            endpoint_weight=1.0)
+        z = torch.randn(1, 3, 6)
+        target = torch.randn(1, 3, 8)
+        r0 = torch.randn(1, 3, 8)
+        t = torch.tensor([0.5])
+        loss0 = no_ep.flow_loss(z, target, r0=r0, t=t)
+        loss0.backward()
+        self.assertIsNone(no_ep.head.weight.grad)
+        loss1, info = with_ep.flow_loss(
+            z, target, r0=r0, t=t, return_info=True)
+        self.assertGreater(float(info["endpoint"].detach()), 0.0)
+        loss1.backward()
+        self.assertIsNotNone(with_ep.head.weight.grad)
+        self.assertTrue(bool(torch.isfinite(with_ep.head.weight.grad).all()))
+        self.assertGreater(float(with_ep.head.weight.grad.abs().sum()), 0.0)
+
+    def test_decode_image_infers_patch_size(self):
+        dimg = self._mod(
+            semantic_dim=6, fiber_dim=48, out_dim=48, fiber_floor=0.1)
+        with torch.no_grad():
+            dimg.velocity.head.weight.zero_()
+            dimg.velocity.head.bias.zero_()
+        base_image = torch.randn(1, 3, 8, 8)
+        z_img = torch.randn(1, 4, 6)
+        r0_img = torch.ones(1, 4, 48)
+        out_infer, info = dimg.decode_image(
+            base_image, z_img, r0=r0_img, return_info=True)
+        out_explicit = dimg.decode_image(
+            base_image, z_img, patch_size=4, r0=r0_img)
+        torch.testing.assert_close(out_infer, out_explicit)
+        self.assertEqual(info["patch_size"], 4)
+
     def test_spt_state_path_noiseless_deterministic_target(self):
         from model.optin.spt import SPTStatePath
 
@@ -194,9 +289,18 @@ class TestSptFiberDecoder(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_config("tiny", spt_fiber_mlp_ratio=0.0)
         with self.assertRaises(ValueError):
+            build_config("tiny", spt_fiber_velocity_dim=-1)
+        with self.assertRaises(ValueError):
+            build_config("tiny", spt_fiber_endpoint_weight=-0.1)
+        with self.assertRaises(ValueError):
             build_config(
                 "tiny", spt_enabled=True, spt_fiber_decoder_enabled=True,
                 spt_fiber_heads=7)
+        with self.assertRaises(ValueError):
+            build_config(
+                "tiny", spt_enabled=True, spt_fiber_decoder_enabled=True,
+                dim=16, hidden_dim=16, depth=1, heads=4, image_size=16,
+                patch_size=8, spt_fiber_heads=4, spt_fiber_velocity_dim=6)
         cfg = build_config(
             "tiny", spt_enabled=True, spt_fiber_decoder_enabled=True,
             dim=16, hidden_dim=16, depth=1, heads=4, image_size=16,
@@ -204,9 +308,12 @@ class TestSptFiberDecoder(unittest.TestCase):
             psi_enabled=False, anchor_frozen=False, flow_enabled=False,
             score_enabled=False, token_spectral_weight=0.0,
             escape_loss_weight=0.0, higher_order_weight=0.0,
-            gram_anchor_weight=0.0, cross_mask_weight=0.0)
+            gram_anchor_weight=0.0, cross_mask_weight=0.0,
+            spt_fiber_velocity_dim=8, spt_fiber_endpoint_weight=0.5)
         self.assertTrue(cfg.spt_fiber_decoder_enabled)
         self.assertEqual(cfg.spt_fiber_steps, 10)
+        self.assertEqual(cfg.spt_fiber_velocity_dim, 8)
+        self.assertAlmostEqual(cfg.spt_fiber_endpoint_weight, 0.5)
 
     def test_tiny_model_integration_optin_and_default_off(self):
         from model.jepa import MultimodalJEPA
@@ -230,7 +337,8 @@ class TestSptFiberDecoder(unittest.TestCase):
             "tiny", **base, spt_enabled=True, spt_depth=1,
             spt_mlp_ratio=2.0, spt_max_steps=2, spt_steps=2,
             spt_fiber_decoder_enabled=True, spt_fiber_depth=1,
-            spt_fiber_heads=4, spt_fiber_mlp_ratio=2.0, spt_fiber_steps=2)
+            spt_fiber_heads=4, spt_fiber_mlp_ratio=2.0, spt_fiber_steps=2,
+            spt_fiber_velocity_dim=8, spt_fiber_endpoint_weight=0.2)
         torch.manual_seed(0)
         model = MultimodalJEPA(cfg_on, 32)
         model.train()

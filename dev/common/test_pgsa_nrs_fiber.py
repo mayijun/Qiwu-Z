@@ -62,6 +62,16 @@ class TestPgsaFiberExtensions(unittest.TestCase):
         self.assertEqual(info["pgsa_nrs_fiber_noncollapse"], 0.0)
         self.assertEqual(info["pgsa_nrs_coupling"], 0.0)
         self.assertEqual(info["pgsa_nrs_coupling_proxy"], 0.0)
+        self.assertEqual(info["pgsa_nrs_fiber_calibrated"], 0.0)
+        self.assertAlmostEqual(
+            info["pgsa_nrs_fiber_target_share_eff"],
+            info["pgsa_nrs_fiber_target_share"])
+        self.assertAlmostEqual(
+            info["pgsa_nrs_fiber_floor_share_eff"],
+            info["pgsa_nrs_fiber_floor_share"])
+        self.assertGreaterEqual(info["pgsa_nrs_fiber_cov_trace"], 0.0)
+        self.assertGreaterEqual(info["pgsa_nrs_semantic_cov_trace"], 0.0)
+        self.assertGreaterEqual(info["pgsa_nrs_residual_energy_trace"], 0.0)
 
     def test_fiber_regularizers_and_coupling_are_active_and_finite(self):
         cfg = build_config(
@@ -117,6 +127,56 @@ class TestPgsaFiberExtensions(unittest.TestCase):
         self.assertEqual(float(pgsa_coupling_proxy(zero, sem, noi)), 0.0)
         self.assertIsNone(pgsa_coupling_proxy(None, sem, noi))
 
+    def test_fiber_calibration_target_ge_floor_and_collapse_anchor(self):
+        cfg = build_config(
+            "tiny",
+            **{
+                **self.base,
+                "pgsa_nrs_fiber_target_weight": 0.5,
+                "pgsa_nrs_fiber_target_share": 0.05,
+                "pgsa_nrs_fiber_noncollapse_weight": 0.5,
+                "pgsa_nrs_fiber_floor_share": 0.1,
+                "pgsa_nrs_coupling_weight": 0.2,
+                "pgsa_nrs_fiber_calibrate_enabled": True,
+                "pgsa_nrs_fiber_calibrate_decay": 0.5,
+                "pgsa_nrs_fiber_calibrate_min_share": 0.02,
+            })
+        st = PGSANRSState(
+            6, ema_decay=0.9, gamma=2.0, gate_ema_beta=0.9,
+            semantic_rank=2, noise_rank=2, update_every=1,
+            fiber_calibrate_enabled=True, fiber_calibrate_decay=0.5,
+            fiber_calibrate_min_share=0.02)
+        st.observe(self.img_anchor, self.txt_anchor,
+                   self.img_tokens, self.valid_i,
+                   self.txt_tokens, self.valid_t)
+        out = pgsa_nrs_loss(
+            st, cfg, self.img_anchor, self.txt_anchor,
+            self.img_tokens, self.valid_i,
+            self.txt_tokens, self.valid_t, step=0, training=True)
+        info = out["info"]
+        self.assertEqual(info["pgsa_nrs_fiber_calibrated"], 1.0)
+        self.assertAlmostEqual(info["pgsa_nrs_fiber_target_share"], 0.05)
+        self.assertAlmostEqual(info["pgsa_nrs_fiber_floor_share"], 0.1)
+        self.assertGreaterEqual(info["pgsa_nrs_fiber_target_share_eff"],
+                                info["pgsa_nrs_fiber_floor_share_eff"])
+        self.assertGreaterEqual(info["pgsa_nrs_fiber_share_ref"], 0.02)
+        self.assertEqual(info["pgsa_nrs_fiber_share_ref_updates"], 1)
+        self.assertGreaterEqual(info["pgsa_nrs_fiber_cov_trace"], 0.0)
+        self.assertTrue(torch.isfinite(out["total"]))
+        # 塌缩 share=0 仍被正下界 clamp 锚住，参考不会被拉低到 0。
+        zero_tokens = torch.zeros_like(self.img_tokens)
+        out_zero = pgsa_nrs_loss(
+            st, cfg, self.img_anchor, self.txt_anchor,
+            zero_tokens, self.valid_i, zero_tokens, self.valid_t,
+            step=1, training=True)
+        info_z = out_zero["info"]
+        self.assertGreaterEqual(info_z["pgsa_nrs_fiber_share_ref"], 0.02)
+        self.assertGreaterEqual(info_z["pgsa_nrs_fiber_target_share_eff"],
+                                info_z["pgsa_nrs_fiber_floor_share_eff"])
+        self.assertGreaterEqual(info_z["pgsa_nrs_fiber_share_ref_updates"], 2)
+        self.assertGreaterEqual(info_z["pgsa_nrs_fiber_noncollapse"], 0.0)
+        self.assertTrue(torch.isfinite(out_zero["total"]))
+
     def test_config_validation_rejects_invalid_new_fields(self):
         with self.assertRaises(ValueError):
             build_config("tiny", **{
@@ -130,6 +190,22 @@ class TestPgsaFiberExtensions(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_config("tiny", **{
                 **self.base, "pgsa_nrs_coupling_weight": -1.0})
+        with self.assertRaises(ValueError):
+            build_config("tiny", **{
+                **self.base,
+                "pgsa_nrs_fiber_calibrate_enabled": True,
+                "pgsa_nrs_fiber_calibrate_min_share": 0.0})
+        with self.assertRaises(ValueError):
+            build_config("tiny", **{
+                **self.base, "pgsa_nrs_fiber_calibrate_decay": 0.0})
+        with self.assertRaises(ValueError):
+            build_config("tiny", pgsa_nrs_enabled=False,
+                         pgsa_nrs_fiber_calibrate_enabled=True)
+        cfg_cal = build_config("tiny", **{
+            **self.base, "pgsa_nrs_fiber_calibrate_enabled": True,
+            "pgsa_nrs_fiber_calibrate_decay": 0.5,
+            "pgsa_nrs_fiber_calibrate_min_share": 0.02})
+        self.assertTrue(cfg_cal.pgsa_nrs_fiber_calibrate_enabled)
 
     def test_metric_head_bounds_fallback_and_gradients(self):
         cfg = build_config(

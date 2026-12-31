@@ -781,6 +781,64 @@ def caption_chat_messages(text, chat_template=None):
     return messages
 
 
+def load_style_meta_pair_table(path):
+    """加载 DEV §2.2.332 训练侧 style/meta 配对表（JSONL，按 image_path 索引）。
+
+    每行最少包含 ``image_path``、``base``、``style``、``meta``；同图重复路径
+    fail-closed。配对只用于构造训练辅助读出与（可选）caption 增强，不进入
+    推理接口或模型结构。
+    """
+    import json
+    from pathlib import Path
+
+    table = {}
+    source = Path(str(path))
+    if not source.exists():
+        raise FileNotFoundError(f"style_meta_pairs_file 不存在: {source}")
+    with source.open("r", encoding="utf-8") as handle:
+        for line_no, raw in enumerate(handle, 1):
+            raw = raw.strip()
+            if not raw:
+                continue
+            row = json.loads(raw)
+            if not isinstance(row, dict):
+                raise ValueError(f"{source}:{line_no} 配对行必须是 dict")
+            image_path = str(row.get("image_path", "") or "")
+            if not image_path:
+                raise ValueError(f"{source}:{line_no} 缺少 image_path")
+            if image_path in table:
+                raise ValueError(f"{source}:{line_no} 重复 image_path: {image_path}")
+            base = str(row.get("base", "") or "").strip()
+            styles = [str(x).strip() for x in (row.get("style") or ())
+                      if str(x).strip()]
+            metas = [str(x).strip() for x in (row.get("meta") or ())
+                     if str(x).strip()]
+            if not base or (not styles and not metas):
+                raise ValueError(
+                    f"{source}:{line_no} 配对行缺 base/style/meta")
+            table[image_path] = {
+                "base": base, "style": tuple(styles), "meta": tuple(metas)}
+    if not table:
+        raise ValueError(f"style_meta_pairs_file 为空: {source}")
+    return table
+
+
+def _render_chat_text_pair(tokenizer, text, msg_template, chat_template,
+                           render_len, text_len, pad_id):
+    """按与主样本一致的 chat 协议渲染一条配对文本，返回 (ids, alignment_mask)。"""
+    messages = caption_chat_messages(str(text), msg_template)
+    rendered = render_chat_template(
+        tokenizer, messages, int(render_len), pad_id,
+        chat_template=chat_template)
+    ids = list(rendered["ids"])
+    mask = list(rendered["alignment_mask"])
+    if int(render_len) < int(text_len):
+        pad_n = int(text_len) - int(render_len)
+        ids.extend([int(pad_id)] * pad_n)
+        mask.extend([False] * pad_n)
+    return ids, mask
+
+
 def random_resized_crop(pil_img, size, scale=(0.5, 1.0), ratio=(0.75, 1.333),
                         rng=None):
     """随机 resized crop（不依赖 torchvision）。
@@ -1031,6 +1089,8 @@ def real_batch_fn(gen, batch_size, device, pin_memory=False, non_blocking=False)
         good_use_img, good_use_txt = [], []
         alignment_masks, spt_actives, output_modalities = [], [], []
         condition_masks, segment_kind_ids = [], []
+        style_meta_items = []
+        has_style_meta = False
         has_condition = None
         has_source = None
         has_region = None
@@ -1048,6 +1108,7 @@ def real_batch_fn(gen, batch_size, device, pin_memory=False, non_blocking=False)
             good = None
             image_path = None
             text_alignment = None
+            style_meta = None
             for extra in item[2:]:
                 if isinstance(extra, dict) and "good_view" in extra:
                     good = extra["good_view"]
@@ -1057,6 +1118,8 @@ def real_batch_fn(gen, batch_size, device, pin_memory=False, non_blocking=False)
                     image_path = str(extra["image_path"])
                 elif isinstance(extra, dict) and "text_alignment" in extra:
                     text_alignment = extra["text_alignment"]
+                elif isinstance(extra, dict) and "style_meta_pairs" in extra:
+                    style_meta = extra["style_meta_pairs"]
                 elif isinstance(extra, str):
                     source = extra
             item_has_source = source is not None
@@ -1093,6 +1156,9 @@ def real_batch_fn(gen, batch_size, device, pin_memory=False, non_blocking=False)
             imgs.append(im)
             ids.append(tids)
             regions.append(region)
+            if style_meta is not None:
+                has_style_meta = True
+            style_meta_items.append(style_meta)
             if has_source:
                 sources.append(str(source))
             if has_image_path:
@@ -1165,6 +1231,58 @@ def real_batch_fn(gen, batch_size, device, pin_memory=False, non_blocking=False)
             }
         else:
             fn.last_good_view = None
+        if has_style_meta:
+            _kinds_found = set()
+            _pair_len = None
+            for _item in style_meta_items:
+                if not isinstance(_item, dict):
+                    continue
+                for _k, _v in _item.items():
+                    _k = str(_k)
+                    if not isinstance(_v, dict) or _v.get("txt") is None:
+                        continue
+                    _kinds_found.add(_k)
+                    _n = len(_v["txt"])
+                    _pair_len = _n if _pair_len is None else max(_pair_len, _n)
+            if _pair_len is None:
+                _pair_len = int(text.size(1))
+            _pair_out = {}
+            for _k in [k for k in ("base", "style", "meta", "detail")
+                       if k in _kinds_found]:
+                _txt_rows, _sem_rows, _act_rows = [], [], []
+                for _item in style_meta_items:
+                    _v = (_item.get(_k)
+                          if isinstance(_item, dict) else None)
+                    if isinstance(_v, dict) and _v.get("txt") is not None:
+                        _ids_row = [int(x) for x in _v["txt"]]
+                        _sem_row = [bool(x) for x in (
+                            _v.get("semantic_mask")
+                            or [False] * len(_ids_row))]
+                        if len(_ids_row) < _pair_len:
+                            _ids_row.extend([0] * (_pair_len - len(_ids_row)))
+                        if len(_sem_row) < _pair_len:
+                            _sem_row.extend(
+                                [False] * (_pair_len - len(_sem_row)))
+                        _txt_rows.append(_ids_row[:_pair_len])
+                        _sem_rows.append(_sem_row[:_pair_len])
+                        _act_rows.append(True)
+                    else:
+                        _txt_rows.append([0] * _pair_len)
+                        _sem_rows.append([False] * _pair_len)
+                        _act_rows.append(False)
+                _pair_out[_k] = {
+                    "txt": torch.tensor(
+                        _txt_rows, dtype=torch.long).to(
+                            device, non_blocking=non_blocking),
+                    "semantic_mask": torch.tensor(
+                        _sem_rows, dtype=torch.bool).to(
+                            device, non_blocking=non_blocking),
+                    "active": torch.tensor(
+                        _act_rows, dtype=torch.bool, device=device),
+                }
+            fn.last_style_meta_pairs = _pair_out
+        else:
+            fn.last_style_meta_pairs = None
         return (images.to(device, non_blocking=non_blocking),
                 text.to(device, non_blocking=non_blocking))
 
@@ -1177,6 +1295,7 @@ def real_batch_fn(gen, batch_size, device, pin_memory=False, non_blocking=False)
     fn.last_segment_kind_ids = None
     fn.last_spt_active = None
     fn.last_output_modalities = None
+    fn.last_style_meta_pairs = None
     return fn
 
 
@@ -1393,7 +1512,8 @@ def _make_stream(ds, image_key, text_key, tokenizer, pad_id, text_len, image_siz
                  caption_prefix_token_id=None, caption_suffix_token_id=None,
                  require_image_path=False, repeat=True, chat_template=None,
                  caption_k_choices=None, user_prompt_drop_prob=0.0,
-                 length_choices=None):
+                 length_choices=None, style_meta_pairs=None,
+                 style_meta_augment_prob=0.0):
     """单个数据集的无限流式生成器：顺序遍历完一轮后自动重头再来。
 
     ``augment=False`` 关闭随机水平翻转，供只读 checkpoint 探针在不同模型间使用
@@ -1471,10 +1591,18 @@ def _make_stream(ds, image_key, text_key, tokenizer, pad_id, text_len, image_siz
             raise ValueError(f"length_choices 必须落在 (0, text_len={text_len}]")
         if not chat_template:
             raise ValueError("length_choices 需要 chat_template 路径")
+    style_meta_augment_prob = float(style_meta_augment_prob or 0.0)
+    if not 0.0 <= style_meta_augment_prob <= 1.0:
+        raise ValueError("style_meta_augment_prob 必须在 [0,1]")
+    if style_meta_augment_prob > 0.0 and not style_meta_pairs:
+        raise ValueError("style_meta_augment_prob>0 需要 style_meta_pairs_file")
+    if style_meta_pairs and not chat_template:
+        raise ValueError("style_meta_pairs_file 目前只支持 chat_template 流")
     text_rng = random.Random(int(seed) + 104)
     image_rng = random.Random(int(seed) + 211)
     prompt_rng = random.Random(int(seed) + 401)
     length_rng = random.Random(int(seed) + 307)
+    pair_rng = random.Random(int(seed) + 503)
     _features = getattr(ds, "features", None)
     _image_feature = (_features.get(image_key)
                       if _features is not None and hasattr(_features, "get") else None)
@@ -1495,6 +1623,8 @@ def _make_stream(ds, image_key, text_key, tokenizer, pad_id, text_len, image_siz
                                    if _image_path else None)
                 if chat_template:
                     chat_spec = chat_template if isinstance(chat_template, dict) else {}
+                    pair_payload = None
+                    _msg_template = chat_template
                     raw_messages = None
                     msg_key = str(chat_spec.get("messages_key", "messages") or "")
                     if msg_key and hasattr(ex, "get"):
@@ -1536,6 +1666,28 @@ def _make_stream(ds, image_key, text_key, tokenizer, pad_id, text_len, image_siz
                             _msg_template = (dict(_msg_template)
                                              if isinstance(_msg_template, dict) else {})
                             _msg_template["user_prompt"] = ""
+                        if style_meta_pairs is not None:
+                            _ent = (style_meta_pairs.get(str(_image_path))
+                                    if _image_path else None)
+                            if (_ent is not None
+                                    and str(_ent.get("base", "")).strip()
+                                    == str(text).strip()):
+                                _styles = tuple(_ent.get("style") or ())
+                                _metas = tuple(_ent.get("meta") or ())
+                                _chosen_style = (pair_rng.choice(_styles)
+                                                 if _styles else None)
+                                _chosen_meta = (pair_rng.choice(_metas)
+                                                if _metas else None)
+                                _cands = [x for x in (_chosen_style, _chosen_meta)
+                                          if x]
+                                if _cands and style_meta_augment_prob > 0.0:
+                                    if pair_rng.random() < style_meta_augment_prob:
+                                        text = pair_rng.choice(_cands)
+                                pair_payload = {
+                                    "base_text": str(_ent.get("base", "")).strip(),
+                                    "style_text": _chosen_style,
+                                    "meta_text": _chosen_meta,
+                                }
                         messages = caption_chat_messages(text, _msg_template)
                     row_spt_active = None
                     for _spt_key in ("spt_active", "transport_active"):
@@ -1569,7 +1721,25 @@ def _make_stream(ds, image_key, text_key, tokenizer, pad_id, text_len, image_siz
                         "spt_active": rendered["spt_active"],
                         "output_modality": rendered["output_modality"],
                     }}
-                    _extras = [x for x in (_identity_extra, _chat_extra) if x]
+                    _pair_extra = None
+                    if style_meta_pairs is not None:
+                        _pair_dict = {}
+                        if pair_payload is not None:
+                            for _pkind, _pkey in (
+                                    ("base", "base_text"),
+                                    ("style", "style_text"),
+                                    ("meta", "meta_text")):
+                                _ptext = pair_payload.get(_pkey)
+                                if not _ptext:
+                                    continue
+                                _pids, _pmask = _render_chat_text_pair(
+                                    tokenizer, _ptext, _msg_template, chat_template,
+                                    _render_len, text_len, pad_id)
+                                _pair_dict[_pkind] = {
+                                    "txt": _pids, "semantic_mask": _pmask}
+                        _pair_extra = {"style_meta_pairs": _pair_dict}
+                    _extras = [x for x in (_identity_extra, _chat_extra, _pair_extra)
+                               if x]
                     yield (image_transform(img, image_size, train=augment),
                            _ids, *_extras)
                     continue
@@ -1859,6 +2029,15 @@ def mixture_iterator(specs, tokenizer, pad_id, text_len, image_size, seed=42,
             ds = _load_spec_dataset(
                 spec, seed, shuffle_buffer,
                 require_image_path=require_image_path)
+            _style_meta_file = str(spec.get("style_meta_pairs_file", "") or "")
+            _style_meta_pairs = (load_style_meta_pair_table(_style_meta_file)
+                                 if _style_meta_file else None)
+            if _style_meta_pairs is not None and (
+                    good_view or not spec.get("chat_template")):
+                raise ValueError(
+                    "style_meta_pairs_file 需要 chat_template 流且不支持 good_view")
+            _style_meta_aug = float(
+                spec.get("style_meta_augment_prob", 0.0) or 0.0)
             stream = _make_stream(
                 ds, spec.get("image_key", "image"), spec.get("text_key", "text"),
                 tokenizer, pad_id, text_len, image_size, augment=augment,
@@ -1884,6 +2063,8 @@ def mixture_iterator(specs, tokenizer, pad_id, text_len, image_size, seed=42,
                 caption_k_choices=spec.get("caption_k_choices"),
                 user_prompt_drop_prob=spec.get("user_prompt_drop_prob", 0.0),
                 length_choices=spec.get("length_choices"),
+                style_meta_pairs=_style_meta_pairs,
+                style_meta_augment_prob=_style_meta_aug,
             )
         streams.append(stream)
         weights.append(float(spec.get("weight", 1.0)))

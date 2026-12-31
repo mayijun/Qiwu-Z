@@ -67,6 +67,7 @@
 |  [§2.2.113](../archive.md#sec-2.2.113)  |  词宽度证书：κ 的坐标不变性、κ 上界⇔R 上界与形状约束候选  |  归档  |  [ShapeCertificate.lean](../../lean-math/LeanMath/Encoder/ShapeCertificate.lean)  |
 | [§2.2.114](../archive.md#sec-2.2.114) | 集合值文本锚 MIL：去均值、logsumexp 界、共模塌缩排除与 C377 类间 CE | 归档 | — |
 | [§2.2.121](../dev.md#sec-2.2.121) | reader 带宽/接口：均匀汇聚差模抵消、top-k 锐化与实测阴性 | DEV | [ReaderTopK.lean](../../lean-math/LeanMath/Encoder/ReaderTopK.lean) |
+| [§2.2.340](../dev.md#sec-2.2.340) | txt_from_img reader attention 温度锐化：两点消息 `c+(p0−p1)dv`、对比系数 `(r−1)/(r+1)` 随低温单调增；opt-in `cross_txt_attn_temp` 默认 1.0；P022 冻结后验 + E083 已执行 FAIL/停止（G0/G1/G3 PASS、G2 主内容端点 CI 下界略<0；不默认化） | DEV | [ReaderAttnTemp.lean](../../lean-math/LeanMath/Encoder/ReaderAttnTemp.lean) |
 | [§2.2.122](../archive.md#sec-2.2.122) | extra readout slots：reader 行数扩容的接口与 G0 边界 | 归档 | [ReaderSlots.lean](../../lean-math/LeanMath/Encoder/ReaderSlots.lean) |
 | [§2.2.130](../dev.md#sec-2.2.130) | 重复观测下线性 CKA 的可靠性分解：单观测衰减可测，但不迁移到检索 | DEV | [ReliabilityCKA.lean](../../lean-math/LeanMath/Encoder/ReliabilityCKA.lean) |
 | [§2.2.131](../dev.md#sec-2.2.131) | 检索侧的单观测衰减：cosine 的分母膨胀、排序翻转，以及为什么 `CKA*` 不是检索上限 | DEV | [ReliabilityRetrieval.lean](../../lean-math/LeanMath/Encoder/ReliabilityRetrieval.lean) |

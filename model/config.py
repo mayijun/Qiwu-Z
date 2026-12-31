@@ -317,6 +317,11 @@ class _TrunkConfig:
     # none 不创建参数；lif/gelu 等参，out 零初始化。只支持 attention reader。
     cross_txt_q_adapter: str = "none"
     cross_txt_q_adapter_steps: int = 4
+    # DEV §2.2.340（默认 1.0=旧路径逐位不变）：仅 txt_from_img attention reader
+    # 的 softmax logits 温度 τ>0；τ<1 锐化（P022 冻结后验：eff .885→.070，
+    # base z resid_ratio 2.9%→20.9%，D011 内容端点 +0.0166 CI>0）。不作用于
+    # img_from_txt / decoder；需要 cross_txt_reader=attention。
+    cross_txt_attn_temp: float = 1.0
     # DEV §2.2.217 B1（默认关闭）：encoder 最终 Z 输出端按模态减因果 running mean μ
     #（online/target 同步、anchor 自更新；eval 只读 ckpt buffer），结构性去共模。
     z_output_center: bool = False
@@ -1001,6 +1006,69 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
     _ca_alpha = float(getattr(cfg, "decoder_source_content_alpha", 0.5))
     if not (0.0 <= _ca_alpha <= 1.0):
         raise ValueError("decoder_source_content_alpha 必须在 [0,1] 内")
+    # DEV §2.2.337 QCSR：cosine logits 上叠加 pre-norm query-key 内积残差通道。
+    _ca_sdot = float(getattr(
+        cfg, "decoder_cross_attn_source_dot_alpha", 0.0) or 0.0)
+    if not math.isfinite(_ca_sdot) or _ca_sdot < 0.0:
+        raise ValueError(
+            "decoder_cross_attn_source_dot_alpha 必须为非负有限数，"
+            f"收到 {_ca_sdot}")
+    _ca_sdot_mode = str(getattr(
+        cfg, "decoder_cross_attn_source_dot_mode", "bounded_debias")
+        or "bounded_debias")
+    if _ca_sdot_mode not in ("raw", "bounded_debias"):
+        raise ValueError(
+            "decoder_cross_attn_source_dot_mode 只支持 raw|bounded_debias，"
+            f"收到 {_ca_sdot_mode!r}")
+    if _ca_sdot > 0.0:
+        if not bool(getattr(cfg, "decoder_source_cross_attn", False)):
+            raise ValueError(
+                "decoder_cross_attn_source_dot_alpha>0 需要 "
+                "decoder_source_cross_attn=True")
+        if str(getattr(cfg, "decoder_cross_attn_qk_norm", "none")) != "cosine":
+            raise ValueError(
+                "decoder_cross_attn_source_dot_alpha>0 需要 "
+                "decoder_cross_attn_qk_norm=cosine")
+    # DEV §2.2.339 QCSR-RR：有界注意力下源 token 值残差归一化读出。
+    _ca_sres = float(getattr(
+        cfg, "decoder_cross_attn_source_resid_gain", 0.0) or 0.0)
+    if not math.isfinite(_ca_sres) or _ca_sres < 0.0:
+        raise ValueError(
+            "decoder_cross_attn_source_resid_gain 必须为非负有限数，"
+            f"收到 {_ca_sres}")
+    if _ca_sres > 0.0:
+        if not bool(getattr(cfg, "decoder_source_cross_attn", False)):
+            raise ValueError(
+                "decoder_cross_attn_source_resid_gain>0 需要 "
+                "decoder_source_cross_attn=True")
+        if str(getattr(cfg, "decoder_cross_attn_qk_norm", "none")) != "cosine":
+            raise ValueError(
+                "decoder_cross_attn_source_resid_gain>0 需要 "
+                "decoder_cross_attn_qk_norm=cosine")
+        if _ca_sdot <= 0.0:
+            raise ValueError(
+                "decoder_cross_attn_source_resid_gain>0 需要 "
+                "decoder_cross_attn_source_dot_alpha>0")
+        if _ca_sdot_mode != "bounded_debias":
+            raise ValueError(
+                "decoder_cross_attn_source_resid_gain>0 需要 "
+                "decoder_cross_attn_source_dot_mode=bounded_debias")
+    # DEV §2.2.340 QCSR-VRA：value 残差语义对齐 logits（block+final SCA）。
+    _ca_vra = float(getattr(
+        cfg, "decoder_cross_attn_value_resid_align_gain", 0.0) or 0.0)
+    if not math.isfinite(_ca_vra) or _ca_vra < 0.0:
+        raise ValueError(
+            "decoder_cross_attn_value_resid_align_gain 必须为非负有限数，"
+            f"收到 {_ca_vra}")
+    if _ca_vra > 0.0:
+        if not bool(getattr(cfg, "decoder_source_cross_attn", False)):
+            raise ValueError(
+                "decoder_cross_attn_value_resid_align_gain>0 需要 "
+                "decoder_source_cross_attn=True")
+        if str(getattr(cfg, "decoder_cross_attn_qk_norm", "none")) != "cosine":
+            raise ValueError(
+                "decoder_cross_attn_value_resid_align_gain>0 需要 "
+                "decoder_cross_attn_qk_norm=cosine")
     _ppr = int(getattr(cfg, "pooled_protect_rank", 0) or 0)
     if _ppr < 0 or _ppr > int(cfg.dim):
         raise ValueError("pooled_protect_rank 必须在 [0, dim] 内")
@@ -1129,6 +1197,40 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
     _ctnp_w = float(getattr(cfg, "cross_text_no_prompt_weight", 0.0) or 0.0)
     if not math.isfinite(_ctnp_w) or _ctnp_w < 0.0:
         raise ValueError("cross_text_no_prompt_weight 必须为有限非负数")
+    # DEV §2.2.332 SMI（opt-in，默认 0 关闭）。
+    _smi_w = float(getattr(cfg, "style_meta_invariance_weight", 0.0) or 0.0)
+    if not math.isfinite(_smi_w) or _smi_w < 0.0:
+        raise ValueError("style_meta_invariance_weight 必须为有限非负数")
+    # DEV §2.2.332 (f) 几何修复字段校验（默认 0 无操作；非零几何权重需要 SMI 开关）。
+    _smi_ref_w = float(getattr(cfg, "style_meta_invariance_ref_weight", 0.0) or 0.0)
+    _smi_beta = float(getattr(cfg, "style_meta_invariance_ref_beta", 0.0) or 0.0)
+    _smi_sep_w = float(getattr(cfg, "style_meta_invariance_sep_weight", 0.0) or 0.0)
+    _smi_sep_m = float(getattr(cfg, "style_meta_invariance_sep_margin", 0.0) or 0.0)
+    _smi_qsize = int(getattr(cfg, "style_meta_invariance_queue_size", 0) or 0)
+    _smi_tr_w = float(getattr(cfg, "style_meta_invariance_trust_weight", 0.0) or 0.0)
+    _smi_gs = float(getattr(cfg, "style_meta_invariance_sap_grad_scale", 1.0))
+    if not math.isfinite(_smi_gs) or _smi_gs < 0.0:
+        raise ValueError("style_meta_invariance_sap_grad_scale 必须为有限非负数")
+    for _name, _val in (
+            ("style_meta_invariance_ref_weight", _smi_ref_w),
+            ("style_meta_invariance_ref_beta", _smi_beta),
+            ("style_meta_invariance_sep_weight", _smi_sep_w),
+            ("style_meta_invariance_sep_margin", _smi_sep_m),
+            ("style_meta_invariance_trust_weight", _smi_tr_w)):
+        if not math.isfinite(_val) or _val < 0.0:
+            raise ValueError(f"{_name} 必须为有限非负数")
+    if _smi_qsize < 0:
+        raise ValueError("style_meta_invariance_queue_size 必须 >= 0")
+    if (_smi_ref_w > 0.0 or _smi_sep_w > 0.0 or _smi_tr_w > 0.0) and _smi_w <= 0.0:
+        raise ValueError(
+            "SMI 几何修复项（ref/sep/trust）非零权重需要 style_meta_invariance_weight>0")
+    if _smi_ref_w > 0.0 and _smi_beta <= 0.0:
+        raise ValueError("style_meta_invariance_ref_weight>0 需要 ref_beta>0")
+    if _smi_sep_w > 0.0:
+        if _smi_sep_m <= 0.0:
+            raise ValueError("style_meta_invariance_sep_weight>0 需要 sep_margin>0")
+        if _smi_qsize < 2:
+            raise ValueError("style_meta_invariance_sep_weight>0 需要 queue_size>=2")
     # DEV §2.2.317 图像 masked-region 补全（I2I，opt-in，默认关闭）。
     _icomp_w = float(getattr(cfg, "image_comp_weight", 0.0) or 0.0)
     _icomp_r = float(getattr(cfg, "image_comp_ratio", 0.5))
@@ -1152,6 +1254,35 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
     _mdrop = float(getattr(cfg, "modality_dropout_prob", 0.0) or 0.0)
     if not 0.0 <= _mdrop <= 1.0:
         raise ValueError(f"modality_dropout_prob 必须在 [0,1]，收到 {_mdrop}")
+    _pssd_p = float(getattr(cfg, "decoder_crossattn_source_dropout_prob", 0.0) or 0.0)
+    if not math.isfinite(_pssd_p) or not 0.0 <= _pssd_p <= 1.0:
+        raise ValueError(
+            "decoder_crossattn_source_dropout_prob 必须在 [0,1]，"
+            f"收到 {_pssd_p}")
+    if _pssd_p > 0.0:
+        if not bool(getattr(cfg, "decoder_source_cross_attn", False)):
+            raise ValueError(
+                "decoder_crossattn_source_dropout_prob>0 需要 "
+                "decoder_source_cross_attn=True")
+        if str(getattr(cfg, "cross_text_source_access", "off")) == "append":
+            raise ValueError(
+                "decoder_crossattn_source_dropout_prob>0 与 "
+                "cross_text_source_access=append 互斥")
+    _dsc_p = float(getattr(
+        cfg, "decoder_crossattn_source_corrupt_prob", 0.0) or 0.0)
+    if not math.isfinite(_dsc_p) or not 0.0 <= _dsc_p <= 1.0:
+        raise ValueError(
+            "decoder_crossattn_source_corrupt_prob 必须在 [0,1]，"
+            f"收到 {_dsc_p}")
+    if _dsc_p > 0.0:
+        if not bool(getattr(cfg, "decoder_source_cross_attn", False)):
+            raise ValueError(
+                "decoder_crossattn_source_corrupt_prob>0 需要 "
+                "decoder_source_cross_attn=True")
+        if str(getattr(cfg, "cross_text_source_access", "off")) == "append":
+            raise ValueError(
+                "decoder_crossattn_source_corrupt_prob>0 与 "
+                "cross_text_source_access=append 互斥")
     _gen_point = str(getattr(cfg, "cross_text_gen_point", "reader"))
     if _gen_point not in ("reader", "predictor"):
         raise ValueError("cross_text_gen_point 只支持 reader|predictor")
@@ -1276,6 +1407,11 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
     reader = str(getattr(cfg, "cross_txt_reader", "attention"))
     if reader not in ("attention", "relation_field", "linear"):
         raise ValueError("cross_txt_reader 只支持 attention|relation_field|linear")
+    attn_temp = float(getattr(cfg, "cross_txt_attn_temp", 1.0))
+    if not math.isfinite(attn_temp) or attn_temp <= 0.0:
+        raise ValueError("cross_txt_attn_temp 必须为正有限数")
+    if attn_temp != 1.0 and str(getattr(cfg, "cross_txt_reader", "attention")) != "attention":
+        raise ValueError("cross_txt_attn_temp != 1.0 需要 cross_txt_reader=attention")
     q_adapter = str(getattr(cfg, "cross_txt_q_adapter", "none"))
     if q_adapter not in ("none", "lif", "gelu"):
         raise ValueError("cross_txt_q_adapter 只支持 none|lif|gelu")
@@ -1418,6 +1554,12 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
     _pgsa_fiber_nc_w = float(_pgsa_get("pgsa_nrs_fiber_noncollapse_weight", 0.0))
     _pgsa_fiber_floor_share = float(_pgsa_get("pgsa_nrs_fiber_floor_share", 0.02))
     _pgsa_coupling_w = float(_pgsa_get("pgsa_nrs_coupling_weight", 0.0))
+    _pgsa_fiber_cal_enabled = bool(_pgsa_get(
+        "pgsa_nrs_fiber_calibrate_enabled", False))
+    _pgsa_fiber_cal_decay = float(_pgsa_get(
+        "pgsa_nrs_fiber_calibrate_decay", 0.95))
+    _pgsa_fiber_cal_min = float(_pgsa_get(
+        "pgsa_nrs_fiber_calibrate_min_share", 0.02))
     _pgsa_metric_head_enabled = bool(_pgsa_get("pgsa_nrs_metric_head_enabled", False))
     _pgsa_metric_head_hidden = int(_pgsa_get("pgsa_nrs_metric_head_hidden", 32))
     _pgsa_metric_head_cond_max = float(
@@ -1451,6 +1593,8 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
             ("pgsa_nrs_fiber_noncollapse_weight", _pgsa_fiber_nc_w),
             ("pgsa_nrs_fiber_floor_share", _pgsa_fiber_floor_share),
             ("pgsa_nrs_coupling_weight", _pgsa_coupling_w),
+            ("pgsa_nrs_fiber_calibrate_decay", _pgsa_fiber_cal_decay),
+            ("pgsa_nrs_fiber_calibrate_min_share", _pgsa_fiber_cal_min),
             ("pgsa_nrs_metric_head_cond_max", _pgsa_metric_head_cond_max),
             ("pgsa_nrs_invariance_weight", _pgsa_inv_w),
             ("pgsa_nrs_invariance_noise_scale", _pgsa_inv_scale),
@@ -1474,6 +1618,14 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
         raise ValueError("pgsa_nrs_fiber_target_share 必须在 [0,1]")
     if not (0.0 <= _pgsa_fiber_floor_share <= 1.0):
         raise ValueError("pgsa_nrs_fiber_floor_share 必须在 [0,1]")
+    if not (0.0 < _pgsa_fiber_cal_decay <= 1.0):
+        raise ValueError("pgsa_nrs_fiber_calibrate_decay 必须在 (0,1]")
+    if not (0.0 <= _pgsa_fiber_cal_min <= 1.0):
+        raise ValueError("pgsa_nrs_fiber_calibrate_min_share 必须在 [0,1]")
+    if _pgsa_fiber_cal_enabled and _pgsa_fiber_cal_min <= 0.0:
+        raise ValueError(
+            "pgsa_nrs_fiber_calibrate_enabled=True 需要 "
+            "pgsa_nrs_fiber_calibrate_min_share>0")
     if _pgsa_metric_head_hidden < 1:
         raise ValueError("pgsa_nrs_metric_head_hidden 必须 >=1")
     if _pgsa_metric_head_cond_max <= 1.0:
@@ -1488,9 +1640,11 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
             or _pgsa_inv_txt_logit_w < 0.0):
         raise ValueError(
             "pgsa_nrs_invariance_image_weight/text_weight/text_logit_weight 必须 >=0")
-    if (_pgsa_metric_head_enabled or _pgsa_inv_w > 0.0) and not _pgsa_on:
+    if (_pgsa_metric_head_enabled or _pgsa_inv_w > 0.0
+            or _pgsa_fiber_cal_enabled) and not _pgsa_on:
         raise ValueError(
-            "pgsa_nrs_metric_head_enabled/invariance_weight 要求 pgsa_nrs_enabled=True")
+            "pgsa_nrs_metric_head_enabled/invariance_weight/"
+            "fiber_calibrate_enabled 要求 pgsa_nrs_enabled=True")
     if _pgsa_anneal < 0:
         raise ValueError("pgsa_nrs_anneal_steps 必须 >=0")
     if not (0.0 < _pgsa_decay <= 1.0):
@@ -1534,12 +1688,16 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
     _spt_fiber_floor = float(getattr(cfg, "spt_fiber_floor", 0.05))
     _spt_fiber_nc = float(getattr(cfg, "spt_fiber_noncollapse_weight", 0.1))
     _spt_fiber_steps = int(getattr(cfg, "spt_fiber_steps", 10))
+    _spt_fiber_velocity_dim = int(getattr(cfg, "spt_fiber_velocity_dim", 0) or 0)
+    _spt_fiber_endpoint_w = float(
+        getattr(cfg, "spt_fiber_endpoint_weight", 0.0) or 0.0)
     for _fiber_name, _fiber_val in (
             ("spt_fiber_image_weight", _spt_fiber_img_w),
             ("spt_fiber_text_weight", _spt_fiber_txt_w),
             ("spt_fiber_mlp_ratio", _spt_fiber_mlp),
             ("spt_fiber_floor", _spt_fiber_floor),
-            ("spt_fiber_noncollapse_weight", _spt_fiber_nc)):
+            ("spt_fiber_noncollapse_weight", _spt_fiber_nc),
+            ("spt_fiber_endpoint_weight", _spt_fiber_endpoint_w)):
         if not math.isfinite(_fiber_val):
             raise ValueError(f"{_fiber_name} 必须为有限数")
     if _spt_fiber_img_w < 0.0 or _spt_fiber_txt_w < 0.0:
@@ -1556,17 +1714,62 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
         raise ValueError("spt_fiber_noncollapse_weight 必须 >=0")
     if _spt_fiber_steps < 1:
         raise ValueError("spt_fiber_steps 必须 >=1")
+    if _spt_fiber_velocity_dim < 0:
+        raise ValueError("spt_fiber_velocity_dim 必须 >=0（0=不做 bottleneck）")
+    if _spt_fiber_endpoint_w < 0.0:
+        raise ValueError("spt_fiber_endpoint_weight 必须 >=0")
     _fiber_img_dim = (int(getattr(cfg, "vision_patch"))
                       * int(getattr(cfg, "vision_patch"))
                       * int(getattr(cfg, "image_channels", 3)))
     if _spt_fiber_on:
         if not bool(getattr(cfg, "spt_enabled", False)):
             raise ValueError("spt_fiber_decoder_enabled=True 需要 spt_enabled=True")
-        if (int(cfg.dim) % _spt_fiber_heads != 0
+        if _spt_fiber_velocity_dim > 0:
+            if (_spt_fiber_velocity_dim > int(cfg.dim)
+                    or _spt_fiber_velocity_dim > _fiber_img_dim):
+                raise ValueError(
+                    "spt_fiber_velocity_dim 不能大于文本/图像 fiber 维 "
+                    f"({int(cfg.dim)}/{_fiber_img_dim})")
+            if _spt_fiber_velocity_dim % _spt_fiber_heads != 0:
+                raise ValueError(
+                    "spt_fiber_velocity_dim 必须能被 spt_fiber_heads "
+                    f"({_spt_fiber_heads}) 整除")
+        elif (int(cfg.dim) % _spt_fiber_heads != 0
                 or _fiber_img_dim % _spt_fiber_heads != 0):
             raise ValueError(
                 "spt_fiber_heads 必须同时整除 cfg.dim"
                 f"({int(cfg.dim)}) 与图像 patch 输出维({_fiber_img_dim})")
+    # DEV §2.2.333：SPT 闭式 OU 平稳高斯图像纤维头（opt-in；默认关闭）。
+    _spt_ou_on = bool(getattr(cfg, "spt_ou_fiber_enabled", False))
+    _spt_ou_w = float(getattr(cfg, "spt_ou_fiber_image_weight", 1.0))
+    _spt_ou_hidden = int(getattr(cfg, "spt_ou_fiber_hidden", 128))
+    _spt_ou_init_var = float(getattr(cfg, "spt_ou_fiber_init_var", 1.0))
+    _spt_ou_lv_min = float(getattr(cfg, "spt_ou_fiber_logvar_min", -8.0))
+    _spt_ou_lv_max = float(getattr(cfg, "spt_ou_fiber_logvar_max", 4.0))
+    for _ou_name, _ou_val in (
+            ("spt_ou_fiber_image_weight", _spt_ou_w),
+            ("spt_ou_fiber_init_var", _spt_ou_init_var),
+            ("spt_ou_fiber_logvar_min", _spt_ou_lv_min),
+            ("spt_ou_fiber_logvar_max", _spt_ou_lv_max)):
+        if not math.isfinite(_ou_val):
+            raise ValueError(f"{_ou_name} 必须为有限数")
+    if _spt_ou_w < 0.0:
+        raise ValueError("spt_ou_fiber_image_weight 必须 >=0")
+    if _spt_ou_hidden < 1:
+        raise ValueError("spt_ou_fiber_hidden 必须 >=1")
+    if _spt_ou_init_var <= 0.0:
+        raise ValueError("spt_ou_fiber_init_var 必须 >0")
+    if _spt_ou_lv_min >= _spt_ou_lv_max:
+        raise ValueError("spt_ou_fiber_logvar_min 必须 < logvar_max")
+    if not (_spt_ou_lv_min <= math.log(_spt_ou_init_var) <= _spt_ou_lv_max):
+        raise ValueError(
+            "log(spt_ou_fiber_init_var) 必须位于 [logvar_min, logvar_max] 内")
+    if _spt_ou_on:
+        if not bool(getattr(cfg, "spt_enabled", False)):
+            raise ValueError("spt_ou_fiber_enabled=True 需要 spt_enabled=True")
+        if _spt_fiber_on:
+            raise ValueError(
+                "spt_ou_fiber_enabled 与 spt_fiber_decoder_enabled 互斥（单变量对照）")
     if _sem_pool:
         if (str(getattr(cfg, "image_frontend", "")) != "siglip2"
                 or str(getattr(cfg, "text_frontend", "")) != "siglip2_text"):
@@ -1718,6 +1921,10 @@ def config_from_checkpoint(raw_cfg):
         values["decoder_cross_attn_bound_out_unit"] = False
     if "decoder_cross_attn_qk_norm" not in values:
         values["decoder_cross_attn_qk_norm"] = "none"
+    if "decoder_cross_attn_source_dot_mode" not in values:
+        # mode 引入前 α>0 的历史路径是无界 raw-dot（E077）；旧 ckpt 缺字段
+        # 必须恢复 raw，避免加载时静默改成分段有界路径（α=0 时 mode 无效）。
+        values["decoder_cross_attn_source_dot_mode"] = "raw"
     if "decoder_cross_attn_msg_ratio_cap" not in values:
         # C647 前的 checkpoint 未启用消息径向限幅；缺省恢复旧路径（cap=0）。
         values["decoder_cross_attn_msg_ratio_cap"] = 0.0
