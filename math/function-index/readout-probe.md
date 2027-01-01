@@ -5,7 +5,7 @@
 > **相关实验方向**：[读出、线性探针与检索/语义测量](../../docs/experiments/experiment-index/readout-probe.md) · [Decoder 文本输出、LM Head 与生成解码](../../docs/experiments/experiment-index/decoder-output-head.md)
 > **相关功能页**：[语义对齐、坐标帧与源接口](alignment-coordinate.md) · [读出塌缩、初始化退化与逃逸](anticollapse-readout.md) · [损失目标、跨模态 CE、对比与蒸馏](loss-objective.md) · [区域—短语 Grounding 与区域源选择性](region-grounding.md)
 > 返回 [功能索引](README.md) · [math.md](../../math.md) · [全量章节路由](../section-index.md) · [现行契约](../current-contract.md)
-> 共 **72** 条（现行 5 / DEV 59 / 归档 8 / 混合 0）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
+> 共 **73** 条（现行 5 / DEV 60 / 归档 8 / 混合 0）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
 
 | 章节 | 功能 / 主题（检索关键词） | 状态 | Lean 证明（lean-math） |
 |---|---|---|---|
@@ -82,3 +82,7 @@
 | [§3.26](../dev.md#sec-3.26) | 逐 token 词槽读出（TSMR）：线性词头下软池化 ≤ 最大 token logit，改用逐 token 词监督 + max/top-k；未实现 | DEV | [AttentionReadoutBound.lean](../../lean-math/LeanMath/Decoder/AttentionReadoutBound.lean) |
 | [§3.26.1](../dev.md#sec-3.26.1) | 前置验证：MLP/注意力探针未在两窗同时超过零模型，全局身份未建立 | DEV | — |
 | [§3.26.2](../dev.md#sec-3.26.2) | 设计与上界：逐 token adapter、词头、max/top-k、token→文本 Z | DEV | — |
+| [§2.2.346](../dev.md#sec-2.2.346) | 参与率塌缩类型学与线性解码读数：标量 OLS $R^2=\langle s,z\rangle^2/(E(s)E(z))$ 的残差恒等式、$0\le R^2\le1$、$R^2=1\iff z=cs$；相同 PR/能量好/坏码 $R^2=1$ vs $0$；仅 PR 无法分；未实现/不改默认 | DEV | [CollapseGeometryTypology.lean](../../lean-math/LeanMath/AntiCollapse/Spectral/CollapseGeometryTypology.lean) |
+| [§2.2.343](../dev.md#sec-2.2.343) | Grounded Region Attention Supervision（GRA）：GPT-P target 短语 token 的 reader 注意力区域质量 log-loss `−log P_p`（`P_p=Σ_{j∈R_p}a_{p,j}`）；均匀 logits 基线 `P=card(R)/N`、区域提升 `P'=e^c A/(e^c A+B)`、odds ×`e^c`、消息残差分解 `h−v̄=P r_R+(1−P)r_C`、均匀区域权重=区域均值 `m_box`；空区域/单 target/λ=0 no-op；Lean `GroundedRegionAttention.lean` GRA-1..7；未实现/未训练/未开 E（协议 D015） | DEV | [GroundedRegionAttention.lean](../../lean-math/LeanMath/Reasoning/GroundedRegionAttention.lean) |
+| [§2.2.347](../dev.md#sec-2.2.347) | Decoder Grounded Region Readout（DGRA）：decoder SCA 区域注意力质量 `−log P_p`（P 为 target token 对 grounded patch 集合的 softmax 质量）；区域支持不变性：R 外权重 0 ⇒ message 仅依赖 R 上 value；链式凸组合：reader 区域凸组合经 decoder 任意凸池化仍为同区域凸组合；空/单 target 与 λ=0 no-op；Lean `DecoderRegionReadout.lean` DGRA-1..3；CPU 11/11；未预注册/未训练 | DEV | [DecoderRegionReadout.lean](../../lean-math/LeanMath/Reasoning/DecoderRegionReadout.lean) |
+| [§2.2.348](../dev.md#sec-2.2.348) | UGC 统一能力—守卫估计量：$ΔC_k$、$ΔD_{k,b}$、$ΔΓ_k$；风险分解/平行趋势/读出上界/四态与非劣性/同时预算/CE 不标识 I/K̄；未实现；Lean 已证 UGC-1..10 | DEV | `CapabilityGuardCertificate.lean` |

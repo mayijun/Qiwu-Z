@@ -37,9 +37,14 @@
     }
 
 使用说明（推荐提前判别，不要当成唯一门禁）:
+  * 指标方向：PR/rank99/top1_energy/excitation_score 是谱形状读数，
+    ``METRIC_DEFAULT_DIRECTION`` 标为 ``descriptive``（不存在“越高越健康”的
+    默认方向）；spec 中的 gate/target 仍必须显式给出 ``higher_is_better`` 或
+    ``lower_is_better`` 并按实验预注册阈值解释。
   * 指标范围：内建指标测输入特征行上的直接余弦/配对与几何量（含
     excitation_score/PR/top1_energy/rank99/mean_share 等 pooled_geometry 口径）；
-    若实验主读出是 ridge/CCA `z→u`、frame AP、decoder CE 等，内建指标不等于实验
+    PR/rank99/top1_energy/excitation_score 的默认方向是 descriptive，不是“越高
+    越健康”；若实验主读出是 ridge/CCA `z→u`、frame AP、decoder CE 等，内建指标不等于实验
     主门。可先只做前提/几何/退化检查，或用 ``register_metric`` 注入与实验一致的自定义指标。
   * loss 口径：``loss`` 应映射真实训练目标（或至少与主读出同向的代理）；若没有
     忠实代理，设 ``loss.kind="none"`` 跳过 L 区分检查，避免 paired_ce 在近 chance
@@ -93,6 +98,8 @@ __all__ = [
     "run_check", "summarize_report", "self_test",
 ]
 DIRECTIONS = ("higher_is_better", "lower_is_better")
+DESCRIPTIVE_DIRECTION = "descriptive"
+SPECTRUM_DESCRIPTIVE_METRICS = ("centered_pr_over_d", "rank99", "top1_energy", "excitation_score")
 DEFAULT_LOSS = {"kind": "metric", "metric": "paired_ce", "params": {"temperature": 0.1}}
 DEFAULT_LOSS_TOLERANCE = 1e-9
 WITNESS_FAMILIES = (
@@ -547,10 +554,10 @@ METRIC_DEFAULT_DIRECTION: dict[str, str] = {
     "mean_energy_fraction": "lower_is_better",
     "mean_share": "lower_is_better",
     "centered_rms_over_mean_norm": "higher_is_better",
-    "centered_pr_over_d": "higher_is_better",
-    "excitation_score": "higher_is_better",
-    "top1_energy": "lower_is_better",
-    "rank99": "higher_is_better",
+    "centered_pr_over_d": DESCRIPTIVE_DIRECTION,
+    "excitation_score": DESCRIPTIVE_DIRECTION,
+    "top1_energy": DESCRIPTIVE_DIRECTION,
+    "rank99": DESCRIPTIVE_DIRECTION,
     "source_pairing_delta": "higher_is_better",
 }
 
@@ -1224,8 +1231,8 @@ def register_metric(name: str, fn: Callable[[FeatureBundle, Mapping[str, Any]], 
     key = str(name).strip()
     if not key or key in METRIC_FUNCTIONS:
         raise ValueError(f"metric 名称非法或已存在：{name!r}")
-    if default_direction not in DIRECTIONS:
-        raise ValueError(f"default_direction 必须是 {DIRECTIONS} 之一")
+    if default_direction not in DIRECTIONS and default_direction != DESCRIPTIVE_DIRECTION:
+        raise ValueError(f"default_direction 必须是 {DIRECTIONS} 或 {DESCRIPTIVE_DIRECTION!r} 之一")
     if not callable(fn):
         raise TypeError("metric fn 必须可调用")
     METRIC_FUNCTIONS[key] = fn
@@ -1740,6 +1747,7 @@ def run_check(
             "PASS 仅表示 spec 登记的有限 witness 族被当前 M 拒绝，不证明不存在其他捷径。",
             "feature-space witness 保持输入特征形状/空间，不改变模型参数；结构前提必须由 A 台账单独核对。",
             "内建指标只测输入特征行上的直接余弦/配对/几何量；不等价于实验的 ridge/CCA 读出、frame AP、decoder CE 或真实训练损失，口径不一致时容易过强。",
+            "PR/rank99/top1_energy/excitation_score 默认方向为 descriptive：它们只是谱形状读数，不能单独判塌缩健康或信息保留；联合判读需 trace/能量 + held-out 线性 R² 与显式阈值。",
             "loss 为 spec 选定的特征层目标；若真实训练损失含其他项，需在 loss.weighted_sum 中显式映射；无忠实代理时用 loss.kind=none 跳过。",
             "阈值需按干净基线/参考 ckpt 标定；feature-only 或缺运行环境时前提检查 unknown 默认只是 info，strict_unverified/strict_coverage 才会升级为 PROBE。",
             "CPU 冒烟/有限样本预检不替代预注册 GPU 实验、数学推导或 Lean 证明。",

@@ -105,7 +105,7 @@ why = "通用只读 style/meta/detail 反事实与 base-anchor 检索探针：�
 [[tool]]
 name = "probe:sca_attention"
 family = "metrics"
-why = "任意兼容 JEPA ckpt + manifest/可选 weights 的只读 final decoder source cross-attention 注意力分布审计：捕获 pre-SCA 输入，按模块投影/qk_norm/可选 raw-dot 残差通道/valid mask 重算 float32 注意力概率，输出 own/perm/donor_src/donor_z 分支的均匀性、max prob、有效支撑、logit 分布与 TV 逐记录读数及可选配对 bootstrap；ckpt/manifest/weights/device/seed/bootstrap/max-records 全部参数化，不绑定 run、维度、数据集或实验编号；不训练、不改默认，描述性诊断不单独作源使用门"
+why = "任意兼容 JEPA ckpt + manifest/可选 weights 的只读 final decoder source cross-attention 注意力分布审计：捕获 pre-SCA 输入，按模块投影/qk_norm/valid mask 重算 float32 注意力概率，输出 own/perm/donor_src/donor_z 分支的均匀性、max prob、有效支撑、logit 分布与 TV 逐记录读数及可选配对 bootstrap；ckpt/manifest/weights/device/seed/bootstrap/max-records 全部参数化，不绑定 run、维度、数据集或实验编号；不训练、不改默认，描述性诊断不单独作源使用门"
 
 [[tool]]
 name = "probe:source_path_decomp"
@@ -158,6 +158,16 @@ family = "metrics"
 why = "任意配对 teacher/student 特征矩阵（.pt/.npy/.npz + 可配键）的 held-out 条件期望 R²(μ)/残差 R² 探针：RBF KRR 拟合 μ 与残差、ridge 读出、多 split seed 与可选 δ_ni 非劣性；输入/键名/分割/正则/种子全部参数化，不绑定 ckpt、run、数据集或实验编号；逻辑在 dev/common/predictability_r2.py，仅只读测量"
 
 [[tool]]
+name = "probe:ricd_resolution_select"
+family = "metrics"
+why = "RICD-RS 分辨率选择（DEV §2.2.345 / 只读 census 选择步）：输入 ricd-rs-census/v1 的 (目标模态, 条件, 分辨率) held-out 绝对可预测能量与增量 CI，按容量 C 与 S1/N1/N2 判据输出 selected_resolution、模式与 census_stop_no_fine_absolute_gain verdict；输入 JSON/容量/τ_step/平局容差全部参数化，不绑定 ckpt、run、数据集或实验编号；逻辑在 dev/common/resolution_selection.py，仅统计后处理、不训练不改默认"
+
+[[tool]]
+name = "probe:ricd_census"
+family = "metrics"
+why = "RICD-RS 只读分辨率 census 完整执行（DEV §2.2.345 / census 流程）：从 ricd-rs-census-manifest/v1 的特征/标签路径（可选 group_ids 确定性均值 coarsening）出发，按 image-cluster held-out 切分与多 seed 拟合 KRR/ridge 条件期望，产出绝对可预测能量 g/v/rho、配对 bootstrap 增量 CI、deff/n_eff/MDE80 与 image-cluster 置换 null，再自动调用 resolution_selection 得到选择 verdict；输入路径/容量/阈值/seed/正则/重复数全部参数化，不绑定 ckpt、run、数据集或实验编号；逻辑在 dev/common/resolution_census.py，只读统计、不训练不改默认"
+
+[[tool]]
 name = "probe:ce_triple"
 family = "metrics"
 why = "反例三元组 (A, θ_bad, M) CPU 冒烟推荐提前判别工具（advisory，非强制门禁；默认退出码 0，不阻断可能路线）：spec 驱动前提台账（grad_path/state_compat/tap_mask_consistency/manual）、通用退化见证（constant/mean/class_prior/common_mode/rank1/source_shuffle/source_constant/single_key）与门禁负见证；特征/ckpt/preset/eval 全部参数化，不绑定 run、维度或实验编号；逻辑在 dev/common/ce_triple.py 可被其他脚本直接 import"
@@ -199,6 +209,16 @@ why = "任意 ckpt + manifest 的只读损失组梯度分解：逐非零加权�
 
 
 [[tool]]
+name = "probe:endpoint_eval"
+family = "metrics"
+why = "通用只读端点批量去重评测：一次加载模型、共享渲染/图像/clean 与 all-mask image tokens/图片 MSE 与相同 text_online 查询，批量化复现 gen-endpoints/v2、e041-grounded-endpoint/v1、t2i-source-usage/v1、p015-image-comp-endpoint/v1 四个协议（schema/字段/seed 兼容，--batch-size 1 等价逐样本）；ckpt/records/parquet/samples/ratios/modes/device/输出全部参数化，不绑定 run、维度、数据集或实验编号；不训练、不改默认"
+
+[[tool]]
 name = "probe:format_condition"
 family = "metrics"
 why = "任意兼容 JEPA ckpt + 配对格式数据的只读格式条件反事实评测：交换 encoder 条件段（format instruction / tool schema），用条件保持 query 比较 own/swap 响应 CE、top1、首 token 命中与条件识别率；数据/键名/pair 限制/device 全部参数化，不绑定 ckpt、run 或实验编号；逻辑在 dev/common/format_condition_eval.py，含纯函数自检（DEV §4.1.19）"
+
+[[tool]]
+name = "toy_token_anchor"
+family = "metrics"
+why = "任意类数/维度/token 数/噪声/学习率/锚半径的机制级只读 toy：比较 token 读出选择退化与锚+有界残差下的精度和谱形状 PR/d；PR 口径委托 dev/common/geometry.spectrum_report，仅作谱形状读数不单独判塌缩健康，不绑定 run 或实验编号"

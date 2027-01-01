@@ -174,7 +174,7 @@ def without_region_metadata(specs):
     """Return eval specs that preserve the legacy two-item sample contract."""
     return [
         {**spec, "include_region": False, "include_scene_text": False}
-        if spec.get("type") == "flickr_entities" else spec
+        if spec.get("type") in ("flickr_entities", "grounded_phrase") else spec
         for spec in specs
     ]
 

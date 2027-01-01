@@ -5,7 +5,7 @@
 > **相关实验方向**：[Gauge、故障隔离与可靠性门控](../../docs/experiments/experiment-index/gauge-fault-isolation.md) · [多模态接入、路由、槽位与对应性](../../docs/experiments/experiment-index/multimodal-access-routing.md) · [语义对齐、坐标帧与跨模态对应](../../docs/experiments/experiment-index/alignment-coordinate.md)
 > **相关功能页**：[语义对齐、坐标帧与源接口](alignment-coordinate.md) · [多模态接入、路由、槽位与共享/私有](multimodal-access-routing.md) · [信息论、率失真与可辨识性](infotheory.md)
 > 返回 [功能索引](README.md) · [math.md](../../math.md) · [全量章节路由](../section-index.md) · [现行契约](../current-contract.md)
-> 共 **39** 条（现行 0 / DEV 2 / 归档 37 / 混合 0）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
+> 共 **40** 条（现行 1 / DEV 2 / 归档 37 / 混合 0）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
 
 | 章节 | 功能 / 主题（检索关键词） | 状态 | Lean 证明（lean-math） |
 |---|---|---|---|
@@ -14,6 +14,7 @@
 | [§2.2.123](../archive.md#sec-2.2.123) | 动力学定帧：冻结共享动力学作为无配对参考 | 归档 | [DynamicsGauge.lean](../../lean-math/LeanMath/Encoder/DynamicsGauge.lean) |
 | [§2.2.123.1](../archive.md#sec-2.2.123.1) | 一致性损失：零集、rollout、塌缩排除与掩码边界 | 归档 | [DynamicsLoss.lean](../../lean-math/LeanMath/Encoder/DynamicsLoss.lean) |
 | [§2.2.252](../dev.md#sec-2.2.252) | 条件化初始调制与逐步递归：零条件恒等、gauge 等变、候选塌缩与条件梯度边界 | DEV·Lean 已过 | [ConditionedDynamics.lean](../../lean-math/LeanMath/Encoder/ConditionedDynamics.lean) |
+| [§3.27](../active.md#sec-3.27) | 外部训练动力学参考（arXiv:2510.06954）对 gauge/目标方向边界的评估：对齐目标由数据条件可预测性 $\mu_{t\mid i}$ 定义，凝聚方向不是规范目标；不改默认/门禁 | 现行 | — |
 | [§2.2.124](../archive.md#sec-2.2.124) | 故障隔离与动态输入输出：隔离可证、补偿有界 | 归档 | — |
 | [§2.2.124.1](../archive.md#sec-fault-evidence-summary) | v1–v136 证据汇总与实现门禁 | 归档 | — |
 | [§2.2.124.2](../archive.md#sec-2.2.124.2) | 参考注册表、多数阈值与 fail-closed | 归档 | [DegradedTakeover.lean](../../lean-math/LeanMath/InfoTheory/DegradedTakeover.lean) · [ReferenceMajority.lean](../../lean-math/LeanMath/InfoTheory/ReferenceMajority.lean) · [SelectionRisk.lean](../../lean-math/LeanMath/InfoTheory/SelectionRisk.lean) |

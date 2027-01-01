@@ -5,7 +5,7 @@
 > **相关实验方向**：[多模态接入、路由、槽位与对应性](../../docs/experiments/experiment-index/multimodal-access-routing.md) · [Gauge、故障隔离与可靠性门控](../../docs/experiments/experiment-index/gauge-fault-isolation.md) · [Encoder、主干与池化/序列结构](../../docs/experiments/experiment-index/encoder-trunk-pooling.md)
 > **相关功能页**：[编码器、前端、主干与池化](encoder-trunk-pooling.md) · [规范帧、故障隔离与可靠性门控](gauge-fault-isolation.md) · [语义对齐、坐标帧与源接口](alignment-coordinate.md)
 > 返回 [功能索引](README.md) · [math.md](../../math.md) · [全量章节路由](../section-index.md) · [现行契约](../current-contract.md)
-> 共 **18** 条（现行 0 / DEV 18 / 归档 0 / 混合 0）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
+> 共 **19** 条（现行 0 / DEV 19 / 归档 0 / 混合 0）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
 
 | 章节 | 功能 / 主题（检索关键词） | 状态 | Lean 证明（lean-math） |
 |---|---|---|---|
@@ -29,3 +29,5 @@
 | [§2.2.300](../dev.md#sec-2.2.300) | GGA Phase 0 多相机接入：相对位姿/时间条件规范不变、变长视角集合置换等变；共享 Z 同状态预测器仅退化为规范旋转；评测协议草案；未实现/未预注册 | DEV | [GeometryConditionedViewFusion.lean](../../lean-math/LeanMath/Encoder/GeometryConditionedViewFusion.lean) |
 | [§2.2.325](../dev.md#sec-2.2.325) | 模态无关统一训练协议（P1+P3）：未来音频等新模态通过新增 `ModalitySpec` 与 `TaskSpec` 接入，不改引擎；协议层新增任务只增加自身项、不引用新模态的旧任务定义/掩码/损失/权重不变（U10）；仍不保证自动对齐或无配对迁移 | DEV | [UnifiedTaskProtocol.lean](../../lean-math/LeanMath/Reasoning/UnifiedTaskProtocol.lean) |
 | [§2.2.340](../dev.md#sec-2.2.340) | txt_from_img reader attention 温度锐化：仅 `CrossModalReader` logits 除以 τ（τ=1 旧 SDPA 逐位不变）；两点 softmax 对比系数单调；opt-in 默认 1.0，无新参数；A826/P022 证据 + E083 已执行 FAIL/停止（G0/G1/G3 PASS、G2 主内容端点 CI 下界略<0；不默认化） | DEV | [ReaderAttnTemp.lean](../../lean-math/LeanMath/Encoder/ReaderAttnTemp.lean) |
+| [§2.2.343](../dev.md#sec-2.2.343) | Grounded Region Attention Supervision（GRA）：GPT-P target 短语位置的 `txt_from_img` reader query→source 注意力区域质量监督 `−log Σ_{j∈R_p}a_j`（区域标签 `region_patch_indices` 仅训练 loss 监督、推理不用；无新参数/无 decoder/量化/batch 统计；λ_reg=0 逐位旧路径）；Lean `GroundedRegionAttention.lean` GRA-1..7；A830 证据 ΔR²(region)=+.00123 5/5 split 但固定余弦 attn 未读出；未实现/未训练/未开 E（协议 D015） | DEV | [GroundedRegionAttention.lean](../../lean-math/LeanMath/Reasoning/GroundedRegionAttention.lean) |
+| [§2.2.347](../dev.md#sec-2.2.347) | Decoder Grounded Region Readout（DGRA）：在 standard cross-text 路径监督 decoder SourceCrossAttention 的区域 patch 注意力质量 `−log P_p`（`P_p=Σ_{j∈R_p}a_{p,j}`）；源标签仅训练期、无新参数/无 batch 统计/λ=0 旧路径；Lean `DecoderRegionReadout.lean` DGRA-1..3（支持不变性/链式组合）；与 E099 reader GRA 不同层；CPU 11/11；未预注册/未训练 | DEV | [DecoderRegionReadout.lean](../../lean-math/LeanMath/Reasoning/DecoderRegionReadout.lean) |

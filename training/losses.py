@@ -263,7 +263,7 @@ def text_decoder_head_forward(decoder, hidden, grad_block=0.0):
 def text_reconstruction_loss(decoder, tokens, target_ids, pad_id, source_is_text=False,
                              valid=None, loss_valid=None, decoder_grad_block=0.0,
                              decoder_input_float=False, source_tokens=None,
-                             source_mask=None, decoder_h=None, loss_weights=None,
+                             source_mask=None, decoder_h=None,
                              return_hidden=False):
     """文本逐位置 CE 的稀疏实现：默认只为非 pad 位置计算大词表 logits。
 
@@ -287,15 +287,6 @@ def text_reconstruction_loss(decoder, tokens, target_ids, pad_id, source_is_text
         raise ValueError("source_tokens 只允许图像源；文本源会把答案泄漏进 decoder")
     if decoder_h is not None and source_tokens is not None:
         raise ValueError("decoder_h 与 source_tokens 不能同时使用")
-    if loss_weights is not None:
-        if loss_weights.shape != target_ids.shape:
-            raise ValueError(
-                f"loss_weights 形状 {tuple(loss_weights.shape)} 与 target_ids {tuple(target_ids.shape)} 不一致"
-            )
-        if not bool(torch.isfinite(loss_weights).all()):
-            raise ValueError("loss_weights 含非有限值")
-        if bool((loss_weights < 0).any()):
-            raise ValueError("loss_weights 必须 >=0")
     target_valid = target_ids != pad_id
     source_valid = target_valid if valid is None else valid.to(
         device=target_ids.device, dtype=torch.bool)
@@ -324,13 +315,7 @@ def text_reconstruction_loss(decoder, tokens, target_ids, pad_id, source_is_text
         if return_hidden:
             return zero, logits, ce_valid, h
         return zero, logits, ce_valid
-    if loss_weights is None:
-        loss = F.cross_entropy(logits, target_ids[ce_valid])
-    else:
-        w = loss_weights[ce_valid].to(device=logits.device, dtype=logits.dtype)
-        per = F.cross_entropy(logits, target_ids[ce_valid], reduction="none")
-        denom = ce_valid.sum().to(device=logits.device, dtype=logits.dtype)
-        loss = (per * w).sum() / denom.clamp_min(1.0)
+    loss = F.cross_entropy(logits, target_ids[ce_valid])
     if return_hidden:
         return loss, logits, ce_valid, h
     return loss, logits, ce_valid
@@ -2858,23 +2843,6 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         _gtcomp_ce_val = None
         _gtcomp_tok_val = 0.0
 
-    # —— DEV §2.2.317 图像 masked-region 补全（I2I，opt-in；默认 weight=0 完全旁路）——
-    _icomp_w = float(getattr(cfg, "image_comp_weight", 0.0) or 0.0)
-    if _icomp_w > 0.0:
-        from training.optin.image_comp import masked_image_reconstruction_mse
-        _icomp_ratio = float(getattr(cfg, "image_comp_ratio", 0.5))
-        _icomp_mask = block_mask_patches(
-            img.shape[0], cfg.n_patches, _icomp_ratio, device)
-        _icomp_z, _ = model.image_online(img, mask=_icomp_mask)
-        _icomp_pred = model.image_decoder(_icomp_z, valid=valid_i)
-        recon_img_comp = masked_image_reconstruction_mse(
-            cfg, _icomp_pred, img, _icomp_mask)
-        _icomp_mse_val = float(recon_img_comp.detach().float())
-        _icomp_patch_val = float(_icomp_mask.sum().detach().float())
-    else:
-        _icomp_mse_val = None
-        _icomp_patch_val = 0.0
-
     # —— 跨模态重建：目标 query + 源 token 的 CrossModalReader，再解码 ——
     # 图像目标使用全 mask query，不能靠可见图像上下文绕过文本源；位置嵌入与
     # mask_token 仍属于目标侧 Z 输入，不是干净图像答案。
@@ -2962,6 +2930,43 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     txt_cross_z = model.txt_from_img(
         txt_cross_ctx, _txt_cross_source_i,
         q_valid=valid_t, source_valid=_txt_cross_source_valid)
+    # —— DEV §2.2.343 GPT-P grounded phrase 补全 + GRA 区域注意力监督（opt-in；默认 0 旁路）——
+    _gp_w = float(getattr(cfg, "grounded_phrase_ce_weight", 0.0) or 0.0)
+    _gra_w = float(getattr(cfg, "grounded_region_attn_weight", 0.0) or 0.0)
+    _dra_w = float(getattr(cfg, "decoder_region_attn_weight", 0.0) or 0.0)
+    recon_txt_grounded_phrase = None
+    _gra_loss_tensor = None
+    _gp_ce_val = None
+    _gp_target_count = 0
+    _gra_info = None
+    _gp_groups = None
+    if (_gp_w > 0.0 or _gra_w > 0.0 or _dra_w > 0.0) and region_meta is not None:
+        from training.optin.grounded_phrase import grounded_phrase_batch
+        _gp = grounded_phrase_batch(
+            txt, region_meta, pad_id, mask_id, valid_t, device)
+        if _gp is not None:
+            _gp_query, _gp_mask, _gp_groups, _gp_target_count = _gp
+            if _gp_w > 0.0 or _gra_w > 0.0:
+                _gp_qz, _ = model.text_online(
+                    _gp_query, pad_id=pad_id, semantic_mask=_enc_sem_mask)
+                _gp_read = model.txt_from_img(
+                    _gp_qz, img_tokens, q_valid=valid_t, source_valid=valid_i)
+                recon_txt_grounded_phrase, _, _ = text_reconstruction_loss(
+                    model.text_decoder, _gp_read, txt, pad_id, source_is_text=False,
+                    valid=valid_t, loss_valid=_gp_mask)
+                _gp_ce_val = float(recon_txt_grounded_phrase.detach().float())
+                if _gra_w > 0.0:
+                    _gra_loss_tensor, _gra_info = (
+                        model.txt_from_img.region_attention_loss(
+                            _gp_qz, img_tokens, source_valid=valid_i,
+                            region_groups=_gp_groups))
+    if recon_txt_grounded_phrase is None and (_gp_w > 0.0 or _gra_w > 0.0):
+        recon_txt_grounded_phrase = (
+            img_tokens.float().sum() + txt.float().sum()) * 0.0
+    if _gra_loss_tensor is None and _gra_w > 0.0:
+        _gra_loss_tensor = (
+            img_tokens.float().sum() + txt.float().sum()) * 0.0
+        _gra_info = {"n_terms": 0, "region_mass_mean": 0.0}
     # —— DEV §4.1.14 / SPT：opt-in 无噪状态路径输运（默认关闭，不建模块/不改旧路径）——
     # z_{k+1}=z_k+Δ_k v_θ(z_k,c,k)，c 为源 token；z0 取文本 query Z（query）或既有
     # reader 输出（reader 残差精修）；学习门控 g(z0,c) 自动决定是否输运。
@@ -3082,89 +3087,63 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         # DEV §2.2.198：cross-attn 模式需要把源 token/mask 传给 TextDecoder；
         # append 模式仍走旧拼接路径（配置校验已保证两者不同时开启）。
         _ce_src, _ce_src_mask = _txt_cross_source_i, _txt_cross_source_valid
-    # DEV §2.2.335 PSSD：训练期按概率 p 仅屏蔽 decoder cross-attn 源输入
-    # （source_valid 全 False ⇒ 消息恒等 0；保留 txt_from_img/SPT 源输入）。
-    _pssd_stats: dict = {}
-    _pssd_p = float(getattr(
-        cfg, "decoder_crossattn_source_dropout_prob", 0.0) or 0.0)
-    if _pssd_p > 0.0:
-        if _ce_src is None:
-            raise ValueError(
-                "decoder_crossattn_source_dropout_prob>0 需要 decoder cross-attn 源输入")
-        from training.optin.decoder_source_dropout import (
-            decoder_crossattn_source_dropout as _pssd_drop)
-        _ce_src, _ce_src_mask, _pssd_event, _pssd_frac = _pssd_drop(
-            _ce_src, _ce_src_mask, _pssd_p,
-            training=bool(getattr(model, "training", False)),
-            step=step, seed=int(getattr(cfg, "seed", 0) or 0))
-        _pssd_stats["decoder_crossattn_source_dropout_event"] = float(_pssd_event)
-        _pssd_stats["decoder_crossattn_source_dropout_frac"] = float(_pssd_frac)
-        _pssd_stats["decoder_crossattn_source_dropout_prob"] = _pssd_p
-    # DEV §2.2.336 DSC：训练期按概率 p 把 decoder cross-attn 源 token 整行替换为
-    # 历史队列中的错源源 Z token（保留 txt_from_img/SPT/reader 源输入与 CE）；
-    # 非持久 FIFO 队列挂在 model 上（不入 state_dict / 不参与梯度）。
-    _dsc_stats: dict = {}
-    _dsc_p = float(getattr(
-        cfg, "decoder_crossattn_source_corrupt_prob", 0.0) or 0.0)
-    if _dsc_p > 0.0:
-        if _ce_src is None:
-            raise ValueError(
-                "decoder_crossattn_source_corrupt_prob>0 需要 decoder cross-attn 源输入")
-        from training.optin.decoder_source_corrupt import (
-            SourceTokenQueue, decoder_crossattn_source_corrupt as _dsc_corrupt)
-        _dsc_queue = getattr(model, "_decoder_source_corrupt_queue", None)
-        if _dsc_queue is None:
-            _dsc_queue = SourceTokenQueue()
-            model._decoder_source_corrupt_queue = _dsc_queue
-        _ce_src, _ce_src_mask, _dsc_event, _dsc_frac, _dsc_qlen = _dsc_corrupt(
-            _ce_src, _ce_src_mask, _dsc_p, _dsc_queue,
-            training=bool(getattr(model, "training", False)),
-            step=step, seed=int(getattr(cfg, "seed", 0) or 0))
-        _dsc_stats["decoder_crossattn_source_corrupt_event"] = float(
-            _dsc_event.detach().float().cpu())
-        _dsc_stats["decoder_crossattn_source_corrupt_frac"] = float(
-            _dsc_frac.detach().float().cpu())
-        _dsc_stats["decoder_crossattn_source_corrupt_prob"] = _dsc_p
-        _dsc_stats["decoder_crossattn_source_corrupt_queue"] = float(_dsc_qlen)
-    _pso_on = bool(getattr(cfg, "predictability_stratified_loss", False))
-    _pso_stats: dict = {}
-    _pso_weights = None
-    if _pso_on:
-        from training.optin.predictability import build_shared_weights
-        _pso_weights, _pso_info = build_shared_weights(
-            cfg, image_keys, cross_ce_targets, txt.shape[1], device)
-        _pso_stats.update(_pso_info)
+    _dra_hook_handle = None
+    _dra_sink = {}
+    if _dra_w > 0.0:
+        _dra_sca = getattr(model.text_decoder, "source_cross_attn", None)
+        if _dra_sca is None or _ce_src is None:
+            raise RuntimeError(
+                "decoder_region_attn_weight>0 需要 decoder source cross-attn 与 source tokens")
+        if _gp_groups is not None:
+            def _dra_hook(module, args, kwargs, result):
+                hh = args[0] if len(args) > 0 else kwargs.get("h")
+                ss = args[1] if len(args) > 1 else kwargs.get("source")
+                sv = args[2] if len(args) > 2 else kwargs.get("source_valid")
+                ll, ii = module.region_attention_loss(
+                    hh, ss, source_valid=sv, region_groups=_gp_groups)
+                _dra_sink["loss"] = ll
+                _dra_sink["info"] = ii
+            _dra_hook_handle = _dra_sca.register_forward_hook(
+                _dra_hook, with_kwargs=True)
     _spt_fiber_on = bool(getattr(cfg, "spt_fiber_decoder_enabled", False))
-    if _spt_fiber_on:
-        recon_txt_cross, cross_logits, cross_ce_valid, _fiber_txt_h = (
-            text_reconstruction_loss(
+    try:
+        if _spt_fiber_on:
+            recon_txt_cross, cross_logits, cross_ce_valid, _fiber_txt_h = (
+                text_reconstruction_loss(
+                    model.text_decoder, txt_cross_z, txt, pad_id,
+                    source_is_text=False, valid=valid_t if _cross_decoder_valid else None,
+                    loss_valid=cross_ce_targets,
+                    decoder_grad_block=_cross_decoder_grad_block,
+                    source_tokens=_ce_src, source_mask=_ce_src_mask,
+                    decoder_h=_slot_h,
+                    return_hidden=True,
+                ))
+        else:
+            _fiber_txt_h = None
+            recon_txt_cross, cross_logits, cross_ce_valid = text_reconstruction_loss(
                 model.text_decoder, txt_cross_z, txt, pad_id,
                 source_is_text=False, valid=valid_t if _cross_decoder_valid else None,
                 loss_valid=cross_ce_targets,
                 decoder_grad_block=_cross_decoder_grad_block,
                 source_tokens=_ce_src, source_mask=_ce_src_mask,
-                decoder_h=_slot_h, loss_weights=_pso_weights,
-                return_hidden=True,
-            ))
-    else:
-        _fiber_txt_h = None
-        recon_txt_cross, cross_logits, cross_ce_valid = text_reconstruction_loss(
-            model.text_decoder, txt_cross_z, txt, pad_id,
-            source_is_text=False, valid=valid_t if _cross_decoder_valid else None,
-            loss_valid=cross_ce_targets,
-            decoder_grad_block=_cross_decoder_grad_block,
-            source_tokens=_ce_src, source_mask=_ce_src_mask,
-            decoder_h=_slot_h, loss_weights=_pso_weights,
-        )
-    if _pso_on:
-        if bool(cross_ce_valid.any()):
-            _pso_unweighted = F.cross_entropy(cross_logits, txt[cross_ce_valid])
+                decoder_h=_slot_h,
+            )
+    finally:
+        if _dra_hook_handle is not None:
+            _dra_hook_handle.remove()
+    _dra_loss_tensor = None
+    _dra_info = None
+    if _dra_w > 0.0:
+        if "loss" in _dra_sink:
+            _dra_loss_tensor = _dra_sink["loss"]
+            _dra_info = _dra_sink.get("info") or {"n_terms": 0, "region_mass_mean": 0.0}
+        elif _gp_groups is None:
+            _dra_loss_tensor = (img_tokens.float().sum() + txt.float().sum()) * 0.0
+            _dra_info = {"n_terms": 0, "region_mass_mean": 0.0}
         else:
-            _pso_unweighted = cross_logits.sum() * 0.0
-        _pso_stats["predictability_cross_ce_weighted"] = float(recon_txt_cross.detach().cpu())
-        _pso_stats["predictability_cross_ce_unweighted"] = float(_pso_unweighted.detach().cpu())
-        _pso_stats["predictability_shared_weight"] = float(
-            getattr(cfg, "predictability_shared_weight", 0.5))
+            raise RuntimeError(
+                "decoder_region_attn_weight>0 但 decoder SourceCrossAttention 未执行"
+                "（检查 decoder_h/slot_h 或 grad_block 路径）")
     _cross_np_ce_val = None
     _ctnp_w = float(getattr(cfg, "cross_text_no_prompt_weight", 0.0) or 0.0)
     if _ctnp_w > 0.0 and _tcm is not None and bool(_tcm.any()):
@@ -3432,9 +3411,25 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
     if _gtcomp_ce_val is not None:
         stats["grounded_text_comp_ce"] = _gtcomp_ce_val
         stats["grounded_text_comp_suffix_tokens"] = _gtcomp_tok_val
-    if _icomp_mse_val is not None:
-        stats["image_comp_mse"] = _icomp_mse_val
-        stats["image_comp_masked_patches"] = _icomp_patch_val
+    if _gp_ce_val is not None:
+        stats["grounded_phrase_ce"] = _gp_ce_val
+        stats["grounded_phrase_target_tokens"] = float(_gp_target_count)
+    if _gra_info is not None and _gra_w > 0.0:
+        stats["grounded_region_attn_loss"] = float(
+            (_gra_loss_tensor.detach().float()
+             if _gra_loss_tensor is not None else 0.0))
+        stats["grounded_region_attn_terms"] = float(_gra_info.get("n_terms", 0))
+        stats["grounded_region_attn_region_mass_mean"] = float(
+            _gra_info.get("region_mass_mean", 0.0))
+        stats["grounded_region_attn_weight"] = _gra_w
+    if _dra_info is not None and _dra_w > 0.0:
+        stats["decoder_region_attn_loss"] = float(
+            (_dra_loss_tensor.detach().float()
+             if _dra_loss_tensor is not None else 0.0))
+        stats["decoder_region_attn_terms"] = float(_dra_info.get("n_terms", 0))
+        stats["decoder_region_attn_region_mass_mean"] = float(
+            _dra_info.get("region_mass_mean", 0.0))
+        stats["decoder_region_attn_weight"] = _dra_w
     if _tcm is not None and full_diagnostics:
         _cond_tokens = _tcm.sum()
         _valid_tokens = _sem_valid_pre.sum().clamp_min(1)
@@ -3457,14 +3452,8 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         stats.update(_spt_fiber_stats)
     if _spt_ou_stats:
         stats.update(_spt_ou_stats)
-    if _pssd_stats:
-        stats.update(_pssd_stats)
-    if _dsc_stats:
-        stats.update(_dsc_stats)
     if pgsa_stats:
         stats.update(pgsa_stats)
-    if _pso_stats:
-        stats.update(_pso_stats)
     if _jepa_unc_diag:
         stats.update(_jepa_unc_diag)
     # §2.2.106：谱带地板的诊断（只在开启时由 ImageEncoder 写入；此处透传入 stats）。
@@ -4240,18 +4229,20 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
            if _tcomp_w > 0.0 else {}),
         **({"grounded_text_comp": _gtcomp_w * text_gate * recon_txt_ground}
            if _gtcomp_w > 0.0 else {}),
+        **({"grounded_phrase_ce": _gp_w * text_gate * recon_txt_grounded_phrase}
+           if _gp_w > 0.0 and recon_txt_grounded_phrase is not None else {}),
+        **({"grounded_region_attn": _gra_w * text_gate * _gra_loss_tensor}
+           if _gra_w > 0.0 and _gra_loss_tensor is not None else {}),
+        **({"decoder_region_attn": _dra_w * text_gate * _dra_loss_tensor}
+           if _dra_w > 0.0 and _dra_loss_tensor is not None else {}),
         **({"style_meta_invariance": _smi_w * text_gate * _smi_raw}
            if _smi_w > 0.0 else {}),
-        **({"image_comp": _icomp_w * image_gate * recon_img_comp}
-           if _icomp_w > 0.0 else {}),
         "cross": ((getattr(cfg, "cross_img_weight", None)
                    if getattr(cfg, "cross_img_weight", None) is not None
                    else cfg.cross_weight) * image_gate * recon_img_cross
-                  + float((getattr(cfg, "predictability_shared_weight", 0.5)
-                           if _pso_on else
-                           (getattr(cfg, "cross_txt_weight", None)
-                            if getattr(cfg, "cross_txt_weight", None) is not None
-                            else cfg.cross_weight)))
+                  + float((getattr(cfg, "cross_txt_weight", None)
+                           if getattr(cfg, "cross_txt_weight", None) is not None
+                           else cfg.cross_weight))
                   * text_gate * recon_txt_cross),
         **({"spt": spt_aux_val} if spt_on else {}),
         **({"spt_fiber_image": spt_fiber_image_val,
@@ -4362,8 +4353,10 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         + base["recon"]
         + base.get("text_comp", 0.0)
         + base.get("grounded_text_comp", 0.0)
+        + base.get("grounded_phrase_ce", 0.0)
+        + base.get("grounded_region_attn", 0.0)
+        + base.get("decoder_region_attn", 0.0)
         + base.get("style_meta_invariance", 0.0)
-        + base.get("image_comp", 0.0)
         + base["cross"]
         + world * (
             base["token_spectral"]
@@ -4416,10 +4409,14 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
            if _tcomp_w > 0.0 else {}),
         **({"grounded_text_comp": recon_txt_ground * _ladder["decoder"]}
            if _gtcomp_w > 0.0 else {}),
+        **({"grounded_phrase_ce": recon_txt_grounded_phrase * _ladder["decoder"]}
+           if _gp_w > 0.0 and recon_txt_grounded_phrase is not None else {}),
+        **({"grounded_region_attn": _gra_loss_tensor * _ladder["decoder"]}
+           if _gra_w > 0.0 and _gra_loss_tensor is not None else {}),
+        **({"decoder_region_attn": _dra_loss_tensor * _ladder["decoder"]}
+           if _dra_w > 0.0 and _dra_loss_tensor is not None else {}),
         **({"style_meta_invariance": _smi_raw}
            if _smi_w > 0.0 else {}),
-        **({"image_comp": recon_img_comp * _ladder["decoder"]}
-           if _icomp_w > 0.0 else {}),
         "cross_img": recon_img_cross * _ladder["cross"],
         "cross_txt": recon_txt_cross * _ladder["cross"],
         **({"spt": spt_aux_val} if spt_on else {}),
@@ -4864,7 +4861,8 @@ def forward_losses(model, img, txt, pad_id, mask_id, step=None, total_steps=None
         gate_factor = {
             "jepa": 1.0, "recon": 1.0, "cross": 1.0, "text_comp": 1.0,
             "grounded_text_comp": 1.0, "style_meta_invariance": 1.0,
-            "image_comp": 1.0,
+            "grounded_phrase_ce": 1.0, "grounded_region_attn": 1.0,
+            "decoder_region_attn": 1.0,
             "spt": 1.0,
             "spt_fiber_image": 1.0, "spt_fiber_text": 1.0,
             "spt_ou_fiber_image": 1.0,

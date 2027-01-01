@@ -76,17 +76,12 @@ def _pairwise_stats(x: torch.Tensor, max_rows: int = 512):
 
 
 def _pr_over_d(x: torch.Tensor):
-    flat = x.detach().float().reshape(-1, x.shape[-1])
+    from dev.common import geometry
+    flat = x.detach().reshape(-1, x.shape[-1])
     if flat.shape[0] < 2:
         return None
-    centered = flat - flat.mean(dim=0, keepdim=True)
-    cov = centered.T @ centered / flat.shape[0]
-    eig = torch.linalg.eigvalsh(cov).clamp_min(0.0)
-    s1 = eig.sum()
-    s2 = eig.pow(2).sum()
-    if s2 <= 0:
-        return 0.0
-    return float((s1 * s1 / s2) / flat.shape[-1])
+    report = geometry.spectrum_report(flat, center=True, topk=())
+    return float(report['pr_over_d']) if report.get('valid') else None
 
 
 def _per_dim_variance_stats(x: torch.Tensor, dead_threshold: float = 1e-6):

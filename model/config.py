@@ -317,11 +317,6 @@ class _TrunkConfig:
     # none 不创建参数；lif/gelu 等参，out 零初始化。只支持 attention reader。
     cross_txt_q_adapter: str = "none"
     cross_txt_q_adapter_steps: int = 4
-    # DEV §2.2.340（默认 1.0=旧路径逐位不变）：仅 txt_from_img attention reader
-    # 的 softmax logits 温度 τ>0；τ<1 锐化（P022 冻结后验：eff .885→.070，
-    # base z resid_ratio 2.9%→20.9%，D011 内容端点 +0.0166 CI>0）。不作用于
-    # img_from_txt / decoder；需要 cross_txt_reader=attention。
-    cross_txt_attn_temp: float = 1.0
     # DEV §2.2.217 B1（默认关闭）：encoder 最终 Z 输出端按模态减因果 running mean μ
     #（online/target 同步、anchor 自更新；eval 只读 ckpt buffer），结构性去共模。
     z_output_center: bool = False
@@ -623,7 +618,7 @@ class _TrunkConfig:
     # "stream"（默认）固化最新主线 fresh-stream 实验配方：单阶段全损失静态开启、
     # 静态 lr，唯一随步数变化的是 cross-mask ratio 在 curriculum_schedule_steps
     # 内 0.2→0.8 线性爬升后恒定。"none" 不提供课程 horizon，归一化分母沿用 steps。
-    # 实验性课程扩展放 model/optin/config.py + training/optin/curriculum.py（默认关闭）。
+    # 2027-01-01 清理后 opt-in 课程扩展 hook 已删除，trunk 仅 none/stream。
     curriculum_mode: str = "stream"
     curriculum_schedule_steps: int = 300   # stream 配方默认 schedule_steps（最新实验 300）
     flow_in_pretrain: bool = False         # 主预训是否计算 flow 损失；False ⇒ Flow 仅在冻结 E 的 train_flow_stage
@@ -746,7 +741,7 @@ PRESETS["0.3b_real"] = {
     "token_center_anchor_weight": 0.1,
     "token_center_anchor_min_energy": 0.01,
     "text_head_lowrank_rank": 0,
-    "compile": False,
+    "compile": True,
     "grad_checkpoint": False,
     # 第 2 节：W_raw 坐标保持帧 + 96 维 head 坐标保护（artifact 路径按 init 提供）
     "require_head_frame_init": True,
@@ -785,7 +780,7 @@ PRESETS["0.3b_stream"] = {
     "native_text_no_mask": True,
     "pooled_stream_frame": True,
     "pooled_stream_frame_lam": 0.01,
-    "compile": False,
+    "compile": True,
     "grad_checkpoint": False,
     "cross_text_all_mask_query": True,
     "native_pool_distill_weight": 0.5,
@@ -1006,69 +1001,6 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
     _ca_alpha = float(getattr(cfg, "decoder_source_content_alpha", 0.5))
     if not (0.0 <= _ca_alpha <= 1.0):
         raise ValueError("decoder_source_content_alpha 必须在 [0,1] 内")
-    # DEV §2.2.337 QCSR：cosine logits 上叠加 pre-norm query-key 内积残差通道。
-    _ca_sdot = float(getattr(
-        cfg, "decoder_cross_attn_source_dot_alpha", 0.0) or 0.0)
-    if not math.isfinite(_ca_sdot) or _ca_sdot < 0.0:
-        raise ValueError(
-            "decoder_cross_attn_source_dot_alpha 必须为非负有限数，"
-            f"收到 {_ca_sdot}")
-    _ca_sdot_mode = str(getattr(
-        cfg, "decoder_cross_attn_source_dot_mode", "bounded_debias")
-        or "bounded_debias")
-    if _ca_sdot_mode not in ("raw", "bounded_debias"):
-        raise ValueError(
-            "decoder_cross_attn_source_dot_mode 只支持 raw|bounded_debias，"
-            f"收到 {_ca_sdot_mode!r}")
-    if _ca_sdot > 0.0:
-        if not bool(getattr(cfg, "decoder_source_cross_attn", False)):
-            raise ValueError(
-                "decoder_cross_attn_source_dot_alpha>0 需要 "
-                "decoder_source_cross_attn=True")
-        if str(getattr(cfg, "decoder_cross_attn_qk_norm", "none")) != "cosine":
-            raise ValueError(
-                "decoder_cross_attn_source_dot_alpha>0 需要 "
-                "decoder_cross_attn_qk_norm=cosine")
-    # DEV §2.2.339 QCSR-RR：有界注意力下源 token 值残差归一化读出。
-    _ca_sres = float(getattr(
-        cfg, "decoder_cross_attn_source_resid_gain", 0.0) or 0.0)
-    if not math.isfinite(_ca_sres) or _ca_sres < 0.0:
-        raise ValueError(
-            "decoder_cross_attn_source_resid_gain 必须为非负有限数，"
-            f"收到 {_ca_sres}")
-    if _ca_sres > 0.0:
-        if not bool(getattr(cfg, "decoder_source_cross_attn", False)):
-            raise ValueError(
-                "decoder_cross_attn_source_resid_gain>0 需要 "
-                "decoder_source_cross_attn=True")
-        if str(getattr(cfg, "decoder_cross_attn_qk_norm", "none")) != "cosine":
-            raise ValueError(
-                "decoder_cross_attn_source_resid_gain>0 需要 "
-                "decoder_cross_attn_qk_norm=cosine")
-        if _ca_sdot <= 0.0:
-            raise ValueError(
-                "decoder_cross_attn_source_resid_gain>0 需要 "
-                "decoder_cross_attn_source_dot_alpha>0")
-        if _ca_sdot_mode != "bounded_debias":
-            raise ValueError(
-                "decoder_cross_attn_source_resid_gain>0 需要 "
-                "decoder_cross_attn_source_dot_mode=bounded_debias")
-    # DEV §2.2.340 QCSR-VRA：value 残差语义对齐 logits（block+final SCA）。
-    _ca_vra = float(getattr(
-        cfg, "decoder_cross_attn_value_resid_align_gain", 0.0) or 0.0)
-    if not math.isfinite(_ca_vra) or _ca_vra < 0.0:
-        raise ValueError(
-            "decoder_cross_attn_value_resid_align_gain 必须为非负有限数，"
-            f"收到 {_ca_vra}")
-    if _ca_vra > 0.0:
-        if not bool(getattr(cfg, "decoder_source_cross_attn", False)):
-            raise ValueError(
-                "decoder_cross_attn_value_resid_align_gain>0 需要 "
-                "decoder_source_cross_attn=True")
-        if str(getattr(cfg, "decoder_cross_attn_qk_norm", "none")) != "cosine":
-            raise ValueError(
-                "decoder_cross_attn_value_resid_align_gain>0 需要 "
-                "decoder_cross_attn_qk_norm=cosine")
     _ppr = int(getattr(cfg, "pooled_protect_rank", 0) or 0)
     if _ppr < 0 or _ppr > int(cfg.dim):
         raise ValueError("pooled_protect_rank 必须在 [0, dim] 内")
@@ -1143,40 +1075,6 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
             raise ValueError("cross_text_query_mask_choices 不支持 cross_text_dense_ce=True")
         if str(getattr(cfg, "cross_text_gen_point", "reader")) != "reader":
             raise ValueError("cross_text_query_mask_choices 要求 cross_text_gen_point=reader")
-    # DEV §2.2.312 PSO-Loss v1 A1a（仅共享 CE 加权；默认关闭，不改旧路径）。
-    _pso_on = bool(getattr(cfg, "predictability_stratified_loss", False))
-    _pso_shared_w = float(getattr(cfg, "predictability_shared_weight", 0.5))
-    _pso_cap = float(getattr(cfg, "predictability_weight_cap", 10.0))
-    _pso_manifest = str(getattr(cfg, "predictability_weights_manifest", "") or "")
-    _pso_manifest_sha = str(getattr(cfg, "predictability_manifest_sha", "") or "")
-    if not math.isfinite(_pso_shared_w) or _pso_shared_w < 0.0:
-        raise ValueError("predictability_shared_weight 必须为有限非负数")
-    if not math.isfinite(_pso_cap) or _pso_cap <= 0.0:
-        raise ValueError("predictability_weight_cap 必须为有限正数")
-    if str(getattr(cfg, "predictability_cross_target_mode", "dense_all_mask")) != "dense_all_mask":
-        raise ValueError("predictability_cross_target_mode 仅支持 dense_all_mask")
-    if str(getattr(cfg, "predictability_apply_modalities", "text")) != "text":
-        raise ValueError("阶段 1 predictability_apply_modalities 仅支持 text")
-    if bool(getattr(cfg, "predictability_apply_jepa", False)):
-        raise ValueError("阶段 1 predictability_apply_jepa 必须为 False（JEPA/image 侧留待阶段 2）")
-    if bool(getattr(cfg, "predictability_residual_stopgrad", False)):
-        raise ValueError(
-            "A1a 实现仅支持 predictability_residual_stopgrad=False；"
-            "完整 A1 残差 stop-grad 需另立实现与预注册"
-        )
-    if _pso_manifest_sha and len(_pso_manifest_sha) != 64:
-        raise ValueError("predictability_manifest_sha 必须为 64 位 SHA256 十六进制")
-    if _pso_on:
-        if not _pso_manifest:
-            raise ValueError("predictability_stratified_loss=True 需要 predictability_weights_manifest")
-        if not Path(_pso_manifest).is_file():
-            raise ValueError(f"predictability_weights_manifest 不存在: {_pso_manifest}")
-        if not bool(getattr(cfg, "cross_text_all_mask_query", False)):
-            raise ValueError("PSO-Loss 要求 cross_text_all_mask_query=True（全 mask 内容 query）")
-        if _qmask_choices:
-            raise ValueError("PSO-Loss 要求 cross_text_query_mask_choices 为空（不使用 partial/single 可见上下文 query）")
-        if bool(getattr(cfg, "pgsa_nrs_enabled", False)):
-            raise ValueError("PSO-Loss 阶段 1 要求 PGSA 关闭（pgsa_nrs_enabled=False）")
     # DEV §2.2.314 文本补全任务（prefix→suffix，opt-in，默认关闭）。
     _tcomp_w = float(getattr(cfg, "text_comp_weight", 0.0) or 0.0)
     _tcomp_r = float(getattr(cfg, "text_comp_ratio", 0.5))
@@ -1193,6 +1091,19 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
         raise ValueError("grounded_text_comp_weight 必须为有限非负数")
     if not math.isfinite(_gtcomp_r) or not (0.0 < _gtcomp_r < 1.0):
         raise ValueError("grounded_text_comp_ratio 必须在 (0,1)")
+    # DEV §2.2.343 GRA / §2.2.347 DGRA（opt-in，默认 0 关闭）。
+    for _gra_field in ("grounded_phrase_ce_weight", "grounded_region_attn_weight",
+                       "decoder_region_attn_weight"):
+        _gra_val = float(getattr(cfg, _gra_field, 0.0) or 0.0)
+        if not math.isfinite(_gra_val) or _gra_val < 0.0:
+            raise ValueError(f"{_gra_field} 必须为有限非负数")
+    if float(getattr(cfg, "decoder_region_attn_weight", 0.0) or 0.0) > 0.0:
+        if not bool(getattr(cfg, "decoder_source_cross_attn", False)):
+            raise ValueError(
+                "decoder_region_attn_weight>0 需要 decoder_source_cross_attn=True")
+        if str(getattr(cfg, "cross_text_source_access", "off")) == "append":
+            raise ValueError(
+                "decoder_region_attn_weight>0 与 cross_text_source_access=append 互斥")
     # DEV §2.2.330 无提示词 I2T 辅助（opt-in，默认 0 关闭）。
     _ctnp_w = float(getattr(cfg, "cross_text_no_prompt_weight", 0.0) or 0.0)
     if not math.isfinite(_ctnp_w) or _ctnp_w < 0.0:
@@ -1231,13 +1142,6 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
             raise ValueError("style_meta_invariance_sep_weight>0 需要 sep_margin>0")
         if _smi_qsize < 2:
             raise ValueError("style_meta_invariance_sep_weight>0 需要 queue_size>=2")
-    # DEV §2.2.317 图像 masked-region 补全（I2I，opt-in，默认关闭）。
-    _icomp_w = float(getattr(cfg, "image_comp_weight", 0.0) or 0.0)
-    _icomp_r = float(getattr(cfg, "image_comp_ratio", 0.5))
-    if not math.isfinite(_icomp_w) or _icomp_w < 0.0:
-        raise ValueError("image_comp_weight 必须为有限非负数")
-    if not math.isfinite(_icomp_r) or not (0.0 < _icomp_r < 1.0):
-        raise ValueError("image_comp_ratio 必须在 (0,1)")
     if bool(getattr(cfg, "text_tower_segment", False)) and str(
             getattr(cfg, "text_frontend", "patch")) != "siglip2_text":
         raise ValueError(
@@ -1254,35 +1158,6 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
     _mdrop = float(getattr(cfg, "modality_dropout_prob", 0.0) or 0.0)
     if not 0.0 <= _mdrop <= 1.0:
         raise ValueError(f"modality_dropout_prob 必须在 [0,1]，收到 {_mdrop}")
-    _pssd_p = float(getattr(cfg, "decoder_crossattn_source_dropout_prob", 0.0) or 0.0)
-    if not math.isfinite(_pssd_p) or not 0.0 <= _pssd_p <= 1.0:
-        raise ValueError(
-            "decoder_crossattn_source_dropout_prob 必须在 [0,1]，"
-            f"收到 {_pssd_p}")
-    if _pssd_p > 0.0:
-        if not bool(getattr(cfg, "decoder_source_cross_attn", False)):
-            raise ValueError(
-                "decoder_crossattn_source_dropout_prob>0 需要 "
-                "decoder_source_cross_attn=True")
-        if str(getattr(cfg, "cross_text_source_access", "off")) == "append":
-            raise ValueError(
-                "decoder_crossattn_source_dropout_prob>0 与 "
-                "cross_text_source_access=append 互斥")
-    _dsc_p = float(getattr(
-        cfg, "decoder_crossattn_source_corrupt_prob", 0.0) or 0.0)
-    if not math.isfinite(_dsc_p) or not 0.0 <= _dsc_p <= 1.0:
-        raise ValueError(
-            "decoder_crossattn_source_corrupt_prob 必须在 [0,1]，"
-            f"收到 {_dsc_p}")
-    if _dsc_p > 0.0:
-        if not bool(getattr(cfg, "decoder_source_cross_attn", False)):
-            raise ValueError(
-                "decoder_crossattn_source_corrupt_prob>0 需要 "
-                "decoder_source_cross_attn=True")
-        if str(getattr(cfg, "cross_text_source_access", "off")) == "append":
-            raise ValueError(
-                "decoder_crossattn_source_corrupt_prob>0 与 "
-                "cross_text_source_access=append 互斥")
     _gen_point = str(getattr(cfg, "cross_text_gen_point", "reader"))
     if _gen_point not in ("reader", "predictor"):
         raise ValueError("cross_text_gen_point 只支持 reader|predictor")
@@ -1407,11 +1282,6 @@ def validate_cross_modal_config(cfg, require_content_ids=True):
     reader = str(getattr(cfg, "cross_txt_reader", "attention"))
     if reader not in ("attention", "relation_field", "linear"):
         raise ValueError("cross_txt_reader 只支持 attention|relation_field|linear")
-    attn_temp = float(getattr(cfg, "cross_txt_attn_temp", 1.0))
-    if not math.isfinite(attn_temp) or attn_temp <= 0.0:
-        raise ValueError("cross_txt_attn_temp 必须为正有限数")
-    if attn_temp != 1.0 and str(getattr(cfg, "cross_txt_reader", "attention")) != "attention":
-        raise ValueError("cross_txt_attn_temp != 1.0 需要 cross_txt_reader=attention")
     q_adapter = str(getattr(cfg, "cross_txt_q_adapter", "none"))
     if q_adapter not in ("none", "lif", "gelu"):
         raise ValueError("cross_txt_q_adapter 只支持 none|lif|gelu")
@@ -1921,10 +1791,6 @@ def config_from_checkpoint(raw_cfg):
         values["decoder_cross_attn_bound_out_unit"] = False
     if "decoder_cross_attn_qk_norm" not in values:
         values["decoder_cross_attn_qk_norm"] = "none"
-    if "decoder_cross_attn_source_dot_mode" not in values:
-        # mode 引入前 α>0 的历史路径是无界 raw-dot（E077）；旧 ckpt 缺字段
-        # 必须恢复 raw，避免加载时静默改成分段有界路径（α=0 时 mode 无效）。
-        values["decoder_cross_attn_source_dot_mode"] = "raw"
     if "decoder_cross_attn_msg_ratio_cap" not in values:
         # C647 前的 checkpoint 未启用消息径向限幅；缺省恢复旧路径（cap=0）。
         values["decoder_cross_attn_msg_ratio_cap"] = 0.0

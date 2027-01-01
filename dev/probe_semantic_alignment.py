@@ -1,6 +1,6 @@
 'Read-only semantic-alignment probe for the sample-level Z interface.\n\nFor a checkpoint, extract three sample-level representations in one clean forward\npass per eval pair:\n\n  g       frozen SigLIP teacher pooler -> fixed JL projection -> LayerNorm\n  content masked-mean of the student final Z tokens\n  hybrid  [normalize(g); 0.5 * normalize(content)]\n\nThen measure both instance retrieval and caption-level semantic overlap:\n\n  instance i2t/t2i top1          exact paired-caption retrieval\n  semantic share top1            top-1 *other* caption shares >=1 content word\n  semantic jaccard top1          mean Jaccard of content-word sets\n  random share / jaccard         same statistics over all non-self pairs\n\nSemantic share above the random baseline is evidence that the representation\nretrieves captions about the same content, not only the exact paired caption.\nIt is a weak, caption-word-level proxy: it does not prove compositional\nunderstanding, entailment, or human-verified semantic labels.  Read-only: loads\na checkpoint, never writes weights, and does not build target/anchor/decoder.\n\nOptional `--protect-npz` adds protected-frame representations (`content_protected`,\n`content_protected_head`, `content_protected_centered`); `content_centered` is\nalways reported for diagnosing modal mean offsets.\n\nEvery report also includes read-only geometry diagnostics (`geometry`):\ncentered/raw participation ratio over dimension, dead dimensions and minimum\nper-dim std for `content`, `content_centered`, `content_protected`, `g_jl_ln`.\nThese monitor representation collapse/rank loss without modifying weights.\n\nUsage:\n  JEPA_REPO=/root/JEPA python dev/probe_semantic_alignment.py CKPT MANIFEST     --output /root/autodl-tmp/semantic.json --samples 512 --seed 123\n'
 from __future__ import annotations
-import argparse; import json; import re; import sys; from pathlib import Path; import torch; import torch.nn.functional as F; sys.path.insert(0, str(Path(__file__).resolve().parents[1])); from data_prepare.hf_datasets import mixture_iterator; from dev.common.eval_set import load_fixed_eval; from inference.run import load_checkpoint; from model.encoder import masked_token_mean; from model.representation import teacher_bank_key; _STOP = {'a', 'an', 'the', 'and', 'or', 'but', 'if', 'of', 'to', 'in', 'on', 'at', 'by', 'for', 'with', 'from', 'as', 'is', 'are', 'was', 'were', 'be', 'been', 'being', 'it', 'its', 'this', 'that', 'these', 'those', 'there', 'here', 'he', 'she', 'they', 'them', 'his', 'her', 'their', 'its', 'we', 'you', 'i', 'me', 'my', 'our', 'your', 'not', 'no', 'do', 'does', 'did', 'has', 'have', 'had', 'can', 'could', 'will', 'would', 'may', 'might', 'must', 'into', 'onto', 'over', 'under', 'near', 'next', 'while', 'when', 'where', 'who', 'whom', 'which', 'what', 'how', 'than', 'then', 'so', 'up', 'down', 'out', 'off', 'about', 'across', 'through', 'between', 'some', 'many', 'two', 'three', 'one', 'several', 'very', 'also', 'just', 'like', 'get'}
+import argparse; import json; import re; import sys; from pathlib import Path; import torch; import torch.nn.functional as F; sys.path.insert(0, str(Path(__file__).resolve().parents[1])); from data_prepare.hf_datasets import mixture_iterator; from dev.common import geometry; from dev.common.eval_set import load_fixed_eval; from inference.run import load_checkpoint; from model.encoder import masked_token_mean; from model.representation import teacher_bank_key; _STOP = {'a', 'an', 'the', 'and', 'or', 'but', 'if', 'of', 'to', 'in', 'on', 'at', 'by', 'for', 'with', 'from', 'as', 'is', 'are', 'was', 'were', 'be', 'been', 'being', 'it', 'its', 'this', 'that', 'these', 'those', 'there', 'here', 'he', 'she', 'they', 'them', 'his', 'her', 'their', 'its', 'we', 'you', 'i', 'me', 'my', 'our', 'your', 'not', 'no', 'do', 'does', 'did', 'has', 'have', 'had', 'can', 'could', 'will', 'would', 'may', 'might', 'must', 'into', 'onto', 'over', 'under', 'near', 'next', 'while', 'when', 'where', 'who', 'whom', 'which', 'what', 'how', 'than', 'then', 'so', 'up', 'down', 'out', 'off', 'about', 'across', 'through', 'between', 'some', 'many', 'two', 'three', 'one', 'several', 'very', 'also', 'just', 'like', 'get'}
 def _words(caption: str): tokens = re.findall('[a-z0-9]+', caption.lower()); return {t for t in tokens if len(t) >= 3 and t not in _STOP}
 def _jaccard(a, b):
     if not a or not b: return 0.0
@@ -11,7 +11,24 @@ def _whitened_pair(qi, qt, lam=0.001):
     out = []
     for x in (qi, qt): x = x.float(); xc = x - x.mean(dim=0, keepdim=True); n, d = xc.shape; cov = xc.t() @ xc / max(n - 1, 1); scale = float(cov.diagonal().mean().clamp_min(1e-12)); ev, Q = torch.linalg.eigh(cov + lam * scale * torch.eye(d)); w = Q * ev.clamp_min(lam * scale).rsqrt().unsqueeze(0) @ Q.t(); out.append(xc @ w)
     return (out[0], out[1])
-def _geometry(x): x = x.float(); n, d = x.shape; xc = x - x.mean(dim=0, keepdim=True); cov = xc.t() @ xc / max(n - 1, 1); tr = cov.trace(); tr2 = (cov * cov).sum().clamp_min(1e-12); pr_c = tr * tr / tr2; m2 = x.t() @ x / max(n, 1); tr_r = m2.trace(); tr2_r = (m2 * m2).sum().clamp_min(1e-12); pr_r = tr_r * tr_r / tr2_r; var = xc.pow(2).mean(dim=0); return {'n': int(n), 'dim': int(d), 'centered_pr_over_d': float(pr_c / d), 'raw_pr_over_d': float(pr_r / d), 'centered_trace': float(tr), 'dead_dims': int((var < 1e-10).sum()), 'min_dim_std': float(var.sqrt().min())}
+def _geometry(x):
+    x = x.float()
+    n, d = x.shape
+    xc = x - x.mean(dim=0, keepdim=True)
+    centered = geometry.spectrum_report(x, center=True, topk=())
+    raw = geometry.spectrum_report(x, center=False, topk=())
+    var = xc.pow(2).mean(dim=0)
+    return {
+        'n': int(n),
+        'dim': int(d),
+        'centered_pr_over_d': centered.get('pr_over_d'),
+        'raw_pr_over_d': raw.get('pr_over_d'),
+        'centered_trace': centered.get('trace'),
+        'dead_dims': int((var < 1e-10).sum()),
+        'min_dim_std': float(var.sqrt().min()),
+        'centered_rank_cap': centered.get('rank_cap'),
+        'centered_min_eigenvalue_raw': centered.get('min_eigenvalue_raw'),
+    }
 def _semantic(sim, words):
     n = sim.size(0); i2t_idx = sim.argmax(dim=1).tolist(); t2i_idx = sim.argmax(dim=0).tolist(); i2t_share = i2t_jac = 0.0; t2i_share = t2i_jac = 0.0
     for i, j in enumerate(i2t_idx):

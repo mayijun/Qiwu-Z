@@ -527,8 +527,7 @@ class MultimodalJEPA(nn.Module):
                 q_adapter_threshold=cfg.cross_txt_q_adapter_threshold,
                 q_adapter_steps=cfg.cross_txt_q_adapter_steps,
                 q_adapter_gamma=cfg.cross_txt_q_adapter_gamma,
-                norm_position=getattr(cfg, "relation_norm_position", "pre"),
-                attn_temp=float(getattr(cfg, "cross_txt_attn_temp", 1.0)))
+                norm_position=getattr(cfg, "relation_norm_position", "pre"))
         elif _txt_reader == "linear":
             # 诊断用线性 reader（§2.2.25）：源信息只经 masked mean + 一次线性映射。
             self.txt_from_img = LinearSourceReader(
@@ -566,16 +565,6 @@ class MultimodalJEPA(nn.Module):
                 cfg, "decoder_source_content_line", False)),
             source_content_alpha=float(getattr(
                 cfg, "decoder_source_content_alpha", 0.5)),
-            source_dot_alpha=float(getattr(
-                cfg, "decoder_cross_attn_source_dot_alpha", 0.0) or 0.0),
-            source_dot_mode=str(getattr(
-                cfg, "decoder_cross_attn_source_dot_mode",
-                "bounded_debias") or "bounded_debias"),
-            source_resid_gain=float(getattr(
-                cfg, "decoder_cross_attn_source_resid_gain", 0.0) or 0.0),
-            source_vres_align_gain=float(getattr(
-                cfg, "decoder_cross_attn_value_resid_align_gain",
-                0.0) or 0.0),
             query_center_tokens=bool(getattr(cfg, "decoder_query_center_tokens", False)),
         )
         if (getattr(self.text_decoder, "source_cross_attn", None) is not None
@@ -813,10 +802,7 @@ class MultimodalJEPA(nn.Module):
                     f"（blocks={None if _td_blocks is None else len(_td_blocks)}, "
                     f"depth={int(cfg.depth)}）")
             self.block_source_attn = SourceReRead(
-                cfg.dim, int(cfg.depth), _decoder_heads(cfg.dim),
-                vres_align_gain=float(getattr(
-                    cfg, "decoder_cross_attn_value_resid_align_gain",
-                    0.0) or 0.0))
+                cfg.dim, int(cfg.depth), _decoder_heads(cfg.dim))
             self.text_decoder._block_source_attn_ref = [self.block_source_attn]
         # DEV §2.2.307/§2.2.308 PGSA-NRS：opt-in 门控对齐 + 噪声参考软收缩。
         # 默认关闭时不建模块；开启时仅增加 EMA 统计 buffer（无新参数）。

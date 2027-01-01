@@ -5,7 +5,7 @@
 > **相关实验方向**：[区域—短语 Grounding 与区域源选择性](../../docs/experiments/experiment-index/region-grounding.md) · [语义对齐、坐标帧与跨模态对应](../../docs/experiments/experiment-index/alignment-coordinate.md) · [读出、线性探针与检索](../../docs/experiments/experiment-index/readout-probe.md)
 > **相关功能页**：[语义对齐、坐标帧与源接口](alignment-coordinate.md) · [读出、探针、检索与文本输出头](readout-probe.md) · [Decoder、源消费、Flow Matching 与生成](decoder-flow.md) · [损失与跨模态诊断（§2.2.16 C 系列及证据）](loss-diagnostics.md)
 > 返回 [功能索引](README.md) · [math.md](../../math.md) · [全量章节路由](../section-index.md) · [现行契约](../current-contract.md)
-> 共 **19** 条（现行 0 / DEV 18 / 归档 1 / 混合 0）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
+> 共 **20** 条（现行 0 / DEV 19 / 归档 1 / 混合 0）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
 
 | 章节 | 功能 / 主题（检索关键词） | 状态 | Lean 证明（lean-math） |
 |---|---|---|---|
@@ -28,3 +28,5 @@
 | [§2.2.237](../dev.md#sec-2.2.237) | 区域不动点框架：文本区域 $R(c)$ 的投影/能量/固定点集与区域成员目标（标量区间 Lean 核心） | DEV | [RegionConditionedTransport.lean](../../lean-math/LeanMath/Reasoning/RegionConditionedTransport.lean) |
 | [§2.2.240](../dev.md#sec-2.2.240) | 条件 Z 漂移场：区域条件分布的正/负样本漂移、反对称平衡、两点塌缩反例、可辨识边界与 C730 区域覆盖/多样性 Stage A 已跑 fail（G1） | DEV | [DriftingField.lean](../../lean-math/LeanMath/Reasoning/DriftingField.lean) |
 | [§2.2.241](../dev.md#sec-2.2.241) | 连续条件参数 Z 变换：连续条件区域/PSCO/Flow transport、seen 插值与 heldout 外推区域成员差距、条件交换使用≠正确；Lean `ContinuousConditionTransport`；C741 预注册未运行 | DEV | [ContinuousConditionTransport.lean](../../lean-math/LeanMath/Reasoning/ContinuousConditionTransport.lean) |
+| [§2.2.343](../dev.md#sec-2.2.343) | Grounded Region Attention Supervision（GRA）：GPT-P 短语 target token 的 reader query→source 注意力区域质量 `−log Σ_{j∈R_p} a_j` 监督（`region_patch_indices` 仅训练监督、推理不用；无新参数/无 decoder 改动/无量化/无 batch 统计；λ_reg=0 旧路径）；Lean `GroundedRegionAttention.lean` GRA-1..7（质量界/均匀基线/平移不变/区域提升单调闭式 odds/消息残差 `h−v̄=P r_R+(1−P) r_C`/空区域/单 target no-op）；A830 证据 `ΔR²(region)=+.00123`（5/5 split）但 `attn−region=−.00110`；未实现/未训练/未开 E（协议 D015） | DEV | [GroundedRegionAttention.lean](../../lean-math/LeanMath/Reasoning/GroundedRegionAttention.lean) |
+| [§2.2.347](../dev.md#sec-2.2.347) | Decoder Grounded Region Readout（DGRA）：GPT-P grounded 短语的 decoder `SourceCrossAttention` target→image-patch 区域质量 `−log P_p` 监督（`region_meta` 仅训练用、推理不用；标准 cross-text 路径直接读原图像 token；无新参数/不改 forward/无量化/batch 统计；`decoder_region_attn_weight` 默认 0 不挂 hook）；Lean `DecoderRegionReadout.lean` DGRA-1..3（区域支持不变性/链式凸组合闭合/no-op 守卫）；A836 显示 decoder SCA 均匀；CPU 测试 11/11；未预注册/未训练 | DEV | [DecoderRegionReadout.lean](../../lean-math/LeanMath/Reasoning/DecoderRegionReadout.lean) |

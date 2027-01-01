@@ -9,7 +9,8 @@
 * ``semantic_alignment``：跨模态实例检索（raw / centered / CSLS）、可选教师
   上限、可选 caption 词重叠弱代理；
 * ``geometry_anticollapse``：逐模态 excitation / PR / top1 能量 / rank99 /
-  dead dims / 共模能量，以及可选文本 token 级几何；
+  dead dims / 共模能量，以及可选文本 token 级几何（track 名保留兼容；
+  PR/rank99/谱形状 delta 标为 spectrum-shape change，不解释为塌缩健康改善）；
 * ``length_boundary``：按 ``text_length`` 分位切片，报各切片检索与几何，
   并给最长-最短切片的行 bootstrap 对比；
 * ``metadata_slices``：按外部 ``--slices-json`` 的任意元数据标签（如
@@ -23,8 +24,9 @@
 
 边界：所有读数都是有限样本、固定 eval 行上的描述统计；切片对比是独立组
 行 bootstrap，不是独立 seed / 总体泛化证据；caption 词重叠只是弱语义代理；
-post-hoc 帧只是读出，不证明原生 Z 对齐；PR/d 不能单独当反塌缩门禁；本
-bench 不连接模型、不改权重、不训练、不证明因果。
+post-hoc 帧只是读出，不证明原生 Z 对齐；PR/d、rank99 等是谱形状读数，
+不能单独当反塌缩门禁或塌缩健康改善的证据（delta 仅表示 spectrum-shape change）；
+本 bench 不连接模型、不改权重、不训练、不证明因果。
 """
 from __future__ import annotations
 
@@ -46,8 +48,9 @@ BOUNDARY = (
     'descriptive finite-sample readouts on fixed eval rows; slice contrasts use '
     'independent-group row bootstrap (not independent seeds or population '
     'generalization); caption-word overlap is a weak semantic proxy; post-hoc '
-    'frames are readouts, not native Z alignment; PR/d is not a standalone '
-    'anti-collapse gate; model-level source/decoder consumption must be attached '
+    'frames are readouts, not native Z alignment; PR/d, rank99 and other geometry '
+    'deltas are spectrum-shape changes, not collapse-health improvements and not a '
+    'standalone anti-collapse gate; model-level source/decoder consumption must be attached '
     'as external evidence and is not recomputed here'
 )
 
@@ -238,6 +241,11 @@ def _geometry_side(x: torch.Tensor, *, full_audit: bool = True) -> dict:
         'sample_energy_fraction': g.get('sample_energy_fraction'),
         'dead_dims': int((std < 1e-10).sum()),
         'min_dim_std': float(std.min()),
+        'min_eigenvalue': g.get('min_eigenvalue'),
+        'min_eigenvalue_raw': g.get('min_eigenvalue_raw'),
+        'negative_mass': g.get('negative_mass'),
+        'negative_mass_over_abs_spectral_mass': g.get('negative_mass_over_abs_spectral_mass'),
+        'psd_negative_count_above_tolerance': g.get('psd_negative_count_above_tolerance'),
     }
     if full_audit:
         a = geometry_audit(t)
@@ -254,9 +262,11 @@ def _geometry_side(x: torch.Tensor, *, full_audit: bool = True) -> dict:
                 'top1_energy': view.get('top1_energy'),
                 'rank99': view.get('rank99'),
                 'trace': view.get('trace'),
+                'min_eigenvalue_raw': view.get('min_eigenvalue_raw'),
+                'negative_mass': view.get('negative_mass'),
             }
         out['views'] = views
-    out['boundary'] = 'descriptive finite-sample geometry; PR/d is not a standalone anti-collapse gate'
+    out['boundary'] = 'descriptive finite-sample spectrum shape; PR/d and rank99 are not collapse-health improvements or standalone anti-collapse gates'
     return out
 
 
@@ -486,6 +496,7 @@ def _geometry_delta(geom_a: dict | None, geom_b: dict | None) -> dict:
             if a.get(key) is not None and b.get(key) is not None:
                 cell[key] = float(b[key] - a[key])
         out[side] = cell
+    out['interpretation'] = 'spectrum_shape_change_not_collapse_improvement'
     return out
 
 
@@ -938,7 +949,11 @@ def run_bench(args) -> dict:
             base_value = summary_arms[baseline].get(key)
             if isinstance(value, numbers.Real) and isinstance(base_value, numbers.Real):
                 cell[key] = float(value) - float(base_value)
-        deltas[arm_name] = {'baseline': baseline, 'same_n': same_n, 'same_eval_sha256': same_eval, 'delta': _clean(cell)}
+        deltas[arm_name] = {
+            'baseline': baseline, 'same_n': same_n, 'same_eval_sha256': same_eval,
+            'delta': _clean(cell),
+            'interpretation': 'delta values are descriptive; PR/rank/spectrum deltas are spectrum-shape changes, not collapse-health improvements',
+        }
     report = {
         'schema': SCHEMA,
         'args': _clean(vars(args)),
@@ -963,7 +978,10 @@ def run_bench(args) -> dict:
         'track_status': track_status,
         'tracks': {
             'semantic_alignment': {'arms': tracks_sem},
-            'geometry_anticollapse': {'arms': tracks_geom},
+            'geometry_anticollapse': {
+                'arms': tracks_geom,
+                'interpretation': 'PR/rank99/excitation/spectrum deltas are spectrum-shape changes, not collapse-health improvements',
+            },
             'length_boundary': {'arms': tracks_len},
             'metadata_slices': {'arms': tracks_slice},
             'frame_calibration': {'arms': tracks_frame},

@@ -18,14 +18,14 @@ class CkptAuditTest(unittest.TestCase):
             torch.save({
                 "step": 6600,
                 "cfg": SimpleNamespace(decoder_source_cross_attn=True,
-                                       decoder_cross_attn_source_dot_alpha=1.0,
+                                       decoder_cross_attn_qk_norm="cosine",
                                        flag=False),
                 "model": {"w": torch.ones(2, 2), "spt.x": torch.tensor([1.0])},
             }, p)
             ok = ca.audit_ckpt(
                 p, expect_step=6600,
                 expect=["decoder_source_cross_attn=true",
-                        "decoder_cross_attn_source_dot_alpha=1.0",
+                        "decoder_cross_attn_qk_norm=cosine",
                         "flag=false"],
                 require_prefixes=["spt."], require_nonzero_prefixes=["spt."],
                 forbid_substrings=["source_dot"])

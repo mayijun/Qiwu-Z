@@ -42,14 +42,6 @@ def sca_meta(sca_mod):
         "bounded_linear": bool(getattr(sca_mod, "bounded_linear", False)),
         "bound_out_norm": bool(getattr(sca_mod, "bound_out_norm", False)),
         "bound_out_unit": bool(getattr(sca_mod, "bound_out_unit", False)),
-        "source_dot_alpha": float(
-            getattr(sca_mod, "source_dot_alpha", 0.0) or 0.0),
-        "source_dot_mode": str(
-            getattr(sca_mod, "source_dot_mode", "raw") or "raw"),
-        "source_resid_gain": float(
-            getattr(sca_mod, "source_resid_gain", 0.0) or 0.0),
-        "source_vres_align_gain": float(
-            getattr(sca_mod, "source_vres_align_gain", 0.0) or 0.0),
     }
 
 
@@ -189,13 +181,9 @@ def compute_attn_probs(mod, h, source, source_valid):
     """Recompute SCA attention probabilities exactly per module forward formula.
 
     Matches SourceCrossAttention.forward: q=proj_q(LN(h)), k=proj_k(source),
-    qk_norm=cosine optional (unit-normalize), optional residual channel
-    ``source_dot_alpha`` with mode ``raw`` (legacy pre-norm ``(q·k)/√h``) or
-    ``bounded_debias`` (DEV §2.2.338, ``tanh((q·k)/(||k||√h)/rms_qh)``),
-    source_valid mask (all-invalid row falls back to all-ones here, matching
-    the module's safe mask; message is later zeroed). ``source_resid_gain``
-    (DEV §2.2.339 QCSR-RR) only augments the value message, not probabilities,
-    so the recomputed attention distribution here is unchanged.
+    qk_norm=cosine optional (unit-normalize) and source_valid mask
+    (all-invalid row falls back to all-ones here, matching the module's safe
+    mask; message is later zeroed).
     """
     if source is None:
         raise ValueError("source is None")
@@ -221,56 +209,12 @@ def compute_attn_probs(mod, h, source, source_valid):
                            torch.ones_like(sv))
         mask = safe.unsqueeze(1).unsqueeze(1)  # [B,1,1,Ls]
     qk_norm = str(getattr(mod, "qk_norm", "none"))
-    alpha = float(getattr(mod, "source_dot_alpha", 0.0) or 0.0)
-    vres_gain = float(
-        getattr(mod, "source_vres_align_gain", 0.0) or 0.0)
-    if safe is None:
-        mask_f = torch.ones(
-            (B, 1, 1, Ls), dtype=torch.float32, device=h.device)
-    else:
-        mask_f = safe.unsqueeze(1).unsqueeze(1).to(dtype=torch.float32)
     if qk_norm == "cosine":
         qf = q.float()
         kf = k.float()
         qn = F.normalize(qf, p=2, dim=-1, eps=1e-6)
         kn = F.normalize(kf, p=2, dim=-1, eps=1e-6)
         logits = torch.matmul(qn, kn.transpose(-2, -1))
-        if vres_gain > 0.0:
-            vf0 = v.float()
-            mask_v = mask_f.transpose(-2, -1)
-            valid_c = mask_f.sum(dim=-1, keepdim=True).clamp_min(1.0)
-            vmean = (vf0 * mask_v).sum(dim=2, keepdim=True) / valid_c
-            dv = vf0 - vmean
-            rms_dv = dv.pow(2).mean(dim=-1, keepdim=True).sqrt()
-            gate = ((rms_dv - 1e-6) / 1e-6).clamp(0.0, 1.0)
-            norm_l2 = dv.norm(dim=-1, keepdim=True).clamp_min(1e-6)
-            du = dv * (gate / norm_l2)
-            vres_c = torch.matmul(qn, du.transpose(-2, -1).float())
-            logits = logits + vres_gain * vres_c
-        if alpha > 0.0:
-            mode = str(getattr(mod, "source_dot_mode", "raw") or "raw")
-            if mode == "bounded_debias":
-                knorm = kf.norm(dim=-1, keepdim=True).clamp_min(1e-6)
-                kdot = torch.matmul(qf, kf.transpose(-2, -1))
-                debias = kdot / (
-                    knorm.transpose(-2, -1)
-                    * math.sqrt(float(mod.head_dim)))
-                if safe is None:
-                    mask_f = torch.ones(
-                        (B, 1, 1, Ls), dtype=torch.float32, device=h.device)
-                else:
-                    mask_f = safe.unsqueeze(1).unsqueeze(1).to(
-                        dtype=torch.float32)
-                count = mask_f.sum(dim=-1, keepdim=True).clamp_min(1.0)
-                rho = ((debias.pow(2) * mask_f).sum(
-                    dim=-1, keepdim=True) / count).sqrt().clamp_min(1e-6)
-                logits = logits + alpha * torch.tanh(debias / rho)
-            elif mode == "raw":
-                logits = logits + alpha * torch.matmul(
-                    qf, kf.transpose(-2, -1)) / math.sqrt(
-                        float(mod.head_dim))
-            else:
-                raise ValueError(f"unsupported source_dot_mode: {mode}")
     elif qk_norm == "none":
         logits = torch.matmul(q.float(), k.float().transpose(-2, -1)) * (
             float(mod.head_dim) ** -0.5)
@@ -370,10 +314,6 @@ def synthetic_test():
             self.heads = 4
             self.head_dim = 4
             self.qk_norm = "cosine"
-            self.source_dot_alpha = 0.0
-            self.source_dot_mode = "bounded_debias"
-            self.source_resid_gain = 0.0
-            self.source_vres_align_gain = 0.0
             self.norm = torch.nn.LayerNorm(self.dim)
             self.q_proj = torch.nn.Linear(self.dim, self.dim)
             self.kv_proj = torch.nn.Linear(self.dim, 2 * self.dim)
@@ -402,18 +342,10 @@ def synthetic_test():
     m1 = _subset_stats(st1, [0, 1, 2])
     assert m1 is not None and 0.0 <= m1["tv_uniform_mean"] <= 1.0
     assert 0.0 <= m1["norm_entropy_mean"] <= 1.0 + 1e-5
-    # qk_norm=none path and raw-dot residual channel must remain finite.
+    # qk_norm=none path must remain finite.
     dum1.qk_norm = "none"
     st2 = compute_attn_probs(dum1, h, src, sv)
     assert torch.isfinite(st2["probs"]).all()
-    dum1.qk_norm = "cosine"
-    dum1.source_dot_alpha = 1.0
-    for mode in ("raw", "bounded_debias"):
-        dum1.source_dot_mode = mode
-        st3 = compute_attn_probs(dum1, h, src, sv)
-        assert torch.isfinite(st3["probs"]).all()
-        assert torch.allclose(
-            st3["probs"].sum(-1), torch.ones(1, 4, 5), atol=1e-5)
     perm, ov = make_own_perm(src, sv)
     assert perm.shape == src.shape and ov.shape == sv.shape
     assert torch.allclose(perm[0, :6].sort(dim=0).values,
@@ -563,12 +495,6 @@ def run_cli(args):
         "bounded_linear": bool(getattr(sca_mod, "bounded_linear", False)),
         "bound_out_norm": bool(getattr(sca_mod, "bound_out_norm", False)),
         "bound_out_unit": bool(getattr(sca_mod, "bound_out_unit", False)),
-        "source_dot_alpha": float(getattr(sca_mod, "source_dot_alpha", 0.0) or 0.0),
-        "source_dot_mode": str(getattr(sca_mod, "source_dot_mode", "raw") or "raw"),
-        "source_resid_gain": float(
-            getattr(sca_mod, "source_resid_gain", 0.0) or 0.0),
-        "source_vres_align_gain": float(
-            getattr(sca_mod, "source_vres_align_gain", 0.0) or 0.0),
     }
     records, _ = rec.load_records(args.manifest)
     if int(getattr(args, "max_records", 0) or 0) > 0:

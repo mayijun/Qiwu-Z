@@ -22,16 +22,48 @@
   `zero_interaction`、`donor_z_only`、`donor_src_only`、`donor_interaction`、
   `no_src` 代价、`logit_rms_*`、`z_rms`、`D_*` 等；只用于解释路径再分配。
   预注册把上述任一列作 guard 时 `validate_prereg_guards` fail-closed。
+
+契约（v2，`source-usage-dual-endpoint-gate/v2`，新预注册使用；v1 保持原样供历史复现）：
+- 机制路径声明 `mechanism_path ∈ {z_path, source_sca, both}`：
+  - `z_path` 主端点 = `sd_masked_z_donor_resid`（屏蔽 cross-attn source 的 z 路径）；
+  - `source_sca` 主端点 = `sd_z_own_donor_resid_effect`（own source 在场，source SCA
+    可执行；仅改 source SCA 的机制必须用此路径，避免 E079/E081/E091 这类
+    “机制只在 source 在场时生效、主端点评测分支 source_valid 全 false”的路径错位）；
+  - `both` = 两个端点都必须过。
+- 每个主端点输出功效诊断（配对记录均值差 block 的 se / MDE80 / 观测功效）；
+  当主端点 CI 跨 0、点估计为正且观测功效 < 0.80 时判 `content_mechanism_inconclusive_underpowered`
+  （证据不足，不当作确定性否定；重开须新预注册+固定预算复核，不改历史裁决）。
+- 新预注册必须声明 `screen_early_gates`（把 promotion 级早退门提前到 screen 报告）：
+  涉及 grounding / geometry / generation 的机制须在 screen 阶段即报告并冻结
+  `zero_minus_own` / `prefix_usage_gain` / `anisotropy_delta` / `offdiag_delta` 等，
+  避免 E087/E095 类 200 步 promotion 才暴露失败。
 """
 from __future__ import annotations
 
 import hashlib
 import json
+import math
 from pathlib import Path
+from statistics import NormalDist
 
 import torch
 
 GATE_CONTRACT = "source-usage-dual-endpoint-gate/v1"
+GATE_CONTRACT_V2 = "source-usage-dual-endpoint-gate/v2"
+CONTENT_ENDPOINTS = {
+    "z_path": ("sd_masked_z_donor_resid",),
+    "source_sca": ("sd_z_own_donor_resid_effect",),
+    "both": ("sd_masked_z_donor_resid", "sd_z_own_donor_resid_effect"),
+}
+POWER_Z_ALPHA = 1.959963984540054
+POWER_Z_BETA80 = 0.8416212335729143
+UNDERPOWERED_POWER_FLOOR = 0.80
+PROMOTION_EARLY_GATES = {
+    "grounding": ("zero_minus_own", "donor_minus_own", "ce_own",
+                  "prefix_usage_gain"),
+    "geometry": ("anisotropy_delta", "offdiag_delta", "norm_std_ratio"),
+    "generation": ("own_mse", "zero_minus_own", "donor_minus_own"),
+}
 
 SUBSET_PREFIXES = ("all_tgt_", "shared_", "sd_lo_", "sd_", "qc_")
 
@@ -324,6 +356,142 @@ def assess_pair(rows_a, rows_b, reps=2000, seed=42, margins=None):
     }
 
 
+def paired_power(diff, power_floor=UNDERPOWERED_POWER_FLOOR):
+    """Power diagnostics for a paired mean-diff block (mean/std/n)."""
+    if not diff:
+        return None
+    n = int(diff.get("n", 0))
+    sd = float(diff.get("std", 0.0))
+    mean = float(diff.get("mean", 0.0))
+    if n <= 1 or sd <= 0:
+        if n > 1 and sd <= 0 and abs(mean) > 0:
+            return {"n": n, "mean": mean, "std": sd, "se": 0.0, "mde80": 0.0,
+                    "z_observed": math.copysign(math.inf, mean),
+                    "power_at_observed": 1.0,
+                    "power_floor": float(power_floor),
+                    "underpowered": False,
+                    "underpowered_positive": False}
+        return {"n": n, "mean": mean, "std": sd, "se": None, "mde80": None,
+                "z_observed": None, "power_at_observed": None,
+                "power_floor": float(power_floor),
+                "underpowered": True, "underpowered_positive": mean > 0}
+    se = sd / math.sqrt(n)
+    mde80 = (POWER_Z_ALPHA + POWER_Z_BETA80) * se
+    z = mean / se
+    az = abs(z)
+    nd = NormalDist()
+    power = (1.0 - nd.cdf(POWER_Z_ALPHA - az)) \
+        + nd.cdf(-POWER_Z_ALPHA - az)
+    underpowered = power < float(power_floor)
+    return {"n": n, "mean": mean, "std": sd, "se": se, "mde80": mde80,
+            "z_observed": z, "power_at_observed": power,
+            "power_floor": float(power_floor),
+            "underpowered": bool(underpowered),
+            "underpowered_positive": bool(underpowered and mean > 0)}
+
+
+def validate_prereg_v2(prereg):
+    """Fail-closed validation for new v2 source-usage preregs."""
+    if not isinstance(prereg, dict):
+        raise ValueError("v2 prereg must be a mapping")
+    if prereg.get("gate_contract") != GATE_CONTRACT_V2:
+        raise ValueError(
+            f"prereg gate_contract must be {GATE_CONTRACT_V2!r}")
+    mp = prereg.get("mechanism_path")
+    if mp not in CONTENT_ENDPOINTS:
+        raise ValueError(
+            f"mechanism_path must be one of {sorted(CONTENT_ENDPOINTS)}, "
+            f"got {mp!r}")
+    guards = prereg.get("guards")
+    if not guards:
+        raise ValueError(
+            "v2 prereg must declare non-empty guards "
+            "(e.g. ['sd_ce_own', 'sd_ce_delta_donor_full'])")
+    validate_prereg_guards(guards)
+    early = prereg.get("screen_early_gates")
+    if not early or not isinstance(early, (list, tuple)):
+        raise ValueError(
+            "v2 prereg must declare screen_early_gates (promotion-level "
+            "gates lifted to screen); e.g. ['zero_minus_own', "
+            "'prefix_usage_gain', 'anisotropy_delta']")
+    return {
+        "contract": GATE_CONTRACT_V2,
+        "mechanism_path": mp,
+        "primary_endpoints": list(CONTENT_ENDPOINTS[mp]),
+        "guards": list(guards),
+        "screen_early_gates": [str(k) for k in early],
+    }
+
+
+def assess_pair_v2(rows_a, rows_b, mechanism_path, reps=2000, seed=42,
+                   margins=None, guard_metrics=None):
+    """v2 gate: path-aware primary endpoint + power diagnostics + tri-state.
+
+    Built on v1 `assess_pair` (same paired bootstrap / guards); v1 behavior
+    and historical verdicts are unchanged. When the primary endpoint CI
+    crosses 0 with a positive point estimate whose observed power < 0.80,
+    the verdict is `content_mechanism_inconclusive_underpowered` instead of
+    a decisive negative.
+    """
+    if mechanism_path not in CONTENT_ENDPOINTS:
+        raise ValueError(
+            f"mechanism_path must be one of {sorted(CONTENT_ENDPOINTS)}")
+    if guard_metrics:
+        validate_prereg_guards(guard_metrics)
+    base = assess_pair(rows_a, rows_b, reps=reps, seed=seed, margins=margins)
+    stats = base["stats"]
+    endpoints = CONTENT_ENDPOINTS[mechanism_path]
+    power = {}
+    primary_pass = True
+    any_underpowered_positive = False
+    for ep in endpoints:
+        st = stats.get(ep)
+        if st is None:
+            raise ValueError(
+                f"v2 gate needs per-record rows for primary endpoint {ep}")
+        pw = paired_power(st["diff"])
+        power[ep] = pw
+        if not (st["diff"]["ci95_lo"] > 0.0):
+            primary_pass = False
+        if pw and pw.get("underpowered_positive"):
+            any_underpowered_positive = True
+    mean = stats.get("sd_masked_donor_z")
+    mean_pass = bool(mean and mean["diff"]["ci95_lo"] > 0.0)
+    guards = base["guards"]
+    guards_pass = all(g["pass"] for g in guards.values())
+    if primary_pass and guards_pass:
+        verdict = "content_mechanism_pass_guards_pass"
+    elif primary_pass and not guards_pass:
+        verdict = "content_mechanism_pass_guard_fail"
+    elif mean_pass:
+        verdict = "mean_shortcut_only"
+    elif any_underpowered_positive:
+        verdict = "content_mechanism_inconclusive_underpowered"
+    else:
+        verdict = "content_mechanism_not_supported"
+    return {
+        "contract": GATE_CONTRACT_V2,
+        "mechanism_path": mechanism_path,
+        "primary_endpoints": list(endpoints),
+        "verdict": verdict,
+        "content_primary_pass": bool(primary_pass),
+        "inconclusive_underpowered": bool(
+            (not primary_pass) and any_underpowered_positive),
+        "mean_endpoint_pass": mean_pass,
+        "power": power,
+        "guards": guards,
+        "margins": base["margins"],
+        "stats": stats,
+        "path_decomposition": base["path_decomposition"],
+        "boundary": (
+            "v2 paired record bootstrap; path-aware primary endpoint; "
+            "inconclusive_underpowered is not a pass and does not reopen "
+            "historical verdicts; mean endpoint alone is not mechanism "
+            "success; path-structure metrics are diagnostics, not guards; "
+            "descriptive gate contract, not a training/default authorization"),
+    }
+
+
 def self_test():
     torch.manual_seed(0)
     n = 8
@@ -416,9 +584,84 @@ def self_test():
     assert abs(d["sd_masked_z_donor_mean"] - 0.4) < 1e-9
     assert abs(d["sd_masked_z_donor_resid"] - 0.01) < 1e-9
     assert abs(d["sd_zero_interaction"] - (6.0 - 5.4 - 5.3 + 5.0)) < 1e-9
+    # v2: same rows -> pass for z_path / source_sca / both (both endpoints +0.2)
+    for mp in ("z_path", "source_sca", "both"):
+        v2 = assess_pair_v2(rows_a, rows_b, mechanism_path=mp, reps=200,
+                            seed=42)
+        assert v2["verdict"] == "content_mechanism_pass_guards_pass", \
+            (mp, v2["verdict"])
+        assert v2["content_primary_pass"] and not v2["inconclusive_underpowered"]
+    for ep in ("sd_masked_z_donor_resid", "sd_z_own_donor_resid_effect"):
+        assert v2["power"][ep]["power_at_observed"] is not None
+        assert v2["power"][ep]["mde80"] is not None
+        assert v2["power"][ep]["mde80"] >= 0.0
+    # v2: small positive effect with CI crossing 0 and power < 0.8 ->
+    # inconclusive_underpowered (not a decisive fail, not a pass)
+    n_pw = 64
+    pa, pb = {}, {}
+    for i in range(n_pw):
+        rid = f"p{i}"
+        ra = {
+            "record_id": rid,
+            "sd_masked_z_donor_resid": 0.01,
+            "sd_z_own_donor_resid_effect": 0.01,
+            "sd_masked_donor_z": 0.30,
+            "sd_ce_own": 5.0,
+            "sd_ce_delta_donor_full": 1.0,
+        }
+        delta = 0.001 if i % 2 == 0 else -0.00075
+        rb = dict(ra)
+        rb["sd_masked_z_donor_resid"] = 0.01 + delta
+        rb["sd_z_own_donor_resid_effect"] = 0.01 + delta
+        pa[rid], pb[rid] = ra, rb
+    v2_inc = assess_pair_v2(pa, pb, mechanism_path="z_path", reps=200,
+                            seed=42)
+    assert v2_inc["verdict"] == \
+        "content_mechanism_inconclusive_underpowered", v2_inc["verdict"]
+    assert v2_inc["inconclusive_underpowered"]
+    assert not v2_inc["content_primary_pass"]
+    assert v2_inc["power"]["sd_masked_z_donor_resid"]["underpowered_positive"]
+    # v2: negative point estimate small magnitude -> decisive not_supported
+    pa_neg, pb_neg = {}, {}
+    for i in range(n_pw):
+        rid = f"n{i}"
+        ra = dict(pa[f"p{i}"])
+        rb = dict(ra)
+        delta = -0.0005 if i % 2 == 0 else 0.00025
+        rb["sd_masked_z_donor_resid"] = 0.01 + delta
+        rb["sd_z_own_donor_resid_effect"] = 0.01 + delta
+        pa_neg[rid], pb_neg[rid] = ra, rb
+    v2_neg = assess_pair_v2(pa_neg, pb_neg, mechanism_path="z_path",
+                            reps=200, seed=42)
+    assert v2_neg["verdict"] == "content_mechanism_not_supported", \
+        v2_neg["verdict"]
+    assert not v2_neg["inconclusive_underpowered"]
+    # v2: prereg validation fail-closed
+    ok_prereg = {
+        "gate_contract": GATE_CONTRACT_V2,
+        "mechanism_path": "source_sca",
+        "guards": ["sd_ce_own", "sd_ce_delta_donor_full"],
+        "screen_early_gates": ["zero_minus_own", "prefix_usage_gain"],
+    }
+    assert validate_prereg_v2(ok_prereg)["primary_endpoints"] == [
+        "sd_z_own_donor_resid_effect"]
+    for bad in (
+        dict(ok_prereg, gate_contract=GATE_CONTRACT),
+        dict(ok_prereg, mechanism_path="nope"),
+        dict(ok_prereg, guards=["sd_ce_own", "sd_ce_delta_zero_full"]),
+        dict(ok_prereg, guards=[]),
+        dict(ok_prereg, screen_early_gates=[]),
+    ):
+        try:
+            validate_prereg_v2(bad)
+            raise AssertionError(f"validate_prereg_v2 should reject {bad}")
+        except ValueError:
+            pass
     print(json.dumps({"ok": True, "contract": GATE_CONTRACT,
+                      "contract_v2": GATE_CONTRACT_V2,
                       "self_test": "PASS"}, ensure_ascii=False))
-    return {"ok": True, "contract": GATE_CONTRACT}
+    return {"ok": True, "contract": GATE_CONTRACT,
+            "contract_v2": GATE_CONTRACT_V2}
 
 
 if __name__ == "__main__":

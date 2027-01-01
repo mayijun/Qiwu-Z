@@ -31,7 +31,7 @@ class SourceReRead(nn.Module):
     """逐 block 源条件重读模块列表（每个 block 独立 Q/K/V/out + 外层门）。"""
 
     def __init__(self, dim, depth, heads, *, cap=MLSR_CAP,
-                 inner_gate=MLSR_INNER_GATE, vres_align_gain=0.0):
+                 inner_gate=MLSR_INNER_GATE):
         super().__init__()
         self.dim = int(dim)
         self.depth = int(depth)
@@ -49,7 +49,6 @@ class SourceReRead(nn.Module):
                 gate_init=float(inner_gate),
                 qk_norm="cosine",
                 bound_out_unit=True,
-                source_vres_align_gain=vres_align_gain,
             )
             # 与 final SCA 的固定内部门一致：不作为可训练参数。
             m.gate.requires_grad_(False)

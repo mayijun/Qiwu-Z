@@ -1816,8 +1816,6 @@ def main():
     parser.add_argument("--cross-txt-q-adapter", choices=["none", "lif", "gelu"],
                         default=None, help="C66：txt_from_img 的逐位置 Q 残差适配器")
     parser.add_argument("--cross-txt-q-adapter-steps", type=int, default=None)
-    parser.add_argument("--cross-txt-attn-temp", type=float, default=None,
-                        help="DEV §2.2.340：txt_from_img reader attention 温度 τ>0（默认 1.0；<1 锐化）")
     parser.add_argument("--native-pool-distill-weight", type=float, default=None)
     parser.add_argument("--head-frame-init", type=str, default=None,
                         help="DEV §2.2.182：帧保持的 head 初始化（含 image/text 正交基的 pt）")
@@ -2144,7 +2142,7 @@ def main():
     parser.add_argument("--assert-health", action="store_true",
                         help="训练结束后断言潜空间/读出/对齐空间健康指标，任一塌缩则 exit 1")
     parser.add_argument("--diag-every", type=int, default=None,
-                        help="重诊断/IPR/M̄ 健康统计的采集间隔（步）；首尾步始终采集，损失与 M̄ 训练状态每步更新")
+                        help="重诊断/IPR/M̄ 健康统计的采集间隔（步，默认 25）；首尾步始终采集，损失与 M̄ 训练状态每步更新")
     parser.add_argument("--track-optin", type=str, default=None,
                         help="显式启用训练日志 opt-in 分组（逗号分隔: pooled_detail；或 all）；默认仅 trunk")
     parser.add_argument("--health-samples", type=int, default=None,
@@ -2402,7 +2400,6 @@ def main():
         cross_txt_reader=args.cross_txt_reader,
         cross_txt_q_adapter=args.cross_txt_q_adapter,
         cross_txt_q_adapter_steps=args.cross_txt_q_adapter_steps,
-        cross_txt_attn_temp=args.cross_txt_attn_temp,
         native_pool_distill_weight=args.native_pool_distill_weight,
         head_frame_init=args.head_frame_init or "",
         head_frame_init_seed=args.head_frame_init_seed,
@@ -2630,19 +2627,6 @@ def main():
                 "pgsa_nrs_invariance_shared_noise_seed"):
             if _pgsa_field in cli_explicit_dests:
                 setattr(cfg, _pgsa_field, getattr(args, _pgsa_field))
-        # DEV §2.2.312 PSO-Loss v1 A1a：仅损失标量/开关，不改权重形状；本轮显式传入时覆盖 resume cfg。
-        for _pso_field in (
-                "predictability_stratified_loss",
-                "predictability_weights_manifest",
-                "predictability_manifest_sha",
-                "predictability_shared_weight",
-                "predictability_weight_cap",
-                "predictability_cross_target_mode",
-                "predictability_apply_modalities",
-                "predictability_apply_jepa",
-                "predictability_residual_stopgrad"):
-            if _pso_field in cli_explicit_dests:
-                setattr(cfg, _pso_field, getattr(args, _pso_field))
         # DEV §2.2.314 文本补全任务（prefix→suffix）：仅损失标量，不改权重形状；
         # 本轮显式传入时覆盖 resume cfg。
         for _tcomp_field in ("text_comp_weight", "text_comp_ratio", "text_comp_split_token_id",
@@ -2658,43 +2642,16 @@ def main():
                              "style_meta_invariance_sap_grad_scale"):
             if _tcomp_field in cli_explicit_dests:
                 setattr(cfg, _tcomp_field, getattr(args, _tcomp_field))
-        # DEV §2.2.335 PSSD：仅开关标量，本轮显式传入时覆盖 resume cfg。
-        if "decoder_crossattn_source_dropout_prob" in cli_explicit_dests:
-            cfg.decoder_crossattn_source_dropout_prob = float(
-                getattr(args, "decoder_crossattn_source_dropout_prob"))
-        # DEV §2.2.336 DSC：仅开关标量，本轮显式传入时覆盖 resume cfg。
-        if "decoder_crossattn_source_corrupt_prob" in cli_explicit_dests:
-            cfg.decoder_crossattn_source_corrupt_prob = float(
-                getattr(args, "decoder_crossattn_source_corrupt_prob"))
-        # DEV §2.2.337/§2.2.338 QCSR：仅开关标量，本轮显式传入时覆盖 resume cfg。
-        if "decoder_cross_attn_source_dot_alpha" in cli_explicit_dests:
-            cfg.decoder_cross_attn_source_dot_alpha = float(
-                getattr(args, "decoder_cross_attn_source_dot_alpha"))
-        if "decoder_cross_attn_source_dot_mode" in cli_explicit_dests:
-            cfg.decoder_cross_attn_source_dot_mode = str(
-                getattr(args, "decoder_cross_attn_source_dot_mode"))
-        # DEV §2.2.339 QCSR-RR：仅开关标量，本轮显式传入时覆盖 resume cfg。
-        if "decoder_cross_attn_source_resid_gain" in cli_explicit_dests:
-            cfg.decoder_cross_attn_source_resid_gain = float(
-                getattr(args, "decoder_cross_attn_source_resid_gain"))
-        # DEV §2.2.341 QCSR-VRA：仅标量，显式传入时覆盖 resume cfg。
-        if "decoder_cross_attn_value_resid_align_gain" in cli_explicit_dests:
-            cfg.decoder_cross_attn_value_resid_align_gain = float(
-                getattr(args, "decoder_cross_attn_value_resid_align_gain"))
-        # DEV §2.2.340 reader attention 温度：仅标量，不改权重形状；显式传入时覆盖 resume cfg。
-        if "cross_txt_attn_temp" in cli_explicit_dests:
-            cfg.cross_txt_attn_temp = float(
-                getattr(args, "cross_txt_attn_temp"))
         # DEV §2.2.315 图像接地文本补全（grounded prefix→suffix）：仅损失标量，
         # 不改权重形状；本轮显式传入时覆盖 resume cfg。
         for _gtcomp_field in ("grounded_text_comp_weight", "grounded_text_comp_ratio"):
             if _gtcomp_field in cli_explicit_dests:
                 setattr(cfg, _gtcomp_field, getattr(args, _gtcomp_field))
-        # DEV §2.2.317 图像 masked-region 补全（I2I）：仅损失标量，不改权重形状；
-        # 本轮显式传入时覆盖 resume cfg。
-        for _icomp_field in ("image_comp_weight", "image_comp_ratio"):
-            if _icomp_field in cli_explicit_dests:
-                setattr(cfg, _icomp_field, getattr(args, _icomp_field))
+        # DEV §2.2.343 GRA / §2.2.347 DGRA：仅损失标量，不改权重形状；显式传入时覆盖 resume cfg。
+        for _gra_field in ("grounded_phrase_ce_weight", "grounded_region_attn_weight",
+                           "decoder_region_attn_weight"):
+            if _gra_field in cli_explicit_dests:
+                setattr(cfg, _gra_field, getattr(args, _gra_field))
         # DEV §4.1.18：chat_template 默认协议需要显式启用特殊 token 排除；resume 旧 ckpt
         # 时必须允许本轮 CLI 显式覆盖该字段，否则旧 ckpt 会静默保留 migration 的 False。
         if "semantic_alignment_exclude_special_tokens" in cli_explicit_dests:

@@ -25,6 +25,7 @@ import LeanMath.InfoTheory.TeacherAnchorReadout
 import LeanMath.InfoTheory.PredictableSubspaceTarget
 import LeanMath.InfoTheory.WeightedCanonicalTarget
 import LeanMath.InfoTheory.PredictabilityTarget
+import LeanMath.InfoTheory.SymmetricInitGradient
 import LeanMath.InfoTheory.PredictabilityGradedJoint
 import LeanMath.InfoTheory.FiberConditionalLikelihood
 import LeanMath.InfoTheory.ContextConditionalFiber
@@ -32,6 +33,7 @@ import LeanMath.InfoTheory.MaskedTokenConditionalCE
 import LeanMath.InfoTheory.PredictabilityDecomposedTarget
 import LeanMath.InfoTheory.PredictabilityStratifiedObjective
 import LeanMath.InfoTheory.ResolutionIndexedPredictability
+import LeanMath.InfoTheory.ResolutionAbsoluteEnergySelection
 import LeanMath.InfoTheory.PredictabilityGatedSpotAlignment
 import LeanMath.InfoTheory.PredictabilityGatedSpotAlignmentRefinements
 import LeanMath.InfoTheory.PredictabilityGatedSpotAlignmentScaleCorrections
@@ -97,6 +99,7 @@ import LeanMath.InfoTheory.CanonicalHeadRank
 import LeanMath.InfoTheory.TokenContentDistill
 import LeanMath.InfoTheory.ConsumerRiskSpectrum
 import LeanMath.InfoTheory.GroundedTextCompletion
+import LeanMath.InfoTheory.CapabilityGuardCertificate
 
 -- 反塌缩：二阶族
 import LeanMath.AntiCollapse.SecondOrder.AntiCollapse
@@ -160,6 +163,7 @@ import LeanMath.AntiCollapse.Spectral.ParticipationRatioShape
 import LeanMath.AntiCollapse.Spectral.RankSensitivePotential
 import LeanMath.AntiCollapse.Spectral.SoftRankPotential
 import LeanMath.AntiCollapse.Spectral.TraceAnchoredGatedSoftRank
+import LeanMath.AntiCollapse.Spectral.CollapseGeometryTypology
 
 -- 反塌缩：核 / 全分布推广
 import LeanMath.AntiCollapse.Kernel.KernelFullDistribution
@@ -458,3 +462,6 @@ import LeanMath.Reasoning.DecoderSourceQueryRead
 import LeanMath.Reasoning.DecoderSourceQueryReadBounded
 import LeanMath.Reasoning.DecoderSourceQueryReadResidualReadout
 import LeanMath.Reasoning.DecoderSourceQueryReadValueResidualAlignment
+import LeanMath.Reasoning.DecoderInputResidualAmplification
+import LeanMath.Reasoning.GroundedRegionAttention
+import LeanMath.Reasoning.DecoderRegionReadout

@@ -1,9 +1,9 @@
 """训练侧 opt-in CLI 参数与 build_config 关键字（默认关闭实验机制）。
 
-2026-12-25 新分支清理后，仅保留新分支配方 / 0.3b_stream 仍在使用的 opt-in
-参数：reader LIF q-adapter、teacher_global_token / RTA mean、SAP
-semantic_pool_token、pooled_mean_pr、SPT 与课程扩展 hook。
-关闭实验时可直接删除本文件中对应 add_argument 与 kwargs 片段。
+2027-01-01 清理后仅保留主干/活跃实验与两份研究文档
+（docs/z-spt-submersion-noise-session.md、docs/z-state-path-transport.md）
+相关的 opt-in 参数。已关闭方向的 PSO-Loss、image_comp、PSSD/DSC、QCSR 族、
+reader attn temp 与 curriculum hook 已整块删除。
 """
 
 
@@ -51,10 +51,6 @@ def add_optin_arguments(parser):
     parser.add_argument("--pooled-mean-pr-ema-beta", type=float, default=None,
                         help="DEV (10s)：>0 时用跨 step EMA 二阶矩替代窗口谱；"
                              "β=1 且 cap=G 与窗口版逐位相同；默认 0=旧路径")
-
-    # —— 课程扩展 hook ——
-    parser.add_argument("--curriculum-optin-mode", choices=["none"], default=None,
-                        help="实验性课程扩展模式（opt-in；默认 none；实现见 training/optin/curriculum.py）")
 
     # —— DEV §4.1.14 SPT：无噪 Z 内状态路径输运（opt-in，默认关闭/不改旧路径）——
     parser.add_argument("--spt-enabled",
@@ -233,28 +229,6 @@ def add_optin_arguments(parser):
                         default=None,
                         help="确定性共享噪声基础种子（默认 20261229）")
 
-    # —— DEV §2.2.312 PSO-Loss v1 A1a（仅共享 CE 加权；默认关闭）——
-    parser.add_argument("--predictability-stratified-loss",
-                        type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
-                        help="开启 PSO-Loss A1a 共享 CE 软熵增益加权（默认 False）")
-    parser.add_argument("--predictability-weights-manifest", default=None,
-                        help="冻结离线权重 manifest 路径（pso-weights/v1）")
-    parser.add_argument("--predictability-manifest-sha", default=None,
-                        help="可选 manifest SHA256；提供时加载校验")
-    parser.add_argument("--predictability-shared-weight", type=float, default=None,
-                        help="PSO 共享 CE 损失权重 λ_s（默认 0.5）")
-    parser.add_argument("--predictability-weight-cap", type=float, default=None,
-                        help="归一化权重上界 w_max（默认 10.0）")
-    parser.add_argument("--predictability-cross-target-mode", choices=["dense_all_mask"],
-                        default=None, help="跨模态 CE 目标模式；A1a 仅支持 dense_all_mask")
-    parser.add_argument("--predictability-apply-modalities", choices=["text"],
-                        default=None, help="阶段 1 仅 text")
-    parser.add_argument("--predictability-apply-jepa",
-                        type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
-                        help="阶段 1 必须为 0（JEPA 侧留待阶段 2）")
-    parser.add_argument("--predictability-residual-stopgrad",
-                        type=lambda s: s.lower() in ("1", "true", "yes"), default=None,
-                        help="A1a 必须为 0；完整 A1 残差 stop-grad 另立实现")
     # —— DEV §2.2.314 文本补全任务（prefix→suffix，默认关闭）——
     parser.add_argument("--text-comp-weight", type=float, default=None,
                         help="文本 prefix→suffix 补全任务损失权重（默认 0=关闭）")
@@ -288,42 +262,18 @@ def add_optin_arguments(parser):
                         help="DEV §2.2.332 (f)：SAP 参数信任域权重 λ_tr（默认 0 关闭）")
     parser.add_argument("--style-meta-invariance-sap-grad-scale", type=float, default=None,
                         help="DEV §2.2.332 (f)：SMI→SAP straight-through 梯度缩放（默认 1.0）")
-    # —— DEV §2.2.335 PSSD decoder cross-attn 源通路 dropout（默认关闭）——
-    parser.add_argument("--decoder-crossattn-source-dropout-prob", type=float,
-                        default=None,
-                        help="DEV §2.2.335：训练期仅屏蔽 decoder cross-attn 源通路概率 p（默认 0 关闭）")
-    # —— DEV §2.2.336 DSC decoder cross-attn 错源 token 替换（默认关闭）——
-    parser.add_argument("--decoder-crossattn-source-corrupt-prob", type=float,
-                        default=None,
-                        help="DEV §2.2.336：训练期把 decoder cross-attn 源 token 替换为历史错源的概率 p（默认 0 关闭）")
-    # —— DEV §2.2.337 QCSR final decoder source cross-attn 残差 logits（默认关闭）——
-    parser.add_argument("--decoder-crossattn-source-dot-alpha",
-                        dest="decoder_cross_attn_source_dot_alpha",
-                        type=float, default=None,
-                        help="DEV §2.2.337/§2.2.338：final decoder SCA logits 叠加 α·r 残差通道（默认 0 关闭）")
-    parser.add_argument("--decoder-crossattn-source-dot-mode",
-                        dest="decoder_cross_attn_source_dot_mode",
-                        type=str, default=None,
-                        choices=("raw", "bounded_debias"),
-                        help="DEV §2.2.338：残差通道模式 raw（E077 旧路径）| bounded_debias（默认有界去范数）")
-    parser.add_argument("--decoder-crossattn-source-resid-gain",
-                        dest="decoder_cross_attn_source_resid_gain",
-                        type=float, default=None,
-                        help="DEV §2.2.339 QCSR-RR：有界注意力下源 token 值残差归一化读出增益 β（默认 0 关闭；>0 需 α>0+cosine+bounded_debias）")
-    parser.add_argument("--decoder-crossattn-value-resid-align-gain",
-                        dest="decoder_cross_attn_value_resid_align_gain",
-                        type=float, default=None,
-                        help="DEV §2.2.341 QCSR-VRA：value 残差语义对齐 logits 增益 γ（默认 0 关闭；>0 需 cosine，作用于 block+final SCA）")
     # —— DEV §2.2.315 图像接地文本补全任务（grounded prefix→suffix，默认关闭）——
     parser.add_argument("--grounded-text-comp-weight", type=float, default=None,
                         help="图像接地 prefix→suffix 补全损失权重（默认 0=关闭）")
     parser.add_argument("--grounded-text-comp-ratio", type=float, default=None,
                         help="图像接地补全可见前缀占 content token 比例（默认 0.5）")
-    # —— DEV §2.2.317 图像 masked-region 补全（I2I，默认关闭）——
-    parser.add_argument("--image-comp-weight", type=float, default=None,
-                        help="图像 masked-region 补全任务损失权重（默认 0=关闭）")
-    parser.add_argument("--image-comp-ratio", type=float, default=None,
-                        help="图像块 mask 比例（默认 0.5）")
+    # —— DEV §2.2.343 GRA（grounded phrase 区域注意力监督；默认关闭）——
+    parser.add_argument("--grounded-phrase-ce-weight", type=float, default=None,
+                        help="GPT-P grounded phrase 补全 CE 损失权重（两臂共享；默认 0=关闭）")
+    parser.add_argument("--grounded-region-attn-weight", type=float, default=None,
+                        help="DEV §2.2.343 GRA reader 区域注意力监督权重 λ_reg（默认 0=旧路径）")
+    parser.add_argument("--decoder-region-attn-weight", type=float, default=None,
+                        help="DEV §2.2.347 DGRA decoder SourceCrossAttention 区域注意力监督权重（默认 0=旧路径）")
 
 
 def optin_config_kwargs(args, _scon_ids=(), _scon_prior=(), _scon_bias=(), _wp_holdout=()):
@@ -354,7 +304,6 @@ def optin_config_kwargs(args, _scon_ids=(), _scon_prior=(), _scon_bias=(), _wp_h
         pooled_mean_pr_target_r=args.pooled_mean_pr_target_r,
         pooled_mean_pr_ema_beta=args.pooled_mean_pr_ema_beta,
         pooled_mean_pr_side=args.pooled_mean_pr_side,
-        curriculum_optin_mode=args.curriculum_optin_mode,
         # DEV §4.1.14 SPT（默认关闭）
         spt_enabled=(None if getattr(args, "spt_enabled", None) is None
                      else bool(args.spt_enabled)),
@@ -490,22 +439,6 @@ def optin_config_kwargs(args, _scon_ids=(), _scon_prior=(), _scon_bias=(), _wp_h
             args, "pgsa_nrs_invariance_text_weight", None),
         pgsa_nrs_invariance_text_logit_weight=getattr(
             args, "pgsa_nrs_invariance_text_logit_weight", None),
-        # DEV §2.2.312 PSO-Loss v1 A1a（默认关闭）
-        predictability_stratified_loss=(
-            None if getattr(args, "predictability_stratified_loss", None) is None
-            else bool(args.predictability_stratified_loss)),
-        predictability_weights_manifest=getattr(args, "predictability_weights_manifest", None),
-        predictability_manifest_sha=getattr(args, "predictability_manifest_sha", None),
-        predictability_shared_weight=getattr(args, "predictability_shared_weight", None),
-        predictability_weight_cap=getattr(args, "predictability_weight_cap", None),
-        predictability_cross_target_mode=getattr(args, "predictability_cross_target_mode", None),
-        predictability_apply_modalities=getattr(args, "predictability_apply_modalities", None),
-        predictability_apply_jepa=(
-            None if getattr(args, "predictability_apply_jepa", None) is None
-            else bool(args.predictability_apply_jepa)),
-        predictability_residual_stopgrad=(
-            None if getattr(args, "predictability_residual_stopgrad", None) is None
-            else bool(args.predictability_residual_stopgrad)),
         text_comp_weight=getattr(args, "text_comp_weight", None),
         text_comp_ratio=getattr(args, "text_comp_ratio", None),
         text_comp_split_token_id=getattr(args, "text_comp_split_token_id", None),
@@ -529,20 +462,12 @@ def optin_config_kwargs(args, _scon_ids=(), _scon_prior=(), _scon_bias=(), _wp_h
             args, "style_meta_invariance_trust_weight", None),
         style_meta_invariance_sap_grad_scale=getattr(
             args, "style_meta_invariance_sap_grad_scale", None),
-        decoder_crossattn_source_dropout_prob=getattr(
-            args, "decoder_crossattn_source_dropout_prob", None),
-        decoder_crossattn_source_corrupt_prob=getattr(
-            args, "decoder_crossattn_source_corrupt_prob", None),
-        decoder_cross_attn_source_dot_alpha=getattr(
-            args, "decoder_cross_attn_source_dot_alpha", None),
-        decoder_cross_attn_source_dot_mode=getattr(
-            args, "decoder_cross_attn_source_dot_mode", None),
-        decoder_cross_attn_source_resid_gain=getattr(
-            args, "decoder_cross_attn_source_resid_gain", None),
-        decoder_cross_attn_value_resid_align_gain=getattr(
-            args, "decoder_cross_attn_value_resid_align_gain", None),
         grounded_text_comp_weight=getattr(args, "grounded_text_comp_weight", None),
         grounded_text_comp_ratio=getattr(args, "grounded_text_comp_ratio", None),
-        image_comp_weight=getattr(args, "image_comp_weight", None),
-        image_comp_ratio=getattr(args, "image_comp_ratio", None),
+        grounded_phrase_ce_weight=getattr(
+            args, "grounded_phrase_ce_weight", None),
+        grounded_region_attn_weight=getattr(
+            args, "grounded_region_attn_weight", None),
+        decoder_region_attn_weight=getattr(
+            args, "decoder_region_attn_weight", None),
     )

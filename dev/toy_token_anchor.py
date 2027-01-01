@@ -1,12 +1,19 @@
-'DEV §2.2.96 机制级 toy：token 读出的选择退化 vs 锚 + 有界残差。\n\n对应 C338 的两臂事实：lr 2e-5 时 test +1.95pp、PR/d 不降；lr 2e-4 时 PR/d −57%、\ntest −1.3pp。本 toy 只检验结构性问题，不追求真实模型数值：\n\n- 数据：K 个类、每样本 J 个 token，`s0_j = signal·W[y] + noise·ξ_j`，W 冻结正交行；\n- 在线 token：`s_j = s0_j + γ_j·(s0_j A)`（共享 A 与逐 token γ，模拟图像路径的\n  逐 token 自由度）；读出与 C328 相同：`u_k = τ·logsumexp_j⟨s_j,w_k⟩/τ`，P=I；\n- 训练：B=1 SGD，CE（全类候选）；\n- 臂：图像 lr × `eps_rel`（`s = s0 + Π_ε(s−s0)`，ε=eps_rel×初始平均锚距）。\n\n判据（机制级）：高 lr 无锚是否出现 PR/d 塌缩与精度下降；加锚是否保住 PR/d、\n精度是否不低于无锚同 lr；并报告精度是否随 lr 提升（增益是否被锚限死）。\n\n用法（全部参数显式，无默认 run）：\n  python dev/toy_token_anchor.py --lr 1e-2 --eps-rel 0 1 2 --seeds 0 1 2\n'
+'DEV §2.2.96 机制级 toy：token 读出的选择退化 vs 锚 + 有界残差。\n\n机制级两臂事实（PR/d 仅为谱形状读数，不单独判塌缩健康）：lr 2e-5 时 test +1.95pp、PR/d 不降；lr 2e-4 时 PR/d −57%、\ntest −1.3pp。本 toy 只检验结构性问题，不追求真实模型数值：\n\n- 数据：K 个类、每样本 J 个 token，`s0_j = signal·W[y] + noise·ξ_j`，W 冻结正交行；\n- 在线 token：`s_j = s0_j + γ_j·(s0_j A)`（共享 A 与逐 token γ，模拟图像路径的\n  逐 token 自由度）；读出协议固定为：`u_k = τ·logsumexp_j⟨s_j,w_k⟩/τ`，P=I；\n- 训练：B=1 SGD，CE（全类候选）；\n- 臂：图像 lr × `eps_rel`（`s = s0 + Π_ε(s−s0)`，ε=eps_rel×初始平均锚距）。\n\n判据（机制级）：高 lr 无锚是否出现 PR/d 塌缩与精度下降；加锚是否保住 PR/d、\n精度是否不低于无锚同 lr；并报告精度是否随 lr 提升（增益是否被锚限死）。\n\n用法（全部参数显式，无默认 run）：\n  python dev/toy_token_anchor.py --lr 1e-2 --eps-rel 0 1 2 --seeds 0 1 2\n'
 from __future__ import annotations
-import argparse; import json; import torch; import torch.nn.functional as F
+import argparse; import json; import sys; from pathlib import Path; import torch; import torch.nn.functional as F
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from dev.common import geometry
 def make_data(K, d, J, N, signal, noise, seed, hetero=False):
     g = torch.Generator().manual_seed(seed); q, _ = torch.linalg.qr(torch.randn(d, d, generator=g)); W = q[:K].contiguous(); y = torch.randint(0, K, (N,), generator=g); xi = torch.randn(N, J, d, generator=g)
     if hetero: amp = torch.rand(J, generator=g) * signal; s0 = amp.view(1, J, 1) * W[y].unsqueeze(1) + noise * xi
     else: s0 = signal * W[y].unsqueeze(1) + noise * xi
     return (W, y, s0)
-def pr_over_d(tokens): x = tokens.detach().reshape(-1, tokens.shape[-1]).float(); x = x - x.mean(0, keepdim=True); cov = x.t() @ x / max(1, x.shape[0] - 1); lam = torch.linalg.eigvalsh(cov).clamp_min(0); s1, s2 = (lam.sum(), (lam ** 2).sum()); return float(s1 * s1 / (s2 * tokens.shape[-1]).clamp_min(1e-12))
+def pr_over_d(tokens):
+    x = tokens.detach().reshape(-1, tokens.shape[-1]).float()
+    if x.shape[0] < 2:
+        return 0.0
+    report = geometry.spectrum_report(x, center=True, topk=())
+    return float(report['pr_over_d']) if report.get('valid') else 0.0
 def readout(tokens, W, tau=1.0): scores = torch.einsum('njd,kd->njk', tokens, W) / tau; return tau * torch.logsumexp(scores, dim=1)
 def run_arm(W, y, s0, lr, eps_rel, steps, seed, log_every=50, tau=1.0, arch='linear', hidden=64, candidates=0):
     g = torch.Generator().manual_seed(seed + 1000); n, J, d = s0.shape; K = W.shape[0]; gamma = torch.nn.Parameter(torch.full((J,), 0.05)); params = [gamma]; layers = None

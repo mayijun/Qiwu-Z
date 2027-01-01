@@ -38,7 +38,7 @@ def list_commands() -> int:
     return 0
 @command('geometry_audit')
 def _geometry_audit(argv=None):
-    import json; from pathlib import Path; import torch; ap = argparse.ArgumentParser(prog='dev/probe.py geometry_audit'); ap.add_argument('--features', required=True, help='特征 .pt/.npz：任意 [N,d] 或 [N,L,d] 张量，或含该键的 dict'); ap.add_argument('--tensor-key', default='', help='dict 内的特征键；缺省依次尝试 image_final_mean/pooled/features/z'); ap.add_argument('--paired-key', default='', help='可选配对特征键（同一 N），用于 RSA/配对检索'); ap.add_argument('--labels-key', default='', help='可选标签键： [N] 单标签或 [N,K] 多标签 bool'); ap.add_argument('--captions-from', default='', help='可选 eval .pt；用 caption 词频构造弱类标签'); ap.add_argument('--min-df', type=int, default=12); ap.add_argument('--max-df', type=float, default=0.5); ap.add_argument('--top-words', type=int, default=40); ap.add_argument('--min-samples', type=int, default=12); ap.add_argument('--folds', type=int, default=4); ap.add_argument('--n-eff', type=float, default=None, help='可选有效样本数（如 EMA 的 1/eta）；只记录，不改分母'); ap.add_argument('--shrink-grid', default='0,0.05,0.1,0.2,0.4'); ap.add_argument('--output', required=True); args = ap.parse_args(argv); from dev.common import geometry
+    import json; from pathlib import Path; import torch; ap = argparse.ArgumentParser(prog='dev/probe.py geometry_audit'); ap.add_argument('--features', required=True, help='特征 .pt/.npz：任意 [N,d] 或 [N,L,d] 张量，或含该键的 dict'); ap.add_argument('--tensor-key', default='', help='dict 内的特征键；缺省依次尝试 image_final_mean/pooled/features/z'); ap.add_argument('--paired-key', default='', help='可选配对特征键（同一 N），用于 RSA/配对检索'); ap.add_argument('--labels-key', default='', help='可选标签键： [N] 单标签或 [N,K] 多标签 bool'); ap.add_argument('--captions-from', default='', help='可选 eval .pt；用 caption 词频构造弱类标签'); ap.add_argument('--min-df', type=int, default=12); ap.add_argument('--max-df', type=float, default=0.5); ap.add_argument('--top-words', type=int, default=40); ap.add_argument('--min-samples', type=int, default=12); ap.add_argument('--folds', type=int, default=4); ap.add_argument('--n-eff', type=float, default=None, help='可选有效样本数（如 EMA 的 1/eta）；只记录，不改分母'); ap.add_argument('--shrink-grid', default='0,0.05,0.1,0.2,0.4'); ap.add_argument('--target-key', default='', help='可选目标/潜变量特征键（同 N；[N]/[N,k]/[N,L,k]），用于 held-out linear R² 与 first-PC order'); ap.add_argument('--pr-low', type=float, default=None, help='联合塌缩判据的 PR 低阈值（需与 --r2-high/--min-candidate-n 同给）；缺省只报告读数不判型'); ap.add_argument('--r2-high', type=float, default=None, help='联合塌缩判据的 held-out 线性 R² 高阈值'); ap.add_argument('--target-rank', type=int, default=None, help='目标潜维 k（可替代 --pr-low 作为低秩条件 PR<=k）'); ap.add_argument('--auc-high', type=float, default=None, help='manifold 弱标签 held-out AUC 候选阈值'); ap.add_argument('--min-candidate-n', type=int, default=None, help='候选/判型所需最小样本数（显式；缺省不判候选）'); ap.add_argument('--partition-key', default='', help='可选二分分区标签键（恰好两个取值），用于两分区 PCA 主子空间主角对齐'); ap.add_argument('--principal-rank', type=int, default=None, help='主子空间固定秩（缺省按 --principal-energy-threshold 选支撑秩）'); ap.add_argument('--principal-energy-threshold', type=float, default=0.99, help='主子空间累计能量阈值（显式）'); ap.add_argument('--output', required=True); args = ap.parse_args(argv); from dev.common import geometry
     from dev.common.ckpt import load_any_blob
     blob = load_any_blob(args.features); key = args.tensor_key
     if not key:
@@ -52,7 +52,16 @@ def _geometry_audit(argv=None):
     shape = tuple(x.shape)
     if x.ndim == 3: n, length, d = x.shape; x_sample = x.mean(dim=1); x_flat = x.reshape(n * length, d); view = f'token_flatten[{length}]'
     else: x_sample = x; x_flat = x; view = 'sample'
-    shrinks = tuple((float(s) for s in args.shrink_grid.split(',') if s)); report = {'schema': 'geometry-audit/v1', 'args': vars(args), 'provenance': {'features': args.features, 'tensor_key': key, 'shape': shape, 'view': view}, 'sample_level': geometry.geometry_audit(x_sample, n_eff=args.n_eff, shrink_grid=shrinks)}
+    shrinks = tuple((float(s) for s in args.shrink_grid.split(',') if s)); target = None; target_key = args.target_key or None
+    if target_key:
+        if not isinstance(blob, dict) or target_key not in blob: raise SystemExit(f'target key 不存在：{target_key}')
+        t = blob[target_key]; t = t if torch.is_tensor(t) else torch.as_tensor(t)
+        if t.ndim == 3: t = t.mean(dim=1)
+        elif t.ndim == 1: t = t.reshape(-1, 1)
+        if t.ndim != 2 or t.size(0) != x_sample.size(0): raise SystemExit(f'target 形状 {tuple(t.shape)} 与主特征行数 {x_sample.size(0)} 不一致')
+        target = t.detach().double()
+    sample_audit = geometry.geometry_audit(x_sample, n_eff=args.n_eff, shrink_grid=shrinks, target=target, min_n=2, sufficient_n=args.min_candidate_n, pr_low=args.pr_low, r2_high=args.r2_high, target_rank=args.target_rank)
+    report = {'schema': 'geometry-audit/v1', 'args': vars(args), 'provenance': {'features': args.features, 'tensor_key': key, 'target_key': target_key, 'shape': shape, 'view': view}, 'sample_level': sample_audit}
     if view != 'sample': report['token_flat'] = geometry.geometry_audit(x_flat, n_eff=args.n_eff, shrink_grid=shrinks)
     if args.paired_key:
         y = blob[args.paired_key] if isinstance(blob, dict) else None
@@ -74,9 +83,30 @@ def _geometry_audit(argv=None):
         ev = torch.load(args.captions_from, map_location='cpu', weights_only=False); captions = list(ev.get('captions') or [])
         if len(captions) != x_sample.size(0): raise SystemExit(f'caption 行数 {len(captions)} 与特征行数 {x_sample.size(0)} 不一致')
         names, membership = geometry.caption_word_labels(captions, min_df=args.min_df, max_df=args.max_df, top_words=args.top_words); report['label_source'] = {'type': 'caption_word_presence', 'captions_from': args.captions_from, 'names': names, 'df': membership.sum(0).tolist()}
-    if membership is not None: report['manifold'] = geometry.manifold_audit(x_sample, membership, names, min_samples=args.min_samples, folds=args.folds)
-    Path(args.output).parent.mkdir(parents=True, exist_ok=True); Path(args.output).write_text(json.dumps(report, ensure_ascii=False, indent=2)); print(json.dumps({'output': args.output, 'sample_pr_d': report['sample_level']['views']['centered_covariance'].get('pr_over_d'), 'sample_rank99': report['sample_level']['views']['centered_covariance'].get('rank99'), 'normalized_pr_d': report['sample_level']['views']['l2_normalized_centered'].get('pr_over_d'), 'manifold': None if 'manifold' not in report else {'n_classes': report['manifold'].get('n_classes'), 'mean_dim_pr': report['manifold'].get('mean_dim_pr'), 'ridge_macro_auc': report['manifold'].get('ridge_macro_auc'), 'inter_class_corr_abs': report['manifold'].get('inter_class_corr_abs')}}, ensure_ascii=False)); return 0
-_geometry_audit.__doc__ = 'PR/谱几何口径与 manifold capacity 三量的只读审计。'
+    if membership is not None: report['manifold'] = geometry.manifold_audit(x_sample, membership, names, min_samples=args.min_samples, folds=args.folds, candidate_pr_low=args.pr_low, candidate_auc_high=args.auc_high, candidate_min_n=args.min_candidate_n)
+    if args.partition_key:
+        if not isinstance(blob, dict) or args.partition_key not in blob: raise SystemExit(f'partition key 不存在：{args.partition_key}')
+        pv = blob[args.partition_key]
+        raw = pv.reshape(-1).tolist() if torch.is_tensor(pv) else (pv.reshape(-1).tolist() if hasattr(pv, 'reshape') else pv)
+        def _flat(v): return sum((_flat(e) for e in v), []) if isinstance(v, (list, tuple)) else [v]
+        flat = _flat(raw)
+        if len(flat) != x_sample.size(0): raise SystemExit(f'partition 行数 {len(flat)} 与特征行数 {x_sample.size(0)} 不一致')
+        uniq = list(dict.fromkeys(flat))
+        if len(uniq) != 2: raise SystemExit(f'partition-key 需要恰好两个取值，得到 {uniq[:8]}')
+        mask = torch.tensor([v == uniq[0] for v in flat], dtype=torch.bool)
+        if int(mask.sum()) < 2 or int((~mask).sum()) < 2: raise SystemExit('每个分区至少需要 2 行')
+        pa = geometry.principal_angle_alignment(x_sample[mask], x_sample[~mask], subspace='feature', rank=args.principal_rank, energy_threshold=args.principal_energy_threshold)
+        pa['partition_key'] = args.partition_key; pa['partition_values'] = [str(uniq[0]), str(uniq[1])]
+        report['principal_alignment'] = pa
+    manifold_summary = None
+    if 'manifold' in report:
+        mf = report['manifold']; manifold_summary = {'n_classes': mf.get('n_classes'), 'mean_dim_pr': mf.get('mean_dim_pr'), 'ridge_macro_auc': mf.get('ridge_macro_auc'), 'inter_class_corr_abs': mf.get('inter_class_corr_abs'), 'candidate_readout': mf.get('candidate_readout')}
+    pa_summary = None
+    if 'principal_alignment' in report:
+        pa = report['principal_alignment']; pa_summary = {'valid': pa.get('valid'), 'x_rank': pa.get('x_rank'), 'y_rank': pa.get('y_rank'), 'x_support_energy_fraction': pa.get('x_support_energy_fraction'), 'y_support_energy_fraction': pa.get('y_support_energy_fraction'), 'principal_cosines': pa.get('principal_cosines')}
+    summary = {'output': args.output, 'sample_pr_d': report['sample_level']['views']['centered_covariance'].get('pr_over_d'), 'sample_rank99': report['sample_level']['views']['centered_covariance'].get('rank99'), 'normalized_pr_d': report['sample_level']['views']['l2_normalized_centered'].get('pr_over_d'), 'trace': report['sample_level'].get('trace'), 'linear_r2': report['sample_level'].get('linear_r2'), 'order': report['sample_level'].get('order'), 'typology': report['sample_level'].get('typology'), 'reason_codes': (report['sample_level'].get('collapse_typology') or {}).get('reason_codes'), 'manifold': manifold_summary, 'principal_alignment': pa_summary}
+    report['summary'] = {k: v for k, v in summary.items() if k != 'output'}; Path(args.output).parent.mkdir(parents=True, exist_ok=True); Path(args.output).write_text(json.dumps(report, ensure_ascii=False, indent=2)); print(json.dumps(summary, ensure_ascii=False)); return 0
+_geometry_audit.__doc__ = 'PR/谱几何口径、联合塌缩类型学（trace/linear_r2/order/typology）与 manifold capacity 三量的只读审计；PR/rank99 仅为谱形状读数，不单独判健康；manifold 候选只读弱标签 AUC/R²，不称 NC1。'
 @command('shared_rank')
 def _shared_rank(argv=None):
     import json; from pathlib import Path; import torch; torch.set_num_threads(min(4, torch.get_num_threads())); ap = argparse.ArgumentParser(prog='dev/probe.py shared_rank'); ap.add_argument('--features', default='', help='含两模态 [N,d] 行的 .pt/.npz/dict（同 N 配对）'); ap.add_argument('--image-key', default='', help='第一模态的行特征键'); ap.add_argument('--text-key', default='', help='第二模态的行特征键'); ap.add_argument('--k', type=int, default=8, help='报告前 k 个互相关奇异值'); ap.add_argument('--permutations', type=int, default=200, help='行置换次数；Bonferroni 阈值 alpha/k 要求 P+1 >= k/alpha'); ap.add_argument('--quantile', type=float, default=0.95); ap.add_argument('--alpha', type=float, default=0.05); ap.add_argument('--effect-ratio', type=float, default=2.0, help='效应量判据：s_k/null_quantile_k >= 该值才计入 effect_rank'); ap.add_argument('--splits', type=int, default=8, help='split-half 重复次数；0 表示跳过帧迁移'); ap.add_argument('--seed', type=int, default=0); ap.add_argument('--self-test', action='store_true', help='用合成数据验证判据：r=2 共享因子应判 2，独立应判 0'); ap.add_argument('--output', default=''); args = ap.parse_args(argv); from dev.common import cca, geometry
@@ -217,20 +247,16 @@ def _mean_numeric(rows):
     return out
 @command('reader_rank')
 def _reader_rank(argv=None):
-    import json; import math; import os; from pathlib import Path; import torch; import torch.nn.functional as F; ap = argparse.ArgumentParser(prog='dev/probe.py reader_rank'); ap.add_argument('--ckpt', required=True); ap.add_argument('--eval-pt', required=True); ap.add_argument('--samples', type=int, default=16); ap.add_argument('--start', type=int, default=0); ap.add_argument('--probes', type=int, default=16); ap.add_argument('--topk', type=int, default=8); ap.add_argument('--pad-id', type=int, default=None); ap.add_argument('--mask-id', type=int, default=None); ap.add_argument('--attn-topk', type=int, default=None, help='覆盖 cross_txt_attn_topk（0=旧 softmax；>0=top-k 支撑）'); ap.add_argument('--attn-temp', type=float, default=None, help='覆盖 cross_txt_attn_temp（1=旧行为）'); ap.add_argument('--device', default='cpu'); ap.add_argument('--seed', type=int, default=0); ap.add_argument('--allow-download', action='store_true', help='允许 HF 在线解析；默认离线，避免诊断卡在 Hub 重试'); ap.add_argument('--output', required=True); args = ap.parse_args(argv)
+    import json; import math; import os; from pathlib import Path; import torch; import torch.nn.functional as F; ap = argparse.ArgumentParser(prog='dev/probe.py reader_rank'); ap.add_argument('--ckpt', required=True); ap.add_argument('--eval-pt', required=True); ap.add_argument('--samples', type=int, default=16); ap.add_argument('--start', type=int, default=0); ap.add_argument('--probes', type=int, default=16); ap.add_argument('--topk', type=int, default=8); ap.add_argument('--pad-id', type=int, default=None); ap.add_argument('--mask-id', type=int, default=None); ap.add_argument('--attn-topk', type=int, default=None, help='覆盖 cross_txt_attn_topk（0=旧 softmax；>0=top-k 支撑）'); ap.add_argument('--device', default='cpu'); ap.add_argument('--seed', type=int, default=0); ap.add_argument('--allow-download', action='store_true', help='允许 HF 在线解析；默认离线，避免诊断卡在 Hub 重试'); ap.add_argument('--output', required=True); args = ap.parse_args(argv)
     if not args.allow_download: os.environ.setdefault('HF_HUB_OFFLINE', '1'); os.environ.setdefault('TRANSFORMERS_OFFLINE', '1')
     from dev.common import geometry; from dev.common.eval_set import load_fixed_eval; from model import MultimodalJEPA; from model.config import config_from_checkpoint; torch.set_num_threads(min(8, torch.get_num_threads()))
     try: blob = torch.load(args.ckpt, map_location='cpu', weights_only=False, mmap=True)
     except (RuntimeError, TypeError): blob = torch.load(args.ckpt, map_location='cpu', weights_only=False)
     blob.pop('optimizer', None); blob.pop('flow_optimizer', None); cfg = config_from_checkpoint(blob['cfg'])
-    if args.attn_topk is not None or args.attn_temp is not None:
-        if str(getattr(cfg, 'cross_txt_reader', 'attention')) != 'attention': raise SystemExit('--attn-topk/--attn-temp 只支持 cross_txt_reader=attention')
-        if args.attn_topk is not None:
-            if int(args.attn_topk) < 0: raise SystemExit('--attn-topk 必须 >=0')
-            cfg.cross_txt_attn_topk = int(args.attn_topk)
-        if args.attn_temp is not None:
-            if not math.isfinite(float(args.attn_temp)) or float(args.attn_temp) <= 0.0: raise SystemExit('--attn-temp 必须为正有限数')
-            cfg.cross_txt_attn_temp = float(args.attn_temp)
+    if args.attn_topk is not None:
+        if str(getattr(cfg, 'cross_txt_reader', 'attention')) != 'attention': raise SystemExit('--attn-topk 只支持 cross_txt_reader=attention')
+        if int(args.attn_topk) < 0: raise SystemExit('--attn-topk 必须 >=0')
+        cfg.cross_txt_attn_topk = int(args.attn_topk)
     model = MultimodalJEPA(cfg, int(blob['vocab_size'])); model.load_state_dict_for_restore(blob['model'], strict=False); model.restore_missing_targets_from_online(blob['model']); blob.pop('model', None); model.to(torch.device(args.device)).eval()
     for p in model.parameters(): p.requires_grad_(False)
     images, text_ids, captions, _meta = load_fixed_eval(args.eval_pt); pad = args.pad_id
@@ -248,12 +274,12 @@ def _reader_rank(argv=None):
         stacked = torch.stack(flat_grads); grad_spec = geometry.spectrum_report(stacked, center=False); row['grad'] = {'probes': k_probe, 'per_probe': per_probe, 'stacked': grad_spec, 'stacked_rank_over_probes': grad_spec.get('rank99') / max(k_probe, 1) if grad_spec.get('valid') else None, 'stacked_pr_over_d': grad_spec.get('pr_over_d')}
         if has_attn:
             with torch.no_grad():
-                d = dim; qkv = reader.qkv; qp = F.linear(V, qkv.weight[:d], qkv.bias[:d]); kp = F.linear(src, qkv.weight[d:2 * d], qkv.bias[d:2 * d]); qh = qp.view(1, V.size(1), heads, head_dim).transpose(1, 2); kh = kp.view(1, n_src, heads, head_dim).transpose(1, 2); _temp = float(getattr(cfg, 'cross_txt_attn_temp', 1.0)); _topk = int(getattr(cfg, 'cross_txt_attn_topk', 0) or 0); scores = qh @ kh.transpose(-2, -1) / math.sqrt(max(head_dim, 1)) / _temp; key_ok = valid.view(1, 1, 1, n_src); scores = scores.masked_fill(~key_ok, float('-inf'))
+                d = dim; qkv = reader.qkv; qp = F.linear(V, qkv.weight[:d], qkv.bias[:d]); kp = F.linear(src, qkv.weight[d:2 * d], qkv.bias[d:2 * d]); qh = qp.view(1, V.size(1), heads, head_dim).transpose(1, 2); kh = kp.view(1, n_src, heads, head_dim).transpose(1, 2); _topk = int(getattr(cfg, 'cross_txt_attn_topk', 0) or 0); scores = qh @ kh.transpose(-2, -1) / math.sqrt(max(head_dim, 1)); key_ok = valid.view(1, 1, 1, n_src); scores = scores.masked_fill(~key_ok, float('-inf'))
                 if _topk > 0: sel = min(_topk, n_src); top = scores.topk(sel, dim=-1).indices; keep = torch.zeros_like(scores, dtype=torch.bool).scatter_(-1, top, True); scores = scores.masked_fill(~(keep & key_ok), float('-inf'))
                 probs = torch.softmax(scores, dim=-1)[0][:, ce[0]]; ent = -(probs.clamp_min(1e-12).log() * probs).sum(-1); maxw = probs.max(-1).values; kk = max(1, min(int(args.topk), n_src)); topm = probs.topk(kk, dim=-1).values.sum(-1)
             n_valid = float(valid.sum().item()); row['attention'] = {'entropy_mean': float(ent.mean()), 'entropy_over_log_s': float(ent.mean() / math.log(max(n_valid, 2.0))), 'effective_support_mean': float(ent.exp().mean()), 'effective_support_over_s': float(ent.exp().mean() / max(n_valid, 1.0)), 'max_weight_mean': float(maxw.mean()), 'topk_mass_mean': float(topm.mean()), 'topk': kk}
         rows.append(row); pooled_src.append(sv.mean(dim=0)); pooled_z.append(zv.mean(dim=0)); pooled_h.append(hv.mean(dim=0))
-    S = torch.stack(pooled_src); Z = torch.stack(pooled_z); H = torch.stack(pooled_h); report = {'schema': 'reader-rank/v1', 'args': vars(args), 'provenance': {'ckpt': args.ckpt, 'step': blob.get('step'), 'dim': dim, 'depth': int(cfg.depth), 'heads': heads, 'reader': type(reader).__name__, 'attn_topk': int(getattr(cfg, 'cross_txt_attn_topk', 0) or 0), 'attn_temp': float(getattr(cfg, 'cross_txt_attn_temp', 1.0)), 'n': len(rows), 'pad_id': pad, 'mask_id': mask}, 'aggregate': _mean_numeric(rows), 'relations': {'source_to_reader_rsa': geometry.rsa(S, Z, center=True), 'source_to_decoder_rsa': geometry.rsa(S, H, center=True), 'source_to_reader_retrieval': geometry.retrieval_top1(S, Z, center=True), 'source_to_decoder_retrieval': geometry.retrieval_top1(S, H, center=True)}, 'per_sample': rows}; Path(args.output).parent.mkdir(parents=True, exist_ok=True); Path(args.output).write_text(json.dumps(report, ensure_ascii=False, indent=2)); agg = report['aggregate']; print(json.dumps({'output': args.output, 'n': len(rows), 'source_pr_d': agg.get('source', {}).get('pr_over_d'), 'reader_pr_d': agg.get('reader_out', {}).get('pr_over_d'), 'reader_rank99': agg.get('reader_out', {}).get('rank99'), 'n_query': agg.get('n_query'), 'reader_rank_over_query': agg.get('reader_rank_over_query'), 'grad_stacked_rank_over_probes': agg.get('grad', {}).get('stacked_rank_over_probes'), 'attention_entropy_over_log_s': agg.get('attention', {}).get('entropy_over_log_s'), 'attention_max_weight': agg.get('attention', {}).get('max_weight_mean'), 'source_to_reader_rsa': report['relations']['source_to_reader_rsa'].get('pearson'), 'source_to_reader_top1': report['relations']['source_to_reader_retrieval'].get('without_self', {}).get('top1')}, ensure_ascii=False)); return 0
+    S = torch.stack(pooled_src); Z = torch.stack(pooled_z); H = torch.stack(pooled_h); report = {'schema': 'reader-rank/v1', 'args': vars(args), 'provenance': {'ckpt': args.ckpt, 'step': blob.get('step'), 'dim': dim, 'depth': int(cfg.depth), 'heads': heads, 'reader': type(reader).__name__, 'attn_topk': int(getattr(cfg, 'cross_txt_attn_topk', 0) or 0), 'n': len(rows), 'pad_id': pad, 'mask_id': mask}, 'aggregate': _mean_numeric(rows), 'relations': {'source_to_reader_rsa': geometry.rsa(S, Z, center=True), 'source_to_decoder_rsa': geometry.rsa(S, H, center=True), 'source_to_reader_retrieval': geometry.retrieval_top1(S, Z, center=True), 'source_to_decoder_retrieval': geometry.retrieval_top1(S, H, center=True)}, 'per_sample': rows}; Path(args.output).parent.mkdir(parents=True, exist_ok=True); Path(args.output).write_text(json.dumps(report, ensure_ascii=False, indent=2)); agg = report['aggregate']; print(json.dumps({'output': args.output, 'n': len(rows), 'source_pr_d': agg.get('source', {}).get('pr_over_d'), 'reader_pr_d': agg.get('reader_out', {}).get('pr_over_d'), 'reader_rank99': agg.get('reader_out', {}).get('rank99'), 'n_query': agg.get('n_query'), 'reader_rank_over_query': agg.get('reader_rank_over_query'), 'grad_stacked_rank_over_probes': agg.get('grad', {}).get('stacked_rank_over_probes'), 'attention_entropy_over_log_s': agg.get('attention', {}).get('entropy_over_log_s'), 'attention_max_weight': agg.get('attention', {}).get('max_weight_mean'), 'source_to_reader_rsa': report['relations']['source_to_reader_rsa'].get('pearson'), 'source_to_reader_top1': report['relations']['source_to_reader_retrieval'].get('without_self', {}).get('top1')}, ensure_ascii=False)); return 0
 _reader_rank.__doc__ = '验证 target-query reader 的有效秩/带宽：输出秩、梯度秩、注意力弥散、RSA。'
 @command('crop_locality')
 def _crop_locality(argv=None):
@@ -755,7 +781,7 @@ _lipschitz_c0.__doc__ = 'C0 经验 Lipschitz 两点/JVP 标定；只给下界与
 @command('pooled_geometry')
 def _pooled_geometry(argv=None):
     import json; from pathlib import Path; import torch; ap = argparse.ArgumentParser(prog='dev/probe.py pooled_geometry'); ap.add_argument('--features', action='append', required=True, help='name:path.npz|name=path.pt（可重复；每个臂一份特征导出）'); ap.add_argument('--sides', default='image,text'); ap.add_argument('--image-key', default='image_final_mean'); ap.add_argument('--text-key', default='text_final_mean'); ap.add_argument('--out', default=''); args = ap.parse_args(argv); from dev.common.ckpt import load_any_blob; from dev.common.stats import representation_geometry
-    sides = tuple((s.strip() for s in args.sides.split(',') if s.strip())); keys = {'image': args.image_key, 'text': args.text_key}; result = {'protocol': {'sides': sides, 'keys': keys}, 'arms': {}}
+    sides = tuple((s.strip() for s in args.sides.split(',') if s.strip())); keys = {'image': args.image_key, 'text': args.text_key}; result = {'protocol': {'sides': sides, 'keys': keys}, 'arms': {}, 'boundary': 'PR/d/rank99/excitation are spectrum-shape readouts, not standalone collapse-health or anti-collapse gate improvements'}
     def geometry_of(path, sides, keys):
         blob = load_any_blob(path)
         if not isinstance(blob, dict): raise SystemExit(f'{path} 不是特征字典（得到 {type(blob).__name__}）')
@@ -776,7 +802,7 @@ def _pooled_geometry(argv=None):
         print(f'{name:18s} ' + ' '.join(cells))
     if args.out: out = Path(args.out); out.parent.mkdir(parents=True, exist_ok=True); out.write_text(json.dumps(result, ensure_ascii=False, indent=1))
     return 0
-_pooled_geometry.__doc__ = '任意特征导出（npz/pt）的多臂逐模态 PR/excitation/top1/rank99/mean-share 几何审计；反塌缩门禁共用。'
+_pooled_geometry.__doc__ = '任意特征导出（npz/pt）的多臂逐模态 PR/excitation/top1/rank99/mean-share 谱形状几何审计；PR/rank99 不单独作塌缩健康或反塌缩门禁。'
 @command('ce_triple')
 def _ce_triple(argv=None):
     import json; from pathlib import Path; ap = argparse.ArgumentParser(prog='dev/probe.py ce_triple'); ap.add_argument('--spec', default='', help='反例三元组 spec JSON（schema=ce-triple-spec/v1）；--self-test 时可省略'); ap.add_argument('--features', default='', help='可选特征 bundle .pt/.npz（含 image/text 行或 tokens）'); ap.add_argument('--ckpt', default='', help='可选 JEPA checkpoint；用于 A 台账检查与特征抽取'); ap.add_argument('--preset', default='', help='可选预设（如 tiny，用于无 ckpt CPU 冒烟）'); ap.add_argument('--eval-pt', default='', help='可选固定 eval .pt（与 --ckpt 联用；缺省且给了 preset 时用合成 batch）'); ap.add_argument('--samples', type=int, default=32); ap.add_argument('--seed', type=int, default=0); ap.add_argument('--device', default='cpu'); ap.add_argument('--output', default='', help='可选 JSON 报告输出（缺省仅打印摘要）'); ap.add_argument('--strict-exit', action='store_true', help='按 verdict 返回非零码（2=PROBE, 3=BLOCK）；默认 advisory 模式恒返 0，不阻断路线'); ap.add_argument('--self-test', action='store_true', help='运行合成 PASS/PROBE/BLOCK 自检，无需外部文件'); args = ap.parse_args(argv); import torch as _torch; _torch.set_num_threads(min(4, _torch.get_num_threads())); from dev.common import ce_triple
@@ -809,8 +835,8 @@ def _frozen_z_bench(argv=None):
     if not args.output: ap.error('--output 必填')
     report = frozen_z_bench.run_bench(args); text = json.dumps(report, ensure_ascii=False, indent=1, allow_nan=False)
     out = Path(args.output); out.parent.mkdir(parents=True, exist_ok=True); out.write_text(text + '\n', encoding='utf-8')
-    summary = {'output': str(out), 'schema': report['schema'], 'baseline': report['summary']['baseline'], 'track_status': report['track_status'], 'arms': report['summary']['arms'], 'delta_vs_baseline': report['summary']['delta_vs_baseline'], 'warnings': report['warnings']}; print(json.dumps(summary, ensure_ascii=False, indent=1, allow_nan=False)); return 0
-_frozen_z_bench.__doc__ = '多 track frozen-Z bench：语义检索/教师上限/caption 弱代理、几何反塌缩、长度边界、元数据切片与对比、post-hoc 帧标定、外部证据挂接（只读）。\n\n    输入是 `dev/export_eval_pooled_features.py` 导出的特征（或任意含同 N 的\n    `image_final_mean`/`text_final_mean` 的 .pt/.npz）；所有口径由参数给出，\n    不绑定 ckpt/run/维度/数据集。只做有限样本描述统计：切片对比是独立组行\n    bootstrap，不是独立 seed 或总体泛化证据；caption 词重叠只是弱语义代理；\n    post-hoc 帧是读出不是原生 Z 对齐；PR/d 不是单独反塌缩门禁。模型级\n    source/decoder 消费不在这里重算，用 `--external-json` 挂接已有探针 JSON。\n    '
+    summary = {'output': str(out), 'schema': report['schema'], 'baseline': report['summary']['baseline'], 'track_status': report['track_status'], 'arms': report['summary']['arms'], 'delta_vs_baseline': report['summary']['delta_vs_baseline'], 'geometry_interpretation': 'PR/rank/spectrum deltas are spectrum-shape changes, not collapse-health improvements', 'warnings': report['warnings']}; print(json.dumps(summary, ensure_ascii=False, indent=1, allow_nan=False)); return 0
+_frozen_z_bench.__doc__ = '多 track frozen-Z bench：语义检索/教师上限/caption 弱代理、几何反塌缩、长度边界、元数据切片与对比、post-hoc 帧标定、外部证据挂接（只读）。\n\n    输入是 `dev/export_eval_pooled_features.py` 导出的特征（或任意含同 N 的\n    `image_final_mean`/`text_final_mean` 的 .pt/.npz）；所有口径由参数给出，\n    不绑定 ckpt/run/维度/数据集。只做有限样本描述统计：切片对比是独立组行\n    bootstrap，不是独立 seed 或总体泛化证据；caption 词重叠只是弱语义代理；\n    post-hoc 帧是读出不是原生 Z 对齐；PR/d/rank99 是谱形状读数，不单独判塌缩健康或反塌缩门禁，几何 delta 仅表示 spectrum-shape change。模型级\n    source/decoder 消费不在这里重算，用 `--external-json` 挂接已有探针 JSON。\n    '
 @command('semantic_alignment')
 def _semantic_alignment(argv=None):
     import json; from pathlib import Path; import torch; ap = argparse.ArgumentParser(prog='dev/probe.py semantic_alignment')
@@ -1383,6 +1409,108 @@ _source_path_decomp.__doc__ = ('通用只读源路径/源内容分解（A818 工
     '路径 11 分支 + mean/resid/perm/own_resid_shift 源与 z 变体，输出 masked 双端点（content=masked_z_donor_resid，mean=masked_donor_z/masked_z_donor_mean）与路径结构诊断；'
     '支持 --compare-json/--compare-out 对另一臂做配对 D011 gate 判定（B-A）；'
     '任意 ckpt/manifest/weights 参数化，不绑定 run/实验编号、不训练、不改默认；协议见 dev/common/source_usage_gate.py。')
+
+@command('endpoint_eval')
+def _endpoint_eval(argv=None):
+    ap = argparse.ArgumentParser(prog='dev/probe.py endpoint_eval')
+    ap.add_argument('--ckpt', required=True, help='兼容 JEPA ckpt')
+    ap.add_argument('--records', default='', help='detail JSONL（--source detail 必填）')
+    ap.add_argument('--device', default='cuda')
+    ap.add_argument('--batch-size', type=int, default=16, help='批大小；1 等价原逐样本循环')
+    ap.add_argument('--samples', type=int, default=957)
+    ap.add_argument('--t2i-samples', type=int, default=0, help='t2i 采样数；0 表示同 --samples')
+    ap.add_argument('--bootstrap', type=int, default=2000)
+    ap.add_argument('--seed', type=int, default=42)
+    ap.add_argument('--text-output', default='', help='gen-endpoints/v2 JSON 输出路径')
+    ap.add_argument('--grounded-output', default='', help='e041-grounded-endpoint/v1 JSON 输出路径')
+    ap.add_argument('--t2i-output', default='', help='t2i-source-usage/v1 JSON 输出路径')
+    ap.add_argument('--image-comp-output', default='', help='p015-image-comp-endpoint/v1 JSON 输出路径')
+    ap.add_argument('--source', choices=['detail', 'train'], default='detail',
+                    help='grounded source；train 仅支持 --grounded-output')
+    ap.add_argument('--parquet', default='', help='gen training-style 或 grounded train parquet')
+    ap.add_argument('--parquet-samples', type=int, default=0,
+                    help='0=按端点默认（gen training_style 128；grounded train 256）')
+    ap.add_argument('--ratios', default='0.5,0.33')
+    ap.add_argument('--modes', default='cm,base')
+    ap.add_argument('--ratio', type=float, default=0.5, help='image_comp block mask ratio')
+    ap.add_argument('--skip-text', action='store_true')
+    ap.add_argument('--skip-image', action='store_true')
+    ap.add_argument('--skip-training-style', action='store_true')
+    args = ap.parse_args(argv)
+    from dev.common import endpoint_eval as ee
+    return ee.run_cli(args)
+_endpoint_eval.__doc__ = ('四端点批量去重只读评测（gen-endpoints/v2 + e041-grounded/source probe/'
+    't2i-source-usage/v1 + p015-image-comp-endpoint/v1）：一次加载模型，共享渲染/图像/clean 与 all-mask '
+    'image token、图片 MSE 行与相同 text_online 查询（gen/grounded 的 q_own/q_np 等），--batch-size 控制批；'
+    '输出 schema/字段/bootstrap seed 与原脚本逐项兼容；--batch-size 1 等价逐样本；不训练、不改默认。')
+
+@command('ricd_resolution_select')
+def _ricd_resolution_select(argv=None):
+    """RICD-RS 绝对可预测能量分辨率选择（DEV §2.2.345）：读取 ricd-rs-census/v1 估计，按 95% CI 门控与容量约束选择分辨率；不训练、不改默认。"""
+    import json; from pathlib import Path
+    ap = argparse.ArgumentParser(prog='dev/probe.py ricd_resolution_select')
+    ap.add_argument('--input', default='', help='census 估计 JSON 路径（schema ricd-rs-census/v1）')
+    ap.add_argument('--capacity', type=float, default=None, help='容量预算 C（分辨率 cost <= C 可行）')
+    ap.add_argument('--tau-step', type=float, default=0.0, help='S1 最小绝对能量增量阈值 τ_step')
+    ap.add_argument('--tie-tol', type=float, default=0.0, help='g_hat 平局绝对容差（默认 0）')
+    ap.add_argument('--min-rel-gain', type=float, default=0.01, help='S1 相对增量下限（相对粗分辨率 g_adj，默认 0.01）')
+    ap.add_argument('--n1-rel-tol', type=float, default=0.05, help='N1 等价带（相对 g_adj，默认 0.05）')
+    ap.add_argument('--tie-rel-tol', type=float, default=0.01, help='argmax 平局相对容差（默认 0.01）')
+    ap.add_argument('--no-bias-correct', action='store_true', help='禁用 null_g_hat 偏差校正（诊断用）')
+    ap.add_argument('--out', default='', help='可选输出 JSON 路径（ricd-rs-selection/v1）')
+    ap.add_argument('--self-test', action='store_true', help='合成 census 自检，不读输入')
+    args = ap.parse_args(argv)
+    from dev.common import resolution_selection as rs
+    if args.self_test:
+        result = rs.self_test()
+    else:
+        if not args.input or args.capacity is None:
+            ap.error('需要 --input 与 --capacity（或使用 --self-test）')
+        result = rs.run_selection_probe(
+            args.input, args.capacity, tau_step=args.tau_step, tie_tol=args.tie_tol,
+            bias_correct=not args.no_bias_correct, min_rel_gain=args.min_rel_gain,
+            n1_rel_tol=args.n1_rel_tol, tie_rel_tol=args.tie_rel_tol)
+    text = json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False)
+    print(text)
+    if args.out:
+        out = Path(args.out); out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(text + '\n', encoding='utf-8')
+    if args.self_test:
+        return 0 if result.get('ok') else 1
+    return 0
+
+
+@command('ricd_census')
+def _ricd_census(argv=None):
+    """RICD-RS 只读分辨率 census 完整执行：manifest→held-out 绝对可预测能量/增量 CI→选择 verdict；不训练、不改默认。"""
+    import json; from pathlib import Path
+    ap = argparse.ArgumentParser(prog='dev/probe.py ricd_census')
+    ap.add_argument('--manifest', default='', help='ricd-rs-census-manifest/v1 JSON 路径')
+    ap.add_argument('--capacity', type=float, default=None, help='容量预算 C（覆盖 manifest.capacity）')
+    ap.add_argument('--tau-step', type=float, default=None, help='S1 最小绝对增量阈值 τ_step（覆盖 manifest）')
+    ap.add_argument('--tie-tol', type=float, default=None, help='g_hat 平局容差（覆盖 manifest）')
+    ap.add_argument('--census-out', default='', help='输出 ricd-rs-census/v1 JSON 路径')
+    ap.add_argument('--selection-out', default='', help='输出 ricd-rs-selection/v1 JSON 路径')
+    ap.add_argument('--self-test', action='store_true', help='合成 census 全流程自检，不读输入')
+    args = ap.parse_args(argv)
+    from dev.common import resolution_census as rc
+    if args.self_test:
+        result = rc.self_test()
+        print(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False))
+        return 0 if result.get('ok') else 1
+    if not args.manifest or not args.census_out or not args.selection_out:
+        ap.error('需要 --manifest、--census-out、--selection-out（或使用 --self-test）')
+    out = rc.run_census_manifest(args.manifest, capacity=args.capacity,
+                                 tau_step=args.tau_step, tie_tol=args.tie_tol)
+    ctext = json.dumps(out['census'], ensure_ascii=False, indent=2, allow_nan=False)
+    stext = json.dumps(out['selection'], ensure_ascii=False, indent=2, allow_nan=False)
+    cp = Path(args.census_out); cp.parent.mkdir(parents=True, exist_ok=True)
+    cp.write_text(ctext + '\n', encoding='utf-8')
+    sp = Path(args.selection_out); sp.parent.mkdir(parents=True, exist_ok=True)
+    sp.write_text(stext + '\n', encoding='utf-8')
+    print(stext)
+    return 0
+
 
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)

@@ -3,10 +3,11 @@
 > **关注问题**：跨模态共享坐标/语义对齐：W_raw/QR 坐标保护帧、CCA/Procrustes/规范帧、语义锚定块、教师锚点与 frame transfer/标定、共享坐标与跨模态语义/身份对齐。
 > **相关方向**：[读出、线性探针与检索/语义测量](readout-probe.md)、[Encoder、主干与池化/序列结构](encoder-trunk-pooling.md)、[反塌缩、表示几何与谱健康](anticollapse-geometry.md)、[损失目标、蒸馏与训练目标设计](loss-objective.md)
 > 返回 [方向索引](README.md) · [实验文档索引](../../../Experiments.md)
-> 共 **59** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
+> 共 **60** 个实验（多标签：同一实验可同时出现在多个方向页；按日期倒序；完整协议/读数以各实验 `README.md` 与 `raw/` 为准）。
 
 | 日期 | 实验 | 标题/简报 | 状态/裁决 | 其他方向 |
 |---|---|---|---|---|
+| 2026-12-31 | [A832](../../../experiments/2026-12-31_a832-icml25-alignment-emergence-audit/README.md) | [A] ICML'25 对齐涌现论文启发的 E008 s6500 冻结特征跨模态对齐结构只读审计（detail957/gpt/c1–c4；CKA+Procrustes+CCA + 共享上下文 vs target 分解 + 逐 record 对齐–能力相关） | **A 完成**：verdict `alignment_decomposition_supported`（detail957 CKA mean_vs_full .3666 > null .0532，proc .3530 > null .0091；ΔCKA ctx−tgt +.1177、ΔProc +.1318；GPT/c1/c2/c3/c4 同向复现；GPT grounded_binding_not_positive；R3 ρ c1 −.051/c2 +.025/c3 −.204/c4 −.200/gpt −.167；不训练/不改默认） | [读出/探针][]、[区域 Grounding][]、[数据/评测][] |
 | 2026-12-27 | [P005](../../../experiments/2026-12-27_p005-detail957-e020-reeval/README.md) | [P] P005 detail957 复评（E008/E020 s4900，detail497 vs detail957） | 只读：detail497 复评与历史逐项 diff 0；detail957 iid own−q MDE `.294→.209`（−29%）、primary `.075→.055`；variant/token_pair cluster 下 own−q CI 仍跨 0、primary 不显著；sd_ce/qc_ce 方向稳定 | [数据/评测][]、[损失目标][] |
 | 2026-12-27 | [E023](../../../experiments/2026-12-27_e023-pgsa-nrs-component-ablation-s100/README.md) | [E] E023 PGSA-NRS 组件消融短配对 screen（E008 s6500→s6600，5 arms） | `ablation_completed_with_regression`：G0/G1 全 PASS；full/align_only/noise_only G2 PASS（sd CE −.010/−.009/−.002，primary +.002/+.003/+.0002），ungated G2 FAIL 6 项（sd CE +.137、primary −.218、own−q −.339、cos_img/txt 大降）；门控不可移除；单 seed/100 步，不改默认 | [损失目标][] |
 | 2026-12-27 | [P008](../../../experiments/2026-12-27_p008-pgsa-decoder-jacobian-pullback-probe/README.md) | [P] PGSA-NRS 完整 decoder Jacobian 拉回只读探针（E008/E020 s4900 冻结特征） | 只读：完整非线性 decoder hidden 拉回 raw cond `4.1e4–3.3e6`，α=1e-3 后 `3.0e4–1.4e5`（cond_U `56–1902`）；anchor_avg pc_max `.878/.884`（trace resid `.520/.506`）、res_avg `.987/.985`（`.157/.132`），res_image `.998/.998`；图像完整拉回重叠远高于线性头代理 `.24/.31`；噪声份额 `.86/.83`、门控 `.232/.270`；不改默认/不宣称训练收益 | [反塌缩/几何][]、[损失目标][] |

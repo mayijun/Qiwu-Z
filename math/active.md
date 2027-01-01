@@ -2890,6 +2890,22 @@ $g_{\text{change}}\to0$ 时 $\Psi_h\to\mathrm{id}$（$L_0$，描述/重建端，
 
 ---
 
+<a id="sec-3.27"></a>
+### 3.27 外部训练动力学参考（arXiv:2510.06954）对现行对齐契约的边界影响（评估；不改契约/默认）
+
+> **定位：** 本节记录 Zheng-An Chen & Tao Luo, *From Condensation to Rank Collapse: A Two-Stage Analysis of Transformer Training Dynamics*（arXiv:2510.06954v1，2025-10-08）对现行跨模态对齐契约的影响评估。它不引入新机制，不改变 [现行数学契约](current-contract.md) 的公式、默认值或门禁；待推导命题与 Lean 门禁全部登记在 [DEV §2.2.344](dev.md#sec-2.2.344)。本节是边界澄清，不是训练动力学定理。
+
+**论文结论与前提（原文范围）。** 在单层 Transformer、二分类、指数损失、Gaussian 小初始化 $W\sim\mathcal N(0,\varepsilon^2)$、gradient flow 与线性化 attention 下：第一阶段随机初始化的不对称扰动维持非退化梯度，使 $W_V$ 等外参逃离小初始化区并发生方向凝聚（Definition 1：$\langle W_k/\|W_k\|_2,v\rangle\to\pm1$；Assumption 1 + Theorem 2）；第二阶段外参进入准稳态（梯度 $O(\delta^2)$）而 $W_Q,W_K$ 仍为 $O(\delta)$ 后才活跃（Assumption 2），归一化 key/query 参数矩阵渐近 rank collapse（Definition 2：$\lim M/\|M\|_F$ 存在且秩 $\le k$；若 $\mathbf F$ 有唯一最大奇异值则两者渐近 rank 1；Theorem 3）。作者明确理论限于二分类，不覆盖多类、序列到序列或多模态联合目标；实验只在合成/真实二分类任务上验证一至多层 Transformer 现象。
+
+**对现行对齐契约的影响（结论：不改变公式、默认与门禁，只收紧解释边界）。**
+1. **对齐目标不是“参数凝聚方向”。** 论文的目标方向由分类外参与指数损失的任务结构选定，且只有 $\pm$ 方向自由度；现行契约的跨模态对齐目标是数据分布定义的条件期望 $\mu_{t|i}=\mathbb E[g_t\mid g_i]$ 与共享可预测成分（[DEV §2.2.260/§2.2.261](dev.md#sec-2.2.261)），不是某个固定坐标或参数矩阵方向。因此“对齐目标”由数据定义，不由学习定义；**对齐在 $Z$ 中的实现**（坐标帧、方向、可读性）才是学习结果，只能作为训练后读数验收。这与现行读数协议一致：`identity` 原始坐标不作门禁，必须同时报 Procrustes/CCA + null + 同模态天花板；帧是逐 ckpt 标定的接口对象，不是训练机制（[current-contract §3](current-contract.md)、[DEV §2.2.153](dev.md#sec-2.2.153)、[DEV §2.2.173](dev.md#sec-2.2.173)）。
+2. **方向凝聚、共模与 rank collapse 是不同对象，不能互相替代。** 论文 Definition 1 的 condensation 是方向性的（$\pm1$ 对齐），Definition 2 的 rank-$k$ collapse 是归一化参数矩阵的谱性质（允许多个并列奇异方向）；Theorem 3 的对象是归一化 key/query 参数矩阵，不是 $Z$ 的 token/pooled 协方差或条件可预测性。现行契约中的 PR/有效秩、池化共模与“共模能压低读数但不是对齐内容”是另一组对象与经验边界（[current-contract §3–§4](current-contract.md)）。因此不能由“注意力参数矩阵 rank collapse”直接推出“$Z$ 对齐失败”，也不能把论文当作现行反塌缩门禁的直接定理；它只提供机制假说：方向收敛与谱坍缩可由同一训练动力学耦合发生，支持**同时验收内容可预测性与反塌缩/有效秩**的现行做法，不新增默认权重或损失。
+3. **初始化与优化器前提不迁移。** 小初始化、随机不对称扰动、gradient flow 的 $O(\delta)$ vs $O(\delta^2)$ 分离是论文定理的前提；当前生产训练是标准初始化、AdamW、多层、多损失、B=1 微批 + g=4 梯度累积与 bf16。AdamW 的逐坐标梯度归一化是否保留该梯度阶分离、B=1 随机梯度是否满足 gradient flow 的确定性假设均未证明（[DEV §2.2.344](dev.md#sec-2.2.344) D-5/D-7）。论文不证明“小初始化即可保证对齐”或“AdamW 下必发生 rank collapse”；现行默认不变，若要据此改初始化、优化器或损失，仍须按 AGENTS 门禁完成 DEV 推导、Lean 与 B=1 验证。
+
+**一句话边界。** 论文不改变“对齐目标由数据条件可预测性 $\mu_{t|i}$ 指定”，只强化“对齐在 $Z$ 中的实现是学习结果，必须同时验收条件可预测性与反塌缩，不能用单一损失/方向读数替代”的读数纪律；其动力学结论因前提不匹配不能直接迁移到现行 JEPA。待推导命题 D-1..D-7 全部在 [DEV §2.2.344](dev.md#sec-2.2.344)；其中 D-1 代数部分已推导并 Lean 验证（`SymmetricInitGradient.lean`，见 DEV §2.2.344 §5），D-1(a) 默认主干实际对称群审计已完成（DEV §2.2.344 §6：MLP 隐层置换、attention 头置换、每头 QK/V–out 正交 head-dim 规范 $O(h_{\text{dim}})$（含同步符号）、`LowRankJLHead` $O(r)$ 规范等），D-1(b) 局部推导（方向证书、对称破缺二阶线性化、二维二次收缩/扩张反例）与一般 Hessian 交换/反不变块（Lean）及 Taylor 下界推导分别登记于 DEV §2.2.344 §7/§8；D-1 全局动力学/随机部分与 D-2..D-7 仍未形式化、未实现、未预注册。
+
+---
+
 <a id="math-L5065"></a>
 <a id="sec-4.1"></a>
 ### 4.1 Flow Matching 潜空间生成
@@ -3139,5 +3155,6 @@ Flow 阶段没有再调用 `update_target`，$E_\xi$ 在 Flow 阶段完全冻结
 13. Défossez, A. et al. *High Fidelity Neural Audio Compression*, 2022.（EnCodec / RVQ；§4.3）
 14. Nie, S. et al. *Large Language Diffusion Models*, 2025.（LLaDA；§4.3 离散扩散）
 15. Williams, P. L., Beer, R. D. *Nonnegative Decomposition of Multivariate Information*, arXiv:1004.2515, 2010.（§8.3 冗余/协同的部分信息分解 PID）
+16. Chen, Z.-A., Luo, T. *From Condensation to Rank Collapse: A Two-Stage Analysis of Transformer Training Dynamics*, arXiv:2510.06954v1, 2025.（§3.27 外部训练动力学边界评估；待推导命题见 DEV §2.2.344）
 
 ---

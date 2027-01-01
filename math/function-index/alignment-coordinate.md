@@ -5,7 +5,7 @@
 > **相关实验方向**：[语义对齐、坐标帧与跨模态对应](../../docs/experiments/experiment-index/alignment-coordinate.md) · [Gauge、故障隔离与可靠性门控](../../docs/experiments/experiment-index/gauge-fault-isolation.md) · [Decoder 源消费、reader 与源条件通路](../../docs/experiments/experiment-index/decoder-source.md)
 > **相关功能页**：[规范帧、故障隔离与可靠性门控](gauge-fault-isolation.md) · [Decoder、源消费、Flow Matching 与生成](decoder-flow.md) · [读出、探针、检索与文本输出头](readout-probe.md) · [损失目标、跨模态 CE、对比与蒸馏](loss-objective.md)
 > 返回 [功能索引](README.md) · [math.md](../../math.md) · [全量章节路由](../section-index.md) · [现行契约](../current-contract.md)
-> 共 **113** 条（现行 9 / DEV 79 / 归档 24 / 混合 0）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
+> 共 **115** 条（现行 10 / DEV 80 / 归档 24 / 混合 0）；状态按 `active.md` / `dev.md` / `archive.md` 分册标注，`混合` 表示父节含跨分册子节。
 
 | 章节 | 功能 / 主题（检索关键词） | 状态 | Lean 证明（lean-math） |
 |---|---|---|---|
@@ -126,6 +126,8 @@
 | [§2.2.311](../dev.md#sec-2.2.311) | PGSA-NRS→SPT 接口：角色涌现、`OnlineStats`、连续软调制、五项损失竞争、可注入 $\mathbf G_\theta$ 精度算子、相对噪声；$\mathbf G_\theta=I$ 退化/fail-closed；旧 GateBundle/三路 router 仅 opt-in 消融、不预分角色、不要求 MoE；目标接口/损失定义与 Lean S1–S8 已补、代码已 opt-in 实现（旧三路仅消融） | DEV | [PgsaNrsSptInterface.lean](../../lean-math/LeanMath/Reasoning/PgsaNrsSptInterface.lean) |
 | [§2.2.324](../dev.md#sec-2.2.324) | LN 中心化与激活邻接归一化的宽度、信息代价：`LN=RMSN∘P_d`、中心化投影破坏一般正交帧协变（与标量 gain RMSNorm 协变对照）、有限宽度障碍；Lean 草稿已验证（无占位证明），未实现/未预注册 | DEV | [NormalizationWidthBounds.lean](../../lean-math/scratch/NormalizationWidthBounds.lean) |
 | [§2.2.332](../dev.md#sec-2.2.332) | 共享语义读出 style/meta 反事实不变性（SMI）：`q=SemPool(Z_T)` 同图配对对齐、stop-grad/EMA 锚点、正交残差惩罚与正尺度不变、detail 配对排除、无硬子空间/router/mask；Lean `StyleMetaInvariance.lean` L-SMI-1..11；已实现 opt-in 默认 0 + CPU 测试（14 项）+ E063 真实数据 GPU 100 步 screen（G2 主端点 pass、G3 detail/检索守卫 fail，`screen_fail_guards_or_smi_degraded`，不默认化）；几何修复（参考锚点/分离 hinge/SAP 信任域，L-SMI-12..15）已证明未实现/未预注册 | DEV | [StyleMetaInvariance.lean](../../lean-math/LeanMath/Reasoning/StyleMetaInvariance.lean) |
+| [§3.27](../active.md#sec-3.27) | 外部训练动力学参考（arXiv:2510.06954）对现行对齐契约的边界影响（评估）：目标仍由数据条件可预测性 $\mu_{t\mid i}$ 定义，实现帧/方向是学习结果；不改默认/门禁 | 现行 | — |
+| [§2.2.344](../dev.md#sec-2.2.344) | 论文 arXiv:2510.06954 待推导命题 D-1..D-7：**D-1 代数部分已 Lean 验证**（`SymmetricInitGradient.lean`：固定点 fderiv 不变、反不变方向导数 0、等距下梯度固定/一步 GD 保持 Fix(T)、偶损失原点梯度 0、非恒等固定子空间为真子空间）；D-1(a) 默认主干对称群审计完成（MLP 隐层置换、attention/reader/SourceCrossAttention 头置换、每头 QK/V–out 正交 head-dim 规范 O(h_dim)（含同步符号）、LowRankJLHead O(r) 规范；tiny 全前向核对）；D-1(b) 局部推导+Lean 方向证书/二次反例（§7）与一般 Hessian 交换/反不变块 Lean（§8）与一般 Hessian 交换/反不变块 Lean（§8）与 D-1(c)、D-2 gauge/目标方向、D-3 对齐损失/内容非蕴含、D-4 QK rank collapse 与 Z PR 对象差异、D-5 AdamW 时间尺度分离、D-6 有限样本目标可辨识性、D-7 B=1 随机梯度仍未形式化；未实现/不改默认 | DEV | [SymmetricInitGradient.lean](../../lean-math/LeanMath/InfoTheory/SymmetricInitGradient.lean) |
 
 [pdt]: ../../lean-math/LeanMath/InfoTheory/PredictabilityDecomposedTarget.lean
 [icb]: ../../lean-math/LeanMath/Encoder/InstanceContentBinding.lean

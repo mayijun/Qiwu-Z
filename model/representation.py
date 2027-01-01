@@ -129,13 +129,10 @@ class CrossModalReader(nn.Module):
     def __init__(self, dim, heads, mlp_ratio=4.0, grad_checkpoint=False, depth=1,
                  q_adapter="none", q_adapter_ratio=0.25, q_adapter_beta=0.9,
                  q_adapter_threshold=0.5, q_adapter_steps=4, q_adapter_gamma=1.0,
-                 norm_position="pre", attn_temp=1.0):
+                 norm_position="pre"):
         super().__init__()
         if norm_position not in ("pre", "post"):
             raise ValueError("norm_position 只支持 pre|post")
-        self.attn_temp = float(attn_temp)
-        if not math.isfinite(self.attn_temp) or self.attn_temp <= 0.0:
-            raise ValueError("attn_temp 必须为正有限数")
         self.norm_position = norm_position
         self.dim = dim
         self.heads = heads
@@ -182,16 +179,7 @@ class CrossModalReader(nn.Module):
             safe = torch.where(has_source.unsqueeze(1), source_valid,
                                torch.ones_like(source_valid))
             key_mask = safe.unsqueeze(1).unsqueeze(1)
-        if self.attn_temp == 1.0:
-            h = F.scaled_dot_product_attention(qv, kv, vv, attn_mask=key_mask)
-        else:
-            # DEV §2.2.340：仅 τ≠1 走显式 logits/softmax；τ=1 旧 SDPA 路径逐位不变。
-            logits = torch.matmul(qv, kv.transpose(-1, -2)) / math.sqrt(
-                float(self.head_dim)) / self.attn_temp
-            if key_mask is not None:
-                logits = logits.masked_fill(~key_mask, float("-inf"))
-            p = torch.softmax(logits, dim=-1)
-            h = torch.matmul(p, vv)
+        h = F.scaled_dot_product_attention(qv, kv, vv, attn_mask=key_mask)
         h = h.transpose(1, 2).contiguous().view(B, Lq, d)
         h = self.out(h)
         if source_valid is not None:
@@ -215,6 +203,72 @@ class CrossModalReader(nn.Module):
         if q_valid is not None:
             x = x * q_valid.to(device=q.device, dtype=x.dtype).unsqueeze(-1)
         return x
+
+    def region_attention_loss(self, q, source, source_valid=None, region_groups=None):
+        """DEV §2.2.343 GRA：target 位置 query→source 注意力的区域质量 log-loss。
+
+        ``region_groups`` 为长度 B 的序列，每项是该样本的 group 列表；
+        group 为含 ``token_positions``（q 序列 token 下标）与 ``patch_indices``
+        （source patch 下标，row-major 16×16）的 dict。返回
+        ``(mean(-log P), info)``；无有效监督 target 时返回与图连通的精确零。
+        只对有监督目标 query 行计算显式 logits/logsumexp，不改变 forward 路径。
+        """
+        device = q.device
+        B, Lq, d = q.shape
+        if source is None or region_groups is None:
+            zero = q.sum() * 0.0 + source.sum() * 0.0 if source is not None else q.sum() * 0.0
+            return zero, {"n_terms": 0, "region_mass_mean": 0.0}
+        if self.q_adapter is not None:
+            q = self.q_adapter(q)
+        Ls = source.size(1)
+        q_proj = nn.functional.linear(q, self.qkv.weight[:d], self.qkv.bias[:d])
+        k_proj = nn.functional.linear(source, self.qkv.weight[d:2 * d],
+                                      self.qkv.bias[d:2 * d])
+        qv = q_proj.view(B, Lq, self.heads, self.head_dim).transpose(1, 2)
+        kv = k_proj.view(B, Ls, self.heads, self.head_dim).transpose(1, 2)
+        if source_valid is None:
+            valid_src = torch.ones(B, Ls, dtype=torch.bool, device=device)
+        else:
+            valid_src = source_valid.to(device=device, dtype=torch.bool)
+        terms, masses = [], []
+        for b in range(B):
+            bs = valid_src[b]
+            if not bool(bs.any()):
+                continue
+            groups_b = region_groups[b] if b < len(region_groups) else None
+            if not groups_b:
+                continue
+            q_b = qv[b]
+            k_b = kv[b]
+            mask_b = ~bs.view(1, 1, Ls)
+            for group in groups_b:
+                pos = [int(p) for p in (group.get("token_positions") or [])]
+                reg = [int(j) for j in (group.get("patch_indices") or [])]
+                reg = sorted({j for j in reg if 0 <= j < Ls and bool(bs[j])})
+                pos = sorted({p for p in pos if 0 <= p < Lq})
+                if not reg or not pos:
+                    continue
+                qsel = q_b[:, pos, :]  # [H, T, Dh]
+                logits = (torch.matmul(qsel, k_b.transpose(-1, -2))
+                          / math.sqrt(float(self.head_dim)))
+                logits = logits.masked_fill(mask_b, float("-inf"))
+                lse_all = torch.logsumexp(logits, dim=-1)
+                reg_idx = torch.tensor(reg, dtype=torch.long, device=device)
+                lse_reg = torch.logsumexp(logits.index_select(-1, reg_idx), dim=-1)
+                loss_bt = -(lse_reg - lse_all)  # [H, T] = -log P
+                if not bool(torch.isfinite(loss_bt).all()):
+                    raise ValueError(
+                        "grounded_region_attn_weight: non-finite region log-loss")
+                terms.append(loss_bt.reshape(-1))
+                masses.append(torch.exp(-loss_bt).reshape(-1).detach())
+        if not terms:
+            zero = q.sum() * 0.0 + source.sum() * 0.0
+            return zero, {"n_terms": 0, "region_mass_mean": 0.0}
+        flat = torch.cat(terms)
+        mass = torch.cat(masses)
+        info = {"n_terms": int(flat.numel()),
+                "region_mass_mean": float(mass.mean().detach().float())}
+        return flat.mean(), info
 
 
 class LinearSourceReader(nn.Module):

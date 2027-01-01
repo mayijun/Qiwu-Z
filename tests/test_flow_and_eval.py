@@ -23,7 +23,6 @@ class CurriculumStreamTests(unittest.TestCase):
         cfg = build_config('tiny')
         self.assertEqual(cfg.curriculum_mode, 'stream')
         self.assertEqual(cfg.curriculum_schedule_steps, 300)
-        self.assertEqual(cfg.curriculum_optin_mode, 'none')
         self.assertEqual(curriculum_schedule_steps(cfg), 300)
         gates = curriculum_gates(1, 300, cfg)
         self.assertEqual(set(gates), {'image', 'text', 'psi_read', 'psi_reg', 'psi_change', 'flow', 'score_anchor'})
@@ -41,19 +40,11 @@ class CurriculumStreamTests(unittest.TestCase):
         self.assertAlmostEqual(curriculum_cross_mask_ratio(5, 10, cfg), 0.5, places=6)
     def test_unknown_modes_raise(self):
         from training.curriculum import curriculum_gates, curriculum_lr_scale
-        for cfg in (build_config('tiny', curriculum_mode='not-a-mode'),
-                    build_config('tiny', curriculum_optin_mode='not-an-optin-mode')):
-            with self.assertRaises(ValueError):
-                curriculum_gates(1, 10, cfg)
-            with self.assertRaises(ValueError):
-                curriculum_lr_scale(1, 10, cfg, 'shared')
-    def test_default_does_not_eager_import_optin_curriculum(self):
-        import sys; from unittest import mock
-        from training.curriculum import curriculum_gates
-        cfg = build_config('tiny')
-        with mock.patch.dict(sys.modules, {'training.optin.curriculum': None}):
-            gates = curriculum_gates(1, 10, cfg)
-        self.assertTrue(all(value == 1.0 for value in gates.values()))
+        cfg = build_config('tiny', curriculum_mode='not-a-mode')
+        with self.assertRaises(ValueError):
+            curriculum_gates(1, 10, cfg)
+        with self.assertRaises(ValueError):
+            curriculum_lr_scale(1, 10, cfg, 'shared')
     def test_legacy_checkpoint_migrates_course_and_lr_field(self):
         cfg = config_from_checkpoint({'dim': 8, 'pac_new_lr_scale': 1.5})
         self.assertEqual(cfg.new_modality_lr_scale, 1.5)

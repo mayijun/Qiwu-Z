@@ -2025,6 +2025,12 @@ def mixture_iterator(specs, tokenizer, pad_id, text_len, image_size, seed=42,
                 shuffle_buffer=shuffle_buffer, augment=augment,
                 include_source=include_source,
                 include_region=bool(spec.get("include_region", False)))
+        elif spec.get("type") == "grounded_phrase":
+            from data_prepare.grounded_phrase import grounded_phrase_stream
+            stream = grounded_phrase_stream(
+                spec, tokenizer, pad_id, text_len, image_size, seed=seed,
+                augment=augment, include_source=include_source,
+                include_region=bool(spec.get("include_region", True)))
         else:
             ds = _load_spec_dataset(
                 spec, seed, shuffle_buffer,

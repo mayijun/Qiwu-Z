@@ -99,6 +99,62 @@ class SourceUsageGateTest(unittest.TestCase):
         res2 = gate.assess_pair(rows_a, rows_c, reps=200, seed=42)
         self.assertEqual(res2["verdict"], "mean_shortcut_only")
 
+    def test_gate_v2_power_and_mechanism_path(self):
+        self.assertEqual(gate.GATE_CONTRACT_V2,
+                         "source-usage-dual-endpoint-gate/v2")
+        self.assertIn("source_sca", gate.CONTENT_ENDPOINTS)
+        self.assertIn("sd_z_own_donor_resid_effect",
+                      gate.CONTENT_ENDPOINTS["source_sca"])
+        # E083-like underpowered positive screen: CI crosses 0, power < .8
+        rows_a, rows_b = {}, {}
+        for i in range(64):
+            rid = f"p{i}"
+            base = {
+                "record_id": rid,
+                "sd_masked_z_donor_resid": 0.01,
+                "sd_z_own_donor_resid_effect": 0.01,
+                "sd_masked_donor_z": 0.30,
+                "sd_ce_own": 5.0,
+                "sd_ce_delta_donor_full": 1.0,
+            }
+            delta = 0.001 if i % 2 == 0 else -0.00075
+            b = dict(base)
+            b["sd_masked_z_donor_resid"] = 0.01 + delta
+            b["sd_z_own_donor_resid_effect"] = 0.01 + delta
+            rows_a[rid], rows_b[rid] = base, b
+        res = gate.assess_pair_v2(rows_a, rows_b, mechanism_path="z_path",
+                                  reps=200, seed=42)
+        self.assertEqual(res["verdict"],
+                         "content_mechanism_inconclusive_underpowered")
+        self.assertTrue(res["inconclusive_underpowered"])
+        self.assertFalse(res["content_primary_pass"])
+        pw = res["power"]["sd_masked_z_donor_resid"]
+        self.assertTrue(pw["underpowered_positive"])
+        self.assertLess(pw["power_at_observed"], 0.80)
+        # path-aware primary: source_sca reads with-source content endpoint
+        res_sca = gate.assess_pair_v2(rows_a, rows_b,
+                                      mechanism_path="source_sca",
+                                      reps=200, seed=42)
+        self.assertEqual(res_sca["primary_endpoints"],
+                         ["sd_z_own_donor_resid_effect"])
+        # v2 prereg fail-closed validation
+        ok = {
+            "gate_contract": gate.GATE_CONTRACT_V2,
+            "mechanism_path": "both",
+            "guards": ["sd_ce_own", "sd_ce_delta_donor_full"],
+            "screen_early_gates": ["zero_minus_own", "prefix_usage_gain"],
+        }
+        self.assertEqual(gate.validate_prereg_v2(ok)["primary_endpoints"], [
+            "sd_masked_z_donor_resid", "sd_z_own_donor_resid_effect"])
+        for bad in (
+            dict(ok, gate_contract=gate.GATE_CONTRACT),
+            dict(ok, mechanism_path="unknown"),
+            dict(ok, guards=["sd_ce_delta_zero_src_only"]),
+            dict(ok, screen_early_gates=[]),
+        ):
+            with self.assertRaises(ValueError):
+                gate.validate_prereg_v2(bad)
+
     def test_paired_compare_files(self):
         import json
         import tempfile

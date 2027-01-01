@@ -59,9 +59,12 @@
 | 实例内容对照绑定 ICB（归档） | [§2.2.215](math/archive.md#sec-2.2.215) |
 | Flow Matching 潜空间生成 | [§4.1.1](math/active.md#sec-4.1.1)–[§4.1.4](math/active.md#sec-4.1.4)、[§4.2](math/active.md#sec-4.2) |
 | 分辨率索引与条件集合分解（DEV） | [§2.2.306](math/dev.md#sec-2.2.306) |
+| 绝对可预测能量与容量约束最细可行分辨率选择（RICD-RS，DEV） | [§2.2.345](math/dev.md#sec-2.2.345) |
 | 可预测性门控光斑对齐与噪声参考软收缩（DEV） | [§2.2.307](math/dev.md#sec-2.2.307) |
 | PGSA-NRS II：估计误差、重叠损伤、渐缩复合与多方向软收缩（DEV） | [§2.2.308](math/dev.md#sec-2.2.308) |
 | PGSA-NRS III：小有效样本门控校正、归一化噪声尺度与相对退火起点（DEV） | [§2.2.309](math/dev.md#sec-2.2.309) |
+| 外部训练动力学论文（arXiv:2510.06954）对对齐契约的边界与待推导命题 | [§3.27](math/active.md#sec-3.27) · [DEV §2.2.344](math/dev.md#sec-2.2.344) |
+| 参与率塌缩类型学（几何塌缩 vs 信息塌缩、PR/线性解码联合判据；arXiv:2511.09290v2 启发，DEV） | [§2.2.346](math/dev.md#sec-2.2.346) |
 | 实验主线与当前状态 | [docs/experiments/current-status.md](docs/experiments/current-status.md) · [docs/experiments/closed-directions.md](docs/experiments/closed-directions.md) |
 
 ## 细粒度定位

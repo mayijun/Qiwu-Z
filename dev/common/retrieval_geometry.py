@@ -56,9 +56,48 @@ def apply_transform(rows, params):
     if kind == 'shrink': return (x @ params['whitening']).float()
     raise ValueError(f'unknown transform kind: {kind}')
 def energy_diagnostics(rows):
-    x = rows.detach().double().cpu(); n, d = x.shape
-    if n < 2: return {'valid': False, 'reason': 'N_LT_2'}
-    mean = x.mean(dim=0); total_energy = float(x.square().mean().clamp_min(1e-12)); mean_energy = float(mean.square().mean()); xc = x - mean; cov = xc.t() @ xc / n; cov = 0.5 * (cov + cov.t()); eigvals = torch.linalg.eigvalsh(cov).clamp_min(0).flip(0); trace = float(eigvals.sum().clamp_min(1e-12)); frob_sq = float((cov * cov).sum()); rank99 = int((eigvals.cumsum(0) < 0.99 * trace).sum().item() + 1); xn = F.normalize(x.float(), dim=1); guard_matrix(n, n, 4, 'energy_diagnostics 的 [N,N] float32 余弦矩阵'); sim = xn @ xn.t(); offdiag = (sim.sum() - sim.diag().sum()) / max(n * (n - 1), 1); return {'valid': bool(torch.isfinite(x).all()), 'n': int(n), 'd': int(d), 'mean_vector_sq_per_dim': mean_energy, 'total_sq_per_dim': total_energy, 'common_mean_energy_fraction': mean_energy / total_energy, 'mean_offdiag_cosine': float(offdiag), 'centered_top1_energy': float(eigvals[0] / trace), 'centered_pr': trace * trace / max(frob_sq, 1e-12), 'centered_pr_over_d': trace * trace / max(frob_sq, 1e-12) / d, 'centered_rank99': min(rank99, d), 'centered_rank_cap': min(n - 1, d)}
+    from dev.common import geometry
+    x = rows.detach().double().cpu()
+    if x.ndim != 2:
+        raise ValueError(f'energy_diagnostics 需要 [N,d]，得到 {tuple(x.shape)}')
+    n, d = int(x.shape[0]), int(x.shape[1])
+    if n < 2:
+        return {'valid': False, 'reason': 'N_LT_2'}
+    empty = {
+        'valid': False, 'n': n, 'd': d,
+        'mean_vector_sq_per_dim': None, 'total_sq_per_dim': None,
+        'common_mean_energy_fraction': None, 'mean_offdiag_cosine': None,
+        'centered_top1_energy': None, 'centered_pr': None,
+        'centered_pr_over_d': None, 'centered_rank99': None, 'centered_rank_cap': None,
+    }
+    if not bool(torch.isfinite(x).all()):
+        empty['reason'] = 'NON_FINITE'
+        return empty
+    mean = x.mean(dim=0)
+    total_energy = float(x.square().mean().clamp_min(1e-12))
+    mean_energy = float(mean.square().mean())
+    spec = geometry.spectrum_report(x, center=True, topk=())
+    if not spec.get('valid'):
+        empty['reason'] = str(spec.get('reason') or 'INVALID_SPECTRUM')
+        return empty
+    xn = F.normalize(x.float(), dim=1)
+    guard_matrix(n, n, 4, 'energy_diagnostics 的 [N,N] float32 余弦矩阵')
+    sim = xn @ xn.t()
+    offdiag = (sim.sum() - sim.diag().sum()) / max(n * (n - 1), 1)
+    return {
+        'valid': True,
+        'n': n,
+        'd': d,
+        'mean_vector_sq_per_dim': mean_energy,
+        'total_sq_per_dim': total_energy,
+        'common_mean_energy_fraction': mean_energy / total_energy,
+        'mean_offdiag_cosine': float(offdiag),
+        'centered_top1_energy': float(spec['top1_energy']),
+        'centered_pr': float(spec['participation_ratio']),
+        'centered_pr_over_d': float(spec['pr_over_d']),
+        'centered_rank99': int(spec['rank99']),
+        'centered_rank_cap': int(spec['rank_cap']),
+    }
 def pairing_permutation_null(scores, *, permutations=200, seed=123):
     s = scores.float().cpu(); n = int(s.size(0)); guard_matrix(n, n, 4, 'pairing_permutation_null 每次置换的 [N,N] 拷贝'); gen = torch.Generator(device='cpu').manual_seed(int(seed)); top1, mrr = ([], [])
     for _ in range(int(permutations)): p = torch.randperm(n, generator=gen); rows = torch.arange(n); own = s[rows, p]; i2t_rank = (s >= own[:, None]).sum(dim=1); column_scores = s.t(); t2t = column_scores[p]; t2i_rank = (t2t >= own[:, None]).sum(dim=1); ranks = torch.cat([i2t_rank, t2i_rank]).float(); top1.append(float((ranks == 1).float().mean())); mrr.append(float((1.0 / ranks).mean()))

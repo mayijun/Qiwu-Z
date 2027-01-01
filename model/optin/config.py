@@ -1,9 +1,11 @@
 """opt-in 实验机制的配置字段（与默认主干分离；关闭实验时可直接删除）。
 
-2026-12-25 新分支（transformer 主干 + MLSR + SPT auto-z0 + chat/content-mask +
-stream 课程）清理后，仅保留新分支配方与 0.3b_stream 仍在使用的 opt-in 机制：
-教师全局 token / RTA mean、SAP semantic_pool_token、pooled_mean_pr、reader LIF
-q-adapter 参数、SPT 与课程扩展 hook。其余旧分支 opt-in 字段已删除。
+2027-01-01 清理后只保留：主干/活跃实验仍在使用的机制（reader LIF q-adapter、
+教师全局 token / RTA mean、SAP semantic_pool_token、pooled_mean_pr、text_comp /
+grounded / GRA / DGRA、SMI），以及与 docs/z-spt-submersion-noise-session.md、
+docs/z-state-path-transport.md 相关的 SPT / SPT fiber / SPT OU fiber / PGSA-NRS /
+按需保留的 opt-in。已关闭方向的实现（PSO-Loss v1、image_comp 训练任务、
+PSSD、DSC、QCSR 族、reader attn temp、curriculum opt-in hook）已整块删除。
 """
 
 from dataclasses import dataclass
@@ -85,19 +87,6 @@ class OptInConfig:
     pgsa_nrs_invariance_shared_noise: bool = False
     pgsa_nrs_invariance_shared_noise_seed: int = 20261229
 
-    # —— DEV §2.2.312 PSO-Loss v1（A1a：仅共享 CE 软熵增益加权；默认关闭）——
-    # 权重来自冻结离线 manifest（按 image_path 对齐 semantic content 位置），
-    # 归一化权重 ã=min(p_cross/ā, w_max)；残差 stop-grad 属完整 A1，A1a 不启用。
-    predictability_stratified_loss: bool = False
-    predictability_weights_manifest: str = ""
-    predictability_manifest_sha: str = ""
-    predictability_shared_weight: float = 0.5
-    predictability_weight_cap: float = 10.0
-    predictability_cross_target_mode: str = "dense_all_mask"
-    predictability_apply_modalities: str = "text"
-    predictability_apply_jepa: bool = False
-    predictability_residual_stopgrad: bool = False
-
     # —— DEV §2.2.314 文本补全任务（prefix→suffix，opt-in；默认关闭）——
     # query 由 txt 把 suffix content 位替换为 mask_id 构造，CE 只在 suffix 位计；
     # 复用 text_online/text_decoder，不新增参数；权重 w 乘在总损失上。
@@ -165,11 +154,16 @@ class OptInConfig:
     grounded_text_comp_weight: float = 0.0
     grounded_text_comp_ratio: float = 0.5
 
-    # —— DEV §2.2.317 图像 masked-region 补全（I2I，opt-in；默认关闭）——
-    # 随机块 mask 图像 patch → image_online(mask=...) → image_decoder → masked-region MSE；
-    # 复用 image_online/image_decoder，不新增参数；权重 w 乘在总损失上。
-    image_comp_weight: float = 0.0
-    image_comp_ratio: float = 0.5
+    # —— DEV §2.2.343 GRA（Grounded Region Attention Supervision；opt-in；默认关闭）——
+    # 仅当 GPT-P grounded_phrase 数据流（region_meta）存在时生效：target 短语位置
+    # 的 reader query→source attention 区域质量 log-loss（λ=grounded_region_attn_weight）
+    # 与短语补全 CE（grounded_phrase_ce_weight，两臂共享）；无新参数/键/batch 统计；
+    # 默认 0.0 完全不进入分支（逐位旧路径）。
+    grounded_phrase_ce_weight: float = 0.0
+    grounded_region_attn_weight: float = 0.0
+    # DEV §2.2.347 DGRA：同一 GPT-P region_meta 监督 standard cross-text decoder
+    # SourceCrossAttention 的 target→image-patch 区域质量；默认 0 不挂 hook/旧路径不变。
+    decoder_region_attn_weight: float = 0.0
 
     # —— C103/DEV §2.2.16-c103：等权 masked sequence mean 的前缀窗口 PR 铰链 ——
     pooled_mean_pr_weight: float = 0.0
@@ -223,34 +217,6 @@ class OptInConfig:
     spt_use_online_stats: bool = False
     spt_soft_mod_init_bias: float = 2.0
 
-    # —— 实验性课程扩展（opt-in；默认关闭；实现见 training/optin/curriculum.py）——
-    # trunk 课程模式（none/stream）在 training/curriculum.py 与 model/config.py；
-    # 实验性课程模式注册在 opt-in 包，仅当此处非 "none" 时懒加载，默认不导入。
-    curriculum_optin_mode: str = "none"
-
-    # —— DEV §2.2.335 PSSD：decoder cross-attn 源通路 dropout（opt-in；默认关闭）——
-    # 训练期按概率 p 仅把 text_decoder cross-attn 的 source_valid 置 False
-    # （消息严格为 0、输出恒等；txt_from_img/SPT/reader 源输入不变）；评估/推理不动。
-    # 采样用 (seed, step) 派生的独立 CPU Generator，两臂数据/掩码随机流对齐。
-    decoder_crossattn_source_dropout_prob: float = 0.0
-
-    # —— DEV §2.2.336 DSC：decoder cross-attn 错源 token 替换（opt-in；默认关闭）——
-    # 训练期以概率 p 把 text_decoder cross-attn 源 token 整行替换为历史 FIFO 队列中的
-    # 另一来源真实源 Z token 序列（valid 同步替换）；txt_from_img/SPT/reader 源输入、
-    # 目标 query 与 CE 不变；评估/推理不动；队列非持久、无新增训练参数。
-    decoder_crossattn_source_corrupt_prob: float = 0.0
-
-    # —— DEV §2.2.337/§2.2.338 QCSR：final decoder SCA 查询条件化残差 logits（opt-in；默认关闭）——
-    # logits = cos(q̂,k̂) + α·r；α=0 逐位旧路径，无新参数/state_dict 键；
-    # 只在 decoder_source_cross_attn=True 且 qk_norm=cosine 生效。
-    # mode: bounded_debias（默认，§2.2.338/A822 tanh_rms_debias，有界去范数）| raw（E077 旧路径）。
-    decoder_cross_attn_source_dot_alpha: float = 0.0
-    decoder_cross_attn_source_dot_mode: str = "bounded_debias"
-    # DEV §2.2.339 QCSR-RR：有界注意力下源 token 值残差归一化读出 β
-    # （m=m_attn+β·u，u=(m_attn-v̄)/max(RMS(...),eps)）；0=逐位旧路径，
-    # >0 需要 source_dot_alpha>0 + qk_norm=cosine + bounded_debias；无新参数。
-    decoder_cross_attn_source_resid_gain: float = 0.0
-    # DEV §2.2.340 QCSR-VRA：value 残差语义对齐 logits γ（c_j=<q̂,δu_j>，
-    # δu_j 为死区门后 L2 单位化的中心化 V 残差方向）；0=逐位旧路径，
-    # >0 需 qk_norm=cosine；统一作用于 MLSR block SCA 与 final SCA；无新参数。
-    decoder_cross_attn_value_resid_align_gain: float = 0.0
+    # （2027-01-01 清理）原 curriculum_optin_mode 扩展 hook、PSSD/DSC 源通路
+    # 干预、QCSR 族（source_dot_alpha/mode、source_resid_gain、
+    # value_resid_align_gain、z_resid_gain）均已按关闭方向整块删除。
